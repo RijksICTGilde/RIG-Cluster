@@ -133,6 +133,7 @@ def build_details_context(name: str) -> dict[str, Any] | None:
         "approval_notices": {},
         "address_approval_notices": {},
         "backups_available": False,
+        "jobs_enabled": True,
         "current_cluster": "odcn-production",
         "cluster_base_domains": {},
         "csrf_token": "voorbeeld-token",

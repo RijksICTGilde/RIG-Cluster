@@ -90,6 +90,7 @@ from .router_approvals import approvals_router
 from .router_attachments import attachments_router
 from .router_detail_edit import detail_edit_router
 from .router_env_vars import env_vars_web_router
+from .router_jobs import jobs_router
 from .router_otp import otp_router
 from .router_platform_admin import platform_admin_router
 from .router_rolmatrix import rolmatrix_router
@@ -139,6 +140,7 @@ web_router.include_router(otp_router)
 web_router.include_router(step_up_router)
 web_router.include_router(token_web_router)
 web_router.include_router(env_vars_web_router)
+web_router.include_router(jobs_router)
 
 # The routers the services themselves deliver: a service that owns a page block owns the
 # endpoints that fill it, instead of leaving half the block behind in this router.
@@ -1913,6 +1915,8 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 "approval_notices": approval_notices,
                 "address_approval_notices": address_notices,
                 "backups_available": backups_available,
+                # Whether this cluster runs jobs at all; the action is on every deployment.
+                "jobs_enabled": settings.JOB_ENABLED,
                 "current_cluster": current_cluster,
                 "cluster_base_domains": cluster_base_domains,
                 "csrf_token": csrf_token,

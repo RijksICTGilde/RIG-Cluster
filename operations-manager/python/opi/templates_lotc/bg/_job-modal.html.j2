@@ -1,15 +1,7 @@
-{# De LOTC-tegenhanger van _job-modal.html.j2.
+{# De jobdialoog van een deployment, gevuld door opi/web/router_jobs.py.
 
-   WAAROM EEN TWEEDE BESTAND EN GEEN GEDEELD SJABLOON
-
-   Twee componentsystemen kunnen niet in een Jinja-omgeving: de eerst geregistreerde
-   voorbewerker eist elke <c-*>-tag op en breekt op de tags die hij niet kent (gemeten in
-   docs/lotc-samenleven-met-jinja-roos.md). Het buurbestand is in roos-componenten
-   geschreven, dit in LOTC-componenten; ze renderen ieder in hun eigen omgeving.
-
-   Het staat HIER en niet in templates_lotc/, omdat een dienst alles wat hij is in zijn
-   eigen map draagt (RC-36). tests/test_lotc_dienstblokken.py meet dat deze twee dezelfde
-   bestemmingen, htmx-adressen, JavaScript-aanroepen en id's hebben.
+   Hij staat hier en niet bij een dienst: elke deployment heeft deze actie, ook zonder
+   database.
 
    WAT LETTERLIJK GELIJK MOET BLIJVEN, WANT ER HANGT GEDRAG AAN
 
@@ -22,7 +14,7 @@
      - De JSON in hx-headers en hx-vals gaat op een COMPONENTTAG via :attrs. Een los
        attribuut met een expressie erin komt daar ongeescaped naar buiten, en dan sluit het
        eerste aanhalingsteken in de JSON het attribuut en is de tag stuk. Op gewone HTML
-       (de <form> hieronder) speelt dat niet: daar staat de JSON in enkele aanhalingstekens.
+       speelt dat niet: daar staat de JSON in enkele aanhalingstekens.
 #}
 {% if state in ['starting', 'running'] %}
 <div id="job-modal-body"
@@ -84,12 +76,12 @@
     </c-card>
 
 {% elif not mag_uitvoeren %}
-    {# De leesrol member mag geen job starten (RC-323): een job voert code uit met de
-       databasecredentials van de deployment. #}
+    {# De leesrol member mag geen job starten (RC-323): een job voert code uit in de
+       namespace van de deployment, met de credentials die daar staan. #}
     <c-card outline padding="lg">
         <c-stack gap="md">
             <c-heading type="h5" label="Geen job uitvoeren" />
-            <c-paragraph>Je rol in dit project is alleen-lezen. Een job starten kan met de rol developer, owner of administrator.</c-paragraph>
+            <c-paragraph>Je rol in dit project is alleen-lezen. Een job starten kan met de rol developer (buiten productie) of ops (op productie).</c-paragraph>
         </c-stack>
     </c-card>
 
@@ -97,31 +89,9 @@
     <c-card outline padding="lg">
         <c-stack gap="md">
             <c-heading type="h5" label="Nieuwe job" />
-            <c-paragraph>Voer eenmalig een image + commando uit voor deze deployment (bijv. een migratie). De job krijgt de databaseverbinding van de deployment.</c-paragraph>
-            {# GEEN formulier met een verzendknop, maar een div plus een knop die zelf het
-               verzoek doet - precies zoals de consoledialoog hiernaast.
-
-               Dat is niet de eerste keuze geweest. Het roos-sjabloon heeft hier een <form>
-               met hx-post, en dat naschrijven houdt de bedrading letterlijk gelijk. Alleen
-               werkt het niet, en dat is in de browser uitgezocht en niet beredeneerd:
-
-                 1. <c-form> rendert <nldd-form>, een web-component en geen formulier. Een
-                    knop met type=submit heeft daarin niets om in te dienen.
-                 2. Met een ECHTE <form> eromheen bleef het stil: de knop is een
-                    <nldd-button>, en zijn klik bereikt het submit-event van de omliggende
-                    form niet. Ook een rechtstreekse form.requestSubmit() leverde geen enkel
-                    verzoek op, terwijl het formulier geldig was en zijn FormData klopte.
-
-               De knop die het verzoek zelf doet werkt wel - gemeten: er vertrekt een POST en
-               de dialoog gaat naar "Job wordt gestart...". Dat is hier ook de gewone vorm:
-               de databaseconsole doet het al zo, in beide vormgevingen.
-
-               Gevolg voor de meting: er komt een hx-include bij dat het roos-blok niet heeft.
-               Dat staat als AANVAARD verschil in scripts/lotc_compare_behaviour.py, met deze
-               reden erbij - niet weggefilterd, maar opgeschreven.
-
-               ``id="job-form-<deployment>"`` blijft: het is nu het hx-include-doel, dus de
-               velden worden erdoor meegestuurd. #}
+            <c-paragraph>Voer eenmalig een image + commando uit voor deze deployment (bijv. een migratie). Heeft de deployment een database, dan krijgt de job die verbinding mee.</c-paragraph>
+            {# Button posts via hx-post, not via a form submit (the web components don't
+               wire submit events). The job-form div carries the fields for hx-include. #}
             {% set uitvoeren_attrs = {
                 'hx-post': '/projects/' ~ project_name ~ '/jobs',
                 'hx-headers': '{"X-CSRF-Token": "' ~ request.state.csrf_token ~ '"}',

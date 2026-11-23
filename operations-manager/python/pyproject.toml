@@ -220,7 +220,7 @@ builtins-allowed-modules = ["http"]
 # The same reason, for two route modules named after their block instead of router.py: the
 # parameters are the modal state the route hands to its template.
 "opi/services/catalog/shared/db_console.py" = ["PLR0913"]
-"opi/services/catalog/shared/jobs.py" = ["PLR0913"]
+"opi/web/router_jobs.py" = ["PLR0913"]
 
 [tool.ruff.lint.pylint]
 max-args = 4

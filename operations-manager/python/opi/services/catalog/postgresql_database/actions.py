@@ -1,4 +1,4 @@
-"""The deployment-card buttons of postgresql-database: the shared database buttons plus
+"""The deployment-card buttons of postgresql-database: the shared database button plus
 the per-deployment connection limit."""
 
 from __future__ import annotations

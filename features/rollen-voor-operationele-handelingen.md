@@ -72,6 +72,8 @@ Voor de knoppen is er `may_operate_on_project` (hetzelfde bestand): een bool, ge
 - De knoppen "Databaseconsole" en "Job uitvoeren" staan in het actiesblok van de
   deploymentpagina, dat als geheel achter `admin`/`owner` zit. Een `member` ziet ze dus al
   niet, en het blok is NIET verruimd: dat zou `developer` de bewerkknoppen eromheen geven.
+  "Job uitvoeren" weegt daarbinnen nog `job.run` op de deployment, want elke deployment
+  heeft die knop en niet alleen een met een database (`features/jobs.md`).
 
 ## Buiten deze grens
 

@@ -1,9 +1,10 @@
-"""Manager for ad-hoc job runs: a Pod that runs an image + command once.
+"""Manager for ad-hoc job runs: a Pod that runs an image + command once on a deployment.
 
-A job is a "run" (see run_support): a single Pod, applied and reaped by label,
-wired with the deployment's database connection so it can run migrations. It has
-no auth wall / service / ingress; monitoring is the pod phase plus a live log
-tail (the existing component log viewer, since the pod carries an `app=` label).
+A job is a "run" (see run_support): a single Pod, applied and reaped by label. If the
+deployment has a database, the Pod is given that connection so it can run migrations;
+without one it simply runs the image. It has no auth wall / service / ingress; monitoring
+is the pod phase plus a live log tail (the existing component log viewer, since the pod
+carries an `app=` label).
 """
 
 from __future__ import annotations

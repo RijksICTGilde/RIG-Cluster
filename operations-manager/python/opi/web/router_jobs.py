@@ -1,18 +1,17 @@
-"""The job-runner modal, owned by the PostgreSQL services.
+"""The job-runner modal: a one-off Pod on a deployment.
 
 A project member opens a dialog from a deployment's Acties menu, supplies an image and a
-command, and OPI starts a one-off Pod with that deployment's database connection (migrations
-are the use case, which is why this belongs with the database services and not with the page).
-The dialog polls the live pod state (starting -> running -> succeeded/failed) and opens the
-existing component log viewer to follow the logs. The modal and the status are for every
-project member; starting and stopping ask for an operational role, because a job runs code
-with the deployment's database credentials. Live status comes from the cluster, history from
-the runs registry.
+command, and OPI starts a one-off Pod on that deployment. If the deployment has a
+database, the Pod is given that connection (migrations are the use case). The dialog polls
+the live pod state (starting -> running -> succeeded/failed) and opens the existing component
+log viewer to follow the logs. The modal and the status are for every project member;
+starting and stopping ask for an operational role, because a job runs code inside the
+deployment's namespace with its credentials. Live status comes from the cluster, history
+from the runs registry.
 
-The modal template sits next to this module and the routes are mounted through
-``Service.web_routers``, so the block and the endpoints driving it travel together. This module
-is imported lazily from ``web_routers`` (never at catalog import time), so the catalog itself
-stays free of manager imports.
+Every deployment has this action, whatever services the project uses, so the routes are
+mounted here instead of through a service's ``web_routers``; the modal template sits in
+``bg/`` with the other fragments of a deployment.
 """
 
 from __future__ import annotations
@@ -36,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 jobs_router = APIRouter(prefix="/projects", tags=["jobs"])
 
-_MODAL_TEMPLATE = "shared/_job-modal.html.j2"
+_MODAL_TEMPLATE = "bg/_job-modal.html.j2"
 
 
 async def _render(
@@ -72,9 +71,6 @@ async def _render(
         else:
             state = "none"
 
-    # The same block in two designs, as with the backup snapshots. The answer arrives on a
-    # page that is either roos or NLDD, and a roos component on a redrawn page stands there in
-    # the old design, which no style sheet dresses because lotc_rvo is not in DESIGN_SYSTEMS.
     return render(
         request,
         template=_MODAL_TEMPLATE,

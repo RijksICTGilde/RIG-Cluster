@@ -225,7 +225,7 @@ def _fake_request():
 
 
 def _render_modal(**ctx) -> str:
-    tmpl = templates_lotc.get_template("shared/_job-modal.html.j2")
+    tmpl = templates_lotc.get_template("bg/_job-modal.html.j2")
     # Een job starten of stoppen vraagt een operationele rol (RC-323). Deze renders
     # meten het aanzicht van wie dat mag; de leesrol heeft zijn eigen test.
     ctx.setdefault("mag_uitvoeren", True)
@@ -428,7 +428,7 @@ def test_een_job_starten_hangt_aan_job_run(rollen: list[str], mag: bool) -> None
     """
     from opi.core.authz.actions import Action, action_of
     from opi.core.authz.engine import Principal, PrincipalKind, Resource, Role, decide
-    from opi.services.catalog.shared.jobs import job_start, job_stop
+    from opi.web.router_jobs import job_start, job_stop
 
     assert action_of(job_start) is Action.JOB_RUN
     assert action_of(job_stop) is Action.JOB_RUN
@@ -445,15 +445,15 @@ def test_een_job_starten_hangt_aan_job_run(rollen: list[str], mag: bool) -> None
 
 @pytest.mark.asyncio
 async def test_job_start_allows_developer(project_with_roles) -> None:
-    from opi.services.catalog.shared.jobs import job_start
+    from opi.web.router_jobs import job_start
 
     manager = MagicMock()
     manager.begin = AsyncMock(return_value=SimpleNamespace(session_id="run1"))
 
     with (
-        patch("opi.services.catalog.shared.jobs.get_job_manager", return_value=manager),
-        patch("opi.services.catalog.shared.jobs.spawn", lambda coro: coro.close()),
-        patch("opi.services.catalog.shared.jobs._render", new=AsyncMock(return_value="rendered")),
+        patch("opi.web.router_jobs.get_job_manager", return_value=manager),
+        patch("opi.web.router_jobs.spawn", lambda coro: coro.close()),
+        patch("opi.web.router_jobs._render", new=AsyncMock(return_value="rendered")),
     ):
         result = await job_start(
             request=_role_request(DEVELOPER_EMAIL, {"deployment": "dep1", "image": "img", "command": "echo hi"}),
@@ -472,14 +472,14 @@ async def test_job_start_allows_developer(project_with_roles) -> None:
 
 @pytest.mark.asyncio
 async def test_job_stop_allows_developer(project_with_roles) -> None:
-    from opi.services.catalog.shared.jobs import job_stop
+    from opi.web.router_jobs import job_stop
 
     manager = MagicMock()
     manager.teardown_session = AsyncMock(return_value="dep1")
 
     with (
-        patch("opi.services.catalog.shared.jobs.get_job_manager", return_value=manager),
-        patch("opi.services.catalog.shared.jobs._render", new=AsyncMock(return_value="rendered")),
+        patch("opi.web.router_jobs.get_job_manager", return_value=manager),
+        patch("opi.web.router_jobs._render", new=AsyncMock(return_value="rendered")),
     ):
         result = await job_stop(
             request=_role_request(DEVELOPER_EMAIL, {"deployment": "dep1"}),
@@ -568,8 +568,9 @@ class TestDeJobImageIsGeenVrijeKeuze:
 
 
 def test_the_block_routes_are_mounted_on_the_web_router() -> None:
-    """The service offers them through ``web_routers()``; forget that and the modal asks
-    for a path that does not exist."""
+    """Every deployment has this action, so the routes hang on the web router itself and
+    not on a service; forget to mount them and the modal asks for a path that does not
+    exist."""
     from opi.web.router import web_router
 
     paths = {getattr(route, "path", "") for route in web_router.routes}
@@ -580,3 +581,57 @@ def test_the_block_routes_are_mounted_on_the_web_router() -> None:
         "/projects/{project_name}/jobs/{session_id}/stop",
     ):
         assert path in paths, f"{path} is not mounted"
+
+
+class TestTheButtonOnEveryDeployment:
+    """The "Job uitvoeren" button sits with the fixed buttons on
+    _deployment-actions.html.j2, not behind a service: it must appear for a project
+    without a database (RC-520), and disappear when JOB_ENABLED is off or the role has
+    no ``job.run``."""
+
+    PROJECT = "no-database"
+    DEPLOYMENT = "production"
+
+    def _render(self, *, jobs_enabled: bool, allowed: bool) -> str:
+        template = templates_lotc.get_template("bg/_deployment-actions.html.j2")
+        req = SimpleNamespace(scope={"type": "http"}, headers={}, state=SimpleNamespace())
+        return template.render(
+            request=req,
+            project={"name": self.PROJECT, "deployments": [{"name": self.DEPLOYMENT}]},
+            deployment_geopend={"name": self.DEPLOYMENT},
+            jobs_enabled=jobs_enabled,
+            can=lambda *_args, **_kwargs: allowed,
+        )
+
+    def test_the_button_appears_without_a_database(self) -> None:
+        """The whole point of RC-520: no service is needed, only JOB_ENABLED and the right."""
+        html = self._render(jobs_enabled=True, allowed=True)
+
+        assert "Job uitvoeren" in html
+        assert f"openServiceModal(&#39;/projects/{self.PROJECT}/jobs/{self.DEPLOYMENT}/modal" in html
+
+    def test_no_button_when_jobs_are_disabled(self) -> None:
+        html = self._render(jobs_enabled=False, allowed=True)
+
+        assert "Job uitvoeren" not in html
+
+    def test_no_button_without_the_right(self) -> None:
+        """A viewer's ``can`` returns False; the button must not show even with jobs on."""
+        html = self._render(jobs_enabled=True, allowed=False)
+
+        assert "Job uitvoeren" not in html
+
+    def test_a_missing_jobs_enabled_in_the_context_is_treated_as_off(self) -> None:
+        """``jobs_enabled`` comes from ``settings.JOB_ENABLED`` via the route; a render
+        without that key (an old or incomplete context) must not silently show the
+        button."""
+        template = templates_lotc.get_template("bg/_deployment-actions.html.j2")
+        req = SimpleNamespace(scope={"type": "http"}, headers={}, state=SimpleNamespace())
+        html = template.render(
+            request=req,
+            project={"name": self.PROJECT, "deployments": [{"name": self.DEPLOYMENT}]},
+            deployment_geopend={"name": self.DEPLOYMENT},
+            can=lambda *_args, **_kwargs: True,
+        )
+
+        assert "Job uitvoeren" not in html

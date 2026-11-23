@@ -1,12 +1,10 @@
-"""The database-console and job-runner modals, owned by the PostgreSQL services.
+"""The database-console modal, owned by the PostgreSQL services.
 
-Both modals exist because the deployment has a database: the console attaches a tool to
-it, and a job Pod is launched wired with the deployment's database connection
-(migrations).
+The console exists because the deployment has a database: it attaches a tool to it.
 
-Both PostgreSQL services share this module: each returns the same buttons and the same
-routers, and the collectors keep one of each, so a project that has both does not get
-double buttons or double routes.
+Both PostgreSQL services share this module: each returns the same button and the same
+router, and the collectors keep one of each, so a project that has both does not get a
+double button or double routes.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ def _uses_a_database(project_data: dict[str, Any]) -> bool:
 
 
 def database_actions(project_data: dict[str, Any], deployment_name: str) -> list[DeploymentAction]:
-    """The console and job buttons for a deployment, or nothing without a database.
+    """The console button for a deployment, or nothing without a database.
 
     ``collect_deployment_actions`` asks every service with an ``actions_provider``, so the
     check whether the project uses a database lives here and the page does not know the two
@@ -45,18 +43,11 @@ def database_actions(project_data: dict[str, Any], deployment_name: str) -> list
             modal_endpoint=f"/projects/{project_name}/db-console/{deployment_name}/modal",
             modal_title=f"Databaseconsole - {deployment_name}",
         ),
-        DeploymentAction(
-            label="Job uitvoeren",
-            icon="uitvoering",
-            kind="secondary",
-            modal_endpoint=f"/projects/{project_name}/jobs/{deployment_name}/modal",
-            modal_title=f"Job uitvoeren - {deployment_name}",
-        ),
     ]
 
 
 class DatabasePagesMixin:
-    """Mixed into both PostgreSQL services: it brings the two modals' routes.
+    """Mixed into both PostgreSQL services: it brings the console modal's routes.
 
     Imported lazily so the catalog is not pulled into the manager imports those route
     modules need; the collector mounts each distinct router once. Cooperative
@@ -65,6 +56,5 @@ class DatabasePagesMixin:
 
     def web_routers(self) -> list[Any]:
         from opi.services.catalog.shared.db_console import db_console_router
-        from opi.services.catalog.shared.jobs import jobs_router
 
-        return [*super().web_routers(), db_console_router, jobs_router]  # type: ignore[misc]
+        return [*super().web_routers(), db_console_router]  # type: ignore[misc]

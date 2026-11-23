@@ -872,8 +872,8 @@ manager staan en `opi/http` gebruiken, is een bekende uitzondering op de lagen (
 van `coding-rules.md`): het lagencontract is een hulpmiddel voor samenhang, geen doel, en
 waar het ermee botst wint samenhang.
 
-A block that lazy-loads (backups) or is a modal (the database console, the job runner)
-needs routes. Declare them on the service via `web_routers()` and they are mounted onto
+A block that lazy-loads (backups) or is a modal (the database console) needs routes.
+Declare them on the service via `web_routers()` and they are mounted onto
 the web app, so the block and the endpoints that fill it travel together. Import the
 route module **inside** `web_routers()`: those modules import managers, which the catalog
 itself must not do.
@@ -882,7 +882,7 @@ itself must not do.
 |---|---|---|
 | backups | `catalog/shared/backups.py` | `BackupsPageMixin.web_routers()` |
 | image-registries | `catalog/image_registries/web.py` | `ImageRegistriesService.web_routers()` |
-| db-console, job runner | `catalog/shared/db_console.py`, `catalog/shared/jobs.py` | `DatabasePagesMixin.web_routers()` |
+| db-console | `catalog/shared/db_console.py` | `DatabasePagesMixin.web_routers()` |
 
 `backups.py` is de ene uitzondering op de lazy import: het draagt ook `BackupsPageMixin`,
 dat de catalogus bij het importeren al nodig heeft, dus daar staan de zware imports IN de

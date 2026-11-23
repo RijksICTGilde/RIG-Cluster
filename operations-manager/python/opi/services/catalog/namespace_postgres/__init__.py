@@ -38,8 +38,8 @@ class NamespacePostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, S
         hidden=True,
         cleanup_strategy=CleanupStrategy.DEFERRED,
         backup_label="database",
-        # The console and job buttons; the collector keeps one of each when a project
-        # happens to use both PostgreSQL variants.
+        # The console button; the collector keeps one when a project happens to use both
+        # PostgreSQL variants.
         actions_provider=database_actions,
     )
     cleanup_manager_key = ManagerKey.DATABASE

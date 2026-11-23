@@ -144,6 +144,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Het tabblad Services info](services-info-tabblad.md)
 - [HTMX Lazy-Loading for Deployment Metrics](htmx-lazy-loading-metrics.md)
 - [Introductiepagina](introductiepagina.md)
+- [Job uitvoeren op een deployment](jobs.md)
 - [Knopmaten en knopvarianten](knopmaten.md)
 - [LOTC-bouwlijn: OPI op Lord of the Components](lotc-bouwlijn.md)
 - [Metingen: lege toestand, eenheden en zichzelf verversen](metingen-lege-toestand-en-verversen.md)
