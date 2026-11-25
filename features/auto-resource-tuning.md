@@ -40,6 +40,7 @@ For each component in the target deployment(s):
 1. Skip if opted out (`auto-tune-resources: false`).
 2. **Repair a starved component**: an override below the declared component while the deployment is NOT Available is restored to the declared value, and nothing else happens (see Root Component below). Tuning below the declared component is the normal case, so only a pod that cannot run is repaired.
 3. Skip if the deployment is not Available — **except on the OOM path**, where the not-Available guard is deliberately skipped (a component that just OOM'd is Available=False by definition, and that is exactly when it must be raised).
+   Skip as well when a service reports that the application pods of this deployment are meant to be absent (`collect_deployment_state(...).expects_no_application_pods`, which sleep-mode sets while a deployment sleeps): the only pod left is the waker, and a deployment on `replicas: 0` is `Available=True`, so the not-Available guard does not catch it. This one holds on every entry, the OOM path included, and sits deliberately after step 2: a deployment whose every component is switched off reports the same thing and must still be repaired.
 4. Determine the recommendation source:
    - **CPU**: if the cluster has VPA and the component's `VerticalPodAutoscaler` has a populated `.status` → use its CPU `target`. (No Prometheus CPU path exists.)
    - **Memory**: use the VPA memory `target` **only if it exceeds `VPA_MEMORY_FLOOR_MI`** (the recommender's floor). Otherwise (no VPA, empty `.status`, or target at the floor) fall back to Prometheus `max_over_time(container_memory_working_set_bytes{...})` over `window_hours`.
@@ -421,6 +422,8 @@ All changes flow through git commits. The tuner reads recommendations (from the 
 
 | Mechanism | Purpose |
 |-----------|---------|
+| **Only the component's own pods** | Every Prometheus pod filter is `{unique_name}-[a-z0-9]+-[a-z0-9]+`, so neither a sleep-mode waker (`{unique_name}-waker-...`) nor a component whose name extends this one (`web` vs `web-api`) is measured, OOM-detected or reported as this component |
+| **Sleeping deployment skipped** | A deployment whose application pods are meant to be absent is never measured, on every entry (nightly sweep, API, OOM-triggered); only the starved-component repair, which needs no measurement, still runs |
 | **Cluster minimum** | Never set memory below 25Mi |
 | **Deviation deadband** | Only commit when the change clears both a % threshold (10% up / 30% down) and an absolute floor (16Mi / 10m), measured twice: on the recommendation and on the final values |
 | **OOM kill priority** | Always increase memory when OOM kills are present; the not-Available guard is skipped on the OOM path so it never blocks a needed bump |

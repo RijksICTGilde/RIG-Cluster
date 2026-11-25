@@ -857,6 +857,39 @@ class TestRootRepair:
     @patch("opi.services.resource_tuning_service.get_project_data_from_git", new_callable=AsyncMock)
     @patch("opi.services.resource_tuning_service.get_metrics_connector", new_callable=AsyncMock)
     @pytest.mark.asyncio
+    async def test_repair_fires_even_while_the_deployment_sleeps(
+        self, mock_connector, mock_git_data, mock_pm_cls, mock_reprocess, mock_prefix, mock_min, mock_kubectl, mock_vpa
+    ):
+        """RC-522: a switched-off deployment is starved and asleep at once; the repair
+        must not be blocked by the sleep-skip that sits right after it."""
+        data = _starved_project_data()
+        data["deployments"][0]["sleep"] = {"state": "sleeping"}
+        mock_git_data.return_value = (data, "test.yaml")
+        mock_connector.return_value = _mock_prometheus_with_usage(max_mb=0, avg_mb=0)
+        mock_kubectl.is_connected = True
+        mock_kubectl.return_value = _kubectl_unavailable()
+
+        mock_pm = MagicMock()
+        mock_pm.save_and_commit_project = AsyncMock()
+        mock_pm_cls.return_value = mock_pm
+
+        result = await tune_deployment_resources("test-project", "production")
+
+        assert len(result.changes) == 1
+        assert result.changes[0]["source"] == "root"
+        dep_res = mock_pm.save_and_commit_project.call_args[0][0]["deployments"][0]["components"][0]["resources"]
+        assert dep_res["limits"]["memory"] == "1418Mi"
+        assert dep_res["requests"]["memory"] == "512Mi"
+
+    @patch("opi.services.resource_tuning_service.supports_vpa", return_value=False)
+    @patch("opi.services.resource_tuning_service.KubectlConnector")
+    @patch("opi.services.resource_tuning_service.get_min_memory_limit_mi", return_value=25)
+    @patch("opi.services.resource_tuning_service.get_prefixed_namespace", return_value="rig-prd-ns")
+    @patch("opi.services.resource_tuning_service.trigger_reprocessing", new_callable=AsyncMock)
+    @patch("opi.services.resource_tuning_service.ProjectManager")
+    @patch("opi.services.resource_tuning_service.get_project_data_from_git", new_callable=AsyncMock)
+    @patch("opi.services.resource_tuning_service.get_metrics_connector", new_callable=AsyncMock)
+    @pytest.mark.asyncio
     async def test_override_above_root_is_left_to_the_measurement(
         self, mock_connector, mock_git_data, mock_pm_cls, mock_reprocess, mock_prefix, mock_min, mock_kubectl, mock_vpa
     ):

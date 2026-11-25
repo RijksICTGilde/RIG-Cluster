@@ -7,6 +7,7 @@ and by the OOM watcher (oom_watcher).
 """
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -27,6 +28,7 @@ from opi.core.cluster_config import (
 from opi.core.config import settings
 from opi.manager.project_manager import ProjectManager, create_project_manager
 from opi.services.catalog.resource_tuning.config import resource_tuning_config
+from opi.services.deployment_state import collect_deployment_state
 from opi.services.project import Project
 from opi.services.project_file_handler import (
     ProjectFileHandler,
@@ -365,6 +367,15 @@ def _honour_user_intent(
     return new_limit, new_request, new_cpu_limit, new_cpu_request
 
 
+def _component_pod_regex(unique_name: str) -> str:
+    """Prometheus pod regex for exactly this component's Deployment ("{name}-{rs}-{pod}").
+
+    A bare prefix also matches the sleep-mode waker ("{name}-waker-...") and a component whose
+    name extends this one ("web" vs "web-api").
+    """
+    return f"{unique_name}-[a-z0-9]+-[a-z0-9]+"
+
+
 async def _deployment_is_available(kubectl: KubectlConnector, namespace: str, unique_name: str) -> bool | None:
     """Whether this deployment reports Available=True, or None when that cannot be read.
 
@@ -480,6 +491,12 @@ async def _analyze_component_resources(
         logger.info(f"Skipping {unique_name}: deployment is not available, memory data would be misleading")
         return None
 
+    # A deployment whose pods are meant to be absent (asleep) has only a waker to measure.
+    # Sits after the repair above: a switched-off deployment reports the same and still needs it.
+    if collect_deployment_state(project_data, dep_name).expects_no_application_pods:
+        logger.info(f"Skipping {unique_name}: no application pods of its own, memory data would be misleading")
+        return None
+
     # Query Prometheus for max and average memory usage (app container only)
     max_observed_mb = 0.0
     avg_observed_mb = 0.0
@@ -487,7 +504,7 @@ async def _analyze_component_resources(
         max_query = (
             f"max_over_time(container_memory_working_set_bytes{{"
             f'namespace="{namespace}", '
-            f'pod=~"{unique_name}.*", '
+            f'pod=~"{_component_pod_regex(unique_name)}", '
             f'container="app"}}'
             f"[{window_hours}h])"
         )
@@ -500,7 +517,7 @@ async def _analyze_component_resources(
         avg_query = (
             f"avg_over_time(container_memory_working_set_bytes{{"
             f'namespace="{namespace}", '
-            f'pod=~"{unique_name}.*", '
+            f'pod=~"{_component_pod_regex(unique_name)}", '
             f'container="app"}}'
             f"[{window_hours}h])"
         )
@@ -531,7 +548,7 @@ async def _analyze_component_resources(
             f"max_over_time(kube_pod_container_status_last_terminated_reason{{"
             f'reason="OOMKilled", '
             f'namespace="{namespace}", '
-            f'pod=~"{unique_name}.*"}}'
+            f'pod=~"{_component_pod_regex(unique_name)}"}}'
             f"[{oom_window_minutes}m])"
         )
         oom_results = await connector.query(oom_query)
@@ -899,12 +916,15 @@ async def observe_recent_oom_kills(
         logger.info(f"No metrics for the OOM check on {deployment_name}, reporting nothing")
         return []
 
+    unique_names = {ref: generate_unique_name(deployment_name, ref) for ref in component_refs}
+    pod_pattern = "|".join(_component_pod_regex(name) for name in unique_names.values())
+
     namespace = get_prefixed_namespace(cluster, base_namespace)
     query = (
         f"max_over_time(kube_pod_container_status_last_terminated_reason{{"
         f'reason="OOMKilled", '
         f'namespace="{namespace}", '
-        f'pod=~"{deployment_name}-.*"}}'
+        f'pod=~"{pod_pattern}"}}'
         f"[{window_hours}h])"
     )
     try:
@@ -913,19 +933,15 @@ async def observe_recent_oom_kills(
         logger.warning(f"OOM check failed for {deployment_name}: {e}, reporting nothing")
         return []
 
-    # Pod back to component. A pod name is "{deployment}-{component}-{rs}-{pod}", so the
-    # LONGEST matching prefix wins: on the shortest, a project with both "web" and "web-api"
-    # would have both come out as "web".
+    # Pod back to component, on the same regex the query filters on: only a pod of exactly
+    # this component's Deployment counts, so neither a sleep-mode waker nor a component whose
+    # name extends this one ("web" vs "web-api") is reported as this component.
     observed: dict[str, str] = {}
     for result in results:
         pod = (result.get("metric") or {}).get("pod", "")
         if not pod:
             continue
-        match = max(
-            (ref for ref in component_refs if pod.startswith(f"{generate_unique_name(deployment_name, ref)}-")),
-            key=len,
-            default=None,
-        )
+        match = next((ref for ref, name in unique_names.items() if re.fullmatch(_component_pod_regex(name), pod)), None)
         if match and match not in observed:
             observed[match] = pod
 

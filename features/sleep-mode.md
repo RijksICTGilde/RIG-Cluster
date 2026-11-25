@@ -213,6 +213,12 @@ de twee `zadctl service sleep-mode`-commando's waren onbruikbaar.
   Aanmaken vuurt bovendien dezelfde `ActionEvent.REDEPLOY`-hook als een image-update, dus de
   slaapklok begint in de commit die de deployment aanmaakt in plaats van bij de volgende
   sweep.
+- **De auto-tuner laat een slapende deployment staan.** Een slapende deployment heeft alleen
+  nog de wekker als pod, en die is geen maat voor de app: op staging mat de tuner op 24
+  november 2026 de wekker van `jh-vkd/staging` (8Mi) en zette de hub op 25Mi, waarna
+  JupyterHub niet meer startte. De tuner meet de deployment niet zolang sleep-mode
+  `expects_no_application_pods` meldt, en meet buiten de slaapstand alleen pods van het
+  component zelf, nooit `{naam}-waker-...`. Zie `features/auto-resource-tuning.md`.
 - **Commit-storm voorkomen.** De wekker doet single-flight (één wek-call per pod-leven), het
   wek-endpoint is idempotent, en de sweeper paced tussen projecten.
 - **De wekker vraagt alleen door als er iemand wacht.** Zie de volgende sectie; dat is de
