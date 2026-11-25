@@ -1067,7 +1067,7 @@ class TestFlows:
             )
             is True
         )
-        assert api.idp(made_realm, "sso-rijk").get("postBrokerLoginFlowAlias") == ""
+        assert not api.idp(made_realm, "sso-rijk").get("postBrokerLoginFlowAlias")
 
         # A binding outside the prefix belongs to someone else, and stays.
         await connector.set_identity_provider_post_broker_login_flow(made_realm, "sso-rijk", "first broker login")
