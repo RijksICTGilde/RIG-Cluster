@@ -24,6 +24,13 @@ Browser → ingress → service:4180 → oauth2-proxy (sidecar) → app (localho
 
 The project must have `keycloak` configured in its services (the authorization wall reuses the project's Keycloak client credentials).
 
+The wall authenticates, it does not authorize: it checks that there is a valid session, not
+that the user may use this application. Without `restrict-access` on the keycloak service
+every user who can log in to the project realm therefore gets through, which is a valid
+state and no longer refused when the wall is selected. Who may get in is decided by
+[client access restriction](client-access-restriction.md): switch it on for a role check,
+switch it off and the gate is taken away again on the next processing run.
+
 ### Project YAML
 
 1. Add `authorization-wall` to the project-level `services:` section

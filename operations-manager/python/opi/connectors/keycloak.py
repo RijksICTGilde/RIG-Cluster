@@ -96,6 +96,15 @@ def role_gate_flow_alias(client_id: str) -> str:
     return f"browser-role-gate-{client_id}"
 
 
+#: Prefix of every post-broker login flow the access restriction creates.
+POST_BROKER_RESTRICTED_PREFIX = "post-broker-restricted-"
+
+
+def post_broker_restricted_flow_alias(client_id: str) -> str:
+    """Alias of the post-broker login flow that gates SSO logins for this client."""
+    return f"{POST_BROKER_RESTRICTED_PREFIX}{client_id}"
+
+
 def legacy_restricted_flow_alias(client_id: str) -> str:
     """The flow ``role_gate_flow_alias`` replaced; only an older realm still has it."""
     return f"browser-restricted-{client_id}"
@@ -2527,6 +2536,45 @@ class KeycloakConnector:
             self.admin.change_current_realm("master")
             raise
 
+    async def clear_client_browser_flow_override(self, realm_name: str, client_id: str, only_if_alias: str) -> bool:
+        """Drop the client's browser flow override when it points at ``only_if_alias``.
+
+        Keycloak only removes an override when an empty value is sent; a key left out of the
+        payload keeps the stored one. An override naming another flow is left alone: someone
+        else put it there.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            client_uuid = self.admin.get_client_id(client_id)
+            if not client_uuid:
+                logger.debug(f"Client '{client_id}' is not in realm '{realm_name}', no override to clear")
+                return False
+
+            client = self.admin.get_client(client_id=client_uuid)
+            bound = (client.get("authenticationFlowBindingOverrides") or {}).get("browser")
+            if not bound:
+                return False
+
+            flow = next(
+                (f for f in self.admin.get_authentication_flows() if bound in (f.get("id"), f.get("alias"))), None
+            )
+            bound_alias = flow.get("alias") if flow else None
+            if bound_alias != only_if_alias:
+                logger.info(
+                    f"Client '{client_id}' overrides the browser flow with '{bound_alias or bound}' "
+                    f"instead of '{only_if_alias}', leaving it alone"
+                )
+                return False
+
+            self.admin.update_client(
+                client_id=client_uuid, payload={"authenticationFlowBindingOverrides": {"browser": ""}}
+            )
+            logger.info(f"Cleared browser flow override '{only_if_alias}' from client '{client_id}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
     async def ensure_auto_link_first_broker_login_flow(
         self,
         realm_name: str,
@@ -3108,6 +3156,39 @@ class KeycloakConnector:
             logger.error(f"Failed to set post-broker login flow for IdP '{provider_alias}': {e}")
             self.admin.change_current_realm("master")
             raise
+
+    async def clear_identity_provider_post_broker_login_flow(
+        self, realm_name: str, provider_alias: str, only_if_prefix: str
+    ) -> bool:
+        """Empty an IdP's post-broker login flow when its alias starts with ``only_if_prefix``.
+
+        A binding to another flow stays: it was not put there by the access restriction.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            try:
+                idp = self.admin.get_idp(idp_alias=provider_alias)
+            except KeycloakGetError:
+                logger.debug(f"Identity provider '{provider_alias}' is not in realm '{realm_name}'")
+                return False
+
+            bound = idp.get("postBrokerLoginFlowAlias")
+            if not bound:
+                return False
+            if not bound.startswith(only_if_prefix):
+                logger.info(
+                    f"IdP '{provider_alias}' uses post-broker login flow '{bound}', which is not "
+                    f"one of the access restriction, leaving it alone"
+                )
+                return False
+
+            idp["postBrokerLoginFlowAlias"] = ""
+            self.admin.update_idp(idp_alias=provider_alias, payload=idp)
+            logger.info(f"Cleared post-broker login flow '{bound}' from IdP '{provider_alias}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
 
     async def create_post_broker_login_flow_realm_role(
         self,

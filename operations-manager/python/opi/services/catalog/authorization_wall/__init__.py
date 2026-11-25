@@ -45,7 +45,6 @@ class AuthorizationWallService(Service):
         requires=[
             "services/publish-on-web",
             "services/keycloak",
-            "services/keycloak/config/restrict-access",
         ],
     )
     config_model = AuthorizationWallConfig

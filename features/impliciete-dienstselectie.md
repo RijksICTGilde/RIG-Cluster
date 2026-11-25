@@ -79,7 +79,7 @@ meerdere diensten wordt er niets geschreven als er één bij zit die het niet ma
 De weigering is de goede uitkomst, maar hij was alleen een *reden* en geen *volgende stap*:
 "they need project-level configuration that cannot be assumed". Wie de authorization-wall
 aan een component hing wist daarna dat er iets ontbrak, en niet welk verzoek het aanvult.
-De drie eisen van die dienst (`publish-on-web`, `keycloak`, en keycloaks `restrict-access`)
+De eisen van die dienst (toen `publish-on-web`, `keycloak`, en keycloaks `restrict-access`)
 vielen er daarna alsnog een voor een uit, elk als een eigen mislukte aanroep (zad-cli,
 bevinding 21).
 

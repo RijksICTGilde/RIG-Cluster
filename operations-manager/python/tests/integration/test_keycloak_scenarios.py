@@ -23,7 +23,12 @@ from uuid import uuid4
 
 import pyrage
 import pytest
-from opi.connectors.keycloak import PLATFORM_IDP_ALIAS, role_gate_flow_alias
+from opi.connectors.keycloak import (
+    PLATFORM_IDP_ALIAS,
+    POST_BROKER_RESTRICTED_PREFIX,
+    post_broker_restricted_flow_alias,
+    role_gate_flow_alias,
+)
 from opi.core.cluster_config import CLUSTER_CONFIG
 from opi.core.config import settings
 from opi.manager.delete_project_manager import DeleteProjectManager
@@ -355,6 +360,80 @@ async def test_restrict_access_switched_on_for_existing_deployments(make_harness
 
     await harness.process(["one", "two"])
     harness.check("restrict-access switched on", ["one", "two"])
+
+
+def assert_no_restriction(harness: Harness, deployment: str, *, step: str) -> None:
+    """The realm as it stands when the restriction never ran, flows and IdP binding included."""
+    client_id = harness.client_id(deployment)
+    aliases = {flow["alias"] for flow in harness.api.flows(harness.realm)}
+    for alias in (role_gate_flow_alias(client_id), post_broker_restricted_flow_alias(client_id)):
+        assert alias not in aliases, f"{step}: flow '{alias}' is still in realm '{harness.realm}'"
+
+    for name in (client_id, f"{client_id}-public"):
+        client = harness.api.client(harness.realm, name)
+        bound = (client.get("authenticationFlowBindingOverrides") or {}).get("browser")
+        assert not bound, f"{step}: client '{name}' still overrides the browser flow with '{bound}'"
+
+    for idp in harness.api.identity_providers(harness.realm):
+        bound = idp.get("postBrokerLoginFlowAlias") or ""
+        assert not bound.startswith(POST_BROKER_RESTRICTED_PREFIX), (
+            f"{step}: IdP '{idp['alias']}' still runs post-broker login flow '{bound}', which is "
+            f"what refused every SSO user without the role on funda-xeq"
+        )
+
+
+async def test_restrict_access_switched_off_and_on_again(
+    make_harness: HarnessFactory, connector: KeycloakConnector, keycloak_url: str
+) -> None:
+    """Switching the restriction off has to open the door, and switching it back on close it.
+
+    The fault (#198): nothing ran under ``enabled: false``, so the gate stayed where it was
+    and the run still reported success. The post-broker binding on the IdP is the half that
+    kept SSO users out; a browser login measures the other half here, because the live setup
+    has no SSO user to log in with.
+    """
+    harness = make_harness(
+        template=SSO_SUPPORT_TEMPLATE, deployments=["one"], restrict="realm", with_browser_redirect=True
+    )
+    keycloak_config = harness.project_data["services"][0]["config"]
+    deployment_redirect = f"{keycloak_url}/rc433-done"
+
+    await harness.process(["one"])
+    harness.check("restriction on", ["one"])
+    await connector.create_user(
+        realm_name=harness.realm,
+        username="outsider",
+        password=USER_PASSWORD,
+        email="outsider@rijksoverheid.nl",
+        skip_email_verification=True,
+    )
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert not admitted(answer), "A user without the role got in while the restriction was on"
+
+    keycloak_config["restrict-access"]["enabled"] = False
+    await harness.process(["one"])
+    harness.check("restriction switched off", [])
+    assert_no_restriction(harness, "one", step="restriction switched off")
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert admitted(answer), f"The gate still refused after switching off: {answer.text[:1500]}"
+
+    keycloak_config["restrict-access"]["enabled"] = True
+    await harness.process(["one"])
+    harness.check("restriction switched on again", ["one"])
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert not admitted(answer), "The gate did not come back when the restriction was switched on again"
 
 
 @pytest.mark.parametrize(

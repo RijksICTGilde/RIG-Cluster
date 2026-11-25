@@ -12,10 +12,12 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 from opi.connectors.keycloak import (
     DEFAULT_BROWSER_FLOW,
     PLATFORM_IDP_ALIAS,
+    POST_BROKER_RESTRICTED_PREFIX,
     REQUIRED_OTP_BROWSER_FLOW,
     KeycloakConnector,
     create_keycloak_connector,
     legacy_restricted_flow_alias,
+    post_broker_restricted_flow_alias,
     role_gate_flow_alias,
 )
 from opi.core.cluster_config import (
@@ -1020,18 +1022,24 @@ class KeycloakManager:
                     )
 
                 restrict_access = config.get("restrict_access")
+                keycloak = await create_keycloak_connector(
+                    keycloak_url=keycloak_url,
+                    admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
+                    admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
+                )
                 if restrict_access and restrict_access.get("enabled", False):
-                    keycloak = await create_keycloak_connector(
-                        keycloak_url=keycloak_url,
-                        admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
-                        admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
-                    )
                     await self._apply_access_restriction(
                         keycloak=keycloak,
                         realm_name=realm_name,
                         client_id=existing_credentials.client_id,
                         restrict_access=restrict_access,
                         template=config.get("template", SSO_ONLY_TEMPLATE),
+                    )
+                else:
+                    await self._remove_access_restriction(
+                        keycloak=keycloak,
+                        realm_name=realm_name,
+                        client_id=existing_credentials.client_id,
                     )
 
                 cluster_discovery_url = get_keycloak_discovery_url(cluster)
@@ -1100,6 +1108,12 @@ class KeycloakManager:
                     client_id=client_info["client_id"],
                     restrict_access=restrict_access,
                     template=config.get("template", SSO_ONLY_TEMPLATE),
+                )
+            else:
+                await self._remove_access_restriction(
+                    keycloak=keycloak,
+                    realm_name=realm_name,
+                    client_id=client_info["client_id"],
                 )
 
             # create_deployment_client is idempotent: an existing client comes back with its
@@ -1189,7 +1203,7 @@ class KeycloakManager:
         redirect_to_idp = PLATFORM_IDP_ALIAS if template == SSO_ONLY_TEMPLATE else None
         require_otp = template == SSO_SUPPORT_OTP_TEMPLATE
         browser_flow_alias = role_gate_flow_alias(client_id)
-        post_broker_flow_alias = f"post-broker-restricted-{client_id}"
+        post_broker_flow_alias = post_broker_restricted_flow_alias(client_id)
 
         realm_role = restrict_access.get("realm_role")
         client_role = restrict_access.get("role")
@@ -1291,6 +1305,41 @@ class KeycloakManager:
         except Exception as e:
             logger.exception(f"Error applying access restriction to client '{client_id}': {e}")
             raise
+
+    async def _remove_access_restriction(
+        self,
+        keycloak: KeycloakConnector,
+        realm_name: str,
+        client_id: str,
+    ) -> None:
+        """Take the role gate off a client, so the realm stands as if it never had one.
+
+        Runs when ``restrict-access`` is disabled or absent, and every step is idempotent:
+        nothing found is not a fault. Each step logs what it removed, hence the counter here.
+        The ROLE itself stays behind, because it can be assigned to users and switching the
+        restriction back on should find those assignments intact.
+        """
+        browser_flow_alias = role_gate_flow_alias(client_id)
+        post_broker_flow_alias = post_broker_restricted_flow_alias(client_id)
+        removed = 0
+
+        for target in (client_id, f"{client_id}-public"):
+            removed += await keycloak.clear_client_browser_flow_override(
+                realm_name=realm_name, client_id=target, only_if_alias=browser_flow_alias
+            )
+
+        for idp in await keycloak.get_identity_providers(realm_name):
+            idp_alias = idp.get("alias")
+            if idp_alias:
+                removed += await keycloak.clear_identity_provider_post_broker_login_flow(
+                    realm_name=realm_name, provider_alias=idp_alias, only_if_prefix=POST_BROKER_RESTRICTED_PREFIX
+                )
+
+        for flow_alias in (browser_flow_alias, post_broker_flow_alias):
+            removed += await keycloak.delete_authentication_flow_by_alias(realm_name=realm_name, flow_alias=flow_alias)
+
+        if not removed:
+            logger.info(f"No access restriction to remove for client '{client_id}' in realm '{realm_name}'")
 
     async def _apply_post_broker_login_restriction(
         self,
