@@ -1112,6 +1112,8 @@ EXPECTED_API_TARGETS: dict[str, list[str]] = {
     "cross-domain-access": ["project", "deployment"],
     # The health judgement takes no user config; it reads the services' own state (RC-28).
     "deployment-health": [],
+    # Switching a deployment off is an action, not a config block to set (RC-524).
+    "deployment-shutdown": [],
     "health-check": ["component"],
     "invite": ["project"],
     "keycloak": ["project"],

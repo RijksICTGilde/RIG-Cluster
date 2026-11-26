@@ -64,7 +64,7 @@ def _context(**overrides) -> dict:
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_text_in_the_fragment_is_shown_not_executed(layout: str) -> None:
-    from opi.web.task_progress import render_progress_fragment
+    from opi.http.task_progress import render_progress_fragment
 
     rendered = render_progress_fragment(_layout_request(layout), _context())
 
@@ -74,7 +74,7 @@ def test_text_in_the_fragment_is_shown_not_executed(layout: str) -> None:
 
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_a_success_message_is_shown_not_executed(layout: str) -> None:
-    from opi.web.task_progress import render_progress_fragment
+    from opi.http.task_progress import render_progress_fragment
 
     rendered = render_progress_fragment(_layout_request(layout), _context(status="completed"))
 
@@ -90,7 +90,7 @@ def test_the_error_and_subject_of_a_step_are_shown_not_executed(layout: str) -> 
     with the repository or deployment name in ``subject``. Both end up in an attribute,
     so the escaping has to hold there too, not only in the step name.
     """
-    from opi.web.task_progress import render_progress_fragment
+    from opi.http.task_progress import render_progress_fragment
 
     payload = f'{PAYLOAD}<script>alert(1)</script>" onmouseover="alert(2)'
     rendered = render_progress_fragment(
@@ -113,7 +113,7 @@ def test_the_single_render_still_resolves_every_component(layout: str) -> None:
     The extension replaces them when the template file is compiled, which is why the
     second pass was never needed here; this is the measurement of that claim.
     """
-    from opi.web.task_progress import render_progress_fragment
+    from opi.http.task_progress import render_progress_fragment
 
     for status in ("running", "completed", "failed"):
         rendered = render_progress_fragment(_layout_request(layout), _context(status=status, current_step="stap"))

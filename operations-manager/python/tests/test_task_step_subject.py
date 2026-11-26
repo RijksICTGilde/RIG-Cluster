@@ -184,7 +184,7 @@ def test_stored_steps_from_before_this_field_still_render() -> None:
 
 
 def _fragment(layout: str, tasks: list[dict]) -> str:
-    from opi.web.task_progress import render_progress_fragment
+    from opi.http.task_progress import render_progress_fragment
 
     request = SimpleNamespace(query_params={"layout": layout}, cookies={})
     return render_progress_fragment(

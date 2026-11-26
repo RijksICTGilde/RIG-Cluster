@@ -109,6 +109,7 @@ SKIP: set[ServiceType] = {
     ServiceType.INVITE,
     ServiceType.RESOURCE_TUNING,
     ServiceType.DEPLOYMENT_HEALTH,
+    ServiceType.DEPLOYMENT_SHUTDOWN,
     ServiceType.CROSS_DOMAIN_ACCESS,
     # System services that own a plain component property; they inject no connection
     # variables of their own -- they ARE the user's own variables (RC-25).

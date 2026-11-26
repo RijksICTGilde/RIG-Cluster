@@ -31,6 +31,7 @@ from opi.manager.run_support import (
     find_deployment,
     resolve_image,
 )
+from opi.services.catalog.deployment_shutdown.state import is_shut_down
 from opi.services.catalog.image_registries.ownership import foreign_proxy_organization_owner
 from opi.services.project_store import get_project_store
 from opi.services.runs_service import RunKind, RunStatus, get_runs_service
@@ -97,6 +98,10 @@ class JobManager:
         deployment = find_deployment(project.data, deployment_name)
         if not deployment:
             raise JobError(f"Deployment '{deployment_name}' niet gevonden in project '{project_name}'")
+        if is_shut_down(project.data, deployment_name):
+            raise JobError(
+                f"Deployment '{deployment_name}' staat uit. Zet hem eerst aan voordat je er een job op start."
+            )
         cluster = deployment.get("cluster", settings.CLUSTER_MANAGER)
         if cluster != settings.CLUSTER_MANAGER:
             raise JobError(

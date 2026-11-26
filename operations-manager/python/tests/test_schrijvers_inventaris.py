@@ -72,6 +72,10 @@ INVENTARIS: dict[str, Schrijver] = {
         "dezelfde slaapstaat, maar vanuit de nachtelijke veger",
         "test_de_hele_slaapcyclus_blijft_geldig",
     ),
+    "opi/services/catalog/deployment_shutdown/flow.py": Schrijver(
+        "deployments[].shutdown: reden, actor en tijdstip (via state.py)",
+        "test_switching_off_and_on_stays_valid",
+    ),
     # ---- door de gebruiker gestuurde schrijvers: enforce_validation=True ----
     "opi/manager/project_manager.py": Schrijver(
         "vrijwel elk deel: componenten, deployments, diensten en hun config, registries, bijlagen",

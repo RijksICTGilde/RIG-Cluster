@@ -243,6 +243,22 @@ class TestMigrationsCanBeFinished:
         data = _project(components=[{"name": "frontend", "type": "deployment", "description": "x" * 500}])
         validate_project_schema(data, schema_version=LATEST_SCHEMA_VERSION)
 
+    def test_deployment_shutdown_rejected_at_2_19_accepted_at_2_20(self) -> None:
+        """A field ADDED (RC-524): 2.19 does not know ``shutdown`` and a deployment is closed."""
+        data = _project(
+            deployments=[
+                {
+                    "name": "pr-1",
+                    "cluster": "local",
+                    "namespace": "voorbeeld",
+                    "shutdown": {"reason": "Kwetsbaarheid in de huidige image"},
+                }
+            ]
+        )
+        validate_project_schema(data, schema_version=parse_schema_version("2.20"))
+        with pytest.raises(ProjectSchemaError, match="shutdown"):
+            validate_project_schema(data, schema_version=parse_schema_version("2.19"))
+
     def test_clone_from_run_rejected_at_2_15_accepted_at_2_16(self) -> None:
         """A field ADDED, like description above: 2.15 does not know it and clone-from is closed."""
         data = _project(

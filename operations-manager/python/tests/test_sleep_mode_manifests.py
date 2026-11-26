@@ -28,12 +28,18 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "worker"}],
         )
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) == "frontend"
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            == "frontend"
+        )
 
     def test_no_web_component_no_waker(self, handler: ProjectFileHandler) -> None:
         project = _project([{"name": "worker", "services": []}], [{"reference": "worker"}])
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) is None
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            is None
+        )
 
     def test_two_web_components_without_waker_component_no_waker(self, handler: ProjectFileHandler) -> None:
         project = _project(
@@ -44,7 +50,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "admin"}],
         )
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) is None
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            is None
+        )
 
     def test_two_web_components_with_waker_component(self, handler: ProjectFileHandler) -> None:
         project = _project(
@@ -55,7 +64,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "admin"}],
         )
         config = SleepModeConfig(enabled=True, waker_component="admin")
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) == "admin"
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            == "admin"
+        )
 
     def test_waker_component_not_web_no_waker(self, handler: ProjectFileHandler) -> None:
         project = _project(
@@ -63,7 +75,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "worker"}],
         )
         config = SleepModeConfig(enabled=True, waker_component="worker")
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) is None
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            is None
+        )
 
     def test_a_component_behind_the_authorization_wall_is_a_candidate(self, handler: ProjectFileHandler) -> None:
         """A walled component gets a waker like any other.
@@ -78,7 +93,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}],
         )
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) == "frontend"
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            == "frontend"
+        )
 
     def test_naming_a_walled_component_explicitly_picks_it(self, handler: ProjectFileHandler) -> None:
         """The wall is not a reason to refuse the component somebody named."""
@@ -90,7 +108,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "admin"}],
         )
         config = SleepModeConfig(enabled=True, waker_component="admin")
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) == "admin"
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            == "admin"
+        )
 
     def test_a_walled_component_counts_as_a_candidate_for_the_ambiguity_rule(self, handler: ProjectFileHandler) -> None:
         """Two web components, one of them walled, is still two candidates: no waker
@@ -103,7 +124,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}, {"reference": "admin"}],
         )
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) is None
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            is None
+        )
 
     def test_passthrough_tls_excluded(self, handler: ProjectFileHandler) -> None:
         project = _project(
@@ -116,7 +140,10 @@ class TestSelectWakerComponent:
             [{"reference": "frontend"}],
         )
         config = SleepModeConfig(enabled=True)
-        assert manifests.select_waker_component(project, project["deployments"][0], config, handler) is None
+        assert (
+            manifests.select_waker_component(project, project["deployments"][0], config.waker_component, handler)
+            is None
+        )
 
 
 class TestOpsApiUrl:
@@ -188,7 +215,9 @@ class TestBuildWakerConfigmapValues:
             project_name="proj",
             deployment_name="PR-1",
             component_reference="frontend",
-            config=config,
+            title_template=config.title,
+            description=config.description,
+            wake_mode=config.wake_mode,
             cluster="local",
             port=8080,
         )
@@ -209,7 +238,9 @@ class TestBuildWakerConfigmapValues:
             project_name="proj",
             deployment_name="PR-9",
             component_reference="frontend",
-            config=config,
+            title_template=config.title,
+            description=config.description,
+            wake_mode=config.wake_mode,
             cluster="local",
             port=8080,
         )
@@ -223,7 +254,9 @@ class TestBuildWakerConfigmapValues:
             project_name="proj",
             deployment_name="PR-1",
             component_reference="frontend",
-            config=config,
+            title_template=config.title,
+            description=config.description,
+            wake_mode=config.wake_mode,
             cluster="local",
             port=8080,
         )
@@ -271,7 +304,9 @@ class TestTheWakerListensWhereTheServiceSends:
             project_name="wies",
             deployment_name="pr-274",
             component_reference="frontend",
-            config=SleepModeConfig(enabled=True),
+            title_template=None,
+            description="",
+            wake_mode="auto",
             cluster="odcn-production",
             port=8000,
         )
@@ -294,7 +329,9 @@ class TestTheWakerListensWhereTheServiceSends:
                 project_name="p",
                 deployment_name="d",
                 component_reference="c",
-                config=SleepModeConfig(enabled=True),
+                title_template=None,
+                description="",
+                wake_mode="auto",
                 cluster="local",
                 port=port,
             )

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from opi.services.catalog.deployment_shutdown.state import is_shut_down
 from opi.services.catalog.sleep_mode import config as sleep_config
 from opi.services.catalog.sleep_mode.config import SleepModeConfigError
 from opi.services.catalog.sleep_mode.state import STATE_AWAKE, read
@@ -38,6 +39,10 @@ def sleep_actions(project_data: dict[str, Any], deployment_name: str) -> list[De
     """
     deployment = Project(project_data).find("deployments", name=deployment_name)
     if deployment is None:
+        return []
+    # A switched-off deployment is not wakeable and sleeping it says nothing, so neither
+    # half of this toggle has a meaning there; the off/on toggle is the only way back.
+    if is_shut_down(project_data, deployment_name):
         return []
     try:
         config = sleep_config.load(project_data, deployment.get("cluster", ""))

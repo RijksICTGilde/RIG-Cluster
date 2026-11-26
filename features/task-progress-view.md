@@ -71,7 +71,7 @@ gecompileerd; een tweede ronde parseert de gerenderde HTML opnieuw als Jinja, en
 autoescape ontsnapt `< > & " '` maar niet `{{`. Een stapnaam met `{{ ... }}` erin --
 en stapnamen bevatten deployment- en componentnamen uit het projectbestand -- wordt dan
 uitgevoerd in plaats van getoond. Zie `render_progress_fragment()` in
-`opi/web/task_progress.py`; de test staat in `tests/test_progress_fragment_injection.py`.
+`opi/http/task_progress.py`; de test staat in `tests/test_progress_fragment_injection.py`.
 
 ## Wat de huidige regel betekent
 

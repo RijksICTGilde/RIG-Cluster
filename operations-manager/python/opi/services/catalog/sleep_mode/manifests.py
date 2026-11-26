@@ -18,7 +18,6 @@ from opi.services.catalog.base import SERVICE_ROLE_LABEL_KEY
 from opi.services.catalog.sleep_mode.secret import WakeTokenSecret
 
 if TYPE_CHECKING:
-    from opi.services.catalog.sleep_mode.config_model import SleepModeConfig
     from opi.services.project_file_handler import ProjectFileHandler
 
 logger = logging.getLogger(__name__)
@@ -53,10 +52,15 @@ def ops_api_url(cluster: str) -> str:
 def select_waker_component(
     project_data: dict[str, Any],
     deployment: dict[str, Any],
-    config: SleepModeConfig,
+    waker_component: str | None,
     handler: ProjectFileHandler,
 ) -> str | None:
     """Pick the one component that gets the waker, or None.
+
+    ``waker_component`` is the project's explicit choice (``config.waker-component``), or
+    None to let the rule below decide. It is a plain name rather than the sleep-mode config
+    because deployment-shutdown places its own pod in front of the same Service and asks
+    the same question, without a sleep-mode config to ask it with.
 
     1. ``waker-component`` set and web-published with standard TLS -> that one.
     2. Exactly one web-published (standard TLS) component -> that one.
@@ -83,13 +87,13 @@ def select_waker_component(
             continue
         web.append(ref)
 
-    if config.waker_component is not None:
-        if config.waker_component in web:
-            return config.waker_component
+    if waker_component is not None:
+        if waker_component in web:
+            return waker_component
         logger.warning(
             "sleep-mode: waker-component '%s' on deployment '%s' is not web-published with standard TLS; "
             "no waker (candidates: %s)",
-            config.waker_component,
+            waker_component,
             deployment_name,
             web,
         )
@@ -120,6 +124,7 @@ def build_waker_deployment_values(
     pod_replacement_mode: str = "RollingUpdate",
     generated_at: str = "",
     image_pull_secrets_map: dict[str, str] | None = None,
+    include_token_secret: bool = True,
 ) -> dict[str, Any]:
     """Values for ``deployment.yaml.jinja`` for the waker.
 
@@ -159,7 +164,7 @@ def build_waker_deployment_values(
         "probe_readiness_path": "/__zad/ready",
         "probe_readiness_failure_threshold": 1,
         "env_from_configmaps": [waker_config_name(app_name)],
-        "env_from_secrets": [waker_token_secret_name(app_name)],
+        "env_from_secrets": [waker_token_secret_name(app_name)] if include_token_secret else [],
         "resources_requests_cpu": "10m",
         "resources_requests_memory": "25Mi",
         "resources_limits_cpu": "100m",
@@ -183,7 +188,9 @@ def build_waker_configmap_values(
     project_name: str,
     deployment_name: str,
     component_reference: str,
-    config: SleepModeConfig,
+    title_template: str | None,
+    description: str,
+    wake_mode: str,
     cluster: str,
     port: int,
 ) -> dict[str, Any]:
@@ -193,15 +200,16 @@ def build_waker_configmap_values(
     that same port on the container. The image defaults to 8080 when the variable is absent,
     so an older waker image still comes up.
     """
-    title_template = config.title or "{deployment}"
-    title = title_template.format(project=project_name, deployment=deployment_name, component=component_reference)
+    title = (title_template or "{deployment}").format(
+        project=project_name, deployment=deployment_name, component=component_reference
+    )
     data = {
         "ZAD_API_URL": ops_api_url(cluster),
         "ZAD_PROJECT": project_name,
         "ZAD_DEPLOYMENT": deployment_name,
         "ZAD_APP_TITLE": title,
-        "ZAD_APP_DESCRIPTION": config.description,
-        "ZAD_WAKE_MODE": config.wake_mode,
+        "ZAD_APP_DESCRIPTION": description,
+        "ZAD_WAKE_MODE": wake_mode,
         "ZAD_POLL_INTERVAL_SEC": "3",
         "ZAD_PORT": str(port),
     }

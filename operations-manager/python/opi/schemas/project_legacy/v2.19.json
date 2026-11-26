@@ -1,0 +1,10 @@
+{
+  "$comment": "v2.19 -> 2.20 (RC-524) voegde deployments[].shutdown toe: het blok waarmee een deployment bewust uit staat, met de reden erbij. Een 2.19-bestand kent dat veld niet, en omdat een deployment een gesloten object is wordt het daar geweigerd.",
+  "$defs": {
+    "deployment": {
+      "properties": {
+        "shutdown": null
+      }
+    }
+  }
+}

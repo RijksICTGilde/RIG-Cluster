@@ -291,6 +291,10 @@ Twee eigenschappen die hieraan vastzitten:
   andere base-images). Dat is de enige bouwweg: ook de sandbox pullt de gepubliceerde
   `:latest`, zodat er maar een tag in omloop is.
 
+Hetzelfde image draagt sinds RC-524 de uitgezet-pagina: `ZAD_WAKE_MODE=disabled` geeft op
+elk pad een vaste pagina met HTTP 503, belt OPI niet en heeft geen token nodig. Een
+publicatie van dit image raakt dus beide pagina's.
+
 De pagina hergebruikt bewust de vormgeving van de authorization sign-in card, zodat de twee
 pagina's consistent zijn.
 
@@ -378,3 +382,21 @@ manifests, state, token, router en sweeper):
 | `flow.py` | Wake/finish-wake/status-orchestratie (git) die beide ingangen delen |
 | `router.py` | De API-router |
 | `scheduler.py` | De sweeper |
+
+## Slaapstand is niet hetzelfde als uitgezet
+
+De slaapstand komt **vanzelf** terug: bij het eerste bezoek, en bij een uitrol. Dat is het
+hele punt ervan. Daarom is er een tweede, apart mechanisme voor een deployment die juist
+niet vanzelf terug moet komen: `deployments[].shutdown`, bewust gezet door een mens, per
+deployment, en alleen op te heffen met de knop "Aanzetten". Zie
+`features/applicatie-uitzetten.md`.
+
+Staat een deployment uit, dan raakt de slaapstand hem niet meer:
+
+- de sweeper slaat hem over (`plan_sweep`), dus er wordt geen deadline gestempeld en geen
+  vastgelopen `waking` teruggedraaid;
+- `flow.wake` weigert met `DeploymentShutDownError`; de API-route antwoordt 409, ook met een
+  geldig wektoken;
+- er wordt geen wekker gegenereerd. In plaats daarvan staat de uitgezet-pagina achter
+  dezelfde Service, uit hetzelfde image met `ZAD_WAKE_MODE=disabled`;
+- de knoppen "Deployment slapen" en "Applicatie wekken" verdwijnen uit het actiesblok.

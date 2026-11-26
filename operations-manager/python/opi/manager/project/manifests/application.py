@@ -331,6 +331,7 @@ class ApplicationManifests:
         private_key: str | None,
     ) -> None:
         """Emit the sleep-mode waker Deployment, ConfigMap and token Secret, or nothing."""
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
         from opi.services.catalog.sleep_mode import config as sleep_config
         from opi.services.catalog.sleep_mode import manifests as sleep_manifests
         from opi.services.catalog.sleep_mode import state as sleep_state
@@ -339,6 +340,10 @@ class ApplicationManifests:
         from opi.services.catalog.sleep_mode.state import STATE_SLEEPING, STATE_WAKING
 
         deployment_name = deployment.get("name", "")
+        # A switched-off deployment serves its own page and is not wakeable, so a waker
+        # there would offer a button that the API refuses.
+        if is_shut_down(project_data, deployment_name):
+            return
         config = sleep_config.load(project_data, cluster)
         if config is None or not config.waker:
             return
@@ -346,7 +351,7 @@ class ApplicationManifests:
         if current.state not in (STATE_SLEEPING, STATE_WAKING):
             return
         selected = sleep_manifests.select_waker_component(
-            project_data, deployment, config, self._host._project_file_handler
+            project_data, deployment, config.waker_component, self._host._project_file_handler
         )
         if selected != component_reference:
             return
@@ -397,7 +402,9 @@ class ApplicationManifests:
             project_name=project_name,
             deployment_name=deployment_name,
             component_reference=component_reference,
-            config=config,
+            title_template=config.title,
+            description=config.description,
+            wake_mode=config.wake_mode,
             cluster=cluster,
             port=service_port,
         )
@@ -431,6 +438,84 @@ class ApplicationManifests:
         )
         logger.info(
             "sleep-mode: emitted waker for %s/%s (component %s)", project_name, deployment_name, component_reference
+        )
+
+    async def emit_shutdown_manifests(
+        self,
+        *,
+        project_data: dict[str, Any],
+        deployment: dict[str, Any],
+        component_name: str,
+        component_reference: str,
+        unique_name: str,
+        namespace: str,
+        cluster: str,
+        project_name: str,
+        service_port: int | None,
+        output_dir: str,
+        created_files: list[str],
+    ) -> None:
+        """Emit the switched-off page's Deployment and ConfigMap, or nothing.
+
+        One pod per deployment, in front of the component a visitor reaches first, so the
+        hostname answers 503 with an explanation instead of the router's bare error. A
+        deployment without a web component gets nothing: there is no Service to sit behind.
+        """
+        from opi.services.catalog.deployment_shutdown import manifests as shutdown_manifests
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
+
+        deployment_name = deployment.get("name", "")
+        if not is_shut_down(project_data, deployment_name):
+            return
+        selected = shutdown_manifests.select_shutdown_component(
+            project_data, deployment, self._host._project_file_handler
+        )
+        if selected != component_reference:
+            return
+        if not service_port:
+            logger.warning(
+                "deployment-shutdown: component '%s' on %s/%s has no service port; skipping the switched-off page",
+                component_reference,
+                project_name,
+                deployment_name,
+            )
+            return
+
+        pod = shutdown_manifests.ShutdownPod(
+            app_name=unique_name,
+            namespace=namespace,
+            project_name=project_name,
+            deployment_name=deployment_name,
+            cluster=cluster,
+            port=service_port,
+        )
+        generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        deployment_values = shutdown_manifests.build_shutdown_deployment_values(pod, generated_at)
+        deployment_manifest_name = generate_manifest_name(component_name, "shutdown-deployment")
+        self._host._manifest_generator.create_manifest_file(
+            template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "deployment.yaml.jinja"),
+            values=deployment_values,
+            output_dir=output_dir,
+            output_filename=deployment_manifest_name,
+            use_sops=False,
+        )
+        created_files.append(f"{deployment_manifest_name}.yaml")
+
+        configmap_values = shutdown_manifests.build_shutdown_configmap_values(pod, component_reference)
+        configmap_manifest_name = generate_manifest_name(component_name, "shutdown-config")
+        self._host._manifest_generator.create_manifest_file(
+            template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "configmap.yaml.jinja"),
+            values=configmap_values,
+            output_dir=output_dir,
+            output_filename=configmap_manifest_name,
+            use_sops=False,
+        )
+        created_files.append(f"{configmap_manifest_name}.yaml")
+        logger.info(
+            "deployment-shutdown: emitted the switched-off page for %s/%s (component %s)",
+            project_name,
+            deployment_name,
+            component_reference,
         )
 
     async def write_secret_file(
@@ -726,6 +811,20 @@ class ApplicationManifests:
             private_key=private_key,
         )
 
+        await self.emit_shutdown_manifests(
+            project_data=project_data,
+            deployment=deployment,
+            component_name=component_name,
+            component_reference=component_reference,
+            unique_name=settings.unique_name,
+            namespace=namespace,
+            cluster=cluster,
+            project_name=project_name,
+            service_port=variables.get("service_port"),
+            output_dir=full_output_dir,
+            created_files=created_files,
+        )
+
         await self._emit_component_pvcs(
             project_data,
             deployment,
@@ -865,12 +964,20 @@ class ApplicationManifests:
         # image `disabled` always wins). `waking` keeps the app at 1 so it cold-starts
         # while the waker still serves the loading page. Applies to every component,
         # endpoint or not.
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
         from opi.services.catalog.sleep_mode import state as sleep_mode_state
 
         sleep_state = sleep_mode_state.read(project_data, deployment_name).state
         is_sleeping = sleep_state == sleep_mode_state.STATE_SLEEPING
-        replicas = 0 if (is_disabled or is_sleeping) else 1
-        if is_disabled:
+        # Switched off outranks both: it holds every component at zero whatever the sleep
+        # state says and whatever a rollout brings, until somebody switches it back on.
+        is_switched_off = is_shut_down(project_data, deployment_name)
+        replicas = 0 if (is_disabled or is_sleeping or is_switched_off) else 1
+        if is_switched_off:
+            logger.info(
+                f"Deployment '{deployment_name}' is switched off, setting component '{component_name}' replicas=0"
+            )
+        elif is_disabled:
             logger.info(f"Component '{component_name}' is disabled (reason: {disabled_reason}), setting replicas=0")
         elif is_sleeping:
             logger.info(f"Deployment '{deployment_name}' is sleeping, setting component '{component_name}' replicas=0")

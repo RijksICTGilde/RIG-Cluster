@@ -101,6 +101,8 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
         "POST",
         "/api/v2/projects/{project_name}/deployments/{deployment_name}/:rotate-credentials",
     ): Action.SERVICE_ACTION,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:shut-down"): Action.DEPLOYMENT_WRITE,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:start"): Action.DEPLOYMENT_WRITE,
     ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/components"): Action.COMPONENT_LINK,
     (
         "PUT",

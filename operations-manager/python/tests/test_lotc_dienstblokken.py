@@ -213,6 +213,16 @@ DIALOGEN: list[tuple[str, str, dict[str, Any]]] = [
         "shared/_db-console-modal.html.j2",
         {**_DIALOOG_BASIS, "session": None, "state": "none", "enabled": False},
     ),
+    (
+        "shutdown/nieuw",
+        "deployment_shutdown/_shutdown-modal.html.j2",
+        {**_DIALOOG_BASIS, "reason": "", "max_reason_length": 500},
+    ),
+    (
+        "shutdown/fout",
+        "deployment_shutdown/_shutdown-modal.html.j2",
+        {**_DIALOOG_BASIS, "reason": "", "max_reason_length": 500, "error": "Deze deployment staat al uit."},
+    ),
 ]
 
 #: Dienstsjablonen die niet hier maar in een andere test gerenderd worden, met de test

@@ -19,8 +19,8 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from opi.http.task_progress import render_progress_fragment
 from opi.utils.nldd_iconen import nldd_icon_names
-from opi.web.task_progress import render_progress_fragment
 
 #: Wat het OUDE componentensysteem in elke gerenderde component achterliet. Een enkel
 #: voorkomen bewijst dat er HTML uit een tweede renderomgeving is binnengekomen; dit

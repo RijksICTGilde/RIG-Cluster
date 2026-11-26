@@ -27,6 +27,7 @@ from opi.core.authz.actions import Action, action, targets_in_query
 from opi.http.auth.auth_decorators import requires_sso, requires_step_up
 from opi.http.auth.authz import authorized_project, may
 from opi.http.render.lotc_switch import render_fragment
+from opi.http.task_progress import create_task_and_render_progress
 from opi.manager.project_manager import ProjectManager
 from opi.manager.service.errors import ServiceChangeError
 from opi.manager.service.progress import NullProgress
@@ -39,7 +40,6 @@ from opi.services.services_enums import ServiceType
 from opi.services.step_up import StepUpAction
 from opi.utils.age import get_decoded_project_private_key
 from opi.utils.env_vars import validate_and_parse_env_vars
-from opi.web.task_progress import create_task_and_render_progress
 
 logger = logging.getLogger(__name__)
 

@@ -19,6 +19,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 from opi.core.config import settings
+from opi.services.catalog.deployment_shutdown.state import is_shut_down
 from opi.services.catalog.sleep_mode import config as sleep_config
 from opi.services.catalog.sleep_mode import flow, service
 from opi.services.catalog.sleep_mode import state as sleep_state
@@ -73,6 +74,10 @@ def plan_sweep(project_data: dict, cluster: str, now: datetime) -> list[tuple[st
         if deployment.get("cluster") != cluster:
             continue
         name = deployment.get("name", "")
+        # Switched off on purpose: the sweeper leaves it alone, so no deadline is stamped
+        # and no stuck wake is reverted on a deployment nobody may wake.
+        if is_shut_down(project_data, name):
+            continue
         current = sleep_state.read(project_data, name)
         action = decide_action(current.state, current.expires_at, config.matches(name), now)
         if action is not None:
@@ -169,7 +174,9 @@ class SleepModeScheduler:
                     config = sleep_config.load(project_data, deployment.get("cluster", ""))
                     encrypted_token = None
                     if config is not None and config.waker:
-                        component = manifests.select_waker_component(project_data, deployment, config, handler)
+                        component = manifests.select_waker_component(
+                            project_data, deployment, config.waker_component, handler
+                        )
                         if component is not None:
                             encrypted_token = token.reuse_or_mint(project_data, deployment_name)
                     if service.to_sleeping(project_data, deployment_name, encrypted_token):

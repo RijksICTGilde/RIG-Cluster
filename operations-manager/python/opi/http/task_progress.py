@@ -3,6 +3,11 @@
 Every confirmed action on the project-details page, from reprocessing to deleting, creates an
 async task and answers with the shared progress fragment, so the dialog shows what is happening
 instead of leaving the browser on an open POST.
+
+Next to ``task_helpers`` in the http layer rather than in ``opi/web``: a catalog service may
+own the route behind its own button, and the catalog may point at ``opi.http`` but not at
+``opi.web`` (the layers contract in pyproject.toml). Both of this module's own dependencies
+were already in ``opi.http``.
 """
 
 from __future__ import annotations

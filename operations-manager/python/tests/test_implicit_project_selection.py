@@ -62,6 +62,9 @@ IMPLICIT_SERVICES = {
     #: dat de dienst aanvinkt moet een bestaande registry aanwijzen (values_must_exist),
     #: dus "aangevinkt maar leeg" wordt bij het opslaan geweigerd.
     ServiceType.IMAGE_REGISTRIES,
+    #: RC-524: a system service like deployment-health above. Switching a deployment off
+    #: is a platform action, not a project-level setting, so there is no choice to make.
+    ServiceType.DEPLOYMENT_SHUTDOWN,
 }
 
 

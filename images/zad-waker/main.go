@@ -48,6 +48,13 @@ const idlePollInterval = 30 * time.Second
 // this default only keeps an older OPI, which passes nothing, behaving as it did.
 const defaultPort = 8080
 
+// modeDisabled is the mode in front of a deployment that was switched off on purpose
+// (ZAD's deployment-shutdown). The pod then serves one fixed page with HTTP 503 on every
+// path, asks ZAD nothing and needs no wake token: there is no way back except somebody
+// switching the deployment on again, so a wake call or a status poll would only offer a
+// door that ZAD refuses to open.
+const modeDisabled = "disabled"
+
 // config is the waker's runtime configuration, all from the ConfigMap/Secret env.
 type config struct {
 	apiURL       string
@@ -76,7 +83,7 @@ func loadConfig() config {
 	}
 	mode := strings.ToLower(strings.TrimSpace(os.Getenv("ZAD_WAKE_MODE")))
 	switch mode {
-	case "auto", "confirm", "manual":
+	case "auto", "confirm", "manual", modeDisabled:
 	default:
 		mode = "auto"
 	}
@@ -389,10 +396,25 @@ func (w *waker) handlePage(rw http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleDisabledPage answers every path with the switched-off page and HTTP 503, so a
+// visitor (and a monitor) sees that this deployment is off rather than broken.
+func (w *waker) handleDisabledPage(rw http.ResponseWriter, _ *http.Request) {
+	rw.Header().Set("X-Robots-Tag", "noindex")
+	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
+	rw.WriteHeader(http.StatusServiceUnavailable)
+	_ = disabledPageTemplate.Execute(rw, map[string]any{"Title": w.cfg.title})
+}
+
 func (w *waker) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/__zad/healthz", w.handleHealthz)
 	mux.HandleFunc("/__zad/ready", w.handleReady)
+	if w.cfg.mode == modeDisabled {
+		// No status, no wake: the routes that talk to ZAD do not exist in this mode.
+		mux.HandleFunc("/robots.txt", w.handleRobots)
+		mux.HandleFunc("/", w.handleDisabledPage)
+		return mux
+	}
 	mux.HandleFunc("/__zad/status", w.handleStatus)
 	mux.HandleFunc("/__zad/wake", w.handleWake)
 	mux.HandleFunc("/robots.txt", w.handleRobots)
@@ -411,7 +433,9 @@ func main() {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go w.poll(ctx)
+	if cfg.mode != modeDisabled {
+		go w.poll(ctx)
+	}
 
 	addr := fmt.Sprintf(":%d", cfg.port)
 	log.Printf("zad-waker listening on %s (project=%s deployment=%s mode=%s)", addr, cfg.project, cfg.deployment, cfg.mode)
@@ -550,5 +574,50 @@ var pageTemplate = template.Must(template.New("page").Parse(`<!DOCTYPE html>
                 .catch(function () { location.reload(); });
         }, 2000);
     </script>
+</body>
+</html>`))
+
+// disabledPageTemplate is the page in front of a deployment that was switched off on
+// purpose. No spinner, no button and no script: there is nothing a visitor can do here,
+// and the same visual language as the waker page so the two read as one system.
+var disabledPageTemplate = template.Must(template.New("disabled").Parse(`<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>{{ .Title }}</title>
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: 'RijksoverheidSansWebText', Verdana, Arial, sans-serif;
+            background-color: #F1F5F9;
+            color: #1E293B;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            padding: 1rem;
+        }
+        .card {
+            background: #FFFFFF;
+            border-radius: 4px;
+            border: 1px solid #CBD5E1;
+            padding: 2.5rem 2rem;
+            max-width: 440px;
+            width: 100%;
+            text-align: center;
+        }
+        .card h1 { font-size: 1.25rem; font-weight: 700; margin-bottom: 0.75rem; }
+        .card p { font-size: 0.95rem; color: #475569; line-height: 1.5; }
+        .subtitle { font-size: 0.875rem; color: #64748B; margin-top: 1.5rem; }
+    </style>
+</head>
+<body>
+    <div class="card">
+        <h1>{{ .Title }} staat uit</h1>
+        <p>Deze applicatie is uitgezet. Een beheerder of een lid van het projectteam kan hem weer aanzetten in het ZAD-portaal.</p>
+        <p class="subtitle">Uitgezet &middot; de gegevens, databases en opslag blijven bewaard.</p>
+    </div>
 </body>
 </html>`))

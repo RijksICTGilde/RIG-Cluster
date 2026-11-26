@@ -390,3 +390,56 @@ func TestAnUnusablePortFallsBackInsteadOfFailing(t *testing.T) {
 		})
 	}
 }
+
+// TestDisabledModeServes503AndNeverCallsZad covers the mode in front of a deployment that
+// was switched off on purpose: every path answers the switched-off page with HTTP 503, and
+// no request ever leaves the pod. The ZAD stand-in counts both status calls and wake
+// calls, so a reintroduced poll or wake fails this test rather than silently offering a
+// door that ZAD refuses to open.
+func TestDisabledModeServes503AndNeverCallsZad(t *testing.T) {
+	srv := newStatusServer()
+	t.Cleanup(srv.Close)
+	w := newWaker(config{
+		apiURL:     srv.URL,
+		project:    "demo",
+		deployment: "web",
+		title:      "web",
+		mode:       modeDisabled,
+	})
+	handler := w.routes()
+
+	for _, path := range []string{"/", "/deep/link", "/__zad/status", "/__zad/wake"} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s should answer 503, got %d", path, rec.Code)
+		}
+		if !strings.Contains(rec.Body.String(), "staat uit") {
+			t.Fatalf("%s should serve the switched-off page, got %q", path, rec.Body.String())
+		}
+	}
+	if got := srv.calls.Load() + srv.wakes.Load(); got != 0 {
+		t.Fatalf("disabled mode must not talk to ZAD, saw %d calls", got)
+	}
+}
+
+// TestDisabledModeStaysInTraffic: nothing sets appReady in this mode, so the readiness
+// probe must keep answering 200. A pod that took itself out of the EndpointSlice would
+// leave the hostname with no endpoints at all, which is the router's bare error again.
+func TestDisabledModeStaysInTraffic(t *testing.T) {
+	w := newWaker(config{mode: modeDisabled})
+
+	if got := readyCode(t, w); got != http.StatusOK {
+		t.Fatalf("readiness should stay 200 in disabled mode, got %d", got)
+	}
+}
+
+// TestDisabledModeIsAKnownMode: the mode arrives as ZAD_WAKE_MODE, and an unknown value
+// falls back to "auto" -- which wakes. So the value has to be in the switch.
+func TestDisabledModeIsAKnownMode(t *testing.T) {
+	t.Setenv("ZAD_WAKE_MODE", "disabled")
+
+	if got := loadConfig().mode; got != modeDisabled {
+		t.Fatalf("ZAD_WAKE_MODE=disabled should give %q, got %q", modeDisabled, got)
+	}
+}

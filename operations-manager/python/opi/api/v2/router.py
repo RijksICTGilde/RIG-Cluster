@@ -47,6 +47,7 @@ from opi.api.task_models import (
     RefreshProjectResult,
     RotateCredentialsResult,
     RotateProjectKeyResult,
+    ShutdownDeploymentResult,
     TaskResponse,
     UpdateImageResult,
     UpsertDeploymentResult,
@@ -92,6 +93,7 @@ from opi.api.validation import (
 )
 from opi.connectors.argo import ArgoConnector, create_argo_connector
 from opi.connectors.kubectl import KubectlConnector, create_kubectl_connector
+from opi.core.actor import get_actor
 from opi.core.authz.actions import Action, deployment_from, marking_if_absent, weighed_action_from
 from opi.core.authz.actions import action as action_marker
 from opi.core.authz.engine import Role
@@ -127,7 +129,7 @@ from opi.services.catalog.actions import (
     UploadedFile,
 )
 from opi.services.catalog.base import ConfigLayer, ConfigRole, ConfigWrite, config_endpoint_path, config_path
-from opi.services.catalog.deployment_health.disabled import deployment_disabled_state
+from opi.services.catalog.deployment_shutdown.state import MAX_REASON_LENGTH, ShutdownReasonError, validate_reason
 from opi.services.catalog.postgresql_database.config_model import schema_description_field, schema_postfix_field
 from opi.services.catalog.postgresql_database.variables import DatabaseVariables
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
@@ -155,6 +157,7 @@ from opi.services.deployment_diagnostics import (
     gather_excluded_resources,
     gather_sync_deviations,
 )
+from opi.services.deployment_state import stays_switched_off
 from opi.services.help_text import service_guide_markdown, service_help_markdown
 from opi.services.persistence.subdomain_registry import create_subdomain_connector
 from opi.services.postgres_scope import get_postgres_schemas
@@ -279,11 +282,11 @@ def _collapse_argo_status(
     Priority: bad health states win > OutOfSync > Progressing > Healthy.
     Unknown/novel values fall through to DeploymentStatus.Unknown.
 
-    ``fully_disabled`` says the project file has every component of this deployment
-    switched off. Zero replicas is what Argo then sees, and it calls that Healthy, so the
-    flag replaces exactly that one verdict and ranks below every other. A
-    deployment that is switched off AND degraded reports Degraded, or turning something
-    off would be a way to make a failure disappear.
+    ``fully_disabled`` says the project file has this deployment switched off and keeping
+    it off: every component disabled, or the deployment itself switched off. Zero replicas
+    is what Argo then sees, and it calls that Healthy, so the flag replaces exactly that
+    one verdict and ranks below every other. A deployment that is switched off AND degraded
+    reports Degraded, or turning something off would be a way to make a failure disappear.
     """
     if health_raw in ("Degraded", "Suspended", "Missing"):
         return DeploymentStatus(health_raw)
@@ -387,7 +390,7 @@ async def _fetch_one_live_status(
 
     # Whether the deployment is switched off comes from the project file, never from the
     # cluster: zero replicas there can also mean something went wrong.
-    fully_disabled = deployment_disabled_state(project_data, deployment_name).is_disabled
+    fully_disabled = stays_switched_off(project_data, deployment_name)
     live = _extract_live_status(status_data, fully_disabled=fully_disabled)
     # A resource ArgoCD leaves out of the rollout keeps the app Synced and Healthy, so this
     # is read for every status, not only a problem one.
@@ -1706,6 +1709,111 @@ async def refresh_deployment_v2(
         },
     )
     return _accepted_response(task, "refresh_deployment")
+
+
+def _require_deployment(project_name: str, deployment_name: str) -> None:
+    """404 straight away when the project does not have this deployment."""
+    if Project(_project_data_or_404(project_name)).find("deployments", name=deployment_name) is None:
+        raise HTTPException(status_code=404, detail=f"Deployment '{deployment_name}' niet gevonden in {project_name}")
+
+
+class ShutdownDeploymentRequest(BaseModel):
+    """Why this deployment is being switched off."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"example": {"reason": "Kwetsbaarheid in de huidige image, wacht op een patch"}},
+    )
+
+    reason: str = Field(
+        ...,
+        description=(
+            f"Waarom de deployment uit gaat. Verplicht, maximaal {MAX_REASON_LENGTH} tekens. "
+            "Staat op de deploymentpagina en in het projectbestand."
+        ),
+        examples=["Kwetsbaarheid in de huidige image, wacht op een patch"],
+    )
+
+
+@v2_router.post(
+    "/projects/{project_name}/deployments/{deployment_name}/:shut-down",
+    tags=["deployments"],
+    responses={
+        200: {"model": TaskResponse[ShutdownDeploymentResult], "description": "Task completed (when polled)"},
+        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        400: {"description": "No reason given, or a reason that is too long"},
+    },
+)
+@action_marker(Action.DEPLOYMENT_WRITE)
+@validate_api_token
+async def shut_down_deployment_v2(
+    request: Request,
+    project_name: str,
+    deployment_name: str,
+    body: ShutdownDeploymentRequest,
+) -> JSONResponse:
+    """Switch a deployment off on purpose (async).
+
+    Every component goes to zero replicas and stays there: a rollout, an image update and a
+    reprocess all leave the switch alone, and the deployment cannot be woken out of
+    sleep-mode. Databases, storage, secrets, Keycloak and the web address are kept, so
+    switching it on again gives back the same application with the same data.
+
+    ``by`` and ``at`` are recorded by the server; only the reason comes from the caller.
+    Switching off a deployment that is already off is a no-op.
+    """
+    _require_deployment(project_name, deployment_name)
+    try:
+        reason = validate_reason(body.reason)
+    except ShutdownReasonError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    logger.info("V2 shut down deployment: %s/%s", project_name, deployment_name)
+
+    task = await create_async_task(
+        request=request,
+        task_type="shutdown_deployment",
+        project_name=project_name,
+        deployment_name=deployment_name,
+        payload={
+            "project_name": project_name,
+            "deployment_name": deployment_name,
+            "direction": "shut-down",
+            "reason": reason,
+            "by": str(get_actor()),
+        },
+    )
+    return _accepted_response(task, "shutdown_deployment")
+
+
+@v2_router.post(
+    "/projects/{project_name}/deployments/{deployment_name}/:start",
+    tags=["deployments"],
+    responses={
+        200: {"model": TaskResponse[ShutdownDeploymentResult], "description": "Task completed (when polled)"},
+        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+    },
+)
+@action_marker(Action.DEPLOYMENT_WRITE)
+@validate_api_token
+async def start_deployment_v2(request: Request, project_name: str, deployment_name: str) -> JSONResponse:
+    """Switch a deployment that was shut down back on (async).
+
+    The only way back from ``:shut-down``, and the same right. Switching on a deployment
+    that is already on is a no-op.
+    """
+    _require_deployment(project_name, deployment_name)
+
+    logger.info("V2 start deployment: %s/%s", project_name, deployment_name)
+
+    task = await create_async_task(
+        request=request,
+        task_type="start_deployment",
+        project_name=project_name,
+        deployment_name=deployment_name,
+        payload={"project_name": project_name, "deployment_name": deployment_name, "direction": "start"},
+    )
+    return _accepted_response(task, "start_deployment")
 
 
 class RotateCredentialsRequest(BaseModel):

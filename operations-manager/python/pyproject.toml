@@ -221,6 +221,10 @@ builtins-allowed-modules = ["http"]
 # parameters are the modal state the route hands to its template.
 "opi/services/catalog/shared/db_console.py" = ["PLR0913"]
 "opi/web/router_jobs.py" = ["PLR0913"]
+# Same reason again: the parameters are the progress fragment a route answers a click with.
+# It moved out of opi/web (which carries the blanket exemption above) into the http layer so a
+# catalog service may reach it; the exemption moved with it.
+"opi/http/task_progress.py" = ["PLR0913"]
 
 [tool.ruff.lint.pylint]
 max-args = 4

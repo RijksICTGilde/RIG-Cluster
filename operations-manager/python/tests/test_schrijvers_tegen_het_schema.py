@@ -37,6 +37,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from opi.services.catalog.deployment_shutdown import state as shutdown_state
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, set_domain_setting
 from opi.services.catalog.sleep_mode import service as sleep_service
 from opi.services.catalog.sleep_mode import state as sleep_state
@@ -438,6 +439,22 @@ def test_de_hele_slaapcyclus_blijft_geldig() -> None:
 
     assert sleep_service.to_awake(project, "productie", nu, timedelta(hours=1))
     assert sleep_state.read(project, "productie").wake_token, "het token blijft bij de deployment"
+    poorten(project)
+
+
+# ---------------------------------------------------------------------------
+# Deployment shutdown: OPI's own runtime state on the deployment (RC-524)
+# ---------------------------------------------------------------------------
+
+
+def test_switching_off_and_on_stays_valid() -> None:
+    """``deployments[].shutdown``, written and then removed again."""
+    project = _basis_project()
+
+    assert shutdown_state.shut_down(project, "productie", "Kwetsbaarheid in de huidige image", "boss@example.com")
+    poorten(project)
+
+    assert shutdown_state.start(project, "productie")
     poorten(project)
 
 

@@ -28,6 +28,7 @@ NIET_PER_COMPONENT = {
     ServiceType.CROSS_DOMAIN_ACCESS,
     ServiceType.DEPLOYMENT_HEALTH,
     ServiceType.RESOURCE_TUNING,
+    ServiceType.DEPLOYMENT_SHUTDOWN,
 }
 
 
@@ -55,7 +56,7 @@ def test_de_declaratie_klopt_met_de_lagen(service_type: ServiceType) -> None:
 
 
 @pytest.mark.parametrize("service_type", sorted(NIET_PER_COMPONENT, key=lambda s: s.value), ids=lambda s: s.value)
-def test_de_vijf_zonder_vinkje_declareren_dat(service_type: ServiceType) -> None:
+def test_de_zes_zonder_vinkje_declareren_dat(service_type: ServiceType) -> None:
     assert SERVICES[service_type].definition.selectable_per_component is False
 
 
@@ -74,7 +75,7 @@ def test_de_declaratie_bepaalt_het_vinkje_in_de_keuzelijst(service_type: Service
 
 @pytest.mark.parametrize("service_type", list(SERVICES), ids=lambda s: s.value)
 def test_de_rest_van_de_catalogus_houdt_de_standaard(service_type: ServiceType) -> None:
-    """Pin de hele verzameling, niet alleen de vijf: zo wordt een zesde dienst die de
+    """Pin de hele verzameling, niet alleen de zes: zo wordt een zevende dienst die de
     waarde krijgt een bewuste wijziging in dit bestand en geen bijwerking."""
     if service_type not in NIET_PER_COMPONENT:
         assert SERVICES[service_type].definition.selectable_per_component is True

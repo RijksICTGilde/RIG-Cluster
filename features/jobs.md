@@ -56,3 +56,8 @@ naar PostgreSQL al toestaat; er komt geen nieuwe netwerkregel bij.
 De routes hangen op de web-router zelf en niet op een dienst: elke deployment heeft deze
 actie. De databaseconsole is wel van de PostgreSQL-diensten
 (`features/database-console.md`), want die bestaat alleen bij een database.
+
+Op een deployment die bewust uit staat (`features/applicatie-uitzetten.md`) start geen job:
+`JobManager.begin` weigert met "Deployment '<naam>' staat uit". Een job voert code uit in de
+namespace van de deployment, met de credentials die daar staan, en dat is precies wat
+uitzetten tegenhoudt.

@@ -42,6 +42,7 @@ from opi.http.render.menu import get_menu_items
 from opi.http.render.navigation_lotc import get_navigation
 from opi.http.render.templates_lotc import templates_lotc
 from opi.http.task_helpers import require_removable_deployment
+from opi.http.task_progress import create_task_and_render_progress, on_complete_for, render_progress_fragment
 from opi.services.api_token_service import is_project_admin
 from opi.services.argocd_operation import (
     STUCK_OPERATION_THRESHOLD_SECONDS,
@@ -53,11 +54,10 @@ from opi.services.argocd_operation import (
 )
 from opi.services.argocd_overview import get_project_argocd_statuses
 from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod_selector
-from opi.services.catalog.deployment_health.disabled import deployment_disabled_state
 from opi.services.component_values import ComponentValuesError
 from opi.services.component_values import decode as decode_component_values
 from opi.services.config_location import project_step_config_hint, selection_labels
-from opi.services.deployment_state import DeploymentState, collect_deployment_state
+from opi.services.deployment_state import DeploymentState, collect_deployment_state, stays_switched_off
 from opi.services.project import Project
 from opi.services.project_authorization import (
     get_user_roles_for_project,
@@ -82,7 +82,6 @@ from opi.utils.yaml_util import load_yaml_from_string
 from opi.web.project_actions import build_project_action
 from opi.web.security_policy import security_policy_html
 from opi.web.step_labels import step_label
-from opi.web.task_progress import create_task_and_render_progress, on_complete_for, render_progress_fragment
 
 from ..utils.age import decrypt_age_content, is_age_encrypted
 from .metrics_explorer_router import metrics_explorer_router
@@ -859,7 +858,7 @@ def _deployment_inactivity(project_data: dict[str, Any], deployment_name: str) -
     service parked (today: sleep-mode) comes back by itself on the first visit. One grey
     "niet actief" for both would leave a user unable to tell whether to act.
     """
-    if deployment_disabled_state(project_data, deployment_name).is_disabled:
+    if stays_switched_off(project_data, deployment_name):
         return "Disabled"
     if collect_deployment_state(project_data, deployment_name).expects_no_application_pods:
         return "Inactive"

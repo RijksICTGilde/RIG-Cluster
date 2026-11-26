@@ -68,6 +68,7 @@ SCHEMA_VERSIONS: tuple[SchemaVersion, ...] = tuple(
         "2.17",
         "2.18",
         "2.19",
+        "2.20",
     )
 )
 
@@ -1583,6 +1584,14 @@ def source_code_links(project_data: dict[str, Any]) -> bool:
     return False
 
 
+def deployment_shutdown(project_data: dict[str, Any]) -> bool:
+    """Added deployments[].shutdown (v2.19 -> 2.20).
+
+    Optional field, so nothing to migrate. This step registers the new version in the chain.
+    """
+    return False
+
+
 def _encrypt_plain_value(holder: dict[str, Any], field: str, public_key: str | None, where: str) -> bool:
     """Replace one ``plain:`` value with its encrypted form; says whether it changed."""
     value = holder.get(field)
@@ -1704,6 +1713,7 @@ MIGRATION_STEPS: tuple[tuple[SchemaVersion, Callable[[dict[str, Any]], bool]], .
     (parse_schema_version("2.17"), source_code_links),
     (parse_schema_version("2.18"), encrypt_plain_secrets),
     (parse_schema_version("2.19"), approve_existing_storage_above_the_free_size),
+    (parse_schema_version("2.20"), deployment_shutdown),
 )
 
 # The v1 -> v2 step is the odd one out (it replaces the dict rather than mutating it) and
