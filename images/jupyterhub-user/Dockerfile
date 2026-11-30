@@ -6,7 +6,7 @@ ARG CODE_SERVER_VERSION=4.141.0
 # renovate: datasource=pypi depName=jupyter-vscode-proxy
 ARG VSCODE_PROXY_VERSION=0.7
 # renovate: datasource=pypi depName=jupyter-server-proxy
-ARG SERVER_PROXY_VERSION=4.6.0
+ARG SERVER_PROXY_VERSION=4.6.1
 # renovate: datasource=pypi depName=jupyter-collaboration
 ARG COLLABORATION_VERSION=5.0.4
 # Geen datasource voor VS Code-extensiemarktplaats; handwerk.
