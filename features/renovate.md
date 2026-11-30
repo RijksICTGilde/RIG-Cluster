@@ -11,7 +11,7 @@ en `.tool-versions`.
 |---|---|
 | Configuratie | `renovate.json` op de root |
 | Workflow | `.github/workflows/renovate.yml` |
-| Schema | maandag 6:00 UTC, plus `workflow_dispatch` |
+| Schema | maandag 6:00 UTC, plus `workflow_dispatch`. Alleen de cron: GitHub start hem soms uren later, en een `schedule` in `renovate.json` zou dan elke branch tegenhouden |
 | Token | repository secret `RENOVATE_TOKEN` |
 | Dashboard | GitHub-issue "Dependency Dashboard" in `RijksICTGilde/RIG-Cluster` |
 
