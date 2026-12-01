@@ -215,6 +215,15 @@
       "platformAutomerge": true
     },
     {
+      "description": "Laag B voor het gereedschap dat een Dockerfile via een ARG of renovate-commentaar pint. De basis-image in FROM valt onder de manager dockerfile en blijft een merge die iemand doet",
+      "matchUpdateTypes": ["patch", "minor"],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["**/Dockerfile"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    },
+    {
       "description": "De odcn-overlays verwijzen bewust naar de rcr-proxy. Zoek de versie op bij de echte bron en laat het rcr-pad in de PR staan",
       "matchPackageNames": ["rcr.rijksapps.nl/ghcr-rig/**"],
       "overridePackageName": "{{{replace 'rcr.rijksapps.nl/ghcr-rig/' 'ghcr.io/' packageName}}}"
