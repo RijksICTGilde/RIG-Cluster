@@ -2,7 +2,7 @@ name: Renovate
 
 on:
   schedule:
-    - cron: '0 6 * * 1'  # Maandag 6:00 UTC, gelijk met security.yml
+    - cron: '0 6 * * *'  # Dagelijks 6:00 UTC: prHourlyLimit laat per run maar 3 PR's door
   workflow_dispatch:
     inputs:
       logLevel:
