@@ -402,7 +402,7 @@ func (w *waker) handleDisabledPage(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("X-Robots-Tag", "noindex")
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 	rw.WriteHeader(http.StatusServiceUnavailable)
-	_ = disabledPageTemplate.Execute(rw, map[string]any{"Title": w.cfg.title})
+	_ = disabledPageTemplate.Execute(rw, map[string]any{"Title": w.cfg.title, "Reason": w.cfg.description})
 }
 
 func (w *waker) routes() http.Handler {
@@ -578,8 +578,8 @@ var pageTemplate = template.Must(template.New("page").Parse(`<!DOCTYPE html>
 </html>`))
 
 // disabledPageTemplate is the page in front of a deployment that was switched off on
-// purpose. No spinner, no button and no script: there is nothing a visitor can do here,
-// and the same visual language as the waker page so the two read as one system.
+// purpose: one sentence, plus the reason the user gave (ZAD_APP_DESCRIPTION) when there is
+// one. No spinner, no button and no script: there is nothing a visitor can do here.
 var disabledPageTemplate = template.Must(template.New("disabled").Parse(`<!DOCTYPE html>
 <html lang="nl">
 <head>
@@ -609,15 +609,15 @@ var disabledPageTemplate = template.Must(template.New("disabled").Parse(`<!DOCTY
             text-align: center;
         }
         .card h1 { font-size: 1.25rem; font-weight: 700; margin-bottom: 0.75rem; }
-        .card p { font-size: 0.95rem; color: #475569; line-height: 1.5; }
-        .subtitle { font-size: 0.875rem; color: #64748B; margin-top: 1.5rem; }
+        .card p { font-size: 0.95rem; color: #475569; line-height: 1.5; white-space: pre-line; }
     </style>
 </head>
 <body>
     <div class="card">
-        <h1>{{ .Title }} staat uit</h1>
-        <p>Deze applicatie is uitgezet. Een beheerder of een lid van het projectteam kan hem weer aanzetten in het ZAD-portaal.</p>
-        <p class="subtitle">Uitgezet &middot; de gegevens, databases en opslag blijven bewaard.</p>
+        <h1>Deze applicatie is uitgeschakeld</h1>
+        {{- if .Reason }}
+        <p>{{ .Reason }}</p>
+        {{- end }}
     </div>
 </body>
 </html>`))

@@ -11,7 +11,7 @@ data:
   ZAD_PROJECT: "golden-uitgezet"
   ZAD_DEPLOYMENT: "productie"
   ZAD_APP_TITLE: "productie"
-  ZAD_APP_DESCRIPTION: ""
+  ZAD_APP_DESCRIPTION: "Kwetsbaarheid in de huidige image"
   ZAD_WAKE_MODE: "disabled"
   ZAD_POLL_INTERVAL_SEC: "3"
   ZAD_PORT: "8080"

@@ -462,10 +462,11 @@ class ApplicationManifests:
         deployment without a web component gets nothing: there is no Service to sit behind.
         """
         from opi.services.catalog.deployment_shutdown import manifests as shutdown_manifests
-        from opi.services.catalog.deployment_shutdown.state import is_shut_down
+        from opi.services.catalog.deployment_shutdown.state import read as read_shutdown
 
         deployment_name = deployment.get("name", "")
-        if not is_shut_down(project_data, deployment_name):
+        shutdown = read_shutdown(project_data, deployment_name)
+        if shutdown is None:
             return
         selected = shutdown_manifests.select_shutdown_component(
             project_data, deployment, self._host._project_file_handler
@@ -488,6 +489,7 @@ class ApplicationManifests:
             deployment_name=deployment_name,
             cluster=cluster,
             port=service_port,
+            reason=shutdown.reason,
         )
         generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         deployment_values = shutdown_manifests.build_shutdown_deployment_values(pod, generated_at)

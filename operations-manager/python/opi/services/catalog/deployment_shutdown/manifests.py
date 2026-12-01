@@ -39,6 +39,7 @@ class ShutdownPod:
     deployment_name: str
     cluster: str
     port: int
+    reason: str = ""
 
 
 def shutdown_object_name(app_name: str) -> str:
@@ -89,7 +90,10 @@ def build_shutdown_deployment_values(pod: ShutdownPod, generated_at: str = "") -
 
 
 def build_shutdown_configmap_values(pod: ShutdownPod, component_reference: str) -> dict[str, Any]:
-    """Values for ``configmap.yaml.jinja`` holding the switched-off pod's config."""
+    """Values for ``configmap.yaml.jinja`` holding the switched-off pod's config.
+
+    The reason goes in as the description, which the page shows under its one sentence.
+    """
     values = waker_manifests.build_waker_configmap_values(
         app_name=pod.app_name,
         namespace=pod.namespace,
@@ -97,7 +101,7 @@ def build_shutdown_configmap_values(pod: ShutdownPod, component_reference: str) 
         deployment_name=pod.deployment_name,
         component_reference=component_reference,
         title_template=None,
-        description="",
+        description=pod.reason,
         wake_mode=WAKE_MODE_DISABLED,
         cluster=pod.cluster,
         port=pod.port,

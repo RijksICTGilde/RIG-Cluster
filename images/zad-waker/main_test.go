@@ -414,7 +414,7 @@ func TestDisabledModeServes503AndNeverCallsZad(t *testing.T) {
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%s should answer 503, got %d", path, rec.Code)
 		}
-		if !strings.Contains(rec.Body.String(), "staat uit") {
+		if !strings.Contains(rec.Body.String(), "Deze applicatie is uitgeschakeld") {
 			t.Fatalf("%s should serve the switched-off page, got %q", path, rec.Body.String())
 		}
 	}
@@ -441,5 +441,27 @@ func TestDisabledModeIsAKnownMode(t *testing.T) {
 
 	if got := loadConfig().mode; got != modeDisabled {
 		t.Fatalf("ZAD_WAKE_MODE=disabled should give %q, got %q", modeDisabled, got)
+	}
+}
+
+// TestDisabledPageShowsTheReasonEscaped: the reason is text the user typed in the portal,
+// so it is shown, and shown as text rather than markup.
+func TestDisabledPageShowsTheReasonEscaped(t *testing.T) {
+	w := newWaker(config{title: "web", mode: modeDisabled, description: "Lek in <b>login</b>"})
+	rec := httptest.NewRecorder()
+	w.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	body := rec.Body.String()
+	if !strings.Contains(body, "Lek in &lt;b&gt;login&lt;/b&gt;") {
+		t.Fatalf("the reason should be on the page, escaped, got %q", body)
+	}
+}
+
+// TestDisabledPageWithoutReasonHasNoEmptyParagraph: no reason, only the one sentence.
+func TestDisabledPageWithoutReasonHasNoEmptyParagraph(t *testing.T) {
+	w := newWaker(config{title: "web", mode: modeDisabled})
+	rec := httptest.NewRecorder()
+	w.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if strings.Contains(rec.Body.String(), "<p>") {
+		t.Fatalf("without a reason the page should hold no paragraph, got %q", rec.Body.String())
 	}
 }
