@@ -45,30 +45,9 @@ on:
       - 'Taskfile.yaml'
       # De opstart van de CNPG-image, die keycloak-live en postgres-live meegeven.
       - 'scripts/postgres-standalone-start.sh'
+  # Een PR draait altijd alles: de verplichte check All Tests Passed moet er dan ook zijn.
   pull_request:
     branches: [main]
-    paths:
-      - 'operations-manager/**'
-      - '.github/workflows/integration-tests.yaml'
-      - 'docker-compose.dev.yaml'
-      - 'images/keycloak-zad/**'
-      # De pins van de live groepen, zie de toelichting bij push.
-      - 'infrastructure/bootstrap/infrastructure/keycloak/**'
-      - 'infrastructure/bootstrap/infrastructure/postgresql/**'
-      - 'infrastructure/bootstrap/infrastructure/minio/**'
-      - 'infrastructure/bootstrap/infrastructure/forgejo/**'
-      - 'infrastructure/bootstrap/infrastructure/mail/**'  # voor job startup-live
-      # De pins van het wegwerpcluster van kubernetes-live en argocd-live: de node-image,
-      # de ArgoCD-CR met zijn image en version, de CMP-sidecar met zijn eigen digest, en het
-      # voorbereide manifest van de ArgoCD-operator.
-      - 'bootstrap/sandbox/kind-config.yaml'
-      - 'bootstrap/rig-system/kustomize/overlays/sandboxed-local/argocd-deployment.yaml'
-      - 'bootstrap/rig-system/kustomize/configmap-sops-plugin.yaml'
-      - 'bootstrap/rig-system/kustomize/components/sops-plugin/**'
-      - 'bootstrap/crd/**'
-      - 'Taskfile.yaml'
-      # De opstart van de CNPG-image, die keycloak-live en postgres-live meegeven.
-      - 'scripts/postgres-standalone-start.sh'
 
 permissions:
   contents: read

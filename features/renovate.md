@@ -68,7 +68,8 @@ PR. Dat is de goedkeuringsstap: een major vraagt om een migratie, en die hoort e
 te plannen.
 
 Auto-merge geldt sinds RC-369 alleen voor het bouwgereedschap: patch en minor op de GitHub
-Actions en op `.tool-versions`, en pas nadat de required checks groen zijn. Dat is laag B van
+Actions, op `.tool-versions` en op de tools die een Dockerfile via een ARG pint, en pas nadat de
+required checks groen zijn. Dat is laag B van
 de patchstrategie in `features/security-scanning-pipeline.md`. Een digest-update is een verplaatste tag en gaat niet
 mee. Al het andere, en elke major, blijft een merge die een mens doet.
 
