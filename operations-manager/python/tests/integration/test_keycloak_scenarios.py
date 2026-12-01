@@ -588,6 +588,8 @@ async def test_removing_the_keycloak_service_removes_the_realm_and_its_admin(
     reenabled = copy.deepcopy(previous)
     Project(reenabled).service_config(ServiceType.KEYCLOAK.value).pop("realms")
     harness.project_manager.project_data = reenabled
+    # Switching it back on is a later run, which starts with an empty secrets map.
+    harness.project_manager.drop_secrets("one")
 
     await harness.process(["one"])
 
