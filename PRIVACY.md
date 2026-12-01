@@ -41,7 +41,7 @@ Gebruikt je applicatie de inlogmuur van ZAD, dan zet ZAD op het domein van je ap
 
 Je bent zelf verantwoordelijk voor de persoonsgegevens in je applicatie, en voor een goede invulling van de AVG: grondslag, bewaartermijnen, beveiliging, de rechten van betrokkenen en het melden van datalekken. Overleg daarover met de privacy officer of FG van je eigen organisatie.
 
-Dat geldt ook voor de accounts in de Keycloak-realm van je project, zoals accounts die via een uitnodiging zijn aangemaakt. ZAD bewaart ze voor je, maar het project bepaalt wie een account krijgt en wanneer het weg moet.
+Dat geldt ook voor de accounts in de Keycloak-realm van je project. Die realm is van het project: jullie bepalen zelf wie een account krijgt en wanneer het weg moet.
 
 Heb je voor je deployment back-ups ingesteld, dan bewaart ZAD die automatisch tot 12 maanden. Back-ups die je zelf met de hand maakt, blijven staan tot je ze verwijdert. Moet je gegevens eerder wissen, houd daar dan rekening mee in je back-up schema, verwijder handmatige back-ups zelf, of neem contact met ons op.
 
