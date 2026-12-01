@@ -20,10 +20,7 @@ Dat doen we omdat de Algemene verordening gegevensbescherming (AVG) het vraagt. 
 
 ## Met wie we je gegevens delen
 
-We delen je gegevens met niemand buiten het ZAD-team, behalve in deze twee gevallen:
-
-- **Misbruik.** Gebruik je ZAD op een manier die het platform, andere gebruikers of hun applicaties schaadt, dan kunnen we de gegevens die daarvoor nodig zijn delen met je eigen organisatie en met wie het incident moet afhandelen.
-- **Wettelijke verplichting.** Moeten we volgens de wet gegevens verstrekken, bijvoorbeeld aan de politie of de Autoriteit Persoonsgegevens, dan doen we dat. We geven dan niet meer dan gevraagd wordt.
+We delen je gegevens met niemand buiten het ZAD-team, behalve bij misbruik van het platform of als de wet ons daartoe verplicht.
 
 Deze versie van ZAD draait bij ODCN. ODCN verwerkt gegevens in onze opdracht, zoals de logregels hierboven, en gebruikt die niet voor iets anders. Binnen ZAD zien de andere leden van een project je e-mailadres en je rol in dat project.
 
