@@ -8,8 +8,7 @@ Als je ZAD gebruikt, leggen we gegevens vast, waaronder een aantal persoonsgegev
 |---|---|---|
 | Je e-mailadres, naam en organisatie, uit SSO Rijk | Om je te laten inloggen en je rechten te bepalen | Zolang je een account hebt |
 | Wanneer je inlogt en uitlogt | Beveiliging | 90 dagen |
-| Wat je in ZAD doet (audit log): wat je wijzigt, en wat je probeert te doen maar niet mag. Met je e-mailadres en IP-adres | Verantwoording en beveiliging | 90 dagen |
-| Dezelfde regels uit het audit log, zonder je e-mailadres en IP-adres | Verantwoording | 1 jaar, daarna verwijderd |
+| Wat je in ZAD wijzigt, en wat je probeert te doen maar niet mag (audit log), met je e-mailadres en IP-adres | Verantwoording en beveiliging | Na 90 dagen halen we je e-mailadres en IP-adres weg. Na 1 jaar verwijderen we de hele regel |
 | Je sessie | Zodat je ingelogd blijft | Maximaal 12 uur |
 | Welke taken je hebt gestart | Overzicht en foutzoeken | 90 dagen |
 | Logregels met je e-mailadres en IP-adres | Beheer en foutzoeken | Een half jaar, bij ODCN |
