@@ -1,9 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "customManagers:dockerfileVersions"],
-  "timezone": "Europe/Amsterdam",
-  "schedule": ["before 9am on monday"],
-  "dependencyDashboard": true,
+  "dependencyDashboard": {"enabled": true},
   "labels": ["dependencies"],
   "prConcurrentLimit": 10,
   "prHourlyLimit": 3,
@@ -212,6 +210,15 @@
       "description": "Laag B voor het gereedschap in .tool-versions, met dezelfde grens als de actions hierboven",
       "matchUpdateTypes": ["patch", "minor"],
       "matchFileNames": [".tool-versions"],
+      "automerge": true,
+      "automergeType": "pr",
+      "platformAutomerge": true
+    },
+    {
+      "description": "Laag B voor het gereedschap dat een Dockerfile via een ARG of renovate-commentaar pint. De basis-image in FROM valt onder de manager dockerfile en blijft een merge die iemand doet",
+      "matchUpdateTypes": ["patch", "minor"],
+      "matchManagers": ["custom.regex"],
+      "matchFileNames": ["**/Dockerfile"],
       "automerge": true,
       "automergeType": "pr",
       "platformAutomerge": true

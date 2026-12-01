@@ -6,13 +6,13 @@
 # tests/test_trivyignore.py weigert een regel zonder die twee, en een vervaldatum die verder
 # dan 90 dagen vooruit ligt. Hoe je er een toevoegt: features/security-scanning-pipeline.md.
 #
-# De twintig OS-pakketregels hebben een purls-scope op pakketnaam, zonder versie. Zonder die
+# De OS-pakketregels hebben een purls-scope op pakketnaam, zonder versie. Zonder die
 # scope onderdrukt Trivy op CVE-id alleen, en zou een uitzondering namens de base-image van
 # iemand anders dezelfde CVE stil zetten in de apt-laag van operations-manager en rig-backup,
-# waar hij juist wel op te lossen is. De twee regels voor argocd-rig noemen daarbij ook de
-# distro-release: cmp-kustomize-sops staat op argocd:v2.14.21, dus Ubuntu, en een scope op
-# naam alleen zou een uitzondering voor argocd-rig (ubuntu-26.04) ook in die eigen apt-laag
-# (ubuntu-24.04) stil zetten. De Go- en Java-regels hebben geen scope nodig: die pakketten
+# waar hij juist wel op te lossen is. Een regel voor een Ubuntu-pakket in argocd-rig noemt
+# daarbij ook de distro-release (?distro=ubuntu-26.04): cmp-kustomize-sops staat ook op een
+# Ubuntu-base, en een scope op naam alleen zou de uitzondering ook in die eigen apt-laag stil
+# zetten. De Go- en Java-regels hebben geen scope nodig: die pakketten
 # liggen in een binary van een ander en komen niet in onze eigen lagen terug.
 #
 # De vier pypi-regels horen bij een derde groep: ze zitten in de vendor-map van pip in de
@@ -36,6 +36,12 @@
 # welke image de bevinding zit en waarom een patch- of minor-bump hem niet wegneemt: bijna
 # alles is een Go-stdlib of een vendored dependency in een binary van een ander, of een
 # Java-dependency in de Keycloak-base.
+#
+# Op 1 december 2026 zijn de veertien regels met die vervaldatum opnieuw gemeten, met Trivy
+# 0.76.0 op de zes images gebouwd van main (argocd-rig op v3.5.6-rig2): acht kwamen niet meer
+# voor en zijn vervallen, zes zijn verlengd met een bijgewerkte reden, en de drie
+# sqlite-regels voor Keycloak 26.8.2 zijn erbij gekomen. De overige regels zijn toen niet
+# herbeoordeeld; dat gebeurt op hun eigen vervaldatum.
 #
 # De namen in "via": mc, kopia, sops en chisel zijn de binaries die operations-manager en
 # rig-backup meenemen; cmp-tools zijn de tools in cmp-kustomize-sops; argocd-base is de
@@ -88,11 +94,12 @@ vulnerabilities:
     expired_at: 2027-01-12
   - id: CVE-2025-22874
     statement: >-
-      HIGH in stdlib, via argocd-rig. Niet weg te nemen met een patch- of minor-bump in dit
-      repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een rebase van de patches in
-      images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-images, en is een eigen
-      taak.
-    expired_at: 2026-12-01
+      HIGH in stdlib (fix in Go 1.24.4), in kustomize via argocd-rig v3.5.6-rig2. Niet weg te
+      nemen met een bump in dit repo: argocd-rig wordt buiten dit repo gebouwd
+      (images/argocd-rig/Taskfile.yaml, push naar ghcr.io/minbzk/base-images) en de pin is een
+      deploybeslissing, en ook argocd v3.5.9, de nieuwste 3.5-patch, draagt een kustomize op Go
+      1.24.0.
+    expired_at: 2027-01-05
   - id: CVE-2025-24970
     statement: >-
       HIGH in io.netty:netty-handler, via keycloak-base. Niet weg te nemen met een patch- of
@@ -208,10 +215,11 @@ vulnerabilities:
     expired_at: 2027-01-27
   - id: CVE-2026-102554
     statement: >-
-      HIGH in com.google.guava:guava 33.0.0-jre, via keycloak-base. Niet weg te nemen in dit repo:
-      quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch en de fix zit pas in Keycloak 26,
-      een major die een eigen migratie vraagt.
-    expired_at: 2026-12-01
+      HIGH in com.google.guava:guava 33.6.0-jre (fix in 33.7.2), via keycloak-base: de jar staat
+      in opt/keycloak/lib van de base, niet in onze providers. Niet weg te nemen in dit repo:
+      quay.io/keycloak/keycloak:26.8.2 is de nieuwste release en draagt deze versie nog. Kijk
+      opnieuw bij de volgende Keycloak-patch.
+    expired_at: 2027-01-27
   - id: CVE-2026-103111
     purls:
       - pkg:rpm/redhat/pcre2
@@ -220,53 +228,36 @@ vulnerabilities:
       HIGH in pcre2, pcre2-syntax, via keycloak-base. Niet weg te nemen met een patch- of
       minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-111497
-    purls:
-      - pkg:deb/ubuntu/libbrotli1?distro=ubuntu-26.04
-    statement: >-
-      HIGH in libbrotli1, via argocd-rig. Niet weg te nemen met een patch- of minor-bump in dit
-      repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een rebase van de patches in
-      images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-images, en is een eigen taak.
-      De pin van argocd-rig is een deploybeslissing.
-    expired_at: 2026-12-01
   - id: CVE-2026-111943
     statement: >-
       HIGH in stdlib (crypto/x509, fix in Go 1.26.10 en 1.27.3), via mc, kopia, sops, chisel,
-      weed, cmp-tools, argocd-base en argocd-rig. Nog niet weg te nemen in dit repo: er is geen
-      upstream-release met een Go-toolchain die de fix draagt (sops v3.13.3, kopia 0.23.1, chisel
-      1.12.0, helmfile 1.8.2, kustomize 5.8.3, yq 4.54.1, ksops 4.5.1 en helm-diff 3.15.15 zijn de
-      nieuwste, helm 3.22.1 draait nog op Go 1.26.9, mc is gearchiveerd); argocd-rig v3.5.1-rig2
-      herbouwen op v3.5.6 vraagt een rebase van de patches in images/argocd-rig/patches en een
-      push naar ghcr.io/minbzk/base-images, en is een eigen taak. Kijk opnieuw zodra een van deze
-      releases verschijnt.
-    expired_at: 2026-12-01
-  - id: CVE-2026-114406
-    purls:
-      - pkg:rpm/redhat/ca-certificates
-    statement: >-
-      CRITICAL in ca-certificates, via keycloak-base. Niet weg te nemen in dit repo:
-      quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch en de fix zit pas in Keycloak 26,
-      een major die een eigen migratie vraagt. De base heeft geen pakketbeheer waarmee wij het
-      pakket in onze laag kunnen verversen.
-    expired_at: 2026-12-01
+      weed, cmp-tools (ksops, helm-diff, helm, kubectl, sops), argocd-base (argocd, git-lfs,
+      helm, kustomize) en argocd-rig. Nog niet weg te nemen in dit repo: de nieuwste releases
+      dragen de fix niet (sops v3.13.3, kopia 0.23.1, chisel 1.12.0, ksops 4.5.1, helm-diff
+      3.15.15, kubectl v1.33.13 op Go 1.25.11, helm 3.22.1 op Go 1.26.9) en mc is gearchiveerd.
+      weed is opgelost in seaweedfs 4.56, maar die binary gaat samen omhoog met de
+      seaweedfs-server in infrastructure/, en dat is een eigen upgrade. helmfile is opgelost met
+      1.8.6. Argocd-rig wordt buiten dit repo gebouwd (images/argocd-rig/Taskfile.yaml, push
+      naar ghcr.io/minbzk/base-images) en de pin is een deploybeslissing. Gemeten op 1 december
+      2026.
+    expired_at: 2027-01-05
   - id: CVE-2026-114613
     statement: >-
-      HIGH in msgpack 1.1.2, via de vendor-map van pip in de python-slim base van operations-
-      manager en rig-backup. Niet weg te nemen met een patch- of minor-bump in dit repo: deze
-      kopie staat in pip/_vendor en komt mee met pip 26.2.2, de nieuwste pip; onze eigen lock
-      staat op msgpack 1.2.2. Zelfde pakket als GHSA-6v7p-g79w-8964, nu onder een tweede id. Een
-      regressie in onze eigen boom valt op bij pip-audit --strict, dat de lock scant en niet deze
-      lijst gebruikt.
-    expired_at: 2026-12-01
+      HIGH in msgpack 1.1.2, via de vendor-map van pip in de python-slim base van
+      operations-manager en rig-backup; onze eigen lock staat op msgpack 1.2.2. pip 26.3 vendort
+      msgpack 1.2.4, maar python:3.14-slim levert nog pip 26.2.2. Valt weg zodra de base pip
+      26.3 meeneemt. Een regressie in onze eigen boom valt op bij pip-audit --strict, dat de
+      lock scant en niet deze lijst gebruikt.
+    expired_at: 2027-01-05
   - id: CVE-2026-116587
     statement: >-
       HIGH in github.com/go-jose/go-jose/v4 (fix in 4.1.6), via kopia, sops, weed, ksops,
-      helmfile, argocd-base en argocd-rig. Nog niet weg te nemen in dit repo: de nieuwste releases
-      van deze tools (sops v3.13.3, kopia 0.23.1, ksops 4.5.1, helmfile 1.8.2) dragen nog 4.1.4 en
-      argocd:v2.14.21 is de laatste 2.14-patch; argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt
-      een rebase van de patches in images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-
-      images, en is een eigen taak. Kijk opnieuw zodra een van deze releases verschijnt.
-    expired_at: 2026-12-01
+      argocd-base en argocd-rig. Nog niet weg te nemen in dit repo: de nieuwste releases (sops
+      v3.13.3, kopia 0.23.1, ksops 4.5.1) dragen nog 4.1.4, weed gaat samen omhoog met de
+      seaweedfs-server in infrastructure/, en argocd-rig wordt buiten dit repo gebouwd
+      (images/argocd-rig/Taskfile.yaml, push naar ghcr.io/minbzk/base-images) en de pin is een
+      deploybeslissing. helmfile is opgelost met 1.8.6. Gemeten op 1 december 2026.
+    expired_at: 2027-01-05
   - id: CVE-2026-11822
     purls:
       - pkg:rpm/redhat/sqlite-libs
@@ -280,6 +271,33 @@ vulnerabilities:
     statement: >-
       HIGH in sqlite-libs, via keycloak-base. Niet weg te nemen met een patch- of minor-bump in
       dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch.
+    expired_at: 2027-01-27
+  - id: CVE-2026-119373
+    purls:
+      - pkg:rpm/redhat/sqlite-libs
+    statement: >-
+      HIGH in sqlite-libs (fix in 3.34.1-12.el9_9), via keycloak-base. Niet weg te nemen in dit
+      repo: quay.io/keycloak/keycloak:26.8.2 is de nieuwste release en draagt 3.34.1-11.el9_8,
+      en de ubi-micro-base heeft geen pakketbeheer waarmee wij het pakket in onze laag kunnen
+      verversen.
+    expired_at: 2027-01-27
+  - id: CVE-2026-119379
+    purls:
+      - pkg:rpm/redhat/sqlite-libs
+    statement: >-
+      HIGH in sqlite-libs (fix in 3.34.1-12.el9_9), via keycloak-base. Niet weg te nemen in dit
+      repo: quay.io/keycloak/keycloak:26.8.2 is de nieuwste release en draagt 3.34.1-11.el9_8,
+      en de ubi-micro-base heeft geen pakketbeheer waarmee wij het pakket in onze laag kunnen
+      verversen.
+    expired_at: 2027-01-27
+  - id: CVE-2026-119586
+    purls:
+      - pkg:rpm/redhat/sqlite-libs
+    statement: >-
+      HIGH in sqlite-libs (fix in 3.34.1-12.el9_9), via keycloak-base. Niet weg te nemen in dit
+      repo: quay.io/keycloak/keycloak:26.8.2 is de nieuwste release en draagt 3.34.1-11.el9_8,
+      en de ubi-micro-base heeft geen pakketbeheer waarmee wij het pakket in onze laag kunnen
+      verversen.
     expired_at: 2027-01-27
   - id: CVE-2026-13506
     statement: >-
@@ -787,13 +805,6 @@ vulnerabilities:
       met een patch- of minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste
       25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-55797
-    statement: >-
-      HIGH in github.com/argoproj/argo-cd/v3, via argocd-rig. Niet weg te nemen met een patch-
-      of minor-bump in dit repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een rebase
-      van de patches in images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-images,
-      en is een eigen taak.
-    expired_at: 2026-12-01
   - id: CVE-2026-55831
     statement: >-
       HIGH in io.netty:netty-codec-http, via keycloak-base. Niet weg te nemen met een patch- of
@@ -918,12 +929,12 @@ vulnerabilities:
     expired_at: 2027-01-27
   - id: CVE-2026-63209
     statement: >-
-      HIGH in github.com/klauspost/compress (fix in 1.18.7), via mc, kopia, argocd-base en argocd-
-      rig. Nog niet weg te nemen in dit repo: mc is gearchiveerd en kopia 0.23.1 is de nieuwste
-      release; argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een rebase van de patches in
-      images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-images, en is een eigen taak.
-      Kijk opnieuw zodra een nieuwe kopia-release verschijnt.
-    expired_at: 2026-12-01
+      HIGH in github.com/klauspost/compress (fix in 1.18.7), via mc, kopia, argocd-base en
+      argocd-rig. Nog niet weg te nemen in dit repo: mc is gearchiveerd, kopia 0.23.1 is de
+      nieuwste release, en argocd-rig wordt buiten dit repo gebouwd
+      (images/argocd-rig/Taskfile.yaml, push naar ghcr.io/minbzk/base-images) en de pin is een
+      deploybeslissing. Gemeten op 1 december 2026.
+    expired_at: 2027-01-05
   - id: CVE-2026-68494
     statement: >-
       HIGH in com.fasterxml.jackson.core:jackson-core, via keycloak-base. Niet weg te nemen met
@@ -973,13 +984,6 @@ vulnerabilities:
       patch- of minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste
       25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-77459
-    statement: >-
-      CRITICAL in github.com/argoproj/argo-cd/v3, via argocd-rig. Niet weg te nemen met een
-      patch- of minor-bump in dit repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een
-      rebase van de patches in images/argocd-rig/patches en een push naar
-      ghcr.io/minbzk/base-images, en is een eigen taak.
-    expired_at: 2026-12-01
   - id: CVE-2026-78661
     paths:
       - home/argocd/.config/kustomize/plugin/viaduct.ai/v1/ksops/ksops
@@ -1046,17 +1050,6 @@ vulnerabilities:
       de laatste release en MinIO publiceert niets meer; quay.io/argoproj/argocd:v2.14.21 is de
       laatste 2.14-patch; sops 3.13.3 is de laatste release.
     expired_at: 2027-01-12
-  - id: CVE-2026-84782
-    purls:
-      - pkg:deb/ubuntu/libssl3t64?distro=ubuntu-26.04
-      - pkg:deb/ubuntu/openssl?distro=ubuntu-26.04
-      - pkg:deb/ubuntu/openssl-provider-legacy?distro=ubuntu-26.04
-    statement: >-
-      HIGH in libssl3t64, openssl, openssl-provider-legacy, via argocd-rig. Niet weg te nemen
-      met een patch- of minor-bump in dit repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6
-      vraagt een rebase van de patches in images/argocd-rig/patches en een push naar
-      ghcr.io/minbzk/base-images, en is een eigen taak.
-    expired_at: 2026-12-01
   - id: CVE-2026-84939
     statement: >-
       CRITICAL in org.freemarker:freemarker, via keycloak-base. Niet weg te nemen met een patch-
@@ -1104,12 +1097,6 @@ vulnerabilities:
       een patch- of minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste
       25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-9086
-    statement: >-
-      HIGH in org.keycloak:keycloak-services, via keycloak-base. Niet weg te nemen in dit repo:
-      quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch en de fix zit pas in Keycloak 26,
-      een major die een eigen migratie vraagt (fix in 26.6.4).
-    expired_at: 2026-12-01
   - id: CVE-2026-91776
     statement: >-
       HIGH in com.fasterxml.jackson.core:jackson-databind, via keycloak-base. Niet weg te nemen
@@ -1122,15 +1109,6 @@ vulnerabilities:
       met een patch- of minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste
       25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-92392
-    purls:
-      - pkg:deb/ubuntu/libcurl3t64-gnutls?distro=ubuntu-26.04
-    statement: >-
-      HIGH in libcurl3t64-gnutls, via argocd-rig. Niet weg te nemen met een patch- of minor-bump
-      in dit repo: argocd-rig v3.5.1-rig2 herbouwen op v3.5.6 vraagt een rebase van de patches
-      in images/argocd-rig/patches en een push naar ghcr.io/minbzk/base-images, en is een eigen
-      taak.
-    expired_at: 2026-12-01
   - id: CVE-2026-97031
     statement: >-
       HIGH in stdlib, via argocd-base, argocd-rig, chisel, cmp-tools, kopia, mc, sops. Niet weg
@@ -1164,12 +1142,6 @@ vulnerabilities:
       patch- of minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste
       25.0-patch.
     expired_at: 2027-01-27
-  - id: CVE-2026-9800
-    statement: >-
-      HIGH in org.keycloak:keycloak-services, via keycloak-base. Niet weg te nemen in dit repo:
-      quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch en de fix zit pas in Keycloak 26,
-      een major die een eigen migratie vraagt (fix in 26.6.4).
-    expired_at: 2026-12-01
   - id: GHSA-6v7p-g79w-8964
     statement: >-
       HIGH in msgpack 1.1.2, via de vendor-map van pip in de python-slim base van

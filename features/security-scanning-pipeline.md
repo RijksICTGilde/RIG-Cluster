@@ -270,7 +270,8 @@ afspraken:
   niet meteen een PR, zodat een gecompromitteerde of ingetrokken release de kans krijgt om
   op te vallen voordat wij hem binnenhalen;
 - **selectieve auto-merge**: alleen patch en minor, en alleen voor het bouwgereedschap (de
-  GitHub Actions en `.tool-versions`). De manifesten, de base-images en de
+  GitHub Actions, `.tool-versions` en de tools in een Dockerfile-ARG). De manifesten, de
+  base-images in `FROM` en de
   app-afhankelijkheden blijven een merge die iemand doet. Een major komt alleen op het
   Dependency Dashboard, en een digest-update gaat ook niet mee: bij een action die op een
   SHA staat met een major-only versiecommentaar komt een verplaatste tag binnen als

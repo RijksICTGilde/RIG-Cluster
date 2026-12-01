@@ -45,30 +45,9 @@ on:
       - 'Taskfile.yaml'
       # De opstart van de CNPG-image, die keycloak-live en postgres-live meegeven.
       - 'scripts/postgres-standalone-start.sh'
+  # Een PR draait altijd alles: de verplichte check All Tests Passed moet er dan ook zijn.
   pull_request:
     branches: [main]
-    paths:
-      - 'operations-manager/**'
-      - '.github/workflows/integration-tests.yaml'
-      - 'docker-compose.dev.yaml'
-      - 'images/keycloak-zad/**'
-      # De pins van de live groepen, zie de toelichting bij push.
-      - 'infrastructure/bootstrap/infrastructure/keycloak/**'
-      - 'infrastructure/bootstrap/infrastructure/postgresql/**'
-      - 'infrastructure/bootstrap/infrastructure/minio/**'
-      - 'infrastructure/bootstrap/infrastructure/forgejo/**'
-      - 'infrastructure/bootstrap/infrastructure/mail/**'  # voor job startup-live
-      # De pins van het wegwerpcluster van kubernetes-live en argocd-live: de node-image,
-      # de ArgoCD-CR met zijn image en version, de CMP-sidecar met zijn eigen digest, en het
-      # voorbereide manifest van de ArgoCD-operator.
-      - 'bootstrap/sandbox/kind-config.yaml'
-      - 'bootstrap/rig-system/kustomize/overlays/sandboxed-local/argocd-deployment.yaml'
-      - 'bootstrap/rig-system/kustomize/configmap-sops-plugin.yaml'
-      - 'bootstrap/rig-system/kustomize/components/sops-plugin/**'
-      - 'bootstrap/crd/**'
-      - 'Taskfile.yaml'
-      # De opstart van de CNPG-image, die keycloak-live en postgres-live meegeven.
-      - 'scripts/postgres-standalone-start.sh'
 
 permissions:
   contents: read
@@ -286,7 +265,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -338,7 +317,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen postgresql-client
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -385,7 +364,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -430,7 +409,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -476,13 +455,13 @@ jobs:
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
       - name: Install kind, kubectl and Task
         run: |
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -542,13 +521,13 @@ jobs:
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
       - name: Install kind, kubectl and Task
         run: |
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -607,13 +586,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -674,13 +653,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -692,7 +671,7 @@ jobs:
         run: sudo apt-get install -y age
       - name: Install sops
         run: |
-          curl -fsSLo /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
+          curl -fsSL --retry 3 --retry-all-errors -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
           echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  /tmp/sops" | sha256sum -c -
           chmod +x /tmp/sops
           sudo mv /tmp/sops /usr/local/bin/sops

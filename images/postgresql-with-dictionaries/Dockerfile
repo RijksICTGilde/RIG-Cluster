@@ -3,7 +3,7 @@
 # from the Debian mirror; building pgvector on it fails at apt-get install.
 # De build-datumstempel in de tag is het derde cijfer dat CNPG niet publiceert; hij wijst
 # altijd naar dezelfde build, en de packageRule voor dit image in renovate.json houdt hem bij.
-FROM ghcr.io/cloudnative-pg/postgresql:17.11-202611090810-standard-bookworm@sha256:68b520280153de84b294740b8a96d47918e31e4640cfa93cfb8131289aae3b88
+FROM ghcr.io/cloudnative-pg/postgresql:17.12-202611300810-standard-bookworm@sha256:c9b09756f0d36b1a38a4dc7b88ad2cd2b368790461dcace4000f6770ec2b07bb
 
 USER root
 
