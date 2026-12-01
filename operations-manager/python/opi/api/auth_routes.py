@@ -124,13 +124,11 @@ async def auth_callback(request: Request) -> Response:
         error_code = getattr(e, "error", "unknown_error")
         logger.warning(f"OAuth callback failed: {error_code} - {error_description}")
 
-        error_param = quote_plus(f"OAuth error: {error_description}")
-        return RedirectResponse(url=f"/?error={error_param}", status_code=302)
+        return RedirectResponse(url="/", status_code=302)
 
     except Exception as e:  # noqa: BLE001  # the outer boundary of this request; it must still answer
         logger.error(f"Unexpected error during OAuth callback: {e}")
-        error_param = quote_plus("Authentication failed. Please try again.")
-        return RedirectResponse(url=f"/?error={error_param}", status_code=302)
+        return RedirectResponse(url="/", status_code=302)
 
 
 @auth_router.get("/logout")

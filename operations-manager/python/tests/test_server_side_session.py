@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, Mock
 
 import opi.api.auth_routes as auth_routes_module
 import pytest
+from authlib.integrations.starlette_client import OAuthError
 from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
@@ -283,6 +284,34 @@ def test_the_login_callback_rotates_the_session_id(
     assert fresh != planted, "the browser gets a new id"
     assert store._rows[fresh]["user"]["email"] == "dev@example.org", "the identity landed on the new id"
     store_user.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "broken_keycloak",
+    [
+        SimpleNamespace(
+            authorize_access_token=AsyncMock(
+                side_effect=OAuthError(error="access_denied", description="User cancelled")
+            )
+        ),
+        SimpleNamespace(authorize_access_token=AsyncMock(side_effect=RuntimeError("Keycloak is weg"))),
+    ],
+    ids=["oauth-error", "unexpected-error"],
+)
+def test_a_failed_callback_redirects_to_the_root_without_a_query(
+    store: InMemorySessionStore, broken_keycloak: SimpleNamespace
+) -> None:
+    """A message in ``?error=`` is forgeable and would stay in the address bar and logs."""
+    app = FastAPI()
+    app.include_router(auth_router)
+    app.state.oauth = SimpleNamespace(keycloak=broken_keycloak)
+    app.add_middleware(ServerSideSessionMiddleware, secret_key=SECRET, max_age=MAX_AGE, https_only=False, store=store)
+    client = TestClient(app)
+
+    response = client.get("/auth/callback", follow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.headers["location"] == "/"
 
 
 def test_a_tampered_cookie_is_an_empty_session(client: TestClient) -> None:

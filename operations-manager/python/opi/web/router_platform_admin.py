@@ -8,7 +8,6 @@ and the switch can only ever set one of the two flows the blueprint created.
 from __future__ import annotations
 
 import logging
-from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -19,6 +18,7 @@ from opi.core.authz.actions import Action, action
 from opi.core.config import settings
 from opi.http.auth.auth_decorators import require_platform_admin, requires_sso, requires_step_up
 from opi.http.auth.step_up_conditions import always_requires_step_up
+from opi.http.flash import Notice, flash, pop_notice
 from opi.http.render.menu import get_menu_items
 from opi.services.sso_outage import read_status, set_outage
 from opi.services.step_up import StepUpAction
@@ -58,6 +58,8 @@ async def platform_actions(request: Request) -> Response:
             detail="De stand van de inlogweg is nu niet op te vragen. Probeer het over een minuut opnieuw.",
         ) from e
 
+    notice = pop_notice(request)
+
     return render(
         request,
         template="bg/admin-platform.html.j2",
@@ -66,7 +68,7 @@ async def platform_actions(request: Request) -> Response:
             "menu_items": get_menu_items(user),
             "sso_status": status,
             "csrf_token": ensure_csrf_token(request),
-            "success_message": request.query_params.get("success"),
+            "success_message": notice.text if notice else None,
             **build_lotc_admin(user=user, current_path=PATH),
         },
     )
@@ -101,8 +103,7 @@ async def set_sso_outage(request: Request) -> Response:
         status.browser_flow,
     )
 
-    message = "Storingsstand aan: inloggen via e-mail kan nu" if status.outage_active else "Storingsstand uit"
-    url = f"{PATH}?success={quote_plus(message)}"
+    flash(request, Notice.SSO_OUTAGE_ON if status.outage_active else Notice.SSO_OUTAGE_OFF)
     if request.headers.get("HX-Request"):
-        return HTMLResponse(content="", headers={"HX-Redirect": url})
-    return RedirectResponse(url=url, status_code=303)
+        return HTMLResponse(content="", headers={"HX-Redirect": PATH})
+    return RedirectResponse(url=PATH, status_code=303)

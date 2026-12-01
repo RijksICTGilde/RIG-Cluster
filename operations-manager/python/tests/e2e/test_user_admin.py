@@ -236,7 +236,7 @@ class TestUserCreateFlow:
 
         # De route antwoordt met HX-Redirect, dus de navigatie start NA het antwoord:
         # zonder het wachten op de laadstand leest content() een pagina in beweging.
-        beheer_page.wait_for_url(f"**{USERS_URL}?success=*")
+        beheer_page.wait_for_url(f"**{USERS_URL}")
         beheer_page.wait_for_load_state("networkidle")
         content = beheer_page.content()
         assert "Nieuwe Gebruiker" in content
@@ -316,7 +316,7 @@ class TestBevestigingMetVijandigeNaam:
         beheer_page.locator("input[name='email']").fill(email)
         beheer_page.locator("input[name='full_name']").fill(self.VIJANDIGE_NAAM)
         beheer_page.locator("button[type='submit'], input[type='submit']").first.click()
-        beheer_page.wait_for_url(f"**{USERS_URL}?success=*")
+        beheer_page.wait_for_url(f"**{USERS_URL}")
 
         service = get_in_memory_user_service()
         return next(uid for uid, u in service._users.items() if u["email"] == email)
@@ -356,7 +356,7 @@ class TestBevestigingMetVijandigeNaam:
         verwijderen.locator("button[type='submit']").first.click()
         dialoog.wait_for(state="visible", timeout=5000)
         beheer_page.locator("#bevestiging-doorgaan").click()
-        beheer_page.wait_for_url(f"**{USERS_URL}?success=Gebruiker+verwijderd")
+        beheer_page.wait_for_url(f"**{USERS_URL}")
         assert not get_in_memory_user_service()._users.get(user_id), "bevestigen verwijderde de gebruiker niet"
 
 
@@ -402,7 +402,7 @@ class TestStepUpInDeBrowser:
         self._codeveld(auth_page).fill("000000")
         auth_page.locator("#edit-section-inner button:has-text('Bevestigen')").first.click()
 
-        auth_page.wait_for_url(f"**{USERS_URL}?success=*", timeout=15000)
+        auth_page.wait_for_url(f"**{USERS_URL}", timeout=15000)
         auth_page.wait_for_load_state("networkidle")
         assert "Na De Code" in auth_page.content()
 

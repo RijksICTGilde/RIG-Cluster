@@ -567,7 +567,6 @@ def page_data(slug: str) -> dict[str, Any]:
             "approvals_getoond": len(requests),
             "approval_status": "",
             "approval_statussen": APPROVAL_STATUSSEN,
-            "success_message": "",
         }
 
     if slug in ("project-details", "project-tabs", "project-context"):
