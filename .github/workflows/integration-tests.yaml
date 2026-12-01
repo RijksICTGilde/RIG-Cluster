@@ -265,7 +265,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -317,7 +317,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen postgresql-client
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -364,7 +364,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -409,7 +409,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -455,13 +455,13 @@ jobs:
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
       - name: Install kind, kubectl and Task
         run: |
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -521,13 +521,13 @@ jobs:
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
       - name: Install kind, kubectl and Task
         run: |
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -586,13 +586,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
@@ -653,13 +653,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
+          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
           chmod +x kind
           sudo mv kind /usr/local/bin/kind
-          curl -fsSLO "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
+          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
           chmod +x kubectl
           sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL -o task.tar.gz \
+          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
             https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
           tar -xzf task.tar.gz task
           sudo mv task /usr/local/bin/task
