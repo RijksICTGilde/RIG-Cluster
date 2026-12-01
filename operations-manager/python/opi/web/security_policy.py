@@ -1,4 +1,5 @@
-"""``SECURITY.md`` from the root of the repo as HTML, for the ``/security`` page.
+"""Markdown files from the root of the repo as HTML: ``SECURITY.md`` for ``/security`` and
+``PRIVACY.md`` for ``/privacy``.
 
 One source: the file GitHub shows is the file the page shows. It is converted once, on the
 first request, and served from memory after that.
@@ -18,12 +19,9 @@ if TYPE_CHECKING:
 
 _OPI_DIR = Path(__file__).resolve().parent.parent
 
-#: In the image the file sits next to ``opi/`` (the Dockerfile copies it into ``/app``); in a
-#: checkout it sits two directories up, in the root of the repo.
-_CANDIDATES = (
-    _OPI_DIR.parent / "SECURITY.md",
-    _OPI_DIR.parent.parent.parent / "SECURITY.md",
-)
+#: In the image the files sit next to ``opi/`` (the Dockerfile copies them into ``/app``); in a
+#: checkout they sit two directories up, in the root of the repo.
+_SEARCH_DIRS = (_OPI_DIR.parent, _OPI_DIR.parent.parent.parent)
 
 _ABSOLUTE = re.compile(r"^(?:[a-z][a-z0-9+.-]*:|#|/)", re.IGNORECASE)
 
@@ -45,7 +43,7 @@ def _rewrite(tokens: list[Token]) -> None:
                     child.attrSet("href", REPO_BLOB_URL + href)
 
 
-def render_security_policy(markdown: str) -> str:
+def render_repo_markdown(markdown: str) -> str:
     """Convert the markdown to HTML, letting no raw HTML from the source through."""
     md = MarkdownIt("commonmark", {"html": False}).enable("table")
     tokens = md.parse(markdown)
@@ -54,13 +52,14 @@ def render_security_policy(markdown: str) -> str:
 
 
 @cache
-def security_policy_html() -> str:
-    """``SECURITY.md`` as HTML.
+def repo_markdown_html(filename: str) -> str:
+    """``filename`` from the root of the repo as HTML.
 
     Raises:
         FileNotFoundError: when the file sits in neither place.
     """
-    for path in _CANDIDATES:
+    for directory in _SEARCH_DIRS:
+        path = directory / filename
         if path.is_file():
-            return render_security_policy(path.read_text(encoding="utf-8"))
-    raise FileNotFoundError("SECURITY.md staat niet naast opi/ en niet in de root van de repo")
+            return render_repo_markdown(path.read_text(encoding="utf-8"))
+    raise FileNotFoundError(f"{filename} is neither next to opi/ nor in the root of the repo")

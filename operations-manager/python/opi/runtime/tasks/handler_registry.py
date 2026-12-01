@@ -54,6 +54,7 @@ def task_handlers() -> dict[TaskType, Callable[..., Any]]:
     )
     from opi.runtime.tasks.task_handlers_rollout import handle_rollout_project
     from opi.services.catalog.attachments.task import handle_configure_attachment, handle_delete_attachment
+    from opi.services.catalog.deployment_shutdown.task import handle_shutdown_transition
     from opi.services.catalog.sleep_mode.task import handle_sleep_transition
 
     return {
@@ -71,6 +72,8 @@ def task_handlers() -> dict[TaskType, Callable[..., Any]]:
         TaskType.ROTATE_CREDENTIALS: handle_rotate_credentials,
         TaskType.SLEEP_DEPLOYMENT: handle_sleep_transition,
         TaskType.WAKE_DEPLOYMENT: handle_sleep_transition,
+        TaskType.SHUTDOWN_DEPLOYMENT: handle_shutdown_transition,
+        TaskType.START_DEPLOYMENT: handle_shutdown_transition,
         TaskType.REFRESH_PROJECT: handle_refresh_project,
         TaskType.ROLLOUT_PROJECT: handle_rollout_project,
         TaskType.ROTATE_PROJECT_KEY: handle_rotate_project_key,

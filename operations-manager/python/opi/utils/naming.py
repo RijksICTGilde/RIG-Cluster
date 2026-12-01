@@ -155,7 +155,7 @@ def sanitize_kubernetes_name(name: str, max_length: int = 63) -> str:
         return "unnamed"
 
     sanitized = re.sub(r"[^a-z0-9-]", "-", name.lower())
-    sanitized = re.sub(r"^-+|-+$", "", sanitized)
+    sanitized = sanitized.strip("-")
     sanitized = re.sub(r"-+", "-", sanitized)
 
     if len(sanitized) > max_length:
@@ -1474,6 +1474,20 @@ def generate_tls_secret_name(ingress_name: str) -> str:
         'frontend-api-v1users-tls'
     """
     return f"{ingress_name}-tls"
+
+
+def generate_listener_name(hostname: str) -> str:
+    """The Gateway API listener name for a hostname.
+
+    Derived from the hostname and nothing else: several components can publish on one
+    hostname, and they must all attach to the SAME listener. A name per component would
+    give one hostname two listeners, which the Gateway refuses as a conflict.
+
+    Example:
+        >>> generate_listener_name("app.voorbeeld.nl")
+        'app-voorbeeld-nl'
+    """
+    return sanitize_kubernetes_name(hostname)
 
 
 def normalize_base_domain(base_domain: str, max_length: int = 50) -> str:

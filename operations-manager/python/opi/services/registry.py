@@ -22,6 +22,7 @@ from opi.services.catalog.authorization_wall import AuthorizationWallService
 from opi.services.catalog.base import ConfigLayer, DeploymentPageContext, ProjectPageContext, Service
 from opi.services.catalog.cross_domain_access import CrossDomainAccessService
 from opi.services.catalog.deployment_health import DeploymentHealthService
+from opi.services.catalog.deployment_shutdown import DeploymentShutdownService
 from opi.services.catalog.health_check import HealthCheckService
 from opi.services.catalog.image_registries import ImageRegistriesService
 from opi.services.catalog.invite import InviteService
@@ -75,6 +76,7 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.CROSS_DOMAIN_ACCESS: CrossDomainAccessService(),
     ServiceType.VLAM: VlamService(),
     ServiceType.DEPLOYMENT_HEALTH: DeploymentHealthService(),
+    ServiceType.DEPLOYMENT_SHUTDOWN: DeploymentShutdownService(),
     ServiceType.USER_ENV_VARS: UserEnvVarsService(),
     ServiceType.ALIASES: AliasesService(),
 }

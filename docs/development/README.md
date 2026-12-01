@@ -17,6 +17,7 @@ point at real files and symbols, and delete a claim rather than let it rot.
 | [toetsen.md](toetsen.md) | De lagen van de toetsen, wanneer welke laag draait, wat er niet in de suite hoort, de live groep per afhankelijkheid, en waar een nieuwe actie zijn toets en zijn regel op de kaart krijgt |
 | [sops-sleutel-in-het-cluster.md](sops-sleutel-in-het-cluster.md) | `sops-age-key`: een naam in veel namespaces met per namespace een andere inhoud, en wat dat betekent als je de platformsleutel vervangt |
 | [SECURITY.md](../../SECURITY.md) | Het beveiligingsbeleid: hoe je een kwetsbaarheid meldt en wat je dan van ons mag verwachten |
+| [PRIVACY.md](../../PRIVACY.md) | De privacyverklaring: welke persoonsgegevens ZAD vastlegt en hoe lang |
 
 ## Which folder for what
 

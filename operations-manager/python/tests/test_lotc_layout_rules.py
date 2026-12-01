@@ -43,6 +43,7 @@ def test_cards_are_built_with_the_panel_macro() -> None:
 #: Pages with neither a page head nor a panel, so an import would go unused.
 WITHOUT_PATTERNS = {
     "security.html.j2": "SECURITY.md carries its own heading, and it is reading text, not a panel",
+    "privacy.html.j2": "PRIVACY.md carries its own heading, and it is reading text, not a panel",
 }
 
 

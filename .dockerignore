@@ -5,8 +5,9 @@
 
 # Documentation
 *.md
-# De pagina /security toont dit bestand (opi/web/security_policy.py).
+# Shown on /security and /privacy (opi/web/security_policy.py).
 !SECURITY.md
+!PRIVACY.md
 docs/
 README*
 

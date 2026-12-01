@@ -101,6 +101,8 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
         "POST",
         "/api/v2/projects/{project_name}/deployments/{deployment_name}/:rotate-credentials",
     ): Action.SERVICE_ACTION,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:shut-down"): Action.DEPLOYMENT_WRITE,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:start"): Action.DEPLOYMENT_WRITE,
     ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/components"): Action.COMPONENT_LINK,
     (
         "PUT",
@@ -265,6 +267,18 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PATCH",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
         "/api/v2/projects/{project_name}/services/postgresql-database/config/deployment/{deployment_name}",
     ): Action.SERVICE_CONFIGURE,
     (
@@ -346,6 +360,18 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     (
         "PUT",
         "/api/v2/projects/{project_name}/services/temp-storage/config/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PATCH",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",

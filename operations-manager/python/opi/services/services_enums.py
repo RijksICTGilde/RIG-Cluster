@@ -58,6 +58,10 @@ class ServiceType(Enum):
     # state of a running deployment means, weighing what other services report about it.
     DEPLOYMENT_HEALTH = "deployment-health"
 
+    # Deployment shutdown: platform-owned system service that switches one deployment off
+    # on purpose and back on, with the reason recorded (not user-selectable).
+    DEPLOYMENT_SHUTDOWN = "deployment-shutdown"
+
     # Cross-domain network access: allow this project's pods to reach, and be reached by,
     # named deployments/components of other projects on explicit ports (NetworkPolicy).
     CROSS_DOMAIN_ACCESS = "cross-domain-access"

@@ -72,6 +72,10 @@ INVENTARIS: dict[str, Schrijver] = {
         "dezelfde slaapstaat, maar vanuit de nachtelijke veger",
         "test_de_hele_slaapcyclus_blijft_geldig",
     ),
+    "opi/services/catalog/deployment_shutdown/flow.py": Schrijver(
+        "deployments[].shutdown: reden, actor en tijdstip (via state.py)",
+        "test_switching_off_and_on_stays_valid",
+    ),
     # ---- door de gebruiker gestuurde schrijvers: enforce_validation=True ----
     "opi/manager/project_manager.py": Schrijver(
         "vrijwel elk deel: componenten, deployments, diensten en hun config, registries, bijlagen",
@@ -139,6 +143,10 @@ INVENTARIS: dict[str, Schrijver] = {
     "opi/api/router.py": Schrijver(
         "het projectbestand zoals een zelfbedieningsaanvraag het aanlevert",
         "test_the_generated_file_passes_the_save_gates (tests/test_create_project_api.py)",
+    ),
+    "opi/web/router.py": Schrijver(
+        "haalt een veld uit een manual-item (release_component_resource_pin, RC-518)",
+        "test_releasing_a_resource_pin_stays_valid",
     ),
     "opi/services/api_token_service.py": Schrijver(
         "leden onder users: een service account toevoegen of verwijderen, een rol wijzigen, "

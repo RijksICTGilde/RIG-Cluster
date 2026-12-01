@@ -98,7 +98,7 @@ het herverwerken erna was al een taak, dus de dialoog meldde succes voordat het 
 begon. Nu zit alles in één taak die je kunt volgen.
 
 Waar "Ok" je heen brengt hangt van het taaktype af
-(`ON_COMPLETE_BY_TASK_TYPE` in `opi/web/task_progress.py`): terug naar `/projects` als het
+(`ON_COMPLETE_BY_TASK_TYPE` in `opi/http/task_progress.py`): terug naar `/projects` als het
 project zelf weg is, naar de pagina zonder hash als de deployment weg is, en anders
 gewoon herladen.
 
@@ -135,7 +135,7 @@ projectdetailpagina aanstuurt.
 
 ## Het fragment wordt één keer gerenderd
 
-`render_progress_fragment()` (`opi/web/task_progress.py`) rendert het sjabloon en geeft
+`render_progress_fragment()` (`opi/http/task_progress.py`) rendert het sjabloon en geeft
 dat terug -- zonder het daarna nog door het filter `process_components` te halen. Dat
 filter is bedoeld voor HTML die tijdens het verzoek is opgebouwd (formuliervelden); op
 een sjabloonbestand is het overbodig, want de componentextensie heeft `<c-...>` al bij

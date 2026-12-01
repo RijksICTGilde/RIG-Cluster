@@ -3,8 +3,9 @@
 
   Overname van project-details/section-deployment-actions.html.j2: dezelfde poort
   (alleen admin/owner), dezelfde twee vaste knoppen in dezelfde volgorde, en daarna de
-  knoppen die de diensten leveren (databaseconsole, job uitvoeren, slapen/wekken,
-  cross-domain). Dezelfde flow-id's en dezelfde bevestigings-URL's.
+  knoppen die de diensten leveren (databaseconsole, slapen/wekken, cross-domain).
+  Dezelfde flow-id's en dezelfde bevestigings-URL's. "Job uitvoeren" staat bij de vaste
+  knoppen: elke deployment heeft die actie, ook zonder database.
 
   De index in het projectbestand telt door en wordt NIET meegesorteerd: die index IS de
   flow-id van de bewerk-dialoog, dus sorteren zonder dat zou "Images bewerken" stilletjes
@@ -58,6 +59,14 @@
                               label="Webadres wijzigen" @click="{{ webadres }}" />
                     <c-button type="warning" size="sm" show-icon="before" icon="trash"
                               label="Deployment verwijderen" @click="{{ verwijderen }}" />
+
+                    {# Een vaste actie op elke deployment, ook zonder database: de job krijgt
+                       de databaseverbinding alleen mee als de deployment er een heeft. #}
+                    {% if jobs_enabled | default(false) and can('job.run', deployment=deployment.name) %}
+                    {% set job_uitvoeren = "openServiceModal('/projects/" ~ project.name ~ "/jobs/" ~ deployment.name ~ "/modal', 'Job uitvoeren - " ~ deployment.name ~ "')" %}
+                    <c-button type="secondary" size="sm" show-icon="before" icon="play"
+                              label="Job uitvoeren" @click="{{ job_uitvoeren }}" />
+                    {% endif %}
 
                     {% for action in deployment_service_actions.get(deployment.name, []) if action.visible %}
                     {% set doel = action.modal_endpoint if action.modal_endpoint else "/projects/" ~ project.name ~ "/deployments/" ~ deployment.name ~ "/actions/" ~ (action | deployment_action_key) ~ "/confirm" %}

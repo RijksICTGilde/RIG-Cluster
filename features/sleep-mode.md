@@ -213,6 +213,12 @@ de twee `zadctl service sleep-mode`-commando's waren onbruikbaar.
   Aanmaken vuurt bovendien dezelfde `ActionEvent.REDEPLOY`-hook als een image-update, dus de
   slaapklok begint in de commit die de deployment aanmaakt in plaats van bij de volgende
   sweep.
+- **De auto-tuner laat een slapende deployment staan.** Een slapende deployment heeft alleen
+  nog de wekker als pod, en die is geen maat voor de app: op staging mat de tuner op 24
+  november 2026 de wekker van `jh-vkd/staging` (8Mi) en zette de hub op 25Mi, waarna
+  JupyterHub niet meer startte. De tuner meet de deployment niet zolang sleep-mode
+  `expects_no_application_pods` meldt, en meet buiten de slaapstand alleen pods van het
+  component zelf, nooit `{naam}-waker-...`. Zie `features/auto-resource-tuning.md`.
 - **Commit-storm voorkomen.** De wekker doet single-flight (één wek-call per pod-leven), het
   wek-endpoint is idempotent, en de sweeper paced tussen projecten.
 - **De wekker vraagt alleen door als er iemand wacht.** Zie de volgende sectie; dat is de
@@ -284,6 +290,10 @@ Twee eigenschappen die hieraan vastzitten:
 - **Publiceren naar ghcr:** `task publish-waker` (multi-platform build + push, net als de
   andere base-images). Dat is de enige bouwweg: ook de sandbox pullt de gepubliceerde
   `:latest`, zodat er maar een tag in omloop is.
+
+Hetzelfde image draagt sinds RC-524 de uitgezet-pagina: `ZAD_WAKE_MODE=disabled` geeft op
+elk pad een vaste pagina met HTTP 503, belt OPI niet en heeft geen token nodig. Een
+publicatie van dit image raakt dus beide pagina's.
 
 De pagina hergebruikt bewust de vormgeving van de authorization sign-in card, zodat de twee
 pagina's consistent zijn.
@@ -372,3 +382,21 @@ manifests, state, token, router en sweeper):
 | `flow.py` | Wake/finish-wake/status-orchestratie (git) die beide ingangen delen |
 | `router.py` | De API-router |
 | `scheduler.py` | De sweeper |
+
+## Slaapstand is niet hetzelfde als uitgezet
+
+De slaapstand komt **vanzelf** terug: bij het eerste bezoek, en bij een uitrol. Dat is het
+hele punt ervan. Daarom is er een tweede, apart mechanisme voor een deployment die juist
+niet vanzelf terug moet komen: `deployments[].shutdown`, bewust gezet door een mens, per
+deployment, en alleen op te heffen met de knop "Aanzetten". Zie
+`features/applicatie-uitzetten.md`.
+
+Staat een deployment uit, dan raakt de slaapstand hem niet meer:
+
+- de sweeper slaat hem over (`plan_sweep`), dus er wordt geen deadline gestempeld en geen
+  vastgelopen `waking` teruggedraaid;
+- `flow.wake` weigert met `DeploymentShutDownError`; de API-route antwoordt 409, ook met een
+  geldig wektoken;
+- er wordt geen wekker gegenereerd. In plaats daarvan staat de uitgezet-pagina achter
+  dezelfde Service, uit hetzelfde image met `ZAD_WAKE_MODE=disabled`;
+- de knoppen "Deployment slapen" en "Applicatie wekken" verdwijnen uit het actiesblok.

@@ -26,6 +26,7 @@ phases:
   "3-opstarten": "gedaan: het hele opstarten (lifespan en run_startup_tasks) tegen alle echte afhankelijkheden tegelijk, in drie rondes plus een storing (groep startup_live)"
   "4-taken": "gedaan: elk TaskType als scenario tegen de echte afhankelijkheden, via de echte taakweg met een invariant per taak (groep tasks_live)"
   "5-in-cluster": "OPI en zijn afhankelijkheden als pod in het testcluster, zodat ook een taak die zelf een pod start echt gemeten wordt (issue #362)"
+  "6-deployment-shutdown-taak": "RC-524: SHUTDOWN_DEPLOYMENT en START_DEPLOYMENT toevoegen aan de keten in test_tasks_live.py, zoals SLEEP_DEPLOYMENT en WAKE_DEPLOYMENT er al in staan"
   later: "SeaweedFS, de mailconnector buiten het opstarten, metrics, DNS en wat de periodieke schedulers op hun interval doen"
 
 startup:
@@ -165,6 +166,11 @@ startup:
     where: lifespan
     dependencies:
       mail: {status: planned, phase: later}
+  - step: RoutingModeWatcher
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
+      postgres: {status: planned, phase: later}
   - step: ImagePullObserver
     where: lifespan
     dependencies:
@@ -257,6 +263,10 @@ startup:
     where: run_startup_tasks
     dependencies:
       postgres: {status: measured, test: test_restrict_platform_databases_locks_every_database_to_its_own_role}
+  - step: restrict_tenant_databases
+    where: run_startup_tasks
+    dependencies:
+      postgres: {status: measured, test: test_restrict_tenant_databases_closes_a_database_that_already_existed}
   - step: ensure_cmp_key_readers
     where: run_startup_tasks
     dependencies:
@@ -430,6 +440,16 @@ tasks:
       git: {status: measured, test: test_wake_deployment_scales_it_back_up}
       argocd: {status: measured, test: test_wake_deployment_scales_it_back_up}
       kubernetes: {status: measured, test: test_wake_deployment_scales_it_back_up}
+  - task: SHUTDOWN_DEPLOYMENT
+    dependencies:
+      git: {status: planned, phase: "6-deployment-shutdown-taak"}
+      argocd: {status: planned, phase: "6-deployment-shutdown-taak"}
+      kubernetes: {status: planned, phase: "6-deployment-shutdown-taak"}
+  - task: START_DEPLOYMENT
+    dependencies:
+      git: {status: planned, phase: "6-deployment-shutdown-taak"}
+      argocd: {status: planned, phase: "6-deployment-shutdown-taak"}
+      kubernetes: {status: planned, phase: "6-deployment-shutdown-taak"}
   - task: REFRESH_PROJECT
     dependencies:
       git: {status: measured, test: test_refresh_project_syncs_everything}

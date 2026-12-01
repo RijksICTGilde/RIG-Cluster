@@ -18,7 +18,7 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from opi.connectors.keycloak import RealmType
+from opi.connectors.keycloak import DEFAULT_BROWSER_FLOW, MAGIC_LINK_AUTHENTICATOR, RealmType
 from opi.core.config import settings
 from opi.manager.bootstrap.keycloak_setup import OPERATIONS_REALM_NAME, KeycloakSetup
 from tests.integration.keycloak_image import (
@@ -710,6 +710,29 @@ class TestFlows:
             (e.get("displayName"), e.get("requirement")) for e in executions
         ]
 
+    async def test_ensure_magic_link_browser_flow_builds_only_on_an_image_with_the_authenticator(
+        self, connector: KeycloakConnector, api: AdminApi, made_realm: str
+    ) -> None:
+        """RC-496: the group runs against the image production pins and against one built from
+        this source, so the assertion follows what the server carries. Measured against a real
+        server, because a mocked admin API cannot tell us whether the skip leaves the realm
+        untouched."""
+        providers = api.get(f"/admin/realms/{made_realm}/authentication/authenticator-providers")
+        carried = any(provider["id"] == MAGIC_LINK_AUTHENTICATOR for provider in providers)
+        before = [flow["alias"] for flow in api.flows(made_realm)]
+
+        changed = await connector.ensure_magic_link_browser_flow(made_realm, "SSO Rijk storing")
+
+        after = [flow["alias"] for flow in api.flows(made_realm)]
+        if carried:
+            assert changed is True
+            assert set(after) == {*before, "SSO Rijk storing"}
+            steps = api.executions(made_realm, "SSO Rijk storing")
+            assert [step.get("providerId") for step in steps] == ["auth-cookie", MAGIC_LINK_AUTHENTICATOR]
+        else:
+            assert changed is False
+            assert after == before
+
     async def test_create_restricted_browser_flow_gates_on_a_client_role(
         self, connector: KeycloakConnector, api: AdminApi, made_realm: str
     ) -> None:
@@ -978,6 +1001,83 @@ class TestFlows:
         assert await connector.delete_authentication_flow_by_alias(made_realm, "required-otp") is True
         assert not any(flow["alias"] == "required-otp" for flow in api.flows(made_realm))
         assert await connector.delete_authentication_flow_by_alias(made_realm, "required-otp") is False
+
+    async def test_clear_client_browser_flow_override(
+        self, connector: KeycloakConnector, api: AdminApi, made_realm: str
+    ) -> None:
+        await connector.create_oidc_client(
+            realm_name=made_realm,
+            client_id="gated-app",
+            redirect_uris=["https://app.example.invalid/callback"],
+        )
+        await connector.create_realm_role(made_realm, "project-user")
+        await connector.create_restricted_browser_flow_realm_role(
+            realm_name=made_realm, flow_alias="gate-realm", role_name="project-user"
+        )
+        await connector.set_client_authentication_flow_override(made_realm, "gated-app", "gate-realm")
+
+        assert (
+            await connector.clear_client_browser_flow_override(
+                realm_name=made_realm, client_id="gated-app", only_if_alias="gate-realm"
+            )
+            is True
+        )
+        assert not api.client(made_realm, "gated-app").get("authenticationFlowBindingOverrides", {}).get("browser")
+
+        # A second clear finds nothing left to clear.
+        assert (
+            await connector.clear_client_browser_flow_override(
+                realm_name=made_realm, client_id="gated-app", only_if_alias="gate-realm"
+            )
+            is False
+        )
+
+        # An override naming another flow is someone else's, and stays.
+        await connector.set_client_authentication_flow_override(made_realm, "gated-app", DEFAULT_BROWSER_FLOW)
+        assert (
+            await connector.clear_client_browser_flow_override(
+                realm_name=made_realm, client_id="gated-app", only_if_alias="gate-realm"
+            )
+            is False
+        )
+        stored = api.client(made_realm, "gated-app")
+        expected_flow_id = next(flow["id"] for flow in api.flows(made_realm) if flow["alias"] == DEFAULT_BROWSER_FLOW)
+        assert stored["authenticationFlowBindingOverrides"]["browser"] == expected_flow_id
+
+    async def test_clear_identity_provider_post_broker_login_flow(
+        self, connector: KeycloakConnector, api: AdminApi, keycloak_url: str, made_realm: str
+    ) -> None:
+        await connector.add_identity_provider(
+            realm_name=made_realm,
+            provider_alias="sso-rijk",
+            display_name="SSO Rijk",
+            client_id="broker-client",
+            client_secret="broker-secret",
+            discovery_url=f"{keycloak_url}/realms/master/.well-known/openid-configuration",
+        )
+        await connector.create_realm_role(made_realm, "project-user")
+        await connector.create_post_broker_login_flow_realm_role(
+            realm_name=made_realm, flow_alias="post-broker-realm", role_name="project-user"
+        )
+        await connector.set_identity_provider_post_broker_login_flow(made_realm, "sso-rijk", "post-broker-realm")
+
+        assert (
+            await connector.clear_identity_provider_post_broker_login_flow(
+                realm_name=made_realm, provider_alias="sso-rijk", only_if_prefix="post-broker-"
+            )
+            is True
+        )
+        assert not api.idp(made_realm, "sso-rijk").get("postBrokerLoginFlowAlias")
+
+        # A binding outside the prefix belongs to someone else, and stays.
+        await connector.set_identity_provider_post_broker_login_flow(made_realm, "sso-rijk", "first broker login")
+        assert (
+            await connector.clear_identity_provider_post_broker_login_flow(
+                realm_name=made_realm, provider_alias="sso-rijk", only_if_prefix="post-broker-"
+            )
+            is False
+        )
+        assert api.idp(made_realm, "sso-rijk")["postBrokerLoginFlowAlias"] == "first broker login"
 
 
 # ==================== Roles, groups and users ====================

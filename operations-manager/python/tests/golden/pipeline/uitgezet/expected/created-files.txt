@@ -1,0 +1,10 @@
+web-deployment.yaml
+web-service.yaml
+web-ingress.yaml
+web-shutdown-deployment.yaml
+web-shutdown-config.yaml
+web-platform-secret.yaml
+worker-deployment.yaml
+worker-service.yaml
+worker-platform-secret.yaml
+productie-tenant-baseline-network-policy.yaml

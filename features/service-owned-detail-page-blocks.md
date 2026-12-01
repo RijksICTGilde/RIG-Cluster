@@ -56,7 +56,7 @@ service must never call a connector itself.
 | Bijlagen | `attachments` |
 | Resource Metrics (per deployment) | `metrics-scraper` |
 | Backups (per deployment) + its `hx-get` fragment | every service with a `backup_label` |
-| Databaseconsole + Job uitvoeren modals and their routes | both PostgreSQL services |
+| Databaseconsole modal and its routes | both PostgreSQL services |
 
 Header, team, components, repositories, ArgoCD status, environment variables, the Taken
 table and the danger zone are genuinely general and stay in
@@ -74,17 +74,19 @@ mixin in `catalog/shared/`, and the collectors keep one copy:
 
 Page mixins no longer have to cooperate through `super()` (RC-39): a service carries every
 handler it inherits and the dispatch concatenates their contributions, so the PostgreSQL
-services are backupable *and* bring the console/job modals without either mixin knowing
+services are backupable *and* bring the console modal without either mixin knowing
 about the other. A mixin that forgot to chain used to swallow the other one's block.
 
 ## De endpoints van een blok staan bij het blok
 
-The backups block lazy-loads its rows over `hx-get`; the console and the job runner are
-modals with start/status/stop routes. Those routes live with the service that owns the block
+The backups block lazy-loads its rows over `hx-get`; the console is a modal with
+start/status/stop routes. Those routes live with the service that owns the block
 (`catalog/shared/backups.py`, `catalog/image_registries/web.py`,
-`catalog/shared/db_console.py`, `catalog/shared/jobs.py`), and the service hands them to the
-web app through `web_routers()`. A service keeps together what belongs to it, entry points
-included: that those routes point up out of the catalog (`opi/http` for the auth decorators
+`catalog/shared/db_console.py`), and the service hands them to the web app through
+`web_routers()`. The job runner used to be in that list and is not any more: every
+deployment has that action, so it sits in `opi/web/router_jobs.py` (`features/jobs.md`).
+A service keeps together what belongs to it, entry points included: that those routes
+point up out of the catalog (`opi/http` for the auth decorators
 and the render switch, the manager for the work) is the documented exception to the layers,
 chapter 5 of `docs/development/coding-rules.md`. A test per block reads the mounted
 `web_router`, so a lazy-loading block cannot lose the endpoint that fills it.

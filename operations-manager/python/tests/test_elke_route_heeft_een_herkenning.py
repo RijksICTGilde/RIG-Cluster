@@ -56,6 +56,7 @@ PUBLIEKE_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/eigen-domein"): "vaste uitleg over domeinnamen",
     ("GET", "/weergave"): "vaste uitleg over de weergave",
     ("GET", "/security"): "het beveiligingsbeleid; wie een kwetsbaarheid meldt is meestal niet ingelogd",
+    ("GET", "/privacy"): "the privacy statement; tells visitors what is recorded before they sign in",
     ("GET", "/permission-denied"): "de pagina waar de middleware naartoe stuurt bij een weigering",
     # De proefopstelling van de componentbibliotheek. De router zegt zelf dat hij publiek is
     # en dat er daarom alleen verzonnen waarden in mogen (opi/web/lotc_router.py).

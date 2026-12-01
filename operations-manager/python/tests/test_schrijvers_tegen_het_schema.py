@@ -37,6 +37,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from opi.services.catalog.deployment_shutdown import state as shutdown_state
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, set_domain_setting
 from opi.services.catalog.sleep_mode import service as sleep_service
 from opi.services.catalog.sleep_mode import state as sleep_state
@@ -231,6 +232,34 @@ def test_een_handmatig_gezette_waarde_blijft_geldig() -> None:
     poorten(project)
 
 
+def test_releasing_a_resource_pin_stays_valid() -> None:
+    """``opi/web/router.py``: the release endpoint calls ``release_user_resource_intent``
+    directly, writing a new ``manual`` entry carrying the remaining fields (RC-518)."""
+    project = _basis_project()
+    handler = ProjectFileHandler()
+    handler.apply_user_resource_intent(project, "api", {"requests_cpu": "50m", "limits_cpu": "1"}, origin="portal")
+    poorten(project)
+
+    released = handler.release_user_resource_intent(project, "api", ["limits_cpu"], origin="portal")
+
+    assert released == ["limits_cpu"], "without a release this test measures nothing"
+    poorten(project)
+
+
+def test_pinning_a_resource_field_by_migration_stays_valid() -> None:
+    """``opi/tools/resource_pin_migration.py``: pins the component's current value
+    without the user changing anything right now (RC-518, task 4)."""
+    project = _basis_project()
+    poorten(project)
+
+    pinned = ProjectFileHandler().pin_resource_fields(
+        project, "api", ["limits_memory"], reason="Migration RC-518: set by hand before RC-141"
+    )
+
+    assert pinned == ["limits_memory"], "without a pin this test measures nothing"
+    poorten(project)
+
+
 def test_de_wortelcomponent_bijstellen_blijft_geldig() -> None:
     """De OOM-reparatie schrijft ook op de wortelcomponent: resources en een eigen historie."""
     project = _basis_project()
@@ -410,6 +439,22 @@ def test_de_hele_slaapcyclus_blijft_geldig() -> None:
 
     assert sleep_service.to_awake(project, "productie", nu, timedelta(hours=1))
     assert sleep_state.read(project, "productie").wake_token, "het token blijft bij de deployment"
+    poorten(project)
+
+
+# ---------------------------------------------------------------------------
+# Deployment shutdown: OPI's own runtime state on the deployment (RC-524)
+# ---------------------------------------------------------------------------
+
+
+def test_switching_off_and_on_stays_valid() -> None:
+    """``deployments[].shutdown``, written and then removed again."""
+    project = _basis_project()
+
+    assert shutdown_state.shut_down(project, "productie", "Kwetsbaarheid in de huidige image", "boss@example.com")
+    poorten(project)
+
+    assert shutdown_state.start(project, "productie")
     poorten(project)
 
 

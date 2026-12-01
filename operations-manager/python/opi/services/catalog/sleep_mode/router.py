@@ -32,7 +32,12 @@ from opi.core.authz.actions import Action, action
 from opi.http.auth.endpoint_util import enforce
 from opi.services.catalog.sleep_mode import flow
 from opi.services.catalog.sleep_mode.api_models import SleepStatusResponse, WakeResponse
-from opi.services.catalog.sleep_mode.flow import DeploymentNotFoundError, InvalidWakeTokenError, WakeTimeoutError
+from opi.services.catalog.sleep_mode.flow import (
+    DeploymentNotFoundError,
+    DeploymentShutDownError,
+    InvalidWakeTokenError,
+    WakeTimeoutError,
+)
 from opi.services.catalog.sleep_mode.state import STATE_WAKING
 from opi.services.project_store import ConflictError, get_project_store
 
@@ -100,6 +105,7 @@ async def finish_wake_after_response(project_name: str, deployment_name: str) ->
     responses={
         200: {"model": WakeResponse, "description": "Nothing to do: the deployment was not sleeping."},
         202: {"model": WakeResponse, "description": "A wake started; the deployment is now waking."},
+        409: {"description": "The deployment was switched off on purpose and cannot be woken."},
     },
 )
 @action(Action.SLEEP_WAKE)
@@ -124,6 +130,10 @@ async def wake(
         result = await flow.wake(project_name, deployment_name, presented_token=token)
     except InvalidWakeTokenError as exc:
         raise HTTPException(status_code=401, detail="Invalid wake token") from exc
+    except DeploymentShutDownError as exc:
+        # 409 and not 403: the caller may well be allowed to wake deployments, this one is
+        # simply in a state that has no wake.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except DeploymentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if result.changed and result.state == STATE_WAKING:

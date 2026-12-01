@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from opi.services.catalog.deployment_shutdown import state as shutdown_state
 from opi.services.catalog.sleep_mode.api_models import DISABLED
 from opi.services.project import Project
 from opi.services.tasks import progress_steps
@@ -43,6 +44,10 @@ class InvalidWakeTokenError(Exception):
 
 class WakeTimeoutError(Exception):
     """The app did not come back before the waking deadline, so the wake really failed."""
+
+
+class DeploymentShutDownError(Exception):
+    """The deployment was switched off on purpose, so it may not be woken."""
 
 
 @dataclass
@@ -115,7 +120,7 @@ async def app_is_ready(project_data: dict, deployment: dict, config: Any) -> boo
     from opi.services.project_file_handler import ProjectFileHandler
     from opi.utils.naming import generate_unique_name
 
-    component = manifests.select_waker_component(project_data, deployment, config, ProjectFileHandler())
+    component = manifests.select_waker_component(project_data, deployment, config.waker_component, ProjectFileHandler())
     if component is None:
         return True
     unique_name = generate_unique_name(deployment.get("name", ""), component)
@@ -172,6 +177,16 @@ async def wake(
 
         if presented_token is not None:
             await _verify_token(project_data, deployment_name, presented_token)
+
+        # A deployment switched off on purpose has exactly one way back, and it is not
+        # this one: a leaked wake token, the waker page or the project key must not undo
+        # a security decision. Refused after the token check, so the answer says nothing
+        # about whether the presented token was right.
+        if shutdown_state.is_shut_down(project_data, deployment_name):
+            steps.failed(progress_steps.WAKE_REFUSED_SWITCHED_OFF)
+            raise DeploymentShutDownError(
+                f"Deployment '{deployment_name}' staat uit en kan niet gewekt worden. Zet hem eerst aan in het portaal."
+            )
 
         cluster = deployment.get("cluster", "")
         config = sleep_config.load(project_data, cluster)
@@ -370,7 +385,9 @@ async def sleep(
         # sweeper's SLEEP branch, so the deployment can be woken from its own page later.
         encrypted_token = None
         if config.waker:
-            component = manifests.select_waker_component(project_data, deployment, config, ProjectFileHandler())
+            component = manifests.select_waker_component(
+                project_data, deployment, config.waker_component, ProjectFileHandler()
+            )
             if component is not None:
                 encrypted_token = token_mod.reuse_or_mint(project_data, deployment_name)
 
@@ -444,7 +461,7 @@ async def status(project_name: str, deployment_name: str, *, presented_token: st
         return {"state": "starting", "sleep_state": DISABLED}
 
     current = sleep_state.read(project_data, deployment_name).state
-    component = manifests.select_waker_component(project_data, deployment, config, ProjectFileHandler())
+    component = manifests.select_waker_component(project_data, deployment, config.waker_component, ProjectFileHandler())
     if component is None:
         # Sleep-mode applies but no waker component is known; report starting so a waker
         # that is polling keeps its page.

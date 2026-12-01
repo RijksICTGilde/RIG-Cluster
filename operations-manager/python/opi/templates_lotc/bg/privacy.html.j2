@@ -1,0 +1,11 @@
+{#
+  The privacy statement: PRIVACY.md from the root of the repo, as HTML
+  (opi/web/security_policy.py). The heading is in the file itself, so no page_head.
+#}
+{% extends "base_lotc.html.j2" %}
+
+{% block page_title %}Privacy - Self Service Portal{% endblock %}
+
+{% block content %}
+    <c-rich-text>{{ privacy_html | safe }}</c-rich-text>
+{% endblock %}

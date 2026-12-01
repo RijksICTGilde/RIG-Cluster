@@ -122,6 +122,7 @@ class TestParticipationIsDerived:
         assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_STATE)} == {
             ServiceType.SLEEP_MODE,
             ServiceType.DEPLOYMENT_HEALTH,
+            ServiceType.DEPLOYMENT_SHUTDOWN,
         }
         assert {s.service_type for s in listeners(UIEvent.PROJECT_SECTIONS)} == {
             ServiceType.KEYCLOAK,

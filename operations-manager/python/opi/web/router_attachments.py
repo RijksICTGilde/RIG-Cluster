@@ -12,8 +12,8 @@ from fastapi.responses import HTMLResponse
 from opi.core.authz.actions import Action, action
 from opi.http.auth.auth_decorators import requires_sso
 from opi.http.auth.authz import authorized_project
+from opi.http.task_progress import create_task_and_render_progress
 from opi.services.project_file_handler import extract_attachment_catalog
-from opi.web.task_progress import create_task_and_render_progress
 
 logger = logging.getLogger(__name__)
 

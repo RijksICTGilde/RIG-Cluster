@@ -60,7 +60,7 @@ sel => {
     if (!root) return null;
     const calls = Array.from(root.querySelectorAll('[onclick]'))
         .map(el => el.getAttribute('onclick'))
-        .filter(v => v && (v.startsWith('openEditModal') || v.startsWith('openServiceModal')));
+        .filter(v => v && ['openEditModal', 'openServiceModal', 'openConfirmAction'].some(p => v.startsWith(p)));
     const hx = Array.from(root.querySelectorAll('[hx-get]')).map(el => el.getAttribute('hx-get'));
     return {calls: calls.sort(), hx: hx.sort()};
 }
@@ -87,9 +87,9 @@ AANROEPEN_VAN_HET_DEPLOYMENTTABBLAD = {
             "openEditModal('modal-edit-deployment-{index}', 'Deployment bewerken - {naam}')",
             "openEditModal('modal-edit-deployment-{index}', 'Images bewerken - {naam}')",
             "openEditModal('modal-edit-domain-{index}', 'Webadres bewerken - {naam}')",
-            "openServiceModal('/projects/test-project-detail/actions/delete-deployment/confirm?target={naam}', "
+            "openConfirmAction('/projects/test-project-detail/actions/delete-deployment/confirm?target={naam}', "
             "'Deployment verwijderen')",
-            "openServiceModal('/projects/test-project-detail/actions/refresh-deployment/confirm?target={naam}', "
+            "openConfirmAction('/projects/test-project-detail/actions/refresh-deployment/confirm?target={naam}', "
             "'Deployment herverwerken')",
             "openServiceModal('/projects/test-project-detail/db-console/{naam}/modal', 'Databaseconsole - {naam}')",
             "openServiceModal('/projects/test-project-detail/jobs/{naam}/modal', 'Job uitvoeren - {naam}')",

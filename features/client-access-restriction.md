@@ -94,6 +94,25 @@ flow locks everyone out. The first task that touches a project builds
 `browser-role-gate-<client-id>`, points the clients at it, and only then deletes the old
 `browser-restricted-<client-id>`.
 
+**Switching it off takes the gate away again.** `restrict-access` with `enabled: false`, or no
+`restrict-access` block at all, now leaves the realm as it stands when the restriction never
+ran: the browser override on `<client-id>` and `<client-id>-public` is cleared (Keycloak only
+drops an override when an empty value is sent, so a payload without the key keeps it), every
+identity provider whose `postBrokerLoginFlowAlias` starts with `post-broker-restricted-` has
+that binding emptied, and both flows are deleted. Each step is idempotent and only ever
+touches what this gate put there: an override or a post-broker binding naming another flow is
+left alone, because someone else set it.
+
+Until November 2026 nothing ran under `enabled: false`. The flag changed in the project file,
+the run reported success, and the gate stayed where it was. On funda-xeq the browser overrides
+were already empty but `rig-platform-oidc` still pointed at
+`post-broker-restricted-funda-xeq-dev`, so every SSO user without the role was refused
+(#198). Realms do not need a migration: the next processing run of a project with
+`enabled: false` cleans up its own realm.
+
+**The role stays behind.** It can be assigned to users, and whoever switches the restriction
+back on wants those assignments intact. Delete it by hand if you really want it gone.
+
 ### Post-Broker Login Flow (for SSO logins)
 
 This flow runs after SSO authentication through an identity provider and checks if the user has the required role:
