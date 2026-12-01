@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING
 
 from opi.core.config import REPO_BLOB_URL
-from opi.web.security_policy import render_security_policy
+from opi.web.security_policy import render_repo_markdown
 
 if TYPE_CHECKING:
     from fastapi.testclient import TestClient
@@ -30,13 +30,13 @@ def test_de_voettekst_linkt_naar_security(test_client: TestClient) -> None:
 
 
 def test_een_repopad_wordt_een_github_link() -> None:
-    html = render_security_policy("[actor](operations-manager/python/opi/core/actor.py)")
+    html = render_repo_markdown("[actor](operations-manager/python/opi/core/actor.py)")
 
     assert f'href="{REPO_BLOB_URL}operations-manager/python/opi/core/actor.py"' in html
 
 
 def test_absolute_links_en_ankers_blijven_staan() -> None:
-    html = render_security_policy("[a](https://www.ncsc.nl/x) [b](#de-poort) [c](mailto:x@example.org)")
+    html = render_repo_markdown("[a](https://www.ncsc.nl/x) [b](#de-poort) [c](mailto:x@example.org)")
 
     assert 'href="https://www.ncsc.nl/x"' in html
     assert 'href="#de-poort"' in html
@@ -45,13 +45,13 @@ def test_absolute_links_en_ankers_blijven_staan() -> None:
 
 def test_een_kop_krijgt_het_anker_van_github() -> None:
     """SECURITY.md linkt naar zijn eigen koppen, met het anker dat GitHub maakt."""
-    html = render_security_policy("## De toeleverketen van de images")
+    html = render_repo_markdown("## De toeleverketen van de images")
 
     assert '<h2 id="de-toeleverketen-van-de-images">' in html
 
 
 def test_ruwe_html_uit_de_bron_wordt_tekst() -> None:
-    html = render_security_policy("<script>alert(1)</script>")
+    html = render_repo_markdown("<script>alert(1)</script>")
 
     assert "<script>" not in html
     assert "&lt;script&gt;" in html

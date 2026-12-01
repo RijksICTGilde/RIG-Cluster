@@ -32,9 +32,20 @@ from opi.services.user_otp_service import OtpStatus
 from opi.utils.qr import qr_svg
 from opi.utils.yaml_util import load_yaml_safe
 from opi.web.router_approvals import APPROVAL_STATUSSEN, group_by_service
-from opi.web.security_policy import security_policy_html
+from opi.web.security_policy import repo_markdown_html
 
 FIXTURES_DIR = Path(__file__).parent / "lotc_fixtures"
+
+#: Slug to (context key, file in the repo root).
+_REPO_MARKDOWN_PAGES = {
+    "security": ("security_policy_html", "SECURITY.md"),
+    "privacy": ("privacy_html", "PRIVACY.md"),
+}
+
+
+def _repo_markdown_context(slug: str) -> dict[str, Any]:
+    key, filename = _REPO_MARKDOWN_PAGES[slug]
+    return {key: repo_markdown_html(filename)}
 
 
 def available_projects() -> list[str]:
@@ -234,10 +245,10 @@ def page_data(slug: str) -> dict[str, Any]:
     if account_page is not None:
         return account_page
 
-    if slug == "security":
-        # The REAL policy, the way the introduction page shows the real catalog: a made-up
+    if slug in _REPO_MARKDOWN_PAGES:
+        # The REAL text, the way the introduction page shows the real catalog: a made-up
         # text would make the preview look right while the page is wrong.
-        return {"security_policy_html": security_policy_html()}
+        return _repo_markdown_context(slug)
 
     if slug == "invite-landing":
         # Both sign-in options on, so the page shows the choice it explains.

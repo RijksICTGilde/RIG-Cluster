@@ -34,6 +34,7 @@ GROUPS: list[tuple[str, list[str]]] = [
             "/eigen-domein",
             "/rollen",
             "/security",
+            "/privacy",
         ],
     ),
     # /metrics-explorer belongs here: an admin page about the whole platform. The menu item

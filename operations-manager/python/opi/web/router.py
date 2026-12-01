@@ -80,7 +80,7 @@ from opi.utils.totp import totp_now
 from opi.utils.url_paths import local_redirect_path
 from opi.utils.yaml_util import load_yaml_from_string
 from opi.web.project_actions import build_project_action
-from opi.web.security_policy import security_policy_html
+from opi.web.security_policy import repo_markdown_html
 from opi.web.step_labels import step_label
 
 from ..utils.age import decrypt_age_content, is_age_encrypted
@@ -2819,7 +2819,26 @@ async def security_policy(request: Request) -> HTMLResponse:
             "request": request,
             "menu_items": get_menu_items(user),
             "navigation": get_navigation(user, current_path="/security"),
-            "security_policy_html": security_policy_html(),
+            "security_policy_html": repo_markdown_html("SECURITY.md"),
+        },
+    )
+
+
+@web_router.get("/privacy", response_class=HTMLResponse)
+async def privacy_statement(request: Request) -> HTMLResponse:
+    """The privacy statement, ``PRIVACY.md`` as a page.
+
+    DELIBERATELY WITHOUT ``@requires_sso``: it tells visitors what is recorded before they sign in.
+    """
+    user = get_current_user(request)
+    return render(
+        request,
+        template="bg/privacy.html.j2",
+        context={
+            "request": request,
+            "menu_items": get_menu_items(user),
+            "navigation": get_navigation(user, current_path="/privacy"),
+            "privacy_html": repo_markdown_html("PRIVACY.md"),
         },
     )
 

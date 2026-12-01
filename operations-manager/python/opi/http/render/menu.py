@@ -58,6 +58,7 @@ def get_menu_items(user: dict[str, Any] | None = None, **_kwargs: Any) -> list[d
         {"label": "Rollen en rechten", "link": "/rollen", "icon": "user"},
         # In the sidebar and not in a page footer: the NLDD application pattern has no footer.
         {"label": "Beveiligingsbeleid", "link": "/security", "icon": "schild-met-vinkje-erop"},
+        {"label": "Privacy", "link": "/privacy", "icon": "user"},
     ]
 
     # Auto-detect admin status from user email

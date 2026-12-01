@@ -142,6 +142,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Foutmeldingen](foutmeldingen.md)
 - [Geen roos-HTML in een LOTC-pagina](lotc-geen-roos-html.md)
 - [Het beveiligingsbeleid in het portaal](beveiligingsbeleid-pagina.md)
+- [De privacyverklaring in het portaal](privacy-pagina.md)
 - [Het tabblad Services info](services-info-tabblad.md)
 - [HTMX Lazy-Loading for Deployment Metrics](htmx-lazy-loading-metrics.md)
 - [Introductiepagina](introductiepagina.md)
