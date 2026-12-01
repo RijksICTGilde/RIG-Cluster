@@ -39,6 +39,7 @@ from opi.connectors.git import (
     git_push_rejection_reason,
     git_stderr_detail,
     is_git_push_collision,
+    is_git_push_server_error,
     project_write_lock,
     push_lock_for,
     repo_lock_key,
@@ -816,6 +817,13 @@ class GitRepo:
             )
         if is_git_network_failure(stderr) or is_git_auth_failure(stderr):
             raise self._remote_error("Push naar", stderr)
+        if is_git_push_server_error(stderr):
+            detail = git_stderr_detail(stderr)
+            raise GitRemoteUnavailableError(
+                f"De git-server van {self.url}#{self.branch} faalde op de push. "
+                f"Dit ligt aan het platform, niet aan het project. Detail: {detail}",
+                detail,
+            )
         raise GitPushRejectedError(
             f"De git-server weigerde de push naar {self.url}#{self.branch}: {git_push_rejection_reason(stderr)}."
         )

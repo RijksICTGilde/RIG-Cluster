@@ -513,6 +513,49 @@ async def test_namespace_absent_is_none_on_an_unrelated_error(connector):
         assert await connector.namespace_absent("rig-demo") is None
 
 
+_FORBIDDEN_DELETE = (
+    'Error from server (Forbidden): namespaces "rig-prd-demo" is forbidden: User '
+    '"system:serviceaccount:rig-prd-operations:namespace-manager" cannot delete resource "namespaces"'
+)
+_NOT_FOUND = 'Error from server (NotFound): namespaces "rig-prd-demo" not found'
+
+
+async def test_delete_namespace_is_true_when_a_forbidden_namespace_turns_out_to_be_gone(connector):
+    """In a tenant a namespace that is already gone answers Forbidden, not NotFound."""
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", _FORBIDDEN_DELETE, 1), ("", _NOT_FOUND, 1)]
+
+        assert await connector.delete_namespace("rig-prd-demo") is True
+
+
+async def test_delete_namespace_is_false_when_a_forbidden_namespace_is_still_there(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", _FORBIDDEN_DELETE, 1), ("namespace/rig-prd-demo", "", 0)]
+
+        assert await connector.delete_namespace("rig-prd-demo") is False
+
+
+async def test_list_tracked_resources_is_empty_and_complete_when_a_forbidden_namespace_is_gone(connector):
+    forbidden = (
+        "Error from server (Forbidden): serviceaccounts is forbidden: User "
+        '"system:serviceaccount:rig-prd-operations:namespace-manager" cannot list resource "serviceaccounts"'
+    )
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", forbidden, 1), ("", _NOT_FOUND, 1)]
+
+        assert await connector.list_tracked_resources("rig-prd-demo", ["serviceaccounts"]) == ([], True)
+
+
+async def test_list_tracked_resources_is_none_when_a_forbidden_namespace_is_still_there(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [
+            ("", "Error from server (Forbidden): forbidden", 1),
+            ("namespace/rig-prd-demo", "", 0),
+        ]
+
+        assert await connector.list_tracked_resources("rig-prd-demo", ["serviceaccounts"]) is None
+
+
 async def test_wait_for_namespace_deletion_stops_as_soon_as_it_is_gone(connector):
     with (
         patch.object(connector, "namespace_absent", new_callable=AsyncMock) as absent,

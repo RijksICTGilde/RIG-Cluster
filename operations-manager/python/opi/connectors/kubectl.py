@@ -573,9 +573,13 @@ class KubectlConnector:
         if code == 0:
             logger.debug(f"Successfully deleted namespace: {namespace}")
             return True
-        else:
-            logger.error(f"Failed to delete namespace {namespace}: {stderr}")
-            return False
+        # In a tenant the service account's rights live in a RoleBinding inside the namespace,
+        # so once it is gone the API answers Forbidden instead of NotFound.
+        if await self.namespace_absent(namespace):
+            logger.debug(f"Namespace {namespace} was already gone")
+            return True
+        logger.error(f"Failed to delete namespace {namespace}: {stderr}")
+        return False
 
     async def remove_argocd_application_finalizers(self, app_name: str, namespace: str | None = None) -> bool:
         """Strip the finalizers off an Application CR; True when it is gone or was never there.
@@ -944,6 +948,9 @@ class KubectlConnector:
         )
         if not stdout.strip():
             if code != 0:
+                # A namespace that is gone answers Forbidden in a tenant; see delete_namespace.
+                if await self.namespace_absent(namespace):
+                    return [], True
                 logger.error(f"Failed to inventory tracked resources in namespace '{namespace}': {stderr}")
                 return None
             return [], True

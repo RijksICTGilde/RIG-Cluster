@@ -571,6 +571,41 @@ async def test_push_geeft_het_op_na_de_grens(remote: Path, tmp_path: Path, monke
         await repo.commit(build_changes, message="botst altijd", actor=None, credentials=ANON)
 
 
+@pytest.mark.asyncio
+async def test_a_push_github_failed_on_is_retried(
+    remote: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GitHub sometimes rejects a push because it failed itself; the next attempt lands."""
+    import opi.connectors.git_repo as module
+
+    real = module.run_git
+    pushes: list[list[str]] = []
+
+    async def failing_once(args: list[str], **kwargs: object) -> tuple[str, str, int]:
+        if "push" in args:
+            pushes.append(args)
+            if len(pushes) == 1:
+                return "", " ! [remote rejected] main -> main (fatal error in commit_refs_rules)\n", 1
+        return await real(args, **kwargs)  # type: ignore[arg-type]
+
+    async def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(module, "run_git", failing_once)
+    monkeypatch.setattr("opi.core.connect_retry.asyncio.sleep", no_sleep)
+    repo = _repo(remote)
+    werk = tmp_path / "werk"
+    base = await repo.tip(ANON)
+    await repo.materialize(["prd/alfa"], base, str(werk), ANON)
+    (werk / "prd" / "alfa" / "onze.yaml").write_text("onze: true\n")
+
+    result = await _write(repo, ["prd/alfa"], werk, "onze wijziging", base)
+
+    assert result.committed
+    assert len(pushes) == 2
+    assert "prd/alfa/onze.yaml" in _paths_in(remote)
+
+
 # ---------------------------------------------------------------------------
 # De werkmap van een taak
 # ---------------------------------------------------------------------------
