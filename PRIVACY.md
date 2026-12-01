@@ -20,7 +20,7 @@ Dat doen we omdat de Algemene verordening gegevensbescherming (AVG) het vraagt. 
 
 ## Met wie we je gegevens delen
 
-We verkopen je gegevens niet en delen ze met niemand buiten het ZAD-team, behalve in deze twee gevallen:
+We delen je gegevens met niemand buiten het ZAD-team, behalve in deze twee gevallen:
 
 - **Misbruik.** Gebruik je ZAD op een manier die het platform, andere gebruikers of hun applicaties schaadt, dan kunnen we de gegevens die daarvoor nodig zijn delen met je eigen organisatie en met wie het incident moet afhandelen.
 - **Wettelijke verplichting.** Moeten we volgens de wet gegevens verstrekken, bijvoorbeeld aan de politie of de Autoriteit Persoonsgegevens, dan doen we dat. We geven dan niet meer dan gevraagd wordt.
