@@ -2,6 +2,8 @@
 
 Als je ZAD gebruikt, leggen we gegevens vast, waaronder een aantal persoonsgegevens. Op deze pagina staat welke persoonsgegevens dat zijn, waarom we ze vastleggen en hoe lang we ze bewaren.
 
+Dat doen we omdat de Algemene verordening gegevensbescherming (AVG) het vraagt. De AVG is de Europese wet die regelt hoe organisaties met persoonsgegevens omgaan. Een van de regels is dat je moet kunnen weten wat er over je wordt vastgelegd. Meer over de AVG lees je bij de [Autoriteit Persoonsgegevens](https://www.autoriteitpersoonsgegevens.nl/themas/basis-avg/avg-algemeen).
+
 ## Wat we vastleggen
 
 | Wat | Waarom | Hoe lang |
