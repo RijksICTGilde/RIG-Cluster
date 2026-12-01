@@ -25,7 +25,7 @@ We verkopen je gegevens niet en delen ze met niemand buiten het ZAD-team, behalv
 - **Misbruik.** Gebruik je ZAD op een manier die het platform, andere gebruikers of hun applicaties schaadt, dan kunnen we de gegevens die daarvoor nodig zijn delen met je eigen organisatie en met wie het incident moet afhandelen.
 - **Wettelijke verplichting.** Moeten we volgens de wet gegevens verstrekken, bijvoorbeeld aan de politie of de Autoriteit Persoonsgegevens, dan doen we dat. We geven dan niet meer dan gevraagd wordt.
 
-ZAD draait bij ODCN en je logt in via SSO Rijk. Zij verwerken gegevens in onze opdracht, zoals de logregels hierboven, en gebruiken die niet voor iets anders. Binnen ZAD zien de andere leden van een project je e-mailadres en je rol in dat project.
+Deze versie van ZAD draait bij ODCN. ODCN verwerkt gegevens in onze opdracht, zoals de logregels hierboven, en gebruikt die niet voor iets anders. Binnen ZAD zien de andere leden van een project je e-mailadres en je rol in dat project.
 
 ## Cookies
 
