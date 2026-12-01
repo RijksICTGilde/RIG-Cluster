@@ -155,7 +155,7 @@ def sanitize_kubernetes_name(name: str, max_length: int = 63) -> str:
         return "unnamed"
 
     sanitized = re.sub(r"[^a-z0-9-]", "-", name.lower())
-    sanitized = re.sub(r"^-+|-+$", "", sanitized)
+    sanitized = sanitized.strip("-")
     sanitized = re.sub(r"-+", "-", sanitized)
 
     if len(sanitized) > max_length:
