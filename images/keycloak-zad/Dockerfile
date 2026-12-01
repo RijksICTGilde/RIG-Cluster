@@ -35,7 +35,7 @@ RUN mkdir -p /thema/nldd \
  && cp node_modules/@nldd/design-system/dist/nldd.min.js /thema/nldd/nldd.min.js \
  && cp node_modules/@nldd/design-system/dist/favicon.svg /thema/nldd/favicon.svg
 
-FROM quay.io/keycloak/keycloak:26.8.1
+FROM quay.io/keycloak/keycloak:26.8.2
 
 # Met een jokerteken en niet met de versie erin: de versie staat in de pom van de module en
 # hoort niet ook hier te staan. Vindt het jokerteken niets, dan faalt de bouw.
