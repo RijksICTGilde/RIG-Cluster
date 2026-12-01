@@ -287,13 +287,19 @@ class ConfigAdvice:
                 (``services/invite/config/active[0]/realm-roles``).
     ``message`` what the user is told, in Dutch, at that field.
 
+    ``expects_true`` reads ``expects`` as a toggle that should be ON, so a missing key and
+                an explicit ``false`` both warn. Off by default, which keeps the plain
+                reading "this field should carry a value", where ``False`` is an answer.
+
     Both paths are read with ``smart_get_value``, so they resolve against the project
-    file and against the wizard's in-progress state alike.
+    file and against the wizard's in-progress state alike. A ``when`` of just
+    ``services/<name>`` asks whether that service is SELECTED, as it does in ``requires``.
     """
 
     when: str
     expects: str
     message: str
+    expects_true: bool = False
 
 
 @dataclass(frozen=True)
@@ -319,6 +325,24 @@ def _is_blank(value: Any) -> bool:  # noqa: ANN401  # a project-file value
     return isinstance(value, str | list | dict | tuple) and len(value) == 0
 
 
+def _condition_holds(project_data: dict[str, Any], when: str) -> bool:
+    """Whether a ``ConfigAdvice.when`` applies to this project.
+
+    A bare ``services/<name>`` asks if the service is selected (as it does in ``requires``).
+    Any deeper path is read as a value, so ``enabled: false`` keeps saying no.
+    """
+    from opi.forms.editables.service_path import smart_get_value
+
+    if when.startswith("services/") and "/" not in when.removeprefix("services/"):
+        return not unmet_service_requirements(project_data, [when])
+    return bool(smart_get_value(project_data, when))
+
+
+def _expectation_unmet(value: Any, advice: ConfigAdvice) -> bool:  # noqa: ANN401  # a project-file value
+    """Whether *value* fails what *advice* expects of it."""
+    return not value if advice.expects_true else _is_blank(value)
+
+
 def collect_config_advice(project_data: dict[str, Any]) -> list[ConfigAdviceNotice]:
     """Every ``ConfigAdvice`` in the catalog whose condition holds and whose field is empty.
 
@@ -328,21 +352,34 @@ def collect_config_advice(project_data: dict[str, Any]) -> list[ConfigAdviceNoti
     on the write action.
 
     A service that is not selected needs no special case: its ``expects`` path resolves
-    to nothing, so it yields nothing.
+    to nothing, so it yields nothing. With ``expects_true`` that no longer holds (a
+    missing toggle is the thing being warned about), so such an advice puts the selection
+    in its ``when``.
     """
-    from opi.forms.editables.service_path import expand_wildcard_path, smart_get_value
+    from opi.forms.editables.service_path import expand_wildcard_path
 
     notices: list[ConfigAdviceNotice] = []
     for definition in ServiceAdapter.SERVICE_DEFINITIONS.values():
         for advice in definition.config_advice:
-            if not smart_get_value(project_data, advice.when):
+            if not _condition_holds(project_data, advice.when):
                 continue
             notices.extend(
                 ConfigAdviceNotice(field_path, advice.message)
                 for field_path, value in expand_wildcard_path(project_data, advice.expects)
-                if _is_blank(value)
+                if _expectation_unmet(value, advice)
             )
     return notices
+
+
+def merge_config_advice(project_data: dict[str, Any], warnings: dict[str, list[str]]) -> None:
+    """Merge the catalog's advice into *warnings*, keyed by field path.
+
+    One merge, so form processor and step render say the same thing on submission and GET.
+    """
+    for notice in collect_config_advice(project_data):
+        messages = warnings.setdefault(notice.field_path, [])
+        if notice.message not in messages:
+            messages.append(notice.message)
 
 
 @dataclass

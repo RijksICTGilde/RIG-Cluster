@@ -59,6 +59,7 @@ from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaErro
 from opi.services.project_store import ConflictError
 from opi.services.project_utils import apply_literal_scalars
 from opi.services.schema_migration import normalize_service_entries
+from opi.services.services import merge_config_advice
 from opi.utils.csrf import reject_misfired_form_get
 from opi.utils.nldd_iconen import to_nldd_icon
 from opi.utils.yaml_util import dump_yaml_to_string
@@ -151,7 +152,11 @@ def _render_step_html(
     from opi.forms.editables.service_path import smart_get_value, smart_set_value
 
     errors = _defuse_template_syntax(errors)
-    warnings = _defuse_template_syntax(warnings)
+    # Also on a GET of this step: a modal opened on an existing project runs no processor,
+    # so without this the advice only showed after a save of that same step.
+    advised: dict[str, list[str]] = {path: list(texts) for path, texts in (warnings or {}).items()}
+    merge_config_advice(yaml_data, advised)
+    warnings = _defuse_template_syntax(advised)
 
     renderer = _create_renderer()
     if not section.layout:

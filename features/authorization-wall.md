@@ -26,8 +26,11 @@ The project must have `keycloak` configured in its services (the authorization w
 
 The wall authenticates, it does not authorize: it checks that there is a valid session, not
 that the user may use this application. Without `restrict-access` on the keycloak service
-every user who can log in to the project realm therefore gets through, which is a valid
-state and no longer refused when the wall is selected. Who may get in is decided by
+every user who can log in to the project realm therefore gets through, SSO Rijk included.
+That is a valid state and no longer refused when the wall is selected, so the portal does
+not block it but warns: with a wall on the project and "toegang beperken" switched off, the
+keycloak configuration step shows a message at that checkbox, and a write through the API
+returns the same sentence in its `warnings`. Who may get in is decided by
 [client access restriction](client-access-restriction.md): switch it on for a role check,
 switch it off and the gate is taken away again on the next processing run.
 

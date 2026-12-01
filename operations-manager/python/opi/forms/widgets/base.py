@@ -124,6 +124,10 @@ class WidgetAdapter(ABC):
         """Render all errors for a field."""
 
     @abstractmethod
+    def render_warnings(self, field: FormField) -> str:
+        """Render all warnings for a field."""
+
+    @abstractmethod
     def render_description(self, text: str) -> str:
         """Render a field description/help text."""
 
@@ -143,6 +147,13 @@ class WidgetAdapter(ABC):
         """Render the closing form tag."""
 
     def render_field(self, field: FormField) -> str:
+        """Render a field with its widget, followed by its warnings.
+
+        Warnings are drawn here, not per-template, so every field can carry them.
+        """
+        return self._render_widget(field) + self.render_warnings(field)
+
+    def _render_widget(self, field: FormField) -> str:
         """Dispatch to the render method that matches the field's widget type."""
         widget_type = field.widget_type.lower().replace("-", "_")
 

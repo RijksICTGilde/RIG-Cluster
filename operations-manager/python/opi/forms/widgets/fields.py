@@ -330,6 +330,11 @@ class FieldWidgetAdapter(WidgetAdapter):
             return ""
         return self._render_template("errors.html.j2", {"errors": field.errors})
 
+    def render_warnings(self, field: FormField) -> str:
+        if not field.warnings:
+            return ""
+        return self._render_template("warnings.html.j2", {"warnings": field.warnings})
+
     def render_description(self, text: str) -> str:
         if not text:
             return ""

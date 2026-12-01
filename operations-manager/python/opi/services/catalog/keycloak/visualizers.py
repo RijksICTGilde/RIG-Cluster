@@ -62,7 +62,6 @@ KEYCLOAK_RESTRICT_ACCESS = EditableVisualizer(
     widget=WidgetType.CHECKBOX,
     label="Toegang beperken",
     help_text="Wanneer ingeschakeld kunnen alleen gebruikers met de opgegeven realm-rol de applicatie openen",
-    locked_by_service="authorization-wall",
     attributes={"data-rerender": "true"},
 )
 

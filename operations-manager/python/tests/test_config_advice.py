@@ -20,12 +20,13 @@ de veldwaarschuwing (``field_warnings``) en via ``warnings`` op de schrijfactie,
 twee uitgangen die voor het certificaatgeval gebouwd zijn.
 """
 
-from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from opi.forms.editables.processor import EditableFormProcessor
+from opi.forms.field import FormField
+from opi.forms.widgets.lotc import LOTCWidgetAdapter
 from opi.manager.project.notices import config_advice_warnings
 from opi.services.catalog.base import ConfigLayer
 from opi.services.catalog.invite.editables import INVITE_REALM_ROLE_ITEM_EDITABLE
@@ -140,12 +141,70 @@ class TestTheDeclarationDrivesIt:
 
     def test_the_definitions_carry_no_advice_by_default(self) -> None:
         """Een dienst die niets declareert krijgt geen lege-lijst-onderhoud."""
-        declaring = [
+        declaring = {
             service_type
             for service_type, definition in ServiceAdapter.SERVICE_DEFINITIONS.items()
             if definition.config_advice
-        ]
-        assert declaring == [ServiceType.INVITE]
+        }
+        assert declaring == {ServiceType.INVITE, ServiceType.KEYCLOAK}
+
+
+class TestTheShapeOfTheCondition:
+    """``when`` and ``expects`` read generically; nothing here knows a service name."""
+
+    def _advice(self, **overrides: Any) -> ConfigAdvice:
+        fields: dict[str, Any] = {
+            "when": "services/invite/config/active[*]/key",
+            "expects": f"{RESTRICT_PATH}/enabled",
+            "message": "verzonnen advies",
+        }
+        return ConfigAdvice(**{**fields, **overrides})
+
+    def _notices(self, project: dict[str, Any], advice: ConfigAdvice) -> list[str]:
+        keycloak = get_service(ServiceType.KEYCLOAK).definition
+        with patch.object(keycloak, "config_advice", [advice]):
+            return [notice.field_path for notice in collect_config_advice(project)]
+
+    def test_expects_true_reports_a_missing_toggle(self) -> None:
+        project = _project(restrict=True, roles=["allowed-user"])
+        del project["services"][0]["config"]["restrict-access"]
+
+        assert self._notices(project, self._advice(expects_true=True)) == [f"{RESTRICT_PATH}/enabled"]
+
+    def test_expects_true_reports_an_explicit_false(self) -> None:
+        """The difference with the plain reading: there ``False`` is an answer, here it is
+        the stand being warned about."""
+        project = _project(restrict=False, roles=["allowed-user"])
+
+        assert self._notices(project, self._advice(expects_true=True)) == [f"{RESTRICT_PATH}/enabled"]
+        assert self._notices(project, self._advice()) == []
+
+    def test_expects_true_says_nothing_when_the_toggle_is_on(self) -> None:
+        project = _project(restrict=True, roles=["allowed-user"])
+
+        assert self._notices(project, self._advice(expects_true=True)) == []
+
+    def test_a_bare_service_path_asks_whether_it_is_selected(self) -> None:
+        """A service without config is a plain string in the list, so reading its VALUE
+        yields nothing. ``services/<name>`` therefore means "selected", as in ``requires``."""
+        project = _project(restrict=False, roles=["allowed-user"])
+        project["services"].append("publish-on-web")
+        advice = self._advice(when="services/publish-on-web", expects_true=True)
+
+        assert self._notices(project, advice) == [f"{RESTRICT_PATH}/enabled"]
+
+    def test_a_selected_service_with_config_counts_too(self) -> None:
+        project = _project(restrict=False, roles=["allowed-user"])
+        project["services"].append({"name": "publish-on-web", "config": {}})
+        advice = self._advice(when="services/publish-on-web", expects_true=True)
+
+        assert self._notices(project, advice) == [f"{RESTRICT_PATH}/enabled"]
+
+    def test_an_unselected_service_says_nothing(self) -> None:
+        project = _project(restrict=False, roles=["allowed-user"])
+        advice = self._advice(when="services/publish-on-web", expects_true=True)
+
+        assert self._notices(project, advice) == []
 
 
 class TestTheFormWarnsAtTheField:
@@ -218,18 +277,21 @@ class TestTheApiSaysItOnTheWrite:
 class TestTheWarningIsRendered:
     """Een waarschuwing die nergens getekend wordt is even onzichtbaar als geen waarschuwing."""
 
-    def test_the_sequence_widget_renders_its_warnings(self) -> None:
-        """De bridge zet ``field.warnings`` op elk veld, maar ``render_warnings`` stond
-        alleen in het tekstveld -- het certificaatgeval had niets anders nodig. Het advies
-        van invite wijst de LIJST aan (``realm-roles``), en dat is een sequence, dus zonder
-        deze regel kwam de melding wel in ``field_warnings`` en werd hij nergens getekend.
+    @pytest.mark.parametrize("widget", ["text", "sequence", "checkbox", "select"])
+    def test_every_widget_renders_its_warnings(self, widget: str) -> None:
+        """``render_warnings`` stond per template, en dus alleen in ``text`` en
+        ``sequence``: een advies op een aanvinkvakje kwam wel in ``field_warnings`` en
+        werd nergens getekend. Nu tekent de adapter ze voor elk veld dat ze draagt."""
+        field = FormField(
+            name=ROLE_PATH,
+            path=ROLE_PATH,
+            schema_type=str,
+            widget_type=widget,
+            label="Een veld",
+            warnings=["de waarschuwing"],
+        )
 
-        Op de bron en niet op gerenderde HTML: een widgettemplate draait alleen binnen de
-        LOTC-omgeving met zijn voorbewerker, en die halve applicatie optuigen zou meer
-        vastleggen dan de regel die hier bewaakt wordt."""
-        source = (Path(__file__).parent.parent / "opi/templates_lotc/widgets/sequence.html.j2").read_text()
-
-        assert "render_warnings(field.warnings)" in source
+        assert "de waarschuwing" in LOTCWidgetAdapter().render_field(field)
 
 
 @pytest.mark.parametrize("layer", [ConfigLayer.PROJECT])

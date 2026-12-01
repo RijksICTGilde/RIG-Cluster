@@ -80,6 +80,7 @@ from opi.services.project_environment import environment_markings
 from opi.services.project_file_handler import extract_attachment_catalog
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_store import ConflictError, get_project_store
+from opi.services.services import merge_config_advice
 from opi.services.services_enums import ServiceType
 from opi.services.step_up import (
     has_fresh_step_up,
@@ -189,6 +190,7 @@ def _render_section_html(
     yaml_data: dict[str, Any],
     errors: dict[str, list[str]] | None = None,
     locked_services: list[str] | None = None,
+    warnings: dict[str, list[str]] | None = None,
 ) -> str:
     """Render the form fields of a section.
 
@@ -203,6 +205,11 @@ def _render_section_html(
     if section.guard is not None and not section.guard(yaml_data):
         return templates_lotc.env.get_template("bg/_modal-guard.html.j2").render({"message": section.guard_message})
 
+    # The modal runs no processor on a GET and throws its warnings away on a re-render, so the
+    # config advice is derived here, for every route in this module at once.
+    advised: dict[str, list[str]] = {path: list(texts) for path, texts in (warnings or {}).items()}
+    merge_config_advice(yaml_data, advised)
+
     renderer = _create_renderer()
     if not section.layout:
         return ""
@@ -216,6 +223,7 @@ def _render_section_html(
         # Constant here, not a re-derivation of ``state.is_edit``: every route in this
         # module takes ``project_name`` from the path, so the base always exists.
         edit_mode=True,
+        warnings=advised,
     )
     return html
 
@@ -1046,7 +1054,9 @@ async def modal_wizard_submit_step(request: Request, project_name: str, flow_id:
                 section_global_errors,
                 section_warnings,
             )
-            step_html = _render_section_html(section, submitted_yaml, errors=errors, locked_services=None)
+            step_html = _render_section_html(
+                section, submitted_yaml, errors=errors, locked_services=None, warnings=section_warnings
+            )
             rendered = _render_modal_step(
                 request,
                 wizard_token,

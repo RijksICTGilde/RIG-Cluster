@@ -521,12 +521,9 @@ class EditableFormProcessor:
         Keyed by the same field path the bridge looks warnings up with, so it lands at the
         field it is about; a path that this step does not render simply goes unused.
         """
-        from opi.services.services import collect_config_advice
+        from opi.services.services import merge_config_advice
 
-        for notice in collect_config_advice(yaml_data):
-            messages = self.field_warnings.setdefault(notice.field_path, [])
-            if notice.message not in messages:
-                messages.append(notice.message)
+        merge_config_advice(yaml_data, self.field_warnings)
 
     async def _process_group_json(
         self,

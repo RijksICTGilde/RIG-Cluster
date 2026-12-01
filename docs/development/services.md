@@ -665,11 +665,13 @@ Three properties hold it together, and none of them is optional:
   keycloak from having to know that invites exist.
 - **Both halves are yaml paths**, built with `config_path` exactly as `requires` and every
   editable are. `when` applies while the path holds a *truthy* value, so `enabled: false`
-  correctly says nothing; `expects` is the field that should then carry a value, and one
-  `[*]` per list level is expanded so the warning names the entry it is about
-  (`services/invite/config/active[0]/realm-roles`). Both are read with `smart_get_value`,
-  so they resolve against the project file and against the wizard's virtual
-  `_services-config` root alike.
+  correctly says nothing; a `when` of just `services/<name>` asks instead whether that
+  service is *selected*, the reading `requires` gives that same shape (a service without
+  config is a plain string in the list, so it has no value to read). `expects` is the field
+  that should then carry a value, and one `[*]` per list level is expanded so the warning
+  names the entry it is about (`services/invite/config/active[0]/realm-roles`). Both are
+  read with `smart_get_value`, so they resolve against the project file and against the
+  wizard's virtual `_services-config` root alike.
 - **Generic code knows no service names.** `collect_config_advice(project_data)`
   (`opi/services/services.py`) walks the catalog and evaluates what is declared. A service
   the project has not selected needs no special case: its `expects` path resolves to
@@ -692,9 +694,32 @@ The API judges the whole project, not only the block just written: the two halve
 two services, and either write can be the one that makes the advice true. Switching
 `restrict-access` on is as much the moment as saving a roleless invite is.
 
-Warnings are only drawn by the widgets that call `render_warnings` (`text`, `sequence`).
-If your advice names a field rendered by another widget, add the macro there too rather
-than moving the warning to a field it is not about.
+`expects_true=True` reads `expects` as a toggle that should be ON, so a missing key and an
+explicit `false` both warn. Keycloak uses it for the authorization wall: a wall without
+`restrict-access` lets every account in the realm through, which is a valid stand and
+therefore a warning, never a refusal.
+
+```python
+config_advice=[
+    ConfigAdvice(
+        when=config_path(ConfigLayer.PROJECT, ServiceType.AUTHORIZATION_WALL),
+        expects=config_path(
+            ConfigLayer.PROJECT, ServiceType.KEYCLOAK, "config", "restrict-access", "enabled"
+        ),
+        expects_true=True,
+        message="Zonder toegangsbeperking kan iedereen met een SSO Rijk-account inloggen ...",
+    )
+]
+```
+
+Warnings are drawn for every field that carries one: the widget adapter renders them after
+the widget (`WidgetAdapter.render_field`), so a checkbox gets them as readily as a text
+field or a sequence. Do not add the `render_warnings` macro to a widget template again;
+that is what left a warning on a checkbox undrawn.
+
+Both render paths derive the advice themselves, so it also shows on a GET and on a
+re-render: `router_wizard._render_step_html` for the create wizard and
+`router_detail_edit._render_section_html` for the modal on the project page.
 
 `tests/test_config_advice.py` covers both directions, including the one that matters most:
 without `restrict-access`, a roleless invite produces no warning at all.

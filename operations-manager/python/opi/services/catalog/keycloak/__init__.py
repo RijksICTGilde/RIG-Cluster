@@ -23,7 +23,7 @@ from opi.services.catalog.events import on
 from opi.services.catalog.keycloak.config_model import KeycloakConfig
 from opi.services.catalog.keycloak.variables import KeycloakVariables
 from opi.services.secrets import KeycloakSecret
-from opi.services.services import ServiceDefinition, service_entry_name
+from opi.services.services import ConfigAdvice, ServiceDefinition, service_entry_name
 from opi.services.services_enums import CleanupStrategy, ManagerKey, ServiceType, UIEvent
 
 if TYPE_CHECKING:
@@ -42,6 +42,20 @@ class KeycloakService(Service):
         secret_class="KeycloakSecret",  # noqa: S106  # the name of the key or the secret class, not a secret
         variables=[var.value for var in KeycloakVariables],
         requires=["services/publish-on-web"],
+        # An authorization wall authenticates, it does not authorize: without restrict-access
+        # every account in the realm gets through. A valid state, so a warning and not a
+        # requirement, declared here because keycloak owns the field.
+        config_advice=[
+            ConfigAdvice(
+                when=config_path(ConfigLayer.PROJECT, ServiceType.AUTHORIZATION_WALL),
+                expects=config_path(ConfigLayer.PROJECT, ServiceType.KEYCLOAK, "config", "restrict-access", "enabled"),
+                expects_true=True,
+                message=(
+                    "Zonder toegangsbeperking kan iedereen met een SSO Rijk-account inloggen achter de "
+                    "authorization wall. Zet toegang beperken aan als alleen gekozen gebruikers erin mogen."
+                ),
+            )
+        ],
         cleanup_strategy=CleanupStrategy.IMMEDIATE,
     )
     cleanup_manager_key = ManagerKey.KEYCLOAK
