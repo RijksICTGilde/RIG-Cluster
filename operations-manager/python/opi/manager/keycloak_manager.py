@@ -187,6 +187,19 @@ def platform_client_logout_attributes(keycloak_url: str, project_realm_name: str
     }
 
 
+def find_realm_entry_for_cluster(
+    project_data: dict[str, Any], project_name: str, cluster: str
+) -> dict[str, Any] | None:
+    """The project's Keycloak admin entry for *cluster*, or None.
+
+    Matched on the realm name derived from project and cluster, so an entry naming any
+    other realm is not this project's on this cluster and is never acted on.
+    """
+    expected_realm = generate_project_realm_name(project_name, cluster)
+    realms = Project(project_data).get("services/keycloak/config/realms") or []
+    return next((entry for entry in realms if entry.get("realm") == expected_realm), None)
+
+
 def find_realm_entry_for_admin(project_data: dict[str, Any], admin_username: str) -> dict[str, Any] | None:
     """The project file's own realm entry for this realm-admin account, if it has one.
 
@@ -219,18 +232,8 @@ class KeycloakManager:
         """
 
         project_data = await self.project_manager.get_contents(record_base=False)
-        keycloak_list = Project(project_data).get("services/keycloak/config/realms") or []
-        if not keycloak_list:
-            return None
-
         project_name = await self.project_manager.get_name()
-        expected_realm = generate_project_realm_name(project_name, cluster)
-
-        for entry in keycloak_list:
-            if entry.get("realm") == expected_realm:
-                return entry
-
-        return None
+        return find_realm_entry_for_cluster(project_data, project_name, cluster)
 
     def _get_keycloak_url_for_cluster(self, cluster: str) -> str:
         """The base Keycloak URL for *cluster*, derived from its discovery URL."""

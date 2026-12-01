@@ -178,6 +178,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Keycloak Realm Roles](keycloak-realm-roles.md)
 - [Keycloak Realm-Admin Shared OTP](keycloak-realm-admin-otp.md)
 - [Keycloak Redirect URI Configuration](keycloak-redirect-uri-configuration.md)
+- [Keycloak weghalen ruimt de realm op](keycloak-weghalen-ruimt-de-realm-op.md)
 - [Keycloak RIG Metrics](keycloak-rig-metrics.md)
 - [Keycloak YAML Templates](keycloak-yaml-templates.md)
 - [Levensduur van een portaalsessie](portaalsessie-levensduur.md)

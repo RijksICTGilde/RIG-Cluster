@@ -15,6 +15,7 @@ test-keycloak`) and skips without it.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import time
 from typing import TYPE_CHECKING, Any
@@ -40,6 +41,8 @@ from opi.services.catalog.keycloak.templates import (
 )
 from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
+from opi.services.services import service_entry_name
+from opi.services.services_enums import ServiceType
 from opi.utils.naming import generate_project_admin_username, generate_project_realm_name
 from opi.utils.totp import totp_now
 from tests.integration.keycloak_image import (
@@ -106,6 +109,8 @@ class FakeProjectManager:
         self.commits: list[str] = []
         self._secrets: dict[str, dict[str, BaseSecret]] = {}
         self._project_file_handler = ProjectFileHandler()
+        # DeleteProjectManager resolves the service managers off the project manager.
+        self._keycloak_manager = KeycloakManager(self)  # type: ignore[arg-type]
 
     async def get_name(self) -> str:
         return str(self.project_data["name"])
@@ -527,6 +532,68 @@ async def test_deleting_the_project_removes_the_realm_and_its_admin(
     assert harness.api.get("/admin/realms/master/users", username=admin_username, exact="true") == []
     assert harness.api.client_or_none(platform_realm, platform_client_id) is None
     assert Project(harness.project_manager.project_data).get("services/keycloak/config/realms") == []
+
+
+def without_keycloak(project_data: dict[str, Any]) -> dict[str, Any]:
+    """The project file as the portal writes it when Keycloak is deselected.
+
+    The whole ``services[keycloak]`` block goes, ``config.realms`` with the credentials
+    included, and the components stop referring to the service.
+    """
+    stripped = copy.deepcopy(project_data)
+    stripped["services"] = [
+        entry for entry in stripped["services"] if service_entry_name(entry) != ServiceType.KEYCLOAK.value
+    ]
+    for component in stripped["components"]:
+        component["services"] = [name for name in component["services"] if name != ServiceType.KEYCLOAK.value]
+    return stripped
+
+
+async def test_removing_the_keycloak_service_removes_the_realm_and_its_admin(
+    make_harness: HarnessFactory, platform_realm: str
+) -> None:
+    """Deselecting Keycloak leaves no half-removed realm, and switching it back on needs no hand.
+
+    What happened on funda-xeq (#473): realm and master admin stayed behind while their
+    credentials left the project file, so adding Keycloak back hit the re-creation refusal.
+    """
+    harness = make_harness(template=SSO_SUPPORT_TEMPLATE, deployments=["one"], restrict="realm")
+    await harness.process(["one"])
+
+    admin_username = generate_project_admin_username(harness.project, CLUSTER)
+    platform_client_id = f"{harness.project}-{CLUSTER}-platform"
+    assert harness.api.user("master", admin_username)
+    assert harness.api.client_or_none(platform_realm, platform_client_id) is not None
+
+    previous = copy.deepcopy(harness.project_data)
+    current = without_keycloak(harness.project_data)
+    harness.project_manager.project_data = current
+    # _get_manager_for_service builds its whole mapping on every lookup; only Keycloak is
+    # resolved here, but every manager attribute has to be there.
+    for other in ("_minio_manager", "_seaweedfs_manager", "_redis_manager", "_pvc_manager", "_mail_manager"):
+        setattr(harness.project_manager, other, None)
+
+    manager = DeleteProjectManager(harness.project_manager)  # type: ignore[arg-type]
+    result = await manager.cleanup_removed_services_from_yaml_change(
+        project_name=harness.project, previous_yaml=previous, current_yaml=current
+    )
+
+    assert result["errors"] == []
+    assert harness.api.status(f"/admin/realms/{harness.realm}") == 404
+    assert harness.api.get("/admin/realms/master/users", username=admin_username, exact="true") == []
+    assert harness.api.client_or_none(platform_realm, platform_client_id) is None
+
+    # Switching it back on: the file carries Keycloak again, without the realm entry the
+    # cleanup took with it.
+    reenabled = copy.deepcopy(previous)
+    Project(reenabled).service_config(ServiceType.KEYCLOAK.value).pop("realms")
+    harness.project_manager.project_data = reenabled
+
+    await harness.process(["one"])
+
+    assert harness.api.status(f"/admin/realms/{harness.realm}") == 200
+    assert harness.api.user("master", admin_username)
+    harness.check("keycloak switched back on", ["one"])
 
 
 # ==================== Behaviour: really logging in through the gate ====================

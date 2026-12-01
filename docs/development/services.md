@@ -1027,6 +1027,11 @@ async def provision(self, ctx: ProvisionContext) -> None:
   behaviour the manager cannot express.
 - `cleanup_strategy` on the `ServiceDefinition` decides whether removal acts immediately or
   is deferred (a PVC is marked, not deleted).
+- `handle_service_removal` runs per deployment. A resource that belongs to the PROJECT needs
+  the step after it: Keycloak cleans up its realm, admin user and platform client once no
+  deployment on this cluster uses the service any more
+  (`DeleteProjectManager._cleanup_project_realm_if_keycloak_unused`, see
+  `features/keycloak-weghalen-ruimt-de-realm-op.md`).
 
 ## Manifests
 

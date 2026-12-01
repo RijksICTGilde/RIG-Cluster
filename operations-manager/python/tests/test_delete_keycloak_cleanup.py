@@ -89,14 +89,24 @@ async def test_nothing_is_touched_when_the_realm_is_absent() -> None:
     assert results["operations"] == []
 
 
-async def test_an_absent_realm_is_still_cleaned_when_the_config_named_it() -> None:
-    """Config-driven path keeps its old behaviour: it was told the realm exists."""
+async def test_an_absent_realm_is_reported_as_not_found() -> None:
+    """Also on the config-driven path: a realm that is already gone is no failure.
+
+    Deleting it anyway turned the 404 into a critical failure, and that skips the ArgoCD
+    sync of a project whose change is replayed on every refresh (RC-526). The steps beside
+    it keep running: the admin account and the platform client can outlive the realm.
+    """
     _, keycloak = _manager()
     keycloak.realm_exists = AsyncMock(return_value=False)
 
-    await _run(keycloak, only_if_present=False)
+    results = await _run(keycloak, only_if_present=False)
 
-    keycloak.delete_realm.assert_awaited_once()
+    keycloak.delete_realm.assert_not_awaited()
+    operation = _operation(results, "keycloak_realm_deletion")
+    assert operation is not None
+    assert operation["status"] == "not_found"
+    assert results["errors"] == []
+    keycloak.delete_user_by_username.assert_awaited_once()
 
 
 @pytest.mark.parametrize("failing", ["delete_realm", "delete_user_by_username"])

@@ -80,6 +80,7 @@ from opi.services.project_environment import environment_markings
 from opi.services.project_file_handler import extract_attachment_catalog
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_store import ConflictError, get_project_store
+from opi.services.services_enums import ServiceType
 from opi.services.step_up import (
     has_fresh_step_up,
     log_step_up_refusal,
@@ -1350,6 +1351,13 @@ def _render_modal_review(
                 "Dit kan leiden tot dataverlies. Bijbehorende databases, buckets "
                 "en andere resources worden gemarkeerd voor verwijdering."
             )
+            # Keycloak is the exception: not marked for deletion but cleaned up at once.
+            if ServiceType.KEYCLOAK.value in removed_services:
+                warnings.append(
+                    "Keycloak wordt meteen verwijderd: de realm van dit project, met alle gebruikers, "
+                    "rollen en sessies erin, verdwijnt bij het verwerken van deze wijziging en is niet "
+                    "terug te halen. Zet je Keycloak later weer aan, dan krijg je een nieuwe, lege realm."
+                )
 
     rendered = render_fragment(
         request,
