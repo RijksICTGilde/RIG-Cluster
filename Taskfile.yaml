@@ -4317,7 +4317,7 @@ tasks:
     cmds:
       - |
         uv run --project operations-manager/python python scripts/edit-secret.py \
-          --component argocd-opi-token --cluster sandboxed-local --apply --yes
+          --component argocd-opi-token --cluster sandboxed-local --context kind-rig-sandbox --apply --yes
     silent: true
 
   sandbox:create-cluster:
