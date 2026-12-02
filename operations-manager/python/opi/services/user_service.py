@@ -48,12 +48,11 @@ class UserService:
         enriched_user_info = self._enrich_user_info(user_info.copy())
 
         self._users[email] = enriched_user_info
-        logger.info(f"Stored user information for: {email}")
 
         # Log organization info if present
         if enriched_user_info.get("organization"):
             org_info = enriched_user_info["organization"]
-            logger.info(f"User {email} belongs to organization: {org_info.get('name', 'Unknown')}")
+            logger.info(f"Stored user from organization: {org_info.get('name', 'Unknown')}")
 
         logger.debug(f"User info keys: {list(enriched_user_info.keys())}")
 
@@ -171,10 +170,8 @@ class UserService:
             User information dictionary if found, None otherwise
         """
         user_info = self._users.get(email.lower())
-        if user_info:
-            logger.debug(f"Retrieved user information for: {email}")
-        else:
-            logger.debug(f"User not found for email: {email}")
+        if not user_info:
+            logger.debug("User not found")
         return user_info
 
     def update_user(self, email: str, user_info: dict[str, Any]) -> bool:
@@ -190,12 +187,11 @@ class UserService:
         """
         email_key = email.lower()
         if email_key not in self._users:
-            logger.warning(f"Cannot update user - not found: {email}")
+            logger.warning("Cannot update user - not found")
             return False
 
         merged = {**self._users[email_key], **user_info}
         self._users[email_key] = self._enrich_user_info(merged)
-        logger.info(f"Updated user information for: {email}")
         return True
 
     def remove_user(self, email: str) -> bool:
@@ -210,11 +206,10 @@ class UserService:
         """
         email_key = email.lower()
         if email_key not in self._users:
-            logger.warning(f"Cannot remove user - not found: {email}")
+            logger.warning("Cannot remove user - not found")
             return False
 
         del self._users[email_key]
-        logger.info(f"Removed user: {email}")
         return True
 
     # Email Access Control Methods
@@ -227,11 +222,10 @@ class UserService:
             email: Email address to allow access
         """
         if not email or "@" not in email:
-            logger.warning(f"Invalid email format: {email}")
+            logger.warning("Invalid email format, not added to the allowlist")
             return
 
         self._allowed_emails.add(email.lower())
-        logger.info(f"Added email to allowlist: {email}")
 
     def add_platform_admins(self, emails: list[str]) -> None:
         """Grant platform-admin rights to these emails (also allowlists them)."""
@@ -240,7 +234,7 @@ class UserService:
             return
         self._platform_admin_emails.update(valid)
         self.add_allowed_emails(valid)
-        logger.info(f"Added {len(valid)} platform admin(s): {valid}")
+        logger.info(f"Added {len(valid)} platform admin(s)")
 
     def is_platform_admin(self, email: str) -> bool:
         """Whether this email has platform-admin rights."""
@@ -249,7 +243,7 @@ class UserService:
     def set_sessions_revoked_after(self, email: str, revoked_after: float) -> None:
         """Every session of this email address that started before ``revoked_after`` expires."""
         self._sessions_revoked_after[email.lower().strip()] = revoked_after
-        logger.info(f"Sessies van {email} ingetrokken vanaf {revoked_after}")
+        logger.info(f"Sessies van een gebruiker ingetrokken vanaf {revoked_after}")
 
     def are_sessions_revoked(self, email: str, login_at: float) -> bool:
         """Whether a session that started at ``login_at`` has been revoked."""
@@ -269,9 +263,9 @@ class UserService:
                 self._allowed_emails.add(email.lower())
                 valid_emails.append(email)
             else:
-                logger.warning(f"Skipping invalid email format: {email}")
+                logger.warning("Skipping invalid email format")
 
-        logger.info(f"Added {len(valid_emails)} emails to allowlist: {valid_emails}")
+        logger.info(f"Added {len(valid_emails)} emails to allowlist")
 
     def remove_allowed_email(self, email: str) -> bool:
         """
@@ -286,10 +280,9 @@ class UserService:
         email_lower = email.lower()
         if email_lower in self._allowed_emails:
             self._allowed_emails.remove(email_lower)
-            logger.info(f"Removed email from allowlist: {email}")
             return True
         else:
-            logger.warning(f"Email not found in allowlist: {email}")
+            logger.warning("Email not found in allowlist")
             return False
 
     def is_email_allowed(self, email: str) -> bool:
@@ -305,9 +298,7 @@ class UserService:
         if not email:
             return False
 
-        is_allowed = email.lower() in self._allowed_emails
-        logger.debug(f"Email access check for {email}: {'allowed' if is_allowed else 'denied'}")
-        return is_allowed
+        return email.lower() in self._allowed_emails
 
     def get_allowed_emails(self) -> list[str]:
         """

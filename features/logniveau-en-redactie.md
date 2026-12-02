@@ -39,6 +39,34 @@ regel moet het spoor zijn van een geopend project; zonder die vlag levert elke
 overzichtspagina van een platformbeheerder een regel per project op het hele platform, en
 verwatert het spoor waar hij voor bedoeld is.
 
+## E-mailadressen
+
+`UserService` (`opi/services/user_service.py`) en de opstartfase
+(`opi/runtime/startup/startup.py`) loggen geen e-mailadressen meer (RC-532), zelfs op
+INFO-niveau:
+
+- Lijsten staan er als aantal: `Added N platform admin(s)`, `Added N emails to allowlist`,
+  `Allowed user emails: N`. De volledige lijst beheerders in de log zei precies welke
+  accounts het waard zijn om aan te vallen.
+- Een regel per gebruiker die alleen het adres noemde, is weg; een regel die een
+  gebeurtenis of een afwijking meldt (een ongeldig adres overgeslagen, een gebruiker niet
+  gevonden, sessies ingetrokken) staat er nog, zonder adres.
+
+Er is geen maskeerhelper voor een adres: een gemaskeerd adres is nog steeds een
+pseudonieme sleutel naar een persoon, en de regels hebben het adres niet nodig.
+`tests/test_user_service.py` bewaakt dit met een `caplog`-test die elke publieke methode
+een adres meegeeft en controleert dat geen logregel een `@` bevat.
+
+Buiten deze twee modules staan nog INFO- en WARNING-regels met een adres, onder andere in
+`opi/api/auth_routes.py`, `opi/http/auth/session_guard.py`,
+`opi/api/logs_websocket_router.py`, `opi/manager/invite_manager.py`,
+`opi/services/project_authorization.py`, `opi/middleware/authorization.py`,
+`opi/services/session_revocation_service.py`, `opi/api/step_up_router.py` en
+`opi/services/otp_herlogin_service.py`. Dat is geen volledige opsomming: de actuele set
+vind je met een grep op `logger\.` in `opi/` naar regels die een adres interpoleren.
+Daar zit ook de intrekking zelf bij, want `session_revocation_service` logt het adres van
+de gebruiker wiens sessies vervallen.
+
 ## Het redactiefilter
 
 `SecretRedactionFilter` in `opi/core/logging_redact.py` hangt op de stdout-handler en op

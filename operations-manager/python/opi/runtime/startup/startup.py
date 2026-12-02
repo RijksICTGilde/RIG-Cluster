@@ -544,7 +544,7 @@ async def _setup_projects(readiness: ReadinessState, app: FastAPI, skip_checks: 
 
         all_allowed_emails = user_service.get_allowed_emails()
         if all_allowed_emails:
-            logger.info(f"Allowed user emails ({len(all_allowed_emails)}): {', '.join(sorted(all_allowed_emails))}")
+            logger.info(f"Allowed user emails: {len(all_allowed_emails)}")
 
         # The connector is the ProjectStore's warm working copy and is owned by
         # the store: closing it would delete the working directory that every
