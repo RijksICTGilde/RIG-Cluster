@@ -103,3 +103,18 @@ def test_lotc_file_outside_a_version_directory_must_revalidate(lotc_client: Test
     response = lotc_client.get("/static/lotc/nldd/rijkswapen.svg")
     assert response.status_code == 200
     assert response.headers["cache-control"] == REVALIDATE_CACHE_CONTROL
+
+
+def test_a_null_byte_in_a_static_path_is_a_404(static_client: TestClient) -> None:
+    """A path that cannot name a file is a 404, not an unhandled exception."""
+    assert static_client.get("/static/js/wizard.js%00x").status_code == 404
+
+
+def test_a_null_byte_in_a_lotc_path_is_a_404(lotc_client: TestClient) -> None:
+    """The route behind /static/lotc/ resolves the path itself, so it needs its own guard."""
+    assert lotc_client.get(_lotc_url("nldd/lotc-nldd.js") + "%00x").status_code == 404
+
+
+def test_traversal_with_a_null_byte_in_a_lotc_path_is_a_404(lotc_client: TestClient) -> None:
+    """A traversal attempt plus a null byte is a 404."""
+    assert lotc_client.get("/static/lotc/..%2f..%2fetc%2fpasswd%00.css").status_code == 404

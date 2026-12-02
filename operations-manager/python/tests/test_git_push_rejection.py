@@ -194,9 +194,7 @@ class TestAServerFailure:
         assert len(pushes) == 3
 
     @pytest.mark.asyncio
-    async def test_it_gives_up_after_the_last_attempt(
-        self, served: str, tmp_path: Path, pauses: list[float]
-    ) -> None:
+    async def test_it_gives_up_after_the_last_attempt(self, served: str, tmp_path: Path, pauses: list[float]) -> None:
         connector = await _connector_with_a_commit(served, tmp_path / "work")
         pushes = _failing_pushes(connector, GITHUB_SERVER_FAILURES[0], failures=99)
 
