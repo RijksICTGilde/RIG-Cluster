@@ -10,6 +10,7 @@ from opi.connectors.argo import ArgoTransportError
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
 from opi.core.metrics import PHASE_ARGO_WAIT_HEALTHY, PHASE_ARGO_WAIT_SYNCED, observe_rollout_phase
+from opi.services.argocd_operation import read_sync_operation
 from opi.services.event_interpreter import condense_render_error
 from opi.services.project_utils import project_level_deployment
 from opi.services.tasks.task_supersede import raise_if_superseded
@@ -119,11 +120,34 @@ def _elapsed_since(start: float) -> float:
     return round(asyncio.get_running_loop().time() - start, 1)
 
 
+def _sync_finished(status_data: dict[str, Any] | None) -> bool:
+    """Whether ArgoCD was done with this status: Synced, with no sync operation running.
+
+    ``None`` is never done: without a status that reflects our refresh there is no proof
+    ArgoCD got that far at all.
+    """
+    if status_data is None:
+        return False
+    if ((status_data.get("status") or {}).get("sync") or {}).get("status") != "Synced":
+        return False
+    return not read_sync_operation(status_data).ongoing
+
+
 class ApplicationGoneError(RuntimeError):
     """The Application existed during this wait and is gone now.
 
     Not a failure of the app itself: something else removed it, usually a delete_deployment
     for the same deployment. Waiting on is pointless, because nothing is coming back.
+    """
+
+
+class ApplicationNotReadyError(TimeoutError):
+    """The sync finished, but the application was not ready within the wait.
+
+    ArgoCD did its work: the manifests are Synced and no sync operation is running. What is
+    missing sits in the application itself, a readiness check that does not pass or a slow
+    start, so this is not a sync failure. A ``TimeoutError`` so callers that only know the
+    plain time-out keep working.
     """
 
 
@@ -934,7 +958,7 @@ class ArgoManager:
         Args:
             refreshed_after: ISO-8601 ``reconciledAt`` timestamp from
                 ``refresh_application``. Given, terminal states are ignored until
-                ``reconciledAt`` moves past this value.
+                ``reconciledAt`` reaches this value; see ``status_reflects_refresh``.
 
         Raises:
             TimeoutError: the infrastructure did not become ready within ``timeout``.
@@ -979,7 +1003,7 @@ class ArgoManager:
                     logger.debug(
                         f"Infrastructure '{app_name}': status is stale "
                         f"(reconciledAt={status_data.get('status', {}).get('reconciledAt', '')} "
-                        f"<= refreshed_after={refreshed_after})"
+                        f"< refreshed_after={refreshed_after})"
                     )
 
                 if status_is_fresh:
@@ -1065,15 +1089,20 @@ class ArgoManager:
 
     @staticmethod
     def status_reflects_refresh(status_data: dict[str, Any], refreshed_after: str | None) -> bool:
-        """Whether this status was reconciled AFTER our own refresh.
+        """Whether this status was reconciled BY our own refresh or later.
 
         Without that a ``Synced`` proves nothing about the commit just pushed: the status may
         still be from the previous reconcile. Without ``refreshed_after`` there is nothing to
         compare and the status counts as fresh.
+
+        The reconcile OF our refresh counts: argocd-server answers a ``?refresh=`` GET only
+        once the controller has removed the refresh annotation, and it removes that in the
+        same patch that writes ``reconciledAt``. Demanding a strictly newer timestamp waits
+        for a reconcile that only arrives once something else changes.
         """
         if not refreshed_after:
             return True
-        return str(status_data.get("status", {}).get("reconciledAt", "")) > refreshed_after
+        return str(status_data.get("status", {}).get("reconciledAt", "")) >= refreshed_after
 
     async def wait_for_application_synced(
         self,
@@ -1089,7 +1118,7 @@ class ArgoManager:
         Args:
             refreshed_after: ISO-8601 ``reconciledAt`` timestamp from
                 ``refresh_application``. Given, the loop does not treat ``Degraded`` or
-                ``Failed``/``Error`` as terminal until ArgoCD has reconciled AFTER this
+                ``Failed``/``Error`` as terminal until ArgoCD has reconciled AT or after this
                 timestamp, which keeps a status from a previous reconciliation out.
             on_progressing: Async callback per poll while health is ``Progressing`` and the
                 status is fresh, given the elapsed time in seconds. An exception from it
@@ -1127,6 +1156,8 @@ class ArgoManager:
         # The moment the sync finished, so the time UNTIL Synced and the time from Synced to
         # Healthy stay separately measurable: the first is ArgoCD, the second is the pod.
         synced_at: float | None = None
+        # The last status that reflected our refresh, which decides what a time-out means.
+        last_fresh_status: dict[str, Any] | None = None
         while elapsed_time < timeout:
             await raise_if_superseded(f"waiting for ArgoCD application '{app_name}' to sync")
             try:
@@ -1156,6 +1187,10 @@ class ArgoManager:
                     observe_rollout_phase(PHASE_ARGO_WAIT_HEALTHY, _elapsed_since(start) - (synced_at or 0.0))
                     return True
 
+                # The threshold this status was judged against, so a later refresh does not
+                # retroactively make it stale and hide the reason of the component for a poll.
+                threshold_when_read = refreshed_after
+
                 # Once the status has been Progressing for a minute, ask for a refresh: ArgoCD
                 # re-evaluates on its own only after timeout.reconciliation, so a missed watch
                 # event would leave the health frozen until our timeout. Only on Progressing,
@@ -1175,16 +1210,17 @@ class ArgoManager:
                     if reconciled_again:
                         refreshed_after = reconciled_again
 
-                # Determine whether the status reflects our refresh.
-                # If reconciledAt is still <= refreshed_after, ArgoCD
-                # hasn't processed our changes yet - don't treat errors
-                # as terminal.
-                status_is_fresh = self.status_reflects_refresh(status_data, refreshed_after)
-                if not status_is_fresh:
+                # Determine whether the status reflects our refresh. While reconciledAt is
+                # still before that refresh, ArgoCD has not processed our changes yet and a
+                # failure in it belongs to the previous state: not terminal.
+                status_is_fresh = self.status_reflects_refresh(status_data, threshold_when_read)
+                if status_is_fresh:
+                    last_fresh_status = status_data
+                else:
                     logger.debug(
                         f"Application '{app_name}': status is stale "
                         f"(reconciledAt={status_data.get('status', {}).get('reconciledAt', '')} "
-                        f"<= refreshed_after={refreshed_after}), not evaluating terminal states yet"
+                        f"< refreshed_after={threshold_when_read}), not evaluating terminal states yet"
                     )
 
                 if status_is_fresh:
@@ -1271,4 +1307,6 @@ class ArgoManager:
             if call_on_progressing:
                 await on_progressing(int(elapsed_time))  # type: ignore[misc]
 
+        if _sync_finished(last_fresh_status):
+            raise ApplicationNotReadyError(f"Application '{app_name}' synced but was not ready after {timeout}s")
         raise TimeoutError(f"Timeout waiting for application '{app_name}' to be synced and healthy after {timeout}s")

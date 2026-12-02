@@ -42,13 +42,23 @@ def _progress() -> Any:
         )
 
 
-def _project_manager(monkeypatch: pytest.MonkeyPatch, *, wacht_fout: BaseException) -> Any:
-    """Een ProjectManager die tot aan de ArgoCD-wacht loopt en daar ``wacht_fout`` krijgt."""
+def _project_manager(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    wacht_fout: BaseException | None = None,
+    wacht: Any = None,
+    deployment: dict[str, Any] = DEPLOYMENT,
+) -> Any:
+    """Een ProjectManager die tot aan de ArgoCD-wacht loopt en daar ``wacht_fout`` krijgt.
+
+    ``wacht`` in plaats daarvan zet de wacht zelf neer, voor een test die de callbacks van
+    de wachtlus nodig heeft. ``deployment`` vervangt de deployment waarop gewacht wordt.
+    """
     from opi.manager.project_manager import ProjectManager
 
     manager = ProjectManager(project_file_relative_path="projects/mpfb-8wh.yaml")
 
-    current_yaml = {"name": "mpfb-8wh", "deployments": [DEPLOYMENT]}
+    current_yaml = {"name": "mpfb-8wh", "deployments": [deployment]}
     analysis = {
         "current_yaml": current_yaml,
         "previous_yaml": None,
@@ -63,7 +73,7 @@ def _project_manager(monkeypatch: pytest.MonkeyPatch, *, wacht_fout: BaseExcepti
     monkeypatch.setattr("opi.manager.project_manager.validate_project_schema", lambda *a, **k: None)
     monkeypatch.setattr(manager, "save_and_commit_project", AsyncMock(return_value=True))
     monkeypatch.setattr(manager, "process_project", AsyncMock(return_value=True))
-    monkeypatch.setattr(manager, "get_deployments", AsyncMock(return_value=[DEPLOYMENT]))
+    monkeypatch.setattr(manager, "get_deployments", AsyncMock(return_value=[deployment]))
     monkeypatch.setattr(manager, "get_name", AsyncMock(return_value="mpfb-8wh"))
     monkeypatch.setattr(manager, "get_contents", AsyncMock(return_value=current_yaml))
     monkeypatch.setattr(manager, "close", AsyncMock(return_value=None))
@@ -82,7 +92,10 @@ def _project_manager(monkeypatch: pytest.MonkeyPatch, *, wacht_fout: BaseExcepti
     monkeypatch.setattr("opi.manager.project.rollout.create_argo_connector", lambda *a, **k: argo_connector)
 
     monkeypatch.setattr(
-        manager._argo_manager, "wait_for_application_synced", AsyncMock(side_effect=wacht_fout), raising=False
+        manager._argo_manager,
+        "wait_for_application_synced",
+        wacht or AsyncMock(side_effect=wacht_fout),
+        raising=False,
     )
     return manager
 

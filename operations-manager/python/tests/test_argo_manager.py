@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import aiohttp
 import pytest
 from opi.connectors.argo import ArgoConnector
-from opi.manager.argo_manager import ApplicationGoneError, ArgoManager
+from opi.manager.argo_manager import ApplicationGoneError, ApplicationNotReadyError, ArgoManager
 
 #: De wacht-lus telt de verstreken tijd op de wandklok, dus een budget van seconden kost
 #: ook echt seconden. Tests die de time-out moeten halen krijgen een kort budget en een
@@ -271,7 +271,7 @@ class TestWaitForApplicationSynced:
         mock_connector.get_application_status = AsyncMock(
             side_effect=[
                 # Stale Progressing — callback should still fire
-                _make_status("Synced", "Progressing", reconciled_at="2026-03-17T10:00:00Z"),
+                _make_status("Synced", "Progressing", reconciled_at="2026-03-17T09:59:00Z"),
                 # Fresh and healthy
                 _make_status("Synced", "Healthy", reconciled_at="2026-03-17T10:01:00Z"),
             ]
@@ -363,8 +363,8 @@ class TestStaleStatusProtection:
         """Should not raise on Degraded when reconciledAt hasn't moved past refreshed_after."""
         mock_connector.get_application_status = AsyncMock(
             side_effect=[
-                # First poll: stale Degraded (reconciledAt == refreshed_after)
-                _make_status("Synced", "Degraded", reconciled_at="2026-03-17T10:00:00Z"),
+                # First poll: stale Degraded (reconciledAt before refreshed_after)
+                _make_status("Synced", "Degraded", reconciled_at="2026-03-17T09:59:00Z"),
                 # Second poll: fresh and healthy
                 _make_status("Synced", "Healthy", reconciled_at="2026-03-17T10:01:00Z"),
             ]
@@ -385,14 +385,14 @@ class TestStaleStatusProtection:
     async def test_comparison_error_ignored_while_stale(self, argo_manager: ArgoManager, mock_connector: AsyncMock):
         """A ComparisonError from a previous reconciliation must not be treated as terminal.
 
-        While the status is stale (reconciledAt <= refreshed_after) the condition belongs to
+        While the status is stale (reconciledAt < refreshed_after) the condition belongs to
         the old state, so the loop keeps polling until a fresh status arrives.
         """
         mock_connector.get_application_status = AsyncMock(
             side_effect=[
-                # Stale ComparisonError (reconciledAt == refreshed_after) -> ignored
+                # Stale ComparisonError (reconciledAt before refreshed_after) -> ignored
                 _status_with_condition(
-                    "Unknown", "Missing", "ComparisonError", "old render error", reconciled_at="2026-03-17T10:00:00Z"
+                    "Unknown", "Missing", "ComparisonError", "old render error", reconciled_at="2026-03-17T09:59:00Z"
                 ),
                 # Fresh and healthy
                 _make_status("Synced", "Healthy", reconciled_at="2026-03-17T10:01:00Z"),
@@ -436,7 +436,7 @@ class TestStaleStatusProtection:
                     "Progressing",
                     operation_phase="Failed",
                     operation_message="old error",
-                    reconciled_at="2026-03-17T10:00:00Z",
+                    reconciled_at="2026-03-17T09:59:00Z",
                 ),
                 # Fresh and healthy
                 _make_status("Synced", "Healthy", reconciled_at="2026-03-17T10:01:00Z"),
@@ -474,7 +474,7 @@ class TestStaleStatusProtection:
         mock_connector.get_application_status = AsyncMock(
             side_effect=[
                 # Stale Degraded
-                _make_status("Synced", "Degraded", reconciled_at="2026-03-17T10:00:00Z"),
+                _make_status("Synced", "Degraded", reconciled_at="2026-03-17T09:59:00Z"),
                 # Fresh but still Degraded
                 _make_status("Synced", "Degraded", reconciled_at="2026-03-17T10:01:00Z"),
             ]
@@ -777,25 +777,29 @@ class TestFrozenProgressingIsRefreshed:
     """
 
     @pytest.mark.asyncio
-    async def test_refresh_after_a_minute_and_the_freshness_threshold_moves(
+    async def test_refresh_after_a_minute_and_the_status_stays_fresh(
         self, argo_manager: ArgoManager, mock_connector: AsyncMock
     ):
-        """Na 60s Progressing volgt een refresh, en refreshed_after gaat mee.
+        """After 60s of Progressing a refresh follows, and the status stays fresh after it.
 
-        Dat laatste is niet cosmetisch: de nieuwe drempel bepaalt of een status vers
-        genoeg is om er een terminale toestand op te baseren. De Degraded die na de
-        refresh binnenkomt draagt een oude ``reconciledAt`` en mag dus niet als fout
-        gelden - zonder het bijwerken van ``refreshed_after`` zou hij dat wel doen.
+        The mock does what ArgoCD does: ``refresh_application`` returns the ``reconciledAt``
+        of the reconcile that processed OUR refresh, and every status after it carries that
+        same timestamp until something changes. The threshold moving along with it may
+        therefore not take the freshness away, which would cost the progress line the reason
+        of the component.
         """
         mock_connector.refresh_application = AsyncMock(return_value="2026-08-30T21:12:00Z")
 
         def _status(_app_name: str) -> dict:
-            # De eerste poll na de refresh meldt Degraded met een OUDE reconciledAt.
             if mock_connector.refresh_application.await_count:
-                return _make_status("Synced", "Degraded", reconciled_at="2026-08-30T21:07:00Z")
+                return _make_status("Synced", "Progressing", reconciled_at="2026-08-30T21:12:00Z")
             return _make_status("Synced", "Progressing", reconciled_at="2026-08-30T21:07:00Z")
 
         mock_connector.get_application_status = AsyncMock(side_effect=_status)
+        freshness: list[bool] = []
+
+        async def _on_poll(_elapsed: int, _status_data: dict, fresh: bool) -> None:
+            freshness.append(fresh)
 
         # De lus telt de verstreken tijd op de wandklok, dus de drempel wordt verkleind in
         # plaats van pollen te tellen.
@@ -808,10 +812,13 @@ class TestFrozenProgressingIsRefreshed:
                 "my-app",
                 timeout=_KORT_BUDGET,
                 poll_interval=_KORTE_POLL,
-                refreshed_after="2026-08-30T21:00:00Z",
+                refreshed_after="2026-08-30T21:07:00Z",
+                on_poll=_on_poll,
             )
 
         mock_connector.refresh_application.assert_awaited_with("my-app")
+        assert freshness, "the loop reported no poll at all"
+        assert all(freshness), f"the loop saw the status as stale: {freshness}"
 
     @pytest.mark.asyncio
     async def test_no_refresh_while_degraded(self, argo_manager: ArgoManager, mock_connector: AsyncMock):
@@ -862,3 +869,178 @@ class TestFrozenProgressingIsRefreshed:
         assert 1 <= herverversingen <= 1 + _KORT_BUDGET / drempel, (
             f"{herverversingen} refreshes op {pollen} pollen; vraagt de lus er weer een per poll?"
         )
+
+
+class TestReconcileOfOurOwnRefreshIsFresh:
+    """The reconcile that processed our own refresh counts as fresh.
+
+    On 1 December 2026 ten rollouts ran into a time-out whose last state was "ArgoCD heeft de
+    wijziging nog niet verwerkt", while ArgoCD was done already. The threshold demanded a
+    reconcile AFTER ``refreshed_after``, but ``refresh_application`` returns the timestamp of
+    the reconcile that processed our refresh: argocd-server answers only once the controller
+    has removed the refresh annotation, and it removes that in the same patch that writes
+    ``reconciledAt``. When nothing changes after that, no newer reconcile arrives and the
+    status is never fresh.
+    """
+
+    def test_the_reconcile_of_our_refresh_counts(self) -> None:
+        assert ArgoManager.status_reflects_refresh(
+            _make_status("Synced", "Progressing", reconciled_at="2026-12-01T13:14:23Z"), "2026-12-01T13:14:23Z"
+        )
+
+    def test_a_later_reconcile_counts(self) -> None:
+        assert ArgoManager.status_reflects_refresh(
+            _make_status("Synced", "Healthy", reconciled_at="2026-12-01T13:15:28Z"), "2026-12-01T13:14:23Z"
+        )
+
+    def test_a_reconcile_from_before_our_refresh_does_not(self) -> None:
+        assert not ArgoManager.status_reflects_refresh(
+            _make_status("Synced", "Degraded", reconciled_at="2026-12-01T13:13:00Z"), "2026-12-01T13:14:23Z"
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_series_of_task_86c37dba(self, argo_manager: ArgoManager, mock_connector: AsyncMock):
+        """A refresh inside the loop, after which Degraded is a terminal state again.
+
+        ``mpfb-8wh-pr-507`` at 13:14 UTC: our refresh gave T1, the statuses after it carried
+        T1, and after a minute a second refresh gave T2 after which every status carried T2.
+        The controller did nothing else, so under the strict threshold no status was ever
+        fresh and the wait ran its 300s out into a "Sync failures".
+        """
+        t1 = "2026-12-01T13:14:23Z"
+        t2 = "2026-12-01T13:15:28Z"
+        mock_connector.refresh_application = AsyncMock(return_value=t2)
+        progressing_left = {"polls": 2}
+
+        def _status(_app_name: str) -> dict:
+            if not mock_connector.refresh_application.await_count:
+                return _make_status("Synced", "Progressing", reconciled_at=t1)
+            if progressing_left["polls"] > 0:
+                progressing_left["polls"] -= 1
+                return _make_status("Synced", "Progressing", reconciled_at=t2)
+            return _make_status("Synced", "Degraded", reconciled_at=t2)
+
+        mock_connector.get_application_status = AsyncMock(side_effect=_status)
+        freshness: list[bool] = []
+
+        async def _on_poll(_elapsed: int, _status_data: dict, fresh: bool) -> None:
+            freshness.append(fresh)
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            patch("opi.manager.argo_manager.REFRESH_EVERY_SECONDS", _KORTE_POLL),
+            pytest.raises(RuntimeError, match="is degraded"),
+        ):
+            await argo_manager.wait_for_application_synced(
+                "my-app",
+                timeout=30,
+                poll_interval=_KORTE_POLL,
+                refreshed_after=t1,
+                on_poll=_on_poll,
+            )
+
+        assert freshness, "the loop reported no poll at all"
+        assert all(freshness), f"the loop saw the status as stale: {freshness}"
+
+    @pytest.mark.asyncio
+    async def test_the_series_of_task_b099bccf(self, argo_manager: ArgoManager, mock_connector: AsyncMock):
+        """Without a change the controller does exactly one reconcile: that of our refresh.
+
+        ``mpfb-8wh-pr-507`` at 13:49 UTC was on the same manifests already. Every status
+        carried the timestamp of our refresh, so under the strict threshold the status was
+        stale for 300s and the Degraded never counted as a terminal state.
+        """
+        t = "2026-12-01T13:49:44Z"
+        mock_connector.get_application_status = AsyncMock(
+            return_value=_make_status("Synced", "Degraded", reconciled_at=t)
+        )
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            pytest.raises(RuntimeError, match="is degraded"),
+        ):
+            await argo_manager.wait_for_application_synced("my-app", timeout=30, poll_interval=2, refreshed_after=t)
+
+        assert mock_connector.get_application_status.call_count == 1, "the Degraded took more than one poll"
+
+
+class TestNotReadyIsNotASyncFailure:
+    """A time-out after a succeeded sync is an outcome of its own.
+
+    ArgoCD was done (Synced, no running operation) and the application did not become ready.
+    That is not a sync failure, so the wait raises ``ApplicationNotReadyError``; a time-out
+    from before the sync was done stays a plain ``TimeoutError``.
+    """
+
+    @pytest.mark.asyncio
+    async def test_synced_but_progressing_until_the_timeout(self, argo_manager: ArgoManager, mock_connector: AsyncMock):
+        mock_connector.get_application_status = AsyncMock(
+            return_value=_make_status("Synced", "Progressing", reconciled_at="2026-12-01T13:14:23Z")
+        )
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            pytest.raises(ApplicationNotReadyError, match="was not ready"),
+        ):
+            await argo_manager.wait_for_application_synced(
+                "my-app", timeout=_KORT_BUDGET, poll_interval=_KORTE_POLL, refreshed_after="2026-12-01T13:14:23Z"
+            )
+
+    @pytest.mark.asyncio
+    async def test_out_of_sync_until_the_timeout_stays_a_sync_failure(
+        self, argo_manager: ArgoManager, mock_connector: AsyncMock
+    ):
+        mock_connector.get_application_status = AsyncMock(
+            return_value=_make_status("OutOfSync", "Progressing", reconciled_at="2026-12-01T13:14:23Z")
+        )
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            pytest.raises(TimeoutError) as excinfo,
+        ):
+            await argo_manager.wait_for_application_synced(
+                "my-app", timeout=_KORT_BUDGET, poll_interval=_KORTE_POLL, refreshed_after="2026-12-01T13:14:23Z"
+            )
+
+        assert not isinstance(excinfo.value, ApplicationNotReadyError)
+
+    @pytest.mark.asyncio
+    async def test_a_sync_that_keeps_running_stays_a_sync_failure(
+        self, argo_manager: ArgoManager, mock_connector: AsyncMock
+    ):
+        """Synced, but the operation is still running: ArgoCD is not done, so no own outcome."""
+        mock_connector.get_application_status = AsyncMock(
+            return_value=_make_status(
+                "Synced", "Progressing", operation_phase="Running", reconciled_at="2026-12-01T13:14:23Z"
+            )
+        )
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            pytest.raises(TimeoutError) as excinfo,
+        ):
+            await argo_manager.wait_for_application_synced(
+                "my-app", timeout=_KORT_BUDGET, poll_interval=_KORTE_POLL, refreshed_after="2026-12-01T13:14:23Z"
+            )
+
+        assert not isinstance(excinfo.value, ApplicationNotReadyError)
+
+    @pytest.mark.asyncio
+    async def test_without_a_single_fresh_status_it_stays_a_sync_failure(
+        self, argo_manager: ArgoManager, mock_connector: AsyncMock
+    ):
+        """Without a fresh status there is no proof ArgoCD got that far."""
+        mock_connector.get_application_status = AsyncMock(
+            return_value=_make_status("Synced", "Progressing", reconciled_at="2026-12-01T13:10:00Z")
+        )
+
+        with (
+            patch("opi.connectors.argo.create_argo_connector", return_value=mock_connector),
+            pytest.raises(TimeoutError) as excinfo,
+        ):
+            await argo_manager.wait_for_application_synced(
+                "my-app", timeout=_KORT_BUDGET, poll_interval=_KORTE_POLL, refreshed_after="2026-12-01T13:14:23Z"
+            )
+
+        assert not isinstance(excinfo.value, ApplicationNotReadyError)

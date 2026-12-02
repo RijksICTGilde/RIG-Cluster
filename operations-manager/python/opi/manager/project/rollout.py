@@ -14,7 +14,11 @@ from opi.connectors import create_argo_connector
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
 from opi.core.metrics import PHASE_AFTER_SYNC, rollout_phase
-from opi.manager.argo_manager import APPLICATION_CREATION_TIMEOUT_SECONDS, ApplicationGoneError
+from opi.manager.argo_manager import (
+    APPLICATION_CREATION_TIMEOUT_SECONDS,
+    ApplicationGoneError,
+    ApplicationNotReadyError,
+)
 from opi.services.argocd_operation import describe_sync_waiting
 from opi.services.deployment_diagnostics import gather_excluded_resources
 from opi.services.deployment_state import collect_deployment_state
@@ -456,6 +460,25 @@ class DeploymentRollout:
                 logger.info("Deployment '%s' not healthy: %s", dep_name, comps)
                 progress_manager.fail_subtask(app_subtask, "niet gezond geworden")
             return {"app_name": app_name, "dep_name": dep_name, "status": "health_error", "error": e}
+        except ApplicationNotReadyError:
+            # ArgoCD was done, the application was not: no sync to terminate, and the
+            # reason belongs to the component. A warning, so no log-watcher alert.
+            last_state = stall["line"] or "geen reden gemeld"
+            logger.warning(
+                "Application '%s' (%s) is synced but did not become ready within %ds; last observed state: %s",
+                app_name,
+                dep_name,
+                APPLICATION_SYNC_TIMEOUT_SECONDS,
+                last_state,
+            )
+            if app_subtask and progress_manager:
+                progress_manager.fail_subtask(app_subtask, f"niet gereed binnen {APPLICATION_SYNC_TIMEOUT_SECONDS}s")
+            return {
+                "app_name": app_name,
+                "dep_name": dep_name,
+                "status": "not_ready",
+                "reason": last_state,
+            }
         except TimeoutError:
             last_state = stall["line"] or "no progress reported"
             logger.error(
@@ -544,6 +567,13 @@ class DeploymentRollout:
         # and no health_warnings.
         if outcome["status"] in ("ok", "removed"):
             return
+        if outcome["status"] == "not_ready":
+            tally.health_warnings.append(
+                f"{app_name}: niet gereed binnen {APPLICATION_SYNC_TIMEOUT_SECONDS}s: {outcome['reason']}"
+            )
+            if dep_name not in tally.unhealthy_deployments:
+                tally.unhealthy_deployments.append(dep_name)
+            return
         if outcome["status"] == "timeout":
             tally.sync_failures.append(
                 f"{app_name} ({dep_name}): timed out after {APPLICATION_SYNC_TIMEOUT_SECONDS}s waiting for sync"
@@ -630,7 +660,7 @@ class DeploymentRollout:
         progress_manager = round_.progress_manager
         if tally.health_warnings:
             logger.warning(
-                "Runtime pod-health issue(s) after sync (app crashing, not a deploy failure): %s",
+                "Runtime health issue(s) after sync (the application itself, not a deploy failure): %s",
                 "; ".join(tally.health_warnings),
             )
 
@@ -643,10 +673,10 @@ class DeploymentRollout:
             return False
 
         if tally.health_warnings:
-            # The deploy itself succeeded: manifests generated, pushed, and synced. The
-            # app's own pods are crashing (CrashLoopBackOff, a not-yet-built PR image),
-            # which is the tenant's problem, not ours. Complete the task and report the
-            # reason, rather than returning a failure the caller alerts on.
+            # The deploy itself succeeded: manifests generated, pushed, and synced. What is
+            # left sits in the application (a crashing pod, an image that is not built yet, a
+            # readiness check that does not pass), which is the tenant's problem. Complete the
+            # task and report the reason, rather than returning a failure the caller alerts on.
             logger.info("ArgoCD applications synced (%d runtime health warning(s) above)", len(tally.health_warnings))
             if progress_manager and round_.argo_task:
                 # The wait is over: its subject ("wacht op ...") would otherwise stay.
@@ -778,6 +808,6 @@ def _unhealthy_cause(tally: RolloutTally) -> str:
             "Daar hoef je zelf niets voor te doen, het ophalen wordt vanzelf opnieuw geprobeerd."
         )
     return (
-        "Dat ligt aan de applicatie zelf (bijvoorbeeld een crashende pod of een image dat "
-        "nog niet gebouwd is), niet aan het uitrollen."
+        "Dat ligt aan de applicatie zelf (bijvoorbeeld een crashende pod, een image dat "
+        "nog niet gebouwd is, of een readiness-check die niet slaagt), niet aan het uitrollen."
     )
