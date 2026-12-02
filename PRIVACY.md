@@ -4,7 +4,7 @@ Als je ZAD gebruikt, leggen we gegevens vast, waaronder een aantal persoonsgegev
 
 Dat doen we omdat de Algemene verordening gegevensbescherming (AVG) het vraagt. De AVG is de Europese wet die regelt hoe organisaties met persoonsgegevens omgaan. Een van de regels is dat je moet kunnen weten wat er over je wordt vastgelegd. Meer over de AVG lees je bij de [Autoriteit Persoonsgegevens](https://www.autoriteitpersoonsgegevens.nl/themas/basis-avg/avg-algemeen).
 
-ZAD is van de Rijksorganisatie voor Ontwikkeling, Digitalisering en Innovatie (ODI), onderdeel van het ministerie van Binnenlandse Zaken en Koninkrijksrelaties (BZK). ODI is verantwoordelijk voor de gegevens op deze pagina.
+ZAD is ontwikkeld door de Rijksorganisatie voor Ontwikkeling, Digitalisering en Innovatie (ODI), onderdeel van het ministerie van Binnenlandse Zaken en Koninkrijksrelaties (BZK).
 
 ## Wat we vastleggen
 
