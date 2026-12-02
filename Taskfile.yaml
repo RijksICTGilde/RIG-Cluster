@@ -972,6 +972,8 @@ tasks:
       OUTPUT_DIR: '{{if .SECRETS_DIR}}{{.SECRETS_DIR}}/operations-manager{{else}}bootstrap/rig-system/kustomize/operations-manager/overlays/{{.BOOTSTRAP_CLUSTER_FOLDER}}{{end}}'
       SECRET_NAME: '{{default "operations-manager-env-secrets" .SECRET_NAME}}'
       NAMESPACE: '{{default .RIG_NAMESPACE .NAMESPACE}}'
+      # Overschrijft een secret dat buiten {{.ENV_FILE}} om is gewijzigd.
+      FORCE_ENV_SECRET: '{{default "false" .FORCE_ENV_SECRET}}'
     preconditions:
       - *selected_cluster_guard
       - &secrets_dir_current_guard
@@ -1019,10 +1021,15 @@ tasks:
         # Create output directory
         mkdir -p "{{.OUTPUT_DIR}}"
 
-        # Start creating the secret YAML
         SECRET_FILE="{{.OUTPUT_DIR}}/{{.SECRET_NAME}}.yaml"
 
-        cat > "$SECRET_FILE" << 'EOF'
+        # Eerst in een tijdelijke map bouwen: SOPS geeft bij elke run andere ciphertext,
+        # dus een ongewijzigde secret mag $SECRET_FILE niet aanraken.
+        WORK_DIR="$(mktemp -d)"
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        NEW_FILE="$WORK_DIR/secret.yaml"
+
+        cat > "$NEW_FILE" << 'EOF'
         apiVersion: v1
         kind: Secret
         metadata:
@@ -1044,17 +1051,64 @@ tasks:
           encoded_value=$(echo -n "$value" | base64)
 
           # Add to secret file
-          echo "  $key: $encoded_value" >> "$SECRET_FILE"
+          echo "  $key: $encoded_value" >> "$NEW_FILE"
           echo "  Added: $key"
         done
 
         echo "Finished processing environment variables."
         # De inhoud niet tonen: dit zijn de onversleutelde waarden (alleen base64).
 
+        # map_values normaliseert een lege waarde: links een kale scalar, na de sops-ronde null.
+        yq -P '.data = (.data // {}) | .data |= map_values(. // "") | sort_keys(..)' "$NEW_FILE" > "$WORK_DIR/nieuw.norm"
+
+        if [ -f "$SECRET_FILE" ]; then
+          if ! SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" sops --decrypt "$SECRET_FILE" > "$WORK_DIR/oud.yaml"; then
+            echo "❌ $SECRET_FILE is niet te ontsleutelen met {{.KEY_FILE}}; vergelijken kan niet."
+            exit 1
+          fi
+          yq -P 'del(.sops) | .data = (.data // {}) | .data |= map_values(. // "") | sort_keys(..)' "$WORK_DIR/oud.yaml" > "$WORK_DIR/oud.norm"
+
+          if cmp -s "$WORK_DIR/oud.norm" "$WORK_DIR/nieuw.norm"; then
+            echo "✅ env-secret ongewijzigd: $SECRET_FILE"
+            exit 0
+          fi
+
+          # Sleutelnamen vergelijken, nooit de waarden: die blijven in de 0700-mktemp-map.
+          # comm eist dezelfde ordening als yq's sort_by, en dat sorteert op bytes.
+          export LC_ALL=C
+          yq '(.data // {}) | to_entries | sort_by(.key) | .[] | .key + " " + (.value // "")' "$WORK_DIR/oud.yaml" > "$WORK_DIR/oud.kv"
+          yq '(.data // {}) | to_entries | sort_by(.key) | .[] | .key + " " + (.value // "")' "$NEW_FILE" > "$WORK_DIR/nieuw.kv"
+          cut -d' ' -f1 "$WORK_DIR/oud.kv" > "$WORK_DIR/oud.k"
+          cut -d' ' -f1 "$WORK_DIR/nieuw.kv" > "$WORK_DIR/nieuw.k"
+          comm -13 "$WORK_DIR/oud.k" "$WORK_DIR/nieuw.k" > "$WORK_DIR/toegevoegd.k"
+          comm -23 "$WORK_DIR/oud.k" "$WORK_DIR/nieuw.k" > "$WORK_DIR/verwijderd.k"
+          comm -12 "$WORK_DIR/oud.k" "$WORK_DIR/nieuw.k" > "$WORK_DIR/gemeen.k"
+          comm -3 "$WORK_DIR/oud.kv" "$WORK_DIR/nieuw.kv" | awk '{print $1}' | sort -u > "$WORK_DIR/anders.k"
+          comm -12 "$WORK_DIR/anders.k" "$WORK_DIR/gemeen.k" > "$WORK_DIR/gewijzigd.k"
+          GEWIJZIGDE_SLEUTELS="$(cat "$WORK_DIR/toegevoegd.k" "$WORK_DIR/verwijderd.k" "$WORK_DIR/gewijzigd.k" | sort -u | tr '\n' ' ')"
+
+          [ -s "$WORK_DIR/toegevoegd.k" ] && echo "Toegevoegd: $(tr '\n' ' ' < "$WORK_DIR/toegevoegd.k")"
+          [ -s "$WORK_DIR/verwijderd.k" ] && echo "Verwijderd: $(tr '\n' ' ' < "$WORK_DIR/verwijderd.k")"
+          [ -s "$WORK_DIR/gewijzigd.k" ] && echo "Gewijzigd: $(tr '\n' ' ' < "$WORK_DIR/gewijzigd.k")"
+          [ -z "$GEWIJZIGDE_SLEUTELS" ] && echo "Alleen de metadata van de secret is gewijzigd."
+
+          # De mtime van het versleutelde bestand zegt niets na een clone; sops.lastmodified
+          # is het moment waarop het echt is versleuteld.
+          SOPS_GEWIJZIGD="$(yq '.sops.lastmodified' "$SECRET_FILE")"
+          ENV_GEWIJZIGD="$(date -u -r "{{.ENV_FILE}}" +%Y-%m-%dT%H:%M:%SZ)"
+          if [ -n "$GEWIJZIGDE_SLEUTELS" ] && [[ "$SOPS_GEWIJZIGD" > "$ENV_GEWIJZIGD" ]] && [ "{{.FORCE_ENV_SECRET}}" != "true" ]; then
+            echo "❌ $SECRET_FILE is buiten {{.ENV_FILE}} om gewijzigd (sops: $SOPS_GEWIJZIGD, env: $ENV_GEWIJZIGD)."
+            echo "❌ Zet de waarde van deze sleutels in {{.ENV_FILE}}: $GEWIJZIGDE_SLEUTELS"
+            echo "❌ Of draai opnieuw met FORCE_ENV_SECRET=true om het secret toch te overschrijven."
+            exit 1
+          fi
+        fi
+
         # Encrypt with SOPS using the AGE key
         echo "Encrypting secret with SOPS..."
         AGE_PUBLIC_KEY="$(sed -n '2p' {{.KEY_FILE}} | sed 's/# public key: //')"
-        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$SECRET_FILE"
+        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$NEW_FILE"
+        mv "$NEW_FILE" "$SECRET_FILE"
 
         echo "✅ SOPS-encrypted secret generated: $SECRET_FILE"
         echo "Secret name: {{.SECRET_NAME}}"

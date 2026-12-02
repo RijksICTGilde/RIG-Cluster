@@ -38,9 +38,13 @@ CLUSTER_TYPE=odcn-staging OVERLAY=odcn-staging task publish-operations-manager
 
 Bouwt `linux/amd64` en `linux/arm64`, pusht de CalVer-tag (plus `latest`) naar GHCR en pint de overlay van `OVERLAY` (standaard `odcn-production`) op tag plus digest. Alleen die ene overlay verandert; elk cluster heeft zijn eigen OPI-pin.
 
-### 2. De env-secret nalopen
+### 2. De env-secret
 
-`publish-operations-manager` en `deploy-operations-manager` versleutelen allebei de env-secret opnieuw: voor staging in `../zad-staging-secrets`, voor productie in RIG-Cluster zelf (`bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/operations-manager-env-secrets.yaml`). Loop dit dus na elke publish en na elke deploy na. SOPS versleutelt dan opnieuw, ook als de inhoud gelijk is, en een dirty secrets-repo laat de volgende publish of deploy weigeren. Vergelijk de ontsleutelde inhoud met `HEAD`: is die gelijk, zet het bestand dan terug met `git checkout`. Verschilt hij, dan is er echt iets veranderd en hoort dat in een eigen commit in die repo.
+`publish-operations-manager` en `deploy-operations-manager` maken allebei de env-secret aan uit `operations-manager/python/.env.<cluster>.secrets`: voor staging in `../zad-staging-secrets`, voor productie in RIG-Cluster zelf (`bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/operations-manager-env-secrets.yaml`). Dat `.env`-bestand is de enige bron.
+
+Is de inhoud gelijk aan het bestaande secret, dan blijft dat bestand ongemoeid (`env-secret ongewijzigd`) en blijft de secrets-repo schoon. Verschilt hij, dan noemt de taak de sleutelnamen die erbij komen, verdwijnen of veranderen, nooit de waarden, en versleutelt hij opnieuw.
+
+Is het secret buiten het `.env`-bestand om gewijzigd, bijvoorbeeld met `sops set`, dan stopt de taak met de betrokken sleutelnamen. Zet die waarde dan in het `.env`-bestand. Wil je de handmatige wijziging juist weggooien, draai dan opnieuw met `FORCE_ENV_SECRET=true`: het secret krijgt dan de waarde uit het `.env`-bestand.
 
 ### 3. De pin committen en deployen
 
