@@ -93,6 +93,9 @@ def test_provisioning_providers_order_matches_legacy_sequence():
         "keycloak",
         "redis",
         "send-email",
+        # RC-528: the vault provisions after keycloak, because its entities hang off a
+        # member's email address in the platform realm.
+        "vault",
     ]
 
 
@@ -105,7 +108,8 @@ def test_namespace_variants_do_not_double_provision():
 
 
 def test_provision_delegates_to_the_right_manager():
-    db, minio, seaweedfs, keycloak, redis, mail = (
+    db, minio, seaweedfs, keycloak, redis, mail, vault = (
+        AsyncMock(),
         AsyncMock(),
         AsyncMock(),
         AsyncMock(),
@@ -113,6 +117,12 @@ def test_provision_delegates_to_the_right_manager():
         AsyncMock(),
         AsyncMock(),
     )
+
+    # The vault reaches its manager through the generic resolver instead of a field of its
+    # own on the context (RC-528), so the fake has to answer that call.
+    async def get_manager(_key):
+        return SimpleNamespace(create_resources_for_project=vault)
+
     ctx = ProvisionContext(
         project_data={"name": "p"},
         deployment={"name": "d"},
@@ -123,6 +133,7 @@ def test_provision_delegates_to_the_right_manager():
         keycloak_manager=SimpleNamespace(create_resources_for_deployment=keycloak),
         redis_manager=SimpleNamespace(create_resources_for_deployment=redis),
         mail_manager=SimpleNamespace(create_resources_for_deployment=mail),
+        get_manager=get_manager,
     )
 
     async def run():
@@ -137,6 +148,7 @@ def test_provision_delegates_to_the_right_manager():
     keycloak.assert_awaited_once_with({"name": "p"}, {"name": "d"}, rotate_client_secret=False)
     redis.assert_awaited_once_with({"name": "p"}, {"name": "d"})
     mail.assert_awaited_once_with({"name": "p"}, {"name": "d"})
+    vault.assert_awaited_once_with({"name": "p"})
 
 
 def test_default_provision_is_noop():
@@ -166,6 +178,9 @@ _LEGACY_SERVICE_MANAGER_KEYS = {
     # Added by RC-114: the SMTP account on the relay is a server-side resource, so it
     # has a manager to clean it up like the others.
     ServiceType.SEND_EMAIL: ManagerKey.MAIL,
+    # Added by RC-528: policies, identity groups and the pod login role are server-side
+    # resources, so the vault has a manager to clean them up like the others.
+    ServiceType.VAULT: ManagerKey.VAULT,
 }
 
 
@@ -337,6 +352,11 @@ def test_manifest_providers_includes_auth_wall_after_secrets():
     # the envFrom-secret services, ordered by manifest_order.
     order = [p.service_type.value for p in manifest_services()]
     assert order == [
+        # The vault (RC-528) comes first, because its init container has to be the first
+        # one: a later init container of another service then finds the files already
+        # there. It changes nothing in anyone else's rendered manifests, since it only
+        # contributes a template_vars key of its own.
+        "vault",
         "postgresql-database",
         "minio-storage",
         "seaweedfs-storage",

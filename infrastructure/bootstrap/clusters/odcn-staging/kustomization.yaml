@@ -18,4 +18,12 @@ resources:
   - ../../infrastructure/seaweedfs/controller/overlays/odcn-staging
   - ../../infrastructure/prometheus/controller/overlays/odcn-staging
   - ../../infrastructure/redis/controller/overlays/odcn-staging
+  # De vault per project (RC-528): OpenBao plus de wall voor zijn UI. Staat hier nog UIT,
+  # want er is een stap die vooraf moet gaan: de secrets openbao-seal en
+  # openbao-wall-cookie genereren voor dit cluster. Zonder die stap rolt dit een
+  # StatefulSet uit die zijn seal-secret niet vindt. OpenBao initialiseert daarna
+  # zichzelf en OPI logt in met zijn eigen serviceaccount, dus handwerk op het cluster
+  # is er niet. De stappen staan in docs/operations/openbao.md, onder "Aanzetten op een
+  # cluster".
+#  - ../../infrastructure/openbao/controller/overlays/odcn-staging
   - ../../infrastructure/external-dns/controller/overlays/odcn-staging

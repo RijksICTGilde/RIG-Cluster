@@ -91,6 +91,14 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
             ("project-with-production", ("", "", "v", "", "", "")),
         )
     },
+    # RC-528, the vault. Not a row from the original design: these three actions have no
+    # route in ZAD, because OpenBao enforces them on policies generated from exactly these
+    # grants. The developer-ci column is open on listing for the same reason as on
+    # token.step-up (human-only lives in the engine, not in the matrix); the generated
+    # policies do not know the CI roles at all, so a service account gets in there either.
+    ("vault.list", ""): ("v", "v", "v", "v", "v", ""),
+    ("vault.read", ""): ("", "v", "v", "", "", ""),
+    ("vault.write", ""): ("", "v", "v", "", "", ""),
     # rij 12 en 13: component verwijderen
     ("component.delete", "component-not-in-production"): ("", "v", "v", "", "", ""),
     ("component.delete", "component-in-production"): ("", "", "v s", "", "", ""),

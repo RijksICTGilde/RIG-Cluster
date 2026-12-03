@@ -1052,6 +1052,11 @@ async def provision(self, ctx: ProvisionContext) -> None:
   behaviour the manager cannot express.
 - `cleanup_strategy` on the `ServiceDefinition` decides whether removal acts immediately or
   is deferred (a PVC is marked, not deleted).
+- Resources that belong to the PROJECT and outlive its deployments: set
+  `project_cleanup_manager_key`. `delete_project` then calls your manager's
+  `delete_resources_for_project(project_data)`, before it takes the deployments, and a
+  failure there stops the deletion (unless force) so the project file stays. The vault uses
+  it: its keys, policies and groups hang off the project, not off a deployment.
 - `handle_service_removal` runs per deployment. A resource that belongs to the PROJECT needs
   the step after it: Keycloak cleans up its realm, admin user and platform client once no
   deployment on this cluster uses the service any more
@@ -1343,7 +1348,8 @@ via `effective_persistent_size_by_name()`, dat die vertaling en de resolver in Ã
    from the text. The markdown supported is `#`, `##`, paragraphs, `- ` bullets and
    `**bold**`, and nothing else.
 6. Provisions resources? Override `provision`, set `provision_order`, delegate to a manager.
-7. Server-side resources to clean up? Set `cleanup_manager_key`.
+7. Server-side resources to clean up? Set `cleanup_manager_key`, and
+   `project_cleanup_manager_key` when something of yours outlives the deployments.
 8. Manifest contribution? `manifest_secret_class` for the simple case, otherwise override
    `contribute_manifest_context` / `build_secret_files` and set `manifest_order`.
 9. Needs approval? Add `ApprovalSpec`s from `config_approvals(layer)`.

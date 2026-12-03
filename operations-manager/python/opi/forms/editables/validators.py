@@ -7,7 +7,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from opi.forms.editables.converters import command_line_has_unbalanced_quote, split_command_line
 from opi.services.catalog.config_settings import ConfigSetting, SettingError
-from opi.utils.env_vars import ENV_VAR_NAME_PATTERN
+from opi.utils.env_vars import ENV_VAR_NAME_PATTERN, UPPERCASE_ENV_VAR_NAME_PATTERN
 from opi.utils.naming import CONTAINER_IMAGE_PATTERN, SCHEMA_POSTFIX_MAX_LENGTH, SCHEMA_POSTFIX_PATTERN
 from opi.utils.redirect_uris import REDIRECT_URI_MESSAGE, validate_redirect_uri
 from opi.utils.url_paths import normalize_logout_path, sanitize_path_value
@@ -64,8 +64,10 @@ class SlugValidator:
 #: The shape of an email address: local part, at sign, domain with a dot. This constant is the
 #: only source; ``$defs/user.email`` in project_v2.json copies the text and
 #: test_project_schema_validation holds the two equal. ``\Z`` and not ``$``, because ``$`` lets
-#: a trailing newline through in Python.
-EMAIL_PATTERN: Final[str] = r"^[^@\s]+@[^@\s]+\.[^@\s]+\Z"
+#: a trailing newline through in Python. The character classes are a closed list rather than
+#: "anything but an at sign": the address becomes a path segment in OpenBao (the entity of a
+#: member), and a ``/`` or ``?`` in it would steer a call that carries OPI's management token.
+EMAIL_PATTERN: Final[str] = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\Z"
 
 
 class EmailValidator:
@@ -159,6 +161,12 @@ class ComponentNameValidator:
         return []
 
 
+#: What a name that becomes part of a Kubernetes resource name may look like. A constant
+#: because a config model that accepts such a name has to judge it by the same rule as the
+#: form field does, and a regex restated next to it is a second rule that drifts.
+KUBERNETES_NAME_PATTERN = r"^[a-z]([-a-z0-9]*[a-z0-9])?$"
+
+
 class KubernetesNameValidator:
     """Validates a name that becomes part of Kubernetes resource names (deployment, PVC, ...).
 
@@ -179,7 +187,7 @@ class KubernetesNameValidator:
         value_str = str(value)
         if len(value_str) > self._max_length:
             return [f"{self._label} mag maximaal {self._max_length} tekens bevatten"]
-        if not re.match(r"^[a-z]([-a-z0-9]*[a-z0-9])?$", value_str):
+        if not re.match(KUBERNETES_NAME_PATTERN, value_str):
             return [
                 f"{self._label} moet met een kleine letter beginnen en mag alleen kleine letters, "
                 "cijfers en streepjes bevatten, geen spaties of hoofdletters"
@@ -321,14 +329,28 @@ class EnvNameValidator:
     """Validates an environment-variable name: a letter or underscore, then letters,
     digits and underscores. Mirrors the ``_ENV_NAME`` regex the attachments config model
     enforces (``AttachmentUse._valid_env_name``), so an invalid name is caught at the
-    field instead of only as a whole-config error at save time."""
+    field instead of only as a whole-config error at save time.
 
-    _PATTERN = re.compile(ENV_VAR_NAME_PATTERN)
+    ``uppercase`` demands the capitals-only form, for a name that also becomes a filename;
+    ``max_length`` bounds it where the config model does.
+    """
+
+    def __init__(self, *, uppercase: bool = False, max_length: int | None = None) -> None:
+        self._pattern = re.compile(UPPERCASE_ENV_VAR_NAME_PATTERN if uppercase else ENV_VAR_NAME_PATTERN)
+        self._uppercase = uppercase
+        self._max_length = max_length
 
     def validate(self, value: Any) -> list[str]:  # noqa: ANN401  # a project-file value
         if not value:
             return []
-        if not self._PATTERN.match(str(value)):
+        value_str = str(value)
+        if self._max_length is not None and len(value_str) > self._max_length:
+            return [f"Mag maximaal {self._max_length} tekens bevatten"]
+        if not self._pattern.match(value_str):
+            if self._uppercase:
+                return [
+                    "Ongeldige naam: begin met een hoofdletter of underscore, daarna hoofdletters, cijfers en underscores"
+                ]
             return [
                 "Ongeldige omgevingsvariabelenaam: begin met een letter of underscore, daarna letters, cijfers en underscores"
             ]

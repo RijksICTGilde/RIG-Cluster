@@ -91,6 +91,13 @@ spec:
         {% endif %}
         seccompProfile:
           type: RuntimeDefault
+{% if init_containers is defined and init_containers %}
+      initContainers:
+{% for init_container in init_containers %}
+{% set section = 'container' %}
+{% include 'init-' + init_container + '.yaml.jinja' %}
+{% endfor %}
+{% endif %}
       containers:
         - name: app
           image: {{ (imageURL | default('', true)) | tojson }}
@@ -150,7 +157,7 @@ spec:
                 name: {{ cm_name | tojson }}
           {% endfor %}
           {% endif %}
-          {% if storage_configs or (ca_config and ca_config.enabled) or (attachment_secret_mounts is defined and attachment_secret_mounts) %}
+          {% if storage_configs or (ca_config and ca_config.enabled) or (attachment_secret_mounts is defined and attachment_secret_mounts) or (extra_volume_mounts is defined and extra_volume_mounts) %}
           volumeMounts:
           {% if storage_configs %}
           {% for storage in storage_configs %}
@@ -174,6 +181,16 @@ spec:
               mountPath: {{ m.mount_path | tojson }}
               subPath: {{ m.sub_path | tojson }}
               readOnly: true
+          {% endfor %}
+          {% endif %}
+          {% if extra_volume_mounts is defined and extra_volume_mounts %}
+          {% for m in extra_volume_mounts %}
+            - name: {{ m.name | tojson }}
+              mountPath: {{ m.mount_path | tojson }}
+              {% if m.sub_path %}
+              subPath: {{ m.sub_path | tojson }}
+              {% endif %}
+              readOnly: {{ m.read_only | tojson }}
           {% endfor %}
           {% endif %}
           {% endif %}
@@ -234,7 +251,7 @@ spec:
 {% include 'sidecar-' + sidecar + '.yaml.jinja' %}
 {% endfor %}
 {% endif %}
-      {% if storage_configs or (ca_config and ca_config.enabled) or (sidecars is defined and sidecars) or (attachment_secret_mounts is defined and attachment_secret_mounts) %}
+      {% if storage_configs or (ca_config and ca_config.enabled) or (sidecars is defined and sidecars) or (attachment_secret_mounts is defined and attachment_secret_mounts) or (init_containers is defined and init_containers) %}
       volumes:
       {% if storage_configs %}
       {% for storage in storage_configs %}
@@ -266,6 +283,12 @@ spec:
 {% for sidecar in sidecars %}
 {% set section = 'volumes' %}
 {% include 'sidecar-' + sidecar + '.yaml.jinja' %}
+{% endfor %}
+{% endif %}
+{% if init_containers is defined and init_containers %}
+{% for init_container in init_containers %}
+{% set section = 'volumes' %}
+{% include 'init-' + init_container + '.yaml.jinja' %}
 {% endfor %}
 {% endif %}
       {% endif %}

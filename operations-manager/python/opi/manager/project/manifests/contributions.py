@@ -47,7 +47,7 @@ def apply_manifest_contributions(variables: dict[str, Any], contributions: list[
       replacing them. That is why they are a field of their own rather than a
       ``template_vars`` entry -- as an override, one service handing out one variable
       would wipe every variable the component itself declared.
-    * ``sidecars`` are additive too.
+    * ``sidecars``, ``init_containers`` and ``volume_mounts`` are additive too.
     """
     for contribution in contributions:
         variables.update(contribution.template_vars)
@@ -55,3 +55,7 @@ def apply_manifest_contributions(variables: dict[str, Any], contributions: list[
             variables["env_vars"] = {**variables.get("env_vars", {}), **contribution.env_vars}
         if contribution.sidecars:
             variables.setdefault("sidecars", []).extend(contribution.sidecars)
+        if contribution.init_containers:
+            variables.setdefault("init_containers", []).extend(contribution.init_containers)
+        if contribution.volume_mounts:
+            variables.setdefault("extra_volume_mounts", []).extend(contribution.volume_mounts)

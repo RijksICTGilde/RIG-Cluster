@@ -73,7 +73,12 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/acme-solver-network-policy.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/emergency-restore-allow-all.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/network-policy.yaml": OPS_NAMESPACE,
-    # In clusters/odcn uitgecommentarieerd, dus niet op productie.
+    # In clusters/odcn uitgecommentarieerd, dus niet op productie. The openbao rules are
+    # absent for the same reason: on production the component only goes on once the
+    # secrets are generated and OpenBao has been initialised (RC-528, see
+    # docs/operations/openbao.md).
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn/network-policies/openbao-networkpolicy.yaml": None,
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn-staging/network-policies/openbao-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/vault/config/overlays/odcn/network-policies/vault-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/pgadmin/config/overlays/odcn/network-policies/pgadmin-networkpolicy.yaml": None,
     # Alleen de sandbox-overlay van de mailrelay.

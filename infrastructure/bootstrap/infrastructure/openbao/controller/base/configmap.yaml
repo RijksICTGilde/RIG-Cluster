@@ -1,0 +1,137 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-config
+  namespace: rig-system
+data:
+  # Statische seal: de sleutel staat als Secret in het cluster (SOPS, zoals de andere
+  # platformsecrets) en wordt als BESTAND gemount. file:// leest de ruwe bytes, dus de
+  # 32 tekens die de secretgenerator maakt zijn precies de 32 bytes die AES-256 vraagt.
+  # Daardoor komt OpenBao na een herstart vanzelf weer open, zonder handwerk.
+  #
+  # Initialiseren gaat ook zelf, via het initialize-blok onderaan. Zie
+  # docs/operations/openbao.md.
+  config.hcl: |
+    ui = true
+    disable_mlock = true
+
+    listener "tcp" {
+      address     = "0.0.0.0:8200"
+      tls_disable = true
+    }
+
+    storage "raft" {
+      path    = "/openbao/data"
+      node_id = "NODE_ID_PLACEHOLDER"
+    }
+
+    seal "static" {
+      current_key_id = "initieel"
+      current_key    = "file:///openbao/seal/current"
+    }
+
+    # Naar stdout, zodat de auditregels via de gewone logweg meegaan en er geen tweede
+    # bestemming is om vol te laten lopen.
+    #
+    # HIER en niet met `bao audit enable`: OpenBao 2.7.2 weigert dat met "cannot enable
+    # audit device via API; use declarative, config-based audit device management instead"
+    # (gemeten op de sandbox, 28-11-2026). Declaratief is bovendien het betere antwoord:
+    # een device dat bij de initialisatie met de hand wordt gezet, ontbreekt op een cluster
+    # dat iemand anders opbouwt.
+    audit "file" "to-stdout" {
+      description = "Auditregels naar de gewone log van de pod."
+      options {
+        file_path = "stdout"
+      }
+    }
+
+    # Zelf-initialisatie: OpenBao draait deze verzoeken EEN keer, meteen na het aanleggen
+    # van zijn opslag, met een root-token dat het daarna zelf intrekt. Op een opslag die
+    # al geinitialiseerd is draait het blok niet, dus een herstart verandert niets.
+    #
+    # Wat hier staat is het platform zelf: de kv-mount, de JWT-login en het recht van OPI.
+    # Alles wat per PROJECT is (policies, groepen, entities, de role van een project, de
+    # OIDC-koppeling met Keycloak) doet OPI, want dat volgt uit een projectbestand.
+    #
+    # Een verzoek dat faalt laat OpenBao afbreken met "refusing to unseal", en ook een
+    # volgende start weigert dan. Daarom wacht de container tot de jwks-proxy antwoordt
+    # voordat de server start: config_jwt haalt die URL meteen op en faalt zonder.
+    initialize "platform" {
+      request "mount_kv" {
+        operation = "update"
+        path      = "sys/mounts/kv"
+        data = {
+          type = "kv"
+          options = {
+            version = "2"
+          }
+        }
+      }
+
+      request "enable_jwt" {
+        operation = "update"
+        path      = "sys/auth/jwt"
+        data = {
+          type = "jwt"
+        }
+      }
+
+      request "config_jwt" {
+        operation = "update"
+        path      = "auth/jwt/config"
+        data = {
+          jwks_url     = "http://127.0.0.1:8001/openid/v1/jwks"
+          bound_issuer = "TOKEN_ISSUER_PLACEHOLDER"
+        }
+      }
+
+      # Het recht van OPI. Dit bestand is de bron; docs/operations/openbao.md verwijst erheen.
+      request "policy_operations_manager" {
+        operation = "update"
+        path      = "sys/policies/acl/zad-operations-manager"
+        data = {
+          policy = <<-HCL
+            # Alleen policies met het prefix zad-: OPI kan geen policy over iets anders schrijven.
+            path "sys/policies/acl/zad-*"        { capabilities = ["create", "update", "read", "delete", "list"] }
+            # De identity-kant: entities, hun aliases en de groepen die de policies dragen.
+            path "identity/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
+            # De twee auth-mounts en hun roles, plus het aanzetten van de OIDC-mount.
+            path "auth/jwt/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
+            path "auth/oidc/*"                   { capabilities = ["create", "update", "read", "delete", "list"] }
+            path "sys/auth"                      { capabilities = ["read"] }
+            # sudo nodig: root-protected pad bij OpenBao (403 zonder sudo, gemeten 01-12-2026).
+            path "sys/auth/*"                    { capabilities = ["create", "update", "read", "sudo"] }
+            path "sys/mounts"                    { capabilities = ["read"] }
+            path "sys/mounts/kv"                 { capabilities = ["create", "update", "read", "sudo"] }
+            path "sys/health"                    { capabilities = ["read"] }
+            # De uitzondering op "OPI leest geen waarden": bij het VERWIJDEREN van een project
+            # wordt de inhoud geexporteerd naar de back-upbestemming en daarna gewist.
+            path "kv/metadata/projects/*"        { capabilities = ["list", "read", "delete"] }
+            path "kv/data/projects/*"            { capabilities = ["read", "delete"] }
+          HCL
+        }
+      }
+
+      # De login van OPI zelf: hetzelfde soort serviceaccount-token als een pod van een
+      # project gebruikt, gebonden op het subject van OPI.
+      request "role_operations_manager" {
+        operation = "update"
+        path      = "auth/jwt/role/zad-operations-manager"
+        data = {
+          role_type               = "jwt"
+          user_claim              = "sub"
+          bound_audiences         = ["openbao"]
+          bound_issuer            = "TOKEN_ISSUER_PLACEHOLDER"
+          bound_subject           = "OPI_SUBJECT_PLACEHOLDER"
+          token_policies          = ["zad-operations-manager"]
+          token_ttl               = "1h"
+          token_max_ttl           = "1h"
+          token_no_default_policy = true
+        }
+      }
+    }
+
+    # api_addr en cluster_addr staan NIET hier maar als BAO_API_ADDR en BAO_CLUSTER_ADDR
+    # in de env van de container. Een ConfigMap wordt door de kubelet niet bewerkt, dus
+    # $(POD_IP) zou hier letterlijk blijven staan: gemeten op de sandbox, 28-11-2026, als
+    # `Api Address: http://$(POD_IP):8200` in de opstartbanner.

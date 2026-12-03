@@ -3,12 +3,14 @@ Tests for the kubectl connector.
 """
 
 import asyncio
+import json
 import os
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from opi.connectors.kubectl import (
+    CRASH_LOOP_REASON,
     KubectlConnectionError,
     KubectlConnector,
     KubectlExecutionError,
@@ -155,6 +157,102 @@ async def test_resource_exists_none_on_an_unexpected_error(connector):
         mock_run_cmd.return_value = ("", "Error from server (Forbidden): roles is forbidden", 1)
 
         assert await connector.resource_exists("role", "cmp-sops-key-reader", "rig-demo") is None
+
+
+def _pod_json(*init_container_statuses: dict) -> str:
+    return json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {"name": "dep-comp-abc"},
+                    "status": {"initContainerStatuses": list(init_container_statuses)},
+                }
+            ]
+        }
+    )
+
+
+class TestGetPodInitStates:
+    """What RC-528's sanitize check (``_still_starting``) reads: whether a pod's init
+    container is still on its way, stuck, or already finished."""
+
+    async def test_not_connected_yields_nothing(self, connector):
+        KubectlConnector.is_connected = False
+        assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
+
+    async def test_a_running_init_container_is_initializing(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"running": {"startedAt": "2026-11-28T10:00:00Z"}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": True, "init_crash_loop": False}]
+
+    async def test_a_crash_loop_is_not_initializing(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"waiting": {"reason": CRASH_LOOP_REASON}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": True}]
+
+    async def test_waiting_on_something_other_than_a_crash_loop_is_initializing(self, connector):
+        """E.g. ``PodInitializing``: on its way, not broken."""
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"waiting": {"reason": "PodInitializing"}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": True, "init_crash_loop": False}]
+
+    async def test_a_finished_init_container_is_neither(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (_pod_json({"state": {"terminated": {"exitCode": 0}}}), "", 0)
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": False}]
+
+    async def test_a_pod_with_no_init_containers_at_all_is_neither(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (_pod_json(), "", 0)
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": False}]
+
+    async def test_a_failed_command_yields_an_empty_list_instead_of_raising(self, connector):
+        """Best-effort like the rest of this connector: a sanitize check must not crash on a
+        kubectl that cannot answer."""
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = ("", "Error from server (Forbidden): pods is forbidden", 1)
+
+            assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
+
+    async def test_unparsable_json_yields_an_empty_list(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = ("not json", "", 0)
+
+            assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
 
 
 async def test_secret_exists_delegates_to_resource_exists_with_secret_as_the_type(connector):

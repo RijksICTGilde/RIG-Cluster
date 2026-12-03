@@ -21,6 +21,10 @@ MINIO_PORT = 9000
 #: The S3 API of SeaweedFS; sits in seaweedfs_port as well as in the egress rule below.
 SEAWEEDFS_S3_PORT = 8333
 
+#: The API and UI port of OpenBao; sits in the openbao block as well as in the egress rule
+#: a project's pods get towards it.
+OPENBAO_PORT = 8200
+
 # Pod and service CIDRs of the ODCN cluster, for the except of the internet rule.
 # Derived on 2026-10-21 because network.config/cluster is not readable.
 ODCN_CLUSTER_CIDRS = {
@@ -195,6 +199,18 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-system.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-system.svc.cluster.local",
+        # The switch of the vault service: only a cluster with this block offers it. One
+        # replica here (production runs three), and the UI hangs off the ingress postfix of
+        # this cluster. See features/vault.md.
+        "openbao": {
+            "host": "openbao.rig-system.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.sandbox.rijksapp.dev",
+            # Kind issues a different issuer than OpenShift, and a JWT mount refuses on
+            # exactly this string: measured 2026-11-28 with
+            # `kubectl get --raw /.well-known/openid-configuration`. Hence per cluster.
+            "token_issuer": "https://kubernetes.default.svc.cluster.local",
+        },
         "backup_namespace": "rig-backup-destination",
         "mail_relay_namespace": "rig-ron",
         "mail_relay_host": "rig-mail-relay.rig-ron.svc.cluster.local",
@@ -295,6 +311,12 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-prd-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-prd-operations.svc.cluster.local",
+        # No "openbao" block: the component is not deployed on this cluster yet (it is
+        # commented out in infrastructure/bootstrap/clusters/odcn), and this block IS the
+        # switch of the vault service. With the block a project could select the vault and
+        # every processing round after it would break on an OpenBao that is not there. The
+        # block belongs with the enabling; docs/operations/openbao.md holds it, under
+        # "Aanzetten op een cluster", with the address and the issuer measured there.
         "backup_namespace": "rig-prd-backup",
         # ODCN requires a namespace on that cluster to start with the cluster prefix, so
         # there it is called rig-prd-ron; on local and sandbox rig-ron. The same shape as
@@ -481,6 +503,8 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-staging-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-staging-operations.svc.cluster.local",
+        # No "openbao" block, for the same reason as on odcn-production above: the
+        # component is not deployed here yet.
         "backup_namespace": "rig-staging-backup",
         # A relay with the mail sink of the sandbox: no mail goes out.
         "mail_relay_namespace": "rig-staging-ron",
@@ -1456,6 +1480,29 @@ def get_image_registries_config(cluster_name: str) -> dict[str, Any]:
     if not isinstance(config, dict):
         return {"backend": "direct-secret"}
     return config
+
+
+def get_openbao_config(cluster_name: str) -> dict[str, Any] | None:
+    """Where OpenBao runs on this cluster, or None when the cluster has none.
+
+    Absent is a normal answer: a cluster without this block neither offers the ``vault``
+    service in the wizard nor accepts a project that selected it. That is the whole
+    availability mechanism, and it lives here so the service itself names no cluster.
+
+    Keys: ``host`` and ``port`` of the in-cluster Service, ``ui_host``, the name the UI
+    answers to through the authorization wall, and ``token_issuer``, the ``iss`` claim this
+    cluster puts in a service-account token. That last one is per cluster and not a shared
+    default: Kind issues ``https://kubernetes.default.svc.cluster.local`` and OpenShift
+    ``https://kubernetes.default.svc``, and a JWT mount refuses anything but an exact match
+    (measured on both, 27 and 28-11-2026). The namespace OpenBao runs in is the cluster's
+    own operations namespace (``get_namespace``), so it is not repeated here.
+
+    ``opi/services/catalog/vault/endpoint.py`` turns this into a typed endpoint; the
+    addresses, the NetworkPolicy peer and the link on the project page all come out of
+    that one derivation.
+    """
+    config = get_cluster_config(cluster_name).get("openbao")
+    return config if isinstance(config, dict) else None
 
 
 def get_vlam_config(cluster_name: str) -> dict[str, Any] | None:

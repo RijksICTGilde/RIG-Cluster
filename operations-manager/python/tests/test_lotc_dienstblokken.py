@@ -90,6 +90,11 @@ BLOKKEN: dict[str, dict[str, Any]] = {
             }
         ),
     },
+    "vault/section-detail.html.j2": {
+        "section": _section(
+            {"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/kv/list/projects/p/", "token_ttl": "1h"}
+        ),
+    },
     "vlam/section-detail.html.j2": {
         "section": _section(
             {

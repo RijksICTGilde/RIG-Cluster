@@ -71,6 +71,11 @@ class ServiceType(Enum):
     # whose configuration names a VLAM endpoint.
     VLAM = "vlam"
 
+    # A password vault per project, in OpenBao: project members manage the secrets through
+    # its own UI, and the pods of a deployment read the keys they named as files. Only
+    # exists on a cluster whose configuration names an OpenBao.
+    VAULT = "vault"
+
     # A component's own environment variables and its alias map. System services: every
     # component has them, so they are never in the picker and never in the services list.
     # They own the plain component properties of the same name (see their packages).
@@ -94,7 +99,7 @@ class CleanupStrategy(Enum):
 class ManagerKey(Enum):
     """The manager a service delegates server-side cleanup to (``cleanup_manager_key``).
 
-    A closed set resolved by ``DeleteProjectManager._get_manager_for_service``; an enum
+    A closed set resolved by ``ProjectManager.get_manager``; an enum
     turns a typo into a pyright error instead of a runtime failure mid-teardown.
     """
 
@@ -105,6 +110,7 @@ class ManagerKey(Enum):
     KEYCLOAK = "keycloak"
     PVC = "pvc"
     MAIL = "mail"
+    VAULT = "vault"
 
 
 class ServiceKind(Enum):

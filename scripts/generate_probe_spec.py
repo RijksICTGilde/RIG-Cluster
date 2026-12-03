@@ -118,6 +118,11 @@ SKIP: set[ServiceType] = {
     # Injecteert geen verbindingsgegevens in de pod; dat de pull slaagt bewijst de probe
     # al door te draaien.
     ServiceType.IMAGE_REGISTRIES,
+    # De vault injecteert geen variabelen: de sleutels komen als BESTAND in de pod, en
+    # welke dat zijn staat per deployment in het projectbestand. Een probe hierop zou
+    # dus een eigen soort vragen die een pad leest in plaats van een variabele, en zou
+    # alleen iets meten op een deployment die ook sleutels noemt (RC-528).
+    ServiceType.VAULT,
 }
 
 

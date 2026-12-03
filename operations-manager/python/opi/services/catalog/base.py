@@ -205,6 +205,10 @@ class ProvisionContext:
     #: Services (``ServiceType`` values) whose secret has to be replaced this round instead of
     #: reused. Empty on an ordinary round.
     rotate_credentials: frozenset[str] = frozenset()
+    #: Async resolver for a manager by ``ManagerKey``, the same one ``RemovalContext``
+    #: carries. The named managers above are the older shape; a service added since reaches
+    #: its manager through this, so the context stops growing a field per service.
+    get_manager: Any = None
 
 
 @dataclass
@@ -212,7 +216,7 @@ class RemovalContext:
     """Inputs for cleaning up one service removed from one deployment.
 
     Carries the diff-driven removal args plus ``get_manager`` -- an async resolver
-    (``DeleteProjectManager._get_manager_for_service``) so a provider reaches its manager
+    (``ProjectManager.get_manager``) so a provider reaches its manager
     lazily by key. Every manager shares the ``handle_service_removal`` signature.
     """
 
@@ -222,6 +226,19 @@ class RemovalContext:
     project_data: dict[str, Any]
     marked_for_deletion_service: Any
     get_manager: Any  # async callable: (manager_key: str) -> manager
+
+
+@dataclass
+class ProjectRemovalContext:
+    """Inputs for cleaning up what a service owns for a whole PROJECT.
+
+    No deployment: what this cleans up belongs to the project and not to one of its
+    deployments. Same lazy ``get_manager`` as ``RemovalContext``.
+    """
+
+    project_name: str
+    project_data: dict[str, Any]
+    get_manager: Any  # async callable: (manager_key: ManagerKey) -> manager
 
 
 @dataclass
@@ -351,6 +368,22 @@ class SecretFileSpec:
 
 
 @dataclass
+class VolumeMountSpec:
+    """One extra mount a service adds to the APPLICATION container.
+
+    The volume itself comes from the ``volumes`` section of the service's own init or
+    sidecar template; this says where the application sees it.
+    """
+
+    name: str
+    mount_path: str
+    read_only: bool = True
+    #: Which single entry of the volume to mount, instead of the whole volume. For a mount
+    #: inside a directory the pod already gets from elsewhere, such as ``/run/secrets``.
+    sub_path: str | None = None
+
+
+@dataclass
 class ManifestContribution:
     """What a provider adds to a component's manifests.
 
@@ -358,8 +391,8 @@ class ManifestContribution:
     context -- the provider never touches the manifest generator itself. Two merge
     semantics, matching "a service may *add to* and *override* the base manifest":
 
-    * ``env_from_secrets`` / ``sidecars`` are **additive** (the loop extends the base
-      lists, in ``manifest_order``).
+    * ``env_from_secrets`` / ``sidecars`` / ``init_containers`` / ``volume_mounts`` are
+      **additive** (the loop extends the base lists, in ``manifest_order``).
     * ``template_vars`` is an **override** (the loop ``update``s the base template
       context, so e.g. auth-wall replaces ``service_port`` 8080 -> 4180).
 
@@ -379,6 +412,14 @@ class ManifestContribution:
     template_vars: dict[str, Any] = field(default_factory=dict)
     #: Sidecar names to append to the pod's ``sidecars`` list.
     sidecars: list[str] = field(default_factory=list)
+    #: Init-container names to append to the pod's ``init_containers`` list, in
+    #: ``manifest_order``. Each name points at ``init-<name>.yaml.jinja``, rendered with
+    #: ``section`` the way a sidecar template is, so one template carries the container and
+    #: the volumes it needs.
+    init_containers: list[str] = field(default_factory=list)
+    #: Extra mounts for the application container, in ``manifest_order``. The volume they
+    #: name is declared in the ``volumes`` section of the contributing service's template.
+    volume_mounts: list[VolumeMountSpec] = field(default_factory=list)
     #: SOPS secret manifests this service needs written.
     secret_files: list[SecretFileSpec] = field(default_factory=list)
 
@@ -810,6 +851,11 @@ class Service(ABC):
     #: Manager key for server-side cleanup on removal, or None if the service has no
     #: server-side resources to clean up. Resolved via RemovalContext.get_manager.
     cleanup_manager_key: ClassVar[ManagerKey | None] = None
+
+    #: Manager key for the cleanup of resources that belong to the PROJECT and not to one
+    #: deployment, or None when the service has none. Its manager carries
+    #: ``delete_resources_for_project``; resolved via ProjectRemovalContext.get_manager.
+    project_cleanup_manager_key: ClassVar[ManagerKey | None] = None
 
     #: Per-deployment secret whose name is added to the pod's ``envFrom`` when a
     #: component uses this service, or None. The base
@@ -1519,6 +1565,19 @@ class Service(ABC):
             project_data=ctx.project_data,
             marked_for_deletion_service=ctx.marked_for_deletion_service,
         )
+
+    async def handle_project_removal(self, ctx: ProjectRemovalContext) -> dict[str, Any]:
+        """Clean up what this service owns for the project, when the PROJECT is deleted.
+
+        Generic: a service with a ``project_cleanup_manager_key`` resolves that manager and
+        delegates to its ``delete_resources_for_project``. A service without one returns an
+        empty result, because its resources hang off a deployment and
+        ``handle_service_removal`` has already removed those.
+        """
+        if self.project_cleanup_manager_key is None:
+            return {}
+        manager = await ctx.get_manager(self.project_cleanup_manager_key)
+        return await manager.delete_resources_for_project(ctx.project_data)
 
     def available_on_cluster(self, cluster: str) -> bool:
         """Whether this service can be used on ``cluster``. Default: yes, everywhere.

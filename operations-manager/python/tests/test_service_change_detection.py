@@ -311,6 +311,14 @@ class TestCleanupRemovedServicesOrchestrator:
             return_value={"service": "keycloak", "operations": [], "errors": [], "success": True}
         )
 
+        # The REAL resolver, bound to this fake: since RC-528 the removal dispatch passes
+        # ``ProjectManager.get_manager`` instead of reading the private attributes itself,
+        # and binding the real method keeps the mapping in one place while the fake still
+        # only fakes the managers.
+        from opi.manager.project_manager import ProjectManager
+
+        pm.get_manager = ProjectManager.get_manager.__get__(pm)
+
         dpm = DeleteProjectManager(pm)
         return dpm
 

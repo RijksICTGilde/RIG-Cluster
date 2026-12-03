@@ -99,6 +99,7 @@ from opi.services.registry import (
 from opi.services.secrets import (
     BaseSecret,
 )
+from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_errors import TaskInputError
 
@@ -288,6 +289,7 @@ class ProjectManager:
         from opi.manager.pvc_manager import PVCManager
         from opi.manager.redis_manager import RedisManager
         from opi.manager.seaweedfs_manager import SeaweedfsManager
+        from opi.manager.vault_manager import VaultManager
 
         # DatabaseManager will be lazily initialized on first access
         # This allows us to determine the correct database host based on project services
@@ -297,10 +299,30 @@ class ProjectManager:
         self._keycloak_manager = KeycloakManager(self)
         self._redis_manager = RedisManager(self)
         self._mail_manager = MailManager(self)
+        self._vault_manager = VaultManager(self)
         self._argo_manager = ArgoManager(self)
         self._bootstrap_manager = BootstrapManager(self)
         self._delete_project_manager = DeleteProjectManager(self)
         self._pvc_manager = PVCManager(self)
+
+    async def get_manager(self, manager_key: ManagerKey) -> Any:  # noqa: ANN401  # one of the service managers, which share no base
+        """The manager a service delegates to, by key.
+
+        Database is special (an async ensure); the rest are plain attributes, so a dict
+        lookup does. The enum makes the set exhaustive at type-check time, so a bad key is a
+        pyright error and not a failure halfway through a provision or a teardown.
+        """
+        if manager_key is ManagerKey.DATABASE:
+            return await self._ensure_database_manager()
+        return {
+            ManagerKey.MINIO: self._minio_manager,
+            ManagerKey.SEAWEEDFS: self._seaweedfs_manager,
+            ManagerKey.REDIS: self._redis_manager,
+            ManagerKey.KEYCLOAK: self._keycloak_manager,
+            ManagerKey.PVC: self._pvc_manager,
+            ManagerKey.MAIL: self._mail_manager,
+            ManagerKey.VAULT: self._vault_manager,
+        }[manager_key]
 
     async def __aenter__(self) -> ProjectManager:
         return self
@@ -1740,6 +1762,7 @@ class ProjectManager:
                         mail_manager=self._mail_manager,
                         clone_interrupted=current_deployment_name in interrupted_clones,
                         rotate_credentials=rotate_credentials,
+                        get_manager=self.get_manager,
                     )
                     with rollout_phase(PHASE_PROVISION):
                         for provider in provisioning_services():

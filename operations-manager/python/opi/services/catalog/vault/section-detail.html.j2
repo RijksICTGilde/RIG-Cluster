@@ -1,0 +1,33 @@
+{# Het blok dat de dienst Vault op de projectpagina levert: de weg naar de eigen vault.
+
+   WAAROM DIT BLOK BESTAAT. De vault staat buiten ZAD, dus zonder een link hiernaartoe moet
+   een gebruiker het adres kennen. De link gaat rechtstreeks naar het pad van dit project,
+   want niemand mag de namen van andere projecten zien en de vault-UI biedt dus geen
+   bruikbare navigatie van boven af.
+
+   Hier staan geen sleutels en geen waarden. OPI heeft geen leesrecht op de inhoud van de
+   vault, en dat is het hele punt van de dienst (features/vault.md). #}
+{% set ctx = section.context %}
+<nldd-card outline>
+    <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
+        <nldd-icon icon="lock-closed" size="32"></nldd-icon>
+        <nldd-title size="5">
+            <h3>Vault</h3>
+            <span slot="supporting-text">De secrets van dit project</span>
+        </nldd-title>
+    </nldd-container>
+    <nldd-container padding="16" layout="column" gap="12">
+        <nldd-rich-text>
+            <p>
+                Je beheert de secrets van dit project in de vault zelf. Wat je daar mag, volgt
+                uit je rol in dit project: een viewer ziet de namen, een ontwikkelaar en ops
+                lezen en schrijven de waarden.
+            </p>
+            <p>
+                Je sessie in de vault is {{ ctx.token_ttl }} geldig. Gaat een lid uit dit
+                project, dan verliest het binnen die tijd de toegang.
+            </p>
+        </nldd-rich-text>
+        <nldd-button href="{{ ctx.url }}" target="_blank" rel="noopener">Vault openen</nldd-button>
+    </nldd-container>
+</nldd-card>

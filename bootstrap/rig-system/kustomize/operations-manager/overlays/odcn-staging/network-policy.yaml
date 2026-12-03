@@ -108,6 +108,19 @@ spec:
       ports:
         - protocol: TCP
           port: 9090
+    # De vault: OPI beheert daar de policies, de identity groups en de login-roles
+    # (RC-528). De regel staat klaar; het component staat op dit cluster nog uit, dus er is
+    # nog geen openbao-blok in opi/core/cluster_config.py (zie docs/operations/openbao.md,
+    # "Aanzetten op een cluster", voor het adres en de drie stappen). Zonder
+    # deze regel komt de connector niet verder dan een timeout, want de egress hierboven
+    # is per pod en per poort.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200
     # SeaweedFS: de S3-poort voor back-up, restore en kloon (mc), en de twee gRPC-poorten
     # waarover `weed shell` het beheer doet. Bron: seaweedfs_host in
     # opi/core/cluster_config.py en SEAWEEDFS_FILER_ADDRESS/SEAWEEDFS_MASTER_ADDRESS in

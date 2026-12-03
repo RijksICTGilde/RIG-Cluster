@@ -42,6 +42,7 @@ from opi.services.catalog.send_email import SendEmailService
 from opi.services.catalog.sleep_mode import SleepModeService
 from opi.services.catalog.temp_storage import TempStorageService
 from opi.services.catalog.user_env_vars import UserEnvVarsService
+from opi.services.catalog.vault import VaultService
 from opi.services.catalog.vlam import VlamService
 from opi.services.services_enums import ActionEvent, ServiceEvent, ServiceType, UIEvent
 
@@ -75,6 +76,7 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.RESOURCE_TUNING: ResourceTuningService(),
     ServiceType.CROSS_DOMAIN_ACCESS: CrossDomainAccessService(),
     ServiceType.VLAM: VlamService(),
+    ServiceType.VAULT: VaultService(),
     ServiceType.DEPLOYMENT_HEALTH: DeploymentHealthService(),
     ServiceType.DEPLOYMENT_SHUTDOWN: DeploymentShutdownService(),
     ServiceType.USER_ENV_VARS: UserEnvVarsService(),

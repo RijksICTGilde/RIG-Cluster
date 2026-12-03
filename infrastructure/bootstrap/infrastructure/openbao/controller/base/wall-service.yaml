@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: openbao-wall
+  namespace: rig-system
+spec:
+  selector:
+    app: openbao-wall
+  ports:
+    - name: http
+      port: 80
+      targetPort: 4180
+  type: ClusterIP

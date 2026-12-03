@@ -1,0 +1,80 @@
+# De enige weg naar OpenBao van buiten, en hij loopt via de wall. De backend is dus de
+# wall en nooit OpenBao zelf. De pods van projecten komen hier NIET langs: zij praten
+# binnen het cluster met de Service.
+#
+# De padbeperking van het plan staat hier als een TOELATINGSLIJST en niet als een
+# weigerlijst, om twee redenen.
+#
+# 1. Een weigerlijst op heel /v1/sys/ maakt de UI onbruikbaar: die leest
+#    sys/seal-status, sys/internal/ui/mounts en sys/capabilities-self bij elke pagina.
+#    De administratieve paden eronder (policies, mounts, auth, seal, raft) horen wel
+#    dicht, en dat is wat er met deze lijst gebeurt: wat er niet staat, komt er niet in.
+# 2. Een weigerlijst zou een nginx configuration-snippet vragen, en op ODCN draait geen
+#    nginx maar HAProxy achter de ingress-to-route-controller, die zo'n snippet niet
+#    kent. Paden kent elke router, dus deze vorm werkt op alle drie de clusters.
+#
+# De echte grendel blijft de policy: het token van een mens draagt alleen de groep van
+# zijn eigen project plus `default`, en daarmee kan niemand iets van OpenBao zelf
+# beheren. Deze lijst is de tweede laag.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: openbao
+  namespace: rig-system
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: vault.sandbox.rijksapp.dev
+      http:
+        paths:
+          # De inlogflow van de wall zelf.
+          - path: /oauth2
+            pathType: Prefix
+            backend: &wall
+              service:
+                name: openbao-wall
+                port:
+                  number: 80
+          # De UI en haar assets.
+          - path: /ui
+            pathType: Prefix
+            backend: *wall
+          # Het kale adres, zodat de doorverwijzing naar /ui/ werkt. Exact, dus niets
+          # eronder komt mee.
+          - path: /
+            pathType: Exact
+            backend: *wall
+          # Inloggen in OpenBao, en het token van de ingelogde gebruiker zelf.
+          - path: /v1/auth/oidc
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/auth/token/lookup-self
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/auth/token/renew-self
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/auth/token/revoke-self
+            pathType: Prefix
+            backend: *wall
+          # De sleutels.
+          - path: /v1/kv
+            pathType: Prefix
+            backend: *wall
+          # Wat de UI van OpenBao zelf moet weten om een pagina te kunnen tekenen.
+          - path: /v1/sys/seal-status
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/sys/health
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/sys/internal/ui
+            pathType: Prefix
+            backend: *wall
+          - path: /v1/sys/capabilities-self
+            pathType: Prefix
+            backend: *wall
+  tls:
+    - hosts:
+        - vault.sandbox.rijksapp.dev
+      secretName: openbao-tls

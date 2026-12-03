@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from opi.connectors.minio_mc import MinioConnector, MinioExecutionError, create_minio_connector
+from opi.connectors.minio_mc import MinioConnector, MinioExecutionError, MinioValidationError, create_minio_connector
 from opi.core.config import settings
 from opi.manager.minio_manager import MinioManager
 from opi.runtime.startup.startup import check_minio_availability
@@ -111,6 +111,25 @@ async def test_a_user_with_a_bucket_policy_writes_only_in_its_own_bucket(connect
 
     assert await connector.bucket_has_objects(alias, BUCKET) is True
     assert await connector.bucket_has_objects(alias, OTHER_BUCKET) is False
+
+
+async def test_put_object_writes_through_stdin_and_mc_reads_it_back(connector: MinioConnector, alias: str) -> None:
+    """RC-528's vault export is the one caller: the content must survive the pipe exactly,
+    including a value with a quote and a newline in it."""
+    assert (await connector.create_bucket(alias, BUCKET))["status"] == "created"
+    content = '{"a": 1, "b": "line one\\nline two"}'
+
+    result = await connector.put_object(alias, BUCKET, "vault-export/zadlive/export.json", content)
+
+    assert result["success"] is True
+    assert admin_mc().read(BUCKET, "vault-export/zadlive/export.json") == content
+
+
+async def test_put_object_refuses_a_key_that_escapes_the_bucket(connector: MinioConnector, alias: str) -> None:
+    await connector.create_bucket(alias, BUCKET)
+    with pytest.raises(MinioValidationError):
+        await connector.put_object(alias, BUCKET, "../escaped.json", "{}")
+    assert "escaped.json" not in admin_mc().objects(BUCKET)
 
 
 async def test_detaching_the_policy_takes_the_access_away(connector: MinioConnector, alias: str) -> None:

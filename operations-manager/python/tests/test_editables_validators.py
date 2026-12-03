@@ -349,3 +349,59 @@ class TestKubernetesNameValidator:
 
         # Emptiness is enforced by required=True, not here.
         assert KubernetesNameValidator("Naam").validate("") == []
+
+
+class TestEnvNameValidator:
+    """A name usable as an environment variable; ``uppercase`` additionally demands the
+    capitals-only form a name needs when it also becomes a filename, as the vault service's
+    keys do (RC-538)."""
+
+    def test_accepts_a_lowercase_name_by_default(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        assert EnvNameValidator().validate("my_var") == []
+        assert EnvNameValidator().validate("MY_VAR") == []
+
+    def test_rejects_a_name_that_does_not_start_with_a_letter_or_underscore(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        assert EnvNameValidator().validate("1abc")
+        assert EnvNameValidator().validate("my-var")
+
+    def test_empty_is_not_a_format_error(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        assert EnvNameValidator().validate("") == []
+
+    def test_uppercase_mode_rejects_lowercase(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        v = EnvNameValidator(uppercase=True)
+        assert v.validate("stripe-key")
+        assert v.validate("Stripe_Key")
+        assert v.validate("STRIPE_KEY") == []
+        assert v.validate("_X") == []
+
+    def test_uppercase_mode_has_its_own_message(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        message = EnvNameValidator(uppercase=True).validate("stripe-key")[0]
+        assert "hoofdletter" in message
+
+    def test_default_mode_message_differs_from_uppercase(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        message = EnvNameValidator().validate("1abc")[0]
+        assert "hoofdletter" not in message
+
+    def test_max_length_is_checked_before_the_pattern(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        v = EnvNameValidator(uppercase=True, max_length=10)
+        errors = v.validate("A" * 11)
+        assert "maximaal 10" in errors[0]
+
+    def test_no_max_length_means_no_bound(self):
+        from opi.forms.editables.validators import EnvNameValidator
+
+        assert EnvNameValidator(uppercase=True).validate("A" * 64) == []

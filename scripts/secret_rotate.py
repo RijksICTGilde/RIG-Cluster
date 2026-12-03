@@ -373,6 +373,17 @@ COMPONENTS: list[Component] = [
         workloads=("deploy/minio", OPI_DEPLOYMENT),
     ),
     Component(
+        key="openbao-wall-cookie",
+        title="Cookiegeheim van de OpenBao-wall",
+        template="openbao-wall-cookie-secret.yaml",
+        category="env-restart",
+        rotate_fields=("cookie-secret",),
+        workloads=("deploy/openbao-wall",),
+        note="Een gewone rotatie: de wall leest het geheim uit zijn env, dus na de herstart "
+        "geldt het nieuwe. Wie op dat moment ingelogd was in de vault-UI logt opnieuw in; er "
+        "gaat niets verloren, want het geheim tekent alleen de sessiecookie.",
+    ),
+    Component(
         key="prometheus",
         title="Prometheus metrics-token",
         template="prometheus-metrics-auth-secret.yaml",
@@ -569,6 +580,10 @@ BY_KEY = {component.key: component for component in COMPONENTS}
 # nog niet onderzocht). Een nieuwe template die hier niet staat én niet in de tabel, maakt de
 # dekking-poort en de toetsen rood: dat is hoe niets stilletjes verdwijnt.
 NON_ROTATABLE: dict[str, str] = {
+    "openbao-seal-secret.yaml": "de seal-sleutel OPENT de opslag van OpenBao, dus hem vervangen "
+    "is geen rotatie maar een rekey: de oude sleutel moet als previous_key naast de nieuwe in de "
+    "configuratie staan tot `bao operator rekey` klaar is. Vervangen zoals dit script doet laat "
+    "OpenBao gesloten achter. De procedure staat in docs/operations/openbao.md",
     "vault-init-secret.yaml": "alleen relevant waar Vault draait; op odcn niet uitgerold",
     "seaweedfs-credentials-secret.yaml": "de admin-identiteit leeft NIET in dit bestand maar in de "
     "filer-configuratie; een nieuw sleutelpaar in het bestand maakt daar geen identiteit van, dus "

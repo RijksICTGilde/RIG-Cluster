@@ -497,6 +497,26 @@ def build_cross_domain_deployment_flow(deployment_index: int) -> FormFlow:
     )
 
 
+def build_vault_deployment_flow(deployment_index: int) -> FormFlow:
+    """The per-deployment key list of the vault.
+
+    One step, owned by the service: which keys out of the project's vault the pods of THIS
+    deployment read as files.
+    """
+    from opi.services.registry import get_service
+    from opi.services.services_enums import ServiceType
+
+    section = get_service(ServiceType.VAULT).deployment_form_section(deployment_index)
+    return FormFlow(
+        flow_id=f"modal-edit-vault-deployment-{deployment_index}",
+        title="Sleutels uit de vault",
+        mode=FlowMode.WIZARD,
+        show_review=False,
+        sections=[section],
+        target=FlowTarget("deployments", deployment_index),
+    )
+
+
 def build_postgresql_deployment_flow(deployment_index: int) -> FormFlow:
     """The per-deployment database settings: the connection limit."""
     from opi.services.registry import get_service
@@ -667,6 +687,11 @@ INDEXED_FLOWS: tuple[IndexedFlow, ...] = (
         prefix="modal-edit-cross-domain-deployment-",
         list_key="deployments",
         build=lambda index, _ctx: build_cross_domain_deployment_flow(index),
+    ),
+    IndexedFlow(
+        prefix="modal-edit-vault-deployment-",
+        list_key="deployments",
+        build=lambda index, _ctx: build_vault_deployment_flow(index),
     ),
     IndexedFlow(
         prefix="modal-edit-postgresql-deployment-",

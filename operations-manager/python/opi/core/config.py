@@ -435,6 +435,27 @@ class Settings(BaseSettings):
     KEYCLOAK_MASTER_OIDC_CLIENT_SECRET: str = "dummy-client-secret-123"  # noqa: S105  # a dev default, overridden by the environment in a cluster
     KEYCLOAK_MASTER_OIDC_DISCOVERY_URL: str = "https://keycloak.kind/realms/master/.well-known/openid-configuration"
 
+    # The vault (OpenBao). The ADDRESS and the token issuer come from the cluster config,
+    # because they differ per cluster; what sits here are the values that are the same
+    # everywhere until a cluster says otherwise.
+    #
+    # OPI logs in the way a project's pods do: with a projected service-account token,
+    # mounted here by its own Deployment. There is no static management token.
+    OPENBAO_TOKEN_FILE: str = "/var/run/secrets/zad/openbao/token"  # noqa: S105  # a path, not a secret
+    # Audience of the projected service-account token a pod and OPI log in with. Must match
+    # ``bound_audiences`` on the JWT auth mount and on OPI's own login role.
+    OPENBAO_TOKEN_AUDIENCE: str = "openbao"  # noqa: S105  # the audience of a token, not a secret
+    # Where the app finds its vault keys: one file per key with a subPath mount per key.
+    # Never mount the directory itself, as that hides the service-account token.
+    OPENBAO_SECRETS_PATH: str = "/run/secrets"
+    # The image the init container runs: OpenBao's own, for its ``bao`` CLI. Pinned, like
+    # every other image the platform runs, and the same version as the component itself.
+    OPENBAO_IMAGE: str = "openbao/openbao:2.7.2"
+
+    # Lifetime of a token OpenBao hands out, for a person as well as for a pod. Short, so a
+    # member who leaves the project file loses access within this window.
+    OPENBAO_TOKEN_TTL: str = "1h"  # noqa: S105  # the lifetime of a token, not a secret
+
     # Database configuration
     DATABASE_HOST: str = "postgresql.kind"
     DATABASE_NAME: str = "operations_manager"
