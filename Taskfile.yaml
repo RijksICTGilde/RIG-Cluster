@@ -883,8 +883,8 @@ tasks:
           exit 0
         fi
 
-        echo "📦 Installing CloudNativePG operator v1.27.3..."
-        kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.27/releases/cnpg-1.27.3.yaml
+        echo "📦 Installing CloudNativePG operator v1.30.2..."
+        kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
         echo ""
         echo "⏳ Waiting for operator to be ready..."

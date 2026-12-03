@@ -91,6 +91,7 @@ staat ruimt ze op als kloonpuin.
 | De dump | `opi/connectors/postgres.py` (`clone_schema`, `_execute_pgdump_clone`) |
 | Tests | `tests/test_multi_schema.py`, `tests/integration/test_postgres_live.py` (`postgres_live` groep) |
 
-De live-tests meten dit tegen een echte PostgreSQL 17 (dezelfde versie als productie),
-inclusief foreign keys in beide richtingen tussen twee schema's van de applicatie, een view
-eroverheen, het eigendom van de doelrol en beide faalpaden. Draai ze met `task test-postgres`.
+De live-tests meten dit tegen een echte PostgreSQL 17 (een van de versies die productie
+draait; zie `features/postgresql-versie-kiezen.md`), inclusief foreign keys in beide
+richtingen tussen twee schema's van de applicatie, een view eroverheen, het eigendom van
+de doelrol en beide faalpaden. Draai ze met `task test-postgres`.

@@ -3,7 +3,8 @@
 This service carries config at two layers, with two different shapes:
 
 * **Project layer** (``services[{postgresql-database}].config``): the user-facing
-  ``scope`` decision plus, for a project-scoped database, the CNPG-cluster settings.
+  ``scope`` and ``version`` decisions plus, for a project-scoped database, the
+  CNPG-cluster settings.
   Modelled as a Pydantic *discriminated union* on ``scope`` so that a field that only
   belongs to a dedicated cluster (``storage``, ``instances``, ...) fails loudly on a
   ``shared`` database instead of being silently ignored. ``scope`` defaults to
@@ -26,6 +27,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
+from opi.core.cluster_config import DEFAULT_POSTGRES_VERSION, PostgresVersion
 from opi.services.catalog.postgresql_database.connection_limit import CONNECTION_LIMIT
 from opi.services.catalog.shared.postgres import DedicatedPostgresFields
 from opi.services.catalog.shared.revisions import CloneState
@@ -137,6 +139,14 @@ class SharedScopeConfig(ConnectionLimitConfig):
 
     scope: Literal["shared"] = Field(
         default="shared", description="A database on the shared cluster instance; the default."
+    )
+    version: PostgresVersion = Field(
+        default=DEFAULT_POSTGRES_VERSION,
+        description=(
+            "The PostgreSQL major version, each on its own shared cluster. Absent means 17, which "
+            "is what every project had before the choice existed. Fixed once the service is in the "
+            "project file: a major upgrade is a dump and a restore, not a change of this field."
+        ),
     )
     schemas: list[SchemaEntry] = Field(
         default_factory=list, description="Extra schemas alongside the default one, shared by every deployment."

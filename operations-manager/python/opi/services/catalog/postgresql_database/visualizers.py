@@ -8,6 +8,8 @@ produces, so a consumer does not have to guess the generated name.
 
 from __future__ import annotations
 
+import dataclasses
+
 from opi.forms.editables.editable import WidgetType
 from opi.forms.visualizers.config_setting_fields import setting_field
 from opi.forms.visualizers.visualizer import EditableVisualizer
@@ -19,6 +21,7 @@ from opi.services.catalog.postgresql_database.editables import (
     SCHEMA_POSTFIX_EDITABLE,
     SCHEMAS_EDITABLE,
 )
+from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION, shared_database_stands
 from opi.services.services_enums import ServiceType
 
 SCHEMA_POSTFIX = EditableVisualizer(
@@ -66,6 +69,33 @@ POSTGRESQL_SCHEMAS = EditableVisualizer(
 )
 
 POSTGRESQL_SCHEMAS_VISUALIZERS = [POSTGRESQL_SCHEMAS]
+
+# No prefill through the editable default: the preselect is the FIRST option of
+# PostgresVersionOptionsProvider, which offers the newest version while the database is
+# being added and only the standing one once it exists.
+_VERSION_FIELD = setting_field(
+    POSTGRES_VERSION,
+    ServiceType.POSTGRESQL_DATABASE,
+    ConfigLayer.PROJECT,
+    widget=WidgetType.SELECT,
+    values_provider="PostgresVersionOptionsProvider",
+    inherits=True,
+    description=(
+        "Op welke gedeelde server je database komt. Een nieuwe database krijgt de nieuwste versie die "
+        "je clusters aanbieden, en de keuze ligt daarna vast: overstappen gaat via een dump en restore."
+    ),
+)
+
+# ``hidden_without_options`` is how the field disappears for a dedicated cluster (scope:
+# project), where the version follows from the image and the config model forbids the key.
+# Read-only once the database stands, so the processor skips it and the stored version (or its
+# absence, which means 17) stays as it was. Not ``readonly_on_edit``: adding the database to an
+# existing project also runs in a modal, with edit_mode=True, and the choice is made there.
+POSTGRES_VERSION_FIELD = dataclasses.replace(
+    _VERSION_FIELD,
+    editable=dataclasses.replace(_VERSION_FIELD.editable, hidden_without_options=True),
+    readonly_when=shared_database_stands,
+)
 
 CONNECTION_LIMIT_FIELD = setting_field(
     CONNECTION_LIMIT,

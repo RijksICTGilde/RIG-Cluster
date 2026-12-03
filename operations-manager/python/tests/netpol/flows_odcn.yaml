@@ -330,7 +330,7 @@ flows:
     naar: rig-db
     poort: 5432
     verwacht: open
-    waarom: DATABASE_HOST=rig-db-rw in de configmap, database_server in cluster_config.py
+    waarom: DATABASE_HOST=rig-db-rw in de configmap, postgres_servers in cluster_config.py
 
   - van: opi
     naar: redis

@@ -808,6 +808,10 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
             items[item_idx] = slimmed
             state.base_data[item_list_key] = items
     state.base_data["_wizard_token"] = wizard_token
+    # Render-only, so it never reaches the project file: which services already STOOD. A
+    # provider or a readonly rule for a choice that is fixed once made needs it, because every
+    # route here renders with edit_mode=True, also the flow that ADDS a service.
+    state.base_data["existing_services"] = state.locked_services
 
     # Remember that this was an add: the flow is rebuilt from its id on later requests, and
     # only the session knows the item did not exist yet.

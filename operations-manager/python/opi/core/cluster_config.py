@@ -8,7 +8,7 @@ import logging
 import subprocess
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Literal
 
 from opi.core.config import settings
 from opi.core.subprocess_env import child_env
@@ -28,9 +28,8 @@ ODCN_CLUSTER_CIDRS = {
     "ipv6": ["2a04:9a00:1007:4000::/64"],
 }
 
-# Shared services in the operations namespace: each on its own port.
+# Shared services; PostgreSQL rules are generated from postgres_servers.
 OPS_EGRESS = [
-    {"endpoint": "database_server", "pod_labels": {"cnpg.io/cluster": "rig-db"}, "ports": [5432]},
     {"endpoint": "redis_server", "pod_labels": {"app": "rig-redis"}, "ports": [6379]},
     {"endpoint": "minio_host", "pod_labels": {"app": "minio"}, "ports": [MINIO_PORT]},
     {"endpoint": "operations_manager", "pod_labels": {"app": "operations-manager"}, "ports": [8000]},
@@ -45,6 +44,22 @@ SEAWEEDFS_OPS_EGRESS = {
     "pod_labels": {"app": "seaweedfs"},
     "ports": [SEAWEEDFS_S3_PORT],
 }
+
+#: Default PostgreSQL version.
+DEFAULT_POSTGRES_VERSION: Final = "17"
+#: Valid PostgreSQL versions. Typo becomes a type error.
+PostgresVersion = Literal["17", "18"]
+
+#: Shared CNPG cluster names. Add version: new entry here, infra manifests, and type in PostgresVersion.
+SHARED_POSTGRES_CLUSTERS: Final = {"17": "rig-db", "18": "rig-db18"}
+
+
+def postgres_servers_in(namespace: str) -> dict[str, dict[str, str]]:
+    """Shared PostgreSQL servers per major version in namespace."""
+    return {
+        version: {"host": f"{cnpg_cluster}-rw.{namespace}.svc.cluster.local", "cnpg_cluster": cnpg_cluster}
+        for version, cnpg_cluster in SHARED_POSTGRES_CLUSTERS.items()
+    }
 
 
 class RoutingApi(StrEnum):
@@ -85,7 +100,7 @@ CLUSTER_CONFIG = {
         "argo_namespace": "rig-system",
         "namespace": "rig-system",
         "keycloak_discovery_url": "https://keycloak.kind",  # For pods in cluster
-        "database_server": "rig-db-rw.rig-system.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-system"),
         "minio_host": "minio.rig-system.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "redis_server": "rig-redis.rig-system.svc.cluster.local",
@@ -171,7 +186,7 @@ CLUSTER_CONFIG = {
         "argo_namespace": "rig-system",
         "namespace": "rig-system",
         "keycloak_discovery_url": "https://keycloak.sandbox.rijksapp.dev",
-        "database_server": "rig-db-rw.rig-system.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-system"),
         "minio_host": "minio.rig-system.svc.cluster.local",
         "minio_port": MINIO_PORT,
         # The switch of seaweedfs-storage (RC-331): only a cluster with these two keys offers
@@ -274,7 +289,7 @@ CLUSTER_CONFIG = {
         "namespace": "rig-prd-operations",
         "argo_namespace": "rig-prd-operations",
         "keycloak_discovery_url": "https://keycloak.rijksapp.nl",
-        "database_server": "rig-db-rw.rig-prd-operations.svc.cluster.local",  # Assuming production DB is in operations namespace
+        "postgres_servers": postgres_servers_in("rig-prd-operations"),
         "minio_host": "minio.rig-prd-operations.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "seaweedfs_host": "seaweedfs.rig-prd-operations.svc.cluster.local",
@@ -460,7 +475,7 @@ CLUSTER_CONFIG = {
         "namespace": "rig-staging-operations",
         "argo_namespace": "rig-staging-operations",
         "keycloak_discovery_url": "https://keycloak.staging.rijksapp.dev",
-        "database_server": "rig-db-rw.rig-staging-operations.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-staging-operations"),
         "minio_host": "minio.rig-staging-operations.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "seaweedfs_host": "seaweedfs.rig-staging-operations.svc.cluster.local",
@@ -868,13 +883,38 @@ def get_keycloak_demo_users(cluster_name: str) -> bool:
     return keycloak_config.get("demo_users", False)
 
 
-def get_database_server(cluster_name: str) -> str:
-    """The hostname pods use to reach the PostgreSQL database internally.
+def get_postgres_servers(cluster_name: str) -> dict[str, dict[str, str]]:
+    """The shared PostgreSQL per major version of this cluster, as the configuration lists it.
 
     Raises ``ValueError`` when the cluster is not in the configuration.
     """
-    cluster_config = get_cluster_config(cluster_name)
-    return cluster_config["database_server"]
+    return get_cluster_config(cluster_name)["postgres_servers"]
+
+
+def postgres_versions_on_cluster(cluster_name: str) -> tuple[str, ...]:
+    """The shared PostgreSQL versions this cluster runs, oldest first.
+
+    This list is the whole availability question: a project may ask for a version when its
+    clusters run it, and the tenant baseline gets an egress rule per entry, see
+    :func:`get_ops_egress`.
+    """
+    return tuple(sorted(get_postgres_servers(cluster_name), key=int))
+
+
+def get_database_server(cluster_name: str, version: PostgresVersion = DEFAULT_POSTGRES_VERSION) -> str:
+    """The hostname pods use to reach the shared PostgreSQL of ``version`` internally.
+
+    Each major version has its own shared cluster, so the version decides the host.
+
+    Raises ``ValueError`` when the cluster is not in the configuration, or when it does not
+    run the asked version.
+    """
+    servers = get_postgres_servers(cluster_name)
+    server = servers.get(version)
+    if server is None:
+        available = ", ".join(postgres_versions_on_cluster(cluster_name))
+        raise ValueError(f"Cluster '{cluster_name}' heeft geen PostgreSQL {version}-server; het heeft: {available}")
+    return server["host"]
 
 
 def get_minio_host(cluster_name: str) -> str:
@@ -953,11 +993,26 @@ def get_database_operator_namespace(cluster_name: str) -> str:
 def get_ops_egress(cluster_name: str) -> list[dict[str, Any]]:
     """Shared services in the operations namespace per port, for the tenant baseline.
 
-    A cluster that offers seaweedfs-storage gets the S3 port of that service added; that
-    follows from ``seaweedfs_host`` and is not in the list per cluster.
+    One PostgreSQL rule per version in postgres_servers, plus the S3 port on a cluster that
+    offers seaweedfs-storage: both follow from a cluster key, so neither needs a copy of the
+    whole list per cluster.
+
+    Every tenant on the cluster gets every PostgreSQL rule, not only the one for the version
+    it picked: the baseline is rendered per namespace from the cluster, and narrowing it per
+    project would make the generated policy depend on a service config. Same trade-off as
+    seaweedfs; the rule opens one port on one labelled pod set, and the database refuses a
+    role that is not the project's own.
     """
     config = get_cluster_config(cluster_name)
-    egress: list[dict[str, Any]] = list(config["ops_egress"])
+    egress: list[dict[str, Any]] = [
+        {
+            "endpoint": f"postgres_{version}",
+            "pod_labels": {"cnpg.io/cluster": config["postgres_servers"][version]["cnpg_cluster"]},
+            "ports": [5432],
+        }
+        for version in postgres_versions_on_cluster(cluster_name)
+    ]
+    egress += config["ops_egress"]
     if config.get("seaweedfs_host"):
         egress.append(SEAWEEDFS_OPS_EGRESS)
     return egress

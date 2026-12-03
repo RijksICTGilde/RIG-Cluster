@@ -33,6 +33,7 @@ from opi.services.postgres_scope import (
     database_generation_service_type,
     get_dedicated_postgres_config,
     get_postgres_schemas,
+    postgres_version,
     project_uses_dedicated_postgres,
 )
 from opi.services.project import Project
@@ -168,10 +169,11 @@ class DatabaseManager:
                     project_name, infrastructure_namespace
                 )
             else:
-                db_host = get_database_server(cluster_name)
+                version = postgres_version(project_data)
+                db_host = get_database_server(cluster_name, version)
                 admin_username = settings.DATABASE_ADMIN_NAME
                 admin_password = settings.DATABASE_ADMIN_PASSWORD
-                logger.info(f"Using shared PostgreSQL for {project_name} (host: {db_host})")
+                logger.info(f"Using shared PostgreSQL {version} for {project_name} (host: {db_host})")
 
             self._ensure_connection()
 
@@ -1154,10 +1156,11 @@ class DatabaseManager:
                 project_name, infrastructure_namespace
             )
         else:
-            db_host = get_database_server(cluster_name)
+            version = postgres_version(project_data)
+            db_host = get_database_server(cluster_name, version)
             admin_username = settings.DATABASE_ADMIN_NAME
             admin_password = settings.DATABASE_ADMIN_PASSWORD
-            logger.info(f"Using shared PostgreSQL for {project_name} (host: {db_host})")
+            logger.info(f"Using shared PostgreSQL {version} for {project_name} (host: {db_host})")
 
         return db_host, admin_username, admin_password
 
@@ -1354,7 +1357,7 @@ class DatabaseManager:
                     project_name=project_name,
                     deployment_name=deployment_name,
                     cluster=cluster,
-                    metadata={"server": settings.DATABASE_HOST},
+                    metadata={"server": self._db_host},
                 )
             result["operations"].append(
                 {

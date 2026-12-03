@@ -662,10 +662,10 @@ class TestPurgeSafetyGates:
         results: dict = {"purged": [], "errors": []}
         expected = {"postgresql_database": {("waggl_9et_productie", "odcn-production")}}
 
-        with patch("opi.jobs.reconciliation.create_postgres_connector") as mock_pg:
+        with patch("opi.jobs.reconciliation.shared_postgres_servers") as mock_servers:
             await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected=expected)
 
-        mock_pg.assert_not_called()
+        mock_servers.assert_not_called()
         mock_service.delete_mark.assert_awaited_once_with("mark-1")
         assert results["unmarked"] == [
             {"type": "postgresql_database", "name": "waggl_9et_productie", "cluster": "odcn-production"}
@@ -704,6 +704,100 @@ class TestPurgeSafetyGates:
         mock_connector.delete_database.assert_awaited_once_with("regel_k4c_pr375")
         mock_service.delete_mark.assert_awaited_once()
         assert results["purged"] == [{"type": "postgresql_database", "name": "regel_k4c_pr375"}]
+
+    def _server(self, version: str, host: str, *, names: list[str] = (), fails: bool = False) -> Any:  # type: ignore[assignment]
+        from opi.jobs.shared_postgres import SharedPostgresServer
+
+        connector = AsyncMock()
+        if fails:
+            connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+            connector.list_users = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        else:
+            connector.list_databases = AsyncMock(return_value=[{"name": n} for n in names])
+            connector.list_users = AsyncMock(return_value=[{"username": n} for n in names])
+            connector.count_active_connections = AsyncMock(return_value=0)
+        # ``databases``/``roles`` set directly too, so a test may use this server without
+        # going through ``load_inventory()`` first.
+        return SharedPostgresServer(
+            version=version,
+            host=host,
+            connector=connector,
+            databases=None if fails else set(names),
+            roles=None if fails else set(names),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_mark_is_purged_against_the_server_that_actually_holds_it(self) -> None:
+        """RC-515: one of two shared servers, picked by which one has the database."""
+        from opi.jobs.reconciliation import _purge_marks
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server_17 = self._server("17", "h17")
+        server_18 = self._server("18", "h18", names=["waggl_9et_productie"])
+        servers = SharedPostgresServers(servers=[server_17, server_18])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.shared_postgres_servers", return_value=servers):
+            await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected={})
+
+        server_18.connector.delete_database.assert_awaited_once_with("waggl_9et_productie")
+        server_17.connector.delete_database.assert_not_called()
+        assert results["purged"] == [{"type": "postgresql_database", "name": "waggl_9et_productie"}]
+
+    @pytest.mark.asyncio
+    async def test_a_mark_is_left_when_no_server_is_known_to_hold_it(self) -> None:
+        """A server that did not answer makes the holder unknown; purging elsewhere would
+        delete the administration of a live database, so the mark is left for the next run."""
+        from opi.jobs.reconciliation import _purge_marks
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server_17 = self._server("17", "h17", fails=True)
+        server_18 = self._server("18", "h18")
+        servers = SharedPostgresServers(servers=[server_17, server_18])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.shared_postgres_servers", return_value=servers):
+            await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected={})
+
+        server_17.connector.delete_database.assert_not_called()
+        server_18.connector.delete_database.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+        assert "geen antwoord" in results["errors"][0]
+
+    @pytest.mark.asyncio
+    async def test_purge_on_holder_skips_when_the_holder_is_unknown(self) -> None:
+        """Isolates the skip from ``_purge_marks``'s own exception handling."""
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[self._server("17", "h17", fails=True)])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        await _purge_on_holder(servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False)
+
+        servers.servers[0].connector.count_active_connections.assert_not_called()
+        servers.servers[0].connector.delete_database.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_purge_on_holder_purges_against_the_server_that_has_it(self) -> None:
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server = self._server("18", "h18", names=["waggl_9et_productie"])
+        servers = SharedPostgresServers(servers=[server])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        await _purge_on_holder(servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False)
+
+        server.connector.delete_database.assert_awaited_once_with("waggl_9et_productie")
+        assert results["purged"] == [{"type": "postgresql_database", "name": "waggl_9et_productie"}]
 
 
 class TestPurgeSeaweedfs:

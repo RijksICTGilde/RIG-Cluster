@@ -266,6 +266,10 @@
     {
      "file": "features/postgresql-tls.md",
      "title": "TLS naar de gedeelde PostgreSQL"
+    },
+    {
+     "file": "features/postgresql-versie-kiezen.md",
+     "title": "PostgreSQL-versie kiezen: 17 of 18"
     }
    ]
   },

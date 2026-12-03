@@ -97,7 +97,7 @@ Dit hoeft alleen beantwoord te worden voor fundament; de code leest het al via e
 | `ingress_postfix` | `cluster_config.py:131` | `.rig.prd1.gn2.quattro.rijksapps.nl` | een defaultzone die de ingresscontroller serveert |
 | `namespace_prefix` / `namespace` / `argo_namespace` | `:132`, `:133`, `:134` | `rig-prd-` / `rig-prd-operations` | naamgevingsafspraak met het platformteam |
 | `keycloak_discovery_url` | `:135` | `https://keycloak.rijksapp.nl` | zie 3.6 (één Keycloak of twee) |
-| `database_server` / `minio_host` / `minio_port` / `redis_server` | `:136`-`:139` | `*.rig-prd-operations.svc.cluster.local` | de platformdiensten in dát cluster |
+| `postgres_servers` / `minio_host` / `minio_port` / `redis_server` | `:136`-`:139` | `*.rig-prd-operations.svc.cluster.local` | de platformdiensten in dát cluster; `postgres_servers` is een entry per PostgreSQL-major-versie, zie `features/postgresql-versie-kiezen.md` |
 | `backup_namespace` | `:140` | `rig-prd-backup` | waar de back-updoelbestemming landt |
 | `database_operator_namespace` | `:142` | `cnpg-system` | waar CloudNativePG draait (NetworkPolicy laat die ingress toe) |
 | `ingress_controller_selector` | `:143`-`:148` | ns `openshift-ingress`, podlabel `ingresscontroller.operator.openshift.io/deployment-ingresscontroller: rig` | de NetworkPolicy moet de juiste router kunnen aanwijzen |

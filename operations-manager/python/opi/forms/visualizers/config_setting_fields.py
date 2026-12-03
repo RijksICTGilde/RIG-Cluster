@@ -35,6 +35,7 @@ def setting_field(
     values_provider: str | None = None,
     virtualize: tuple[str, str] | None = ("services", "_services-config"),
     inherits: bool = False,
+    description: str | None = None,
 ) -> EditableVisualizer:
     """The wizard field for ``setting`` at ``layer``, derived from the declaration.
 
@@ -46,6 +47,12 @@ def setting_field(
 
     ``virtualize`` defaults to the services pair every per-service config field needs:
     without it the form posts over the service SELECTION list instead of next to it.
+
+    ``description`` replaces ``latitude()`` on screen, for a field whose declaration reads
+    wrong there: the version field offers the newest version while a project file without it
+    stands on the oldest, so "Standaard 17" next to a preselected 18 is a riddle. The bounds
+    are still the declaration's, shown by the select's own options and enforced by the same
+    ``check``; only the sentence is written for the reader.
 
     ``inherits=True`` makes an empty field say nothing: no prefill and no stored key, so
     the value comes from a less specific layer or the service default. Without it an
@@ -68,6 +75,9 @@ def setting_field(
         editable=editable,
         widget=widget,
         label=setting.label,
-        description=setting.latitude(),
-        examples=list(setting.allowed) if isinstance(setting, ChoiceSetting) else None,
+        description=description or setting.latitude(),
+        # A select already shows the allowed values, so listing them again below it is noise.
+        examples=list(setting.allowed)
+        if isinstance(setting, ChoiceSetting) and widget is not WidgetType.SELECT
+        else None,
     )

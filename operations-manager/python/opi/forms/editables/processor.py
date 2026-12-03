@@ -21,6 +21,7 @@ from opi.forms.editables.service_path import (
     smart_set_value,
 )
 from opi.forms.visualizers.bridge import should_render_editable
+from opi.forms.visualizers.visualizer import is_readonly
 from opi.services.registry import get_service
 from opi.services.services import service_entry_body, service_entry_name
 from opi.services.services_enums import ServiceType
@@ -448,7 +449,7 @@ class EditableFormProcessor:
 
         for vis in editables:
             ed = vis.editable
-            if vis.readonly or (vis.readonly_on_edit and edit_mode):
+            if is_readonly(vis, result, edit_mode):
                 continue
             if not should_render_editable(vis, result, siblings=editables, edit_mode=edit_mode):
                 # A field whose ``show_when`` no longer holds against the in-progress
@@ -552,7 +553,7 @@ class EditableFormProcessor:
         group_children = vis.children or []
         for child_vis in group_children:
             child_ed = child_vis.editable
-            if child_vis.readonly or (child_vis.readonly_on_edit and edit_mode):
+            if is_readonly(child_vis, result, edit_mode):
                 continue
             if not should_render_editable(child_vis, result, siblings=group_children, edit_mode=edit_mode):
                 continue
@@ -648,8 +649,7 @@ class EditableFormProcessor:
         managed_children = [
             child
             for child in (vis.children or [])
-            if not (child.readonly or (child.readonly_on_edit and edit_mode))
-            and child.editable.yaml_path.startswith(prefix)
+            if not is_readonly(child, result, edit_mode) and child.editable.yaml_path.startswith(prefix)
         ]
 
         def _managed_rel(idx: int) -> list[str]:
@@ -727,7 +727,7 @@ class EditableFormProcessor:
         for index in range(len(items)):
             for child_vis in seq_children_json:
                 child_ed = child_vis.editable
-                if child_vis.readonly or (child_vis.readonly_on_edit and edit_mode):
+                if is_readonly(child_vis, result, edit_mode):
                     continue
                 if not should_render_editable(
                     child_vis, result, index=index, siblings=seq_children_json, edit_mode=edit_mode
@@ -878,7 +878,7 @@ class EditableFormProcessor:
         for child_index in range(len(items)):
             for child_vis in vis.children or []:
                 child_ed = child_vis.editable
-                if child_vis.readonly or (child_vis.readonly_on_edit and edit_mode):
+                if is_readonly(child_vis, result, edit_mode):
                     continue
                 real_child_path = resolve_path(child_ed.yaml_path, parent_index)
                 real_child_path = resolve_path(real_child_path, child_index)

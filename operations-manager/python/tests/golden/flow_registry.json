@@ -90,6 +90,7 @@
     },
     "postgresql-schemas-config": {
       "editables": [
+        "services/postgresql-database/config/version",
         "services/postgresql-database/config/connection-limit",
         "services/postgresql-database/config/schemas"
       ],
@@ -435,6 +436,7 @@
     },
     "postgresql-database": {
       "editables": [
+        "services/postgresql-database/config/version",
         "services/postgresql-database/config/connection-limit",
         "services/postgresql-database/config/schemas"
       ],

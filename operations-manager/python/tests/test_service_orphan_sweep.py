@@ -6,7 +6,7 @@ The sweep must never offer anything actively used for deletion:
 """
 
 from types import SimpleNamespace
-from typing import ClassVar
+from typing import Any, ClassVar
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -29,7 +29,7 @@ def _no_real_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
     is the same.
     """
     error = ConnectionError("no real inventory in a unit test")
-    for name in ("create_postgres_connector", "create_minio_connector"):
+    for name in ("shared_postgres_servers", "create_minio_connector"):
         monkeypatch.setattr(f"opi.jobs.service_orphan_sweep.{name}", MagicMock(side_effect=error))
     for name in ("create_keycloak_connector", "create_mail_connector"):
         monkeypatch.setattr(f"opi.jobs.service_orphan_sweep.{name}", AsyncMock(side_effect=error))
@@ -72,6 +72,72 @@ class TestClassifyDatabase:
         """Cluster dimension must hold: same name on another cluster stays candidate."""
         classification, _ = _classify_database("waggl_9et_productie", "other-cluster", EXPECTED, PROJECTS)
         assert classification == CONFIRMABLE
+
+
+def _pg_server(version: str, names: tuple[str, ...], *, active: int = 0, count_error: Exception | None = None) -> Any:
+    """A server whose inventory is both pre-set AND backed by a connector, so it survives
+    the ``load_inventory()`` call ``sweep()`` makes on it."""
+    from opi.jobs.shared_postgres import SharedPostgresServer
+
+    connector = AsyncMock()
+    connector.list_databases = AsyncMock(return_value=[{"name": n} for n in names])
+    connector.list_users = AsyncMock(return_value=[{"username": n} for n in names])
+    if count_error is not None:
+        connector.count_active_connections = AsyncMock(side_effect=count_error)
+    else:
+        connector.count_active_connections = AsyncMock(return_value=active)
+    return SharedPostgresServer(version=version, host=f"host-{version}", connector=connector, databases=set(names))
+
+
+class TestSweepDatabaseInventory:
+    """``sweep()``'s PostgreSQL section: both shared servers, and the liveness gate (RC-515)."""
+
+    @pytest.mark.asyncio
+    async def test_a_database_on_either_server_is_reported_with_its_version(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(
+            servers=[_pg_server("17", ("waggl_9et_productie",)), _pg_server("18", ("regel_k4c_regelrecht",))]
+        )
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep(
+                [{"name": "waggl-9et", "deployments": [{"name": "productie", "cluster": "odcn-production"}]}],
+                cluster="odcn-production",
+            )
+
+        by_name = {entry["name"]: entry for entry in report["databases"]}
+        assert by_name["waggl_9et_productie"]["postgres_version"] == "17"
+        assert by_name["regel_k4c_regelrecht"]["postgres_version"] == "18"
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_whose_liveness_cannot_be_measured_is_not_offered_for_deletion(self) -> None:
+        """Fails closed: an unreadable connection count must not silently pass as 0."""
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(
+            servers=[_pg_server("18", ("regel_k4c_pr104",), count_error=ConnectionError("geen antwoord"))]
+        )
+        dead_pr_yaml = [{"name": "regel-k4c", "deployments": [{"name": "regelrecht", "cluster": "odcn-production"}]}]
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep(dead_pr_yaml, cluster="odcn-production")
+
+        entry = next(e for e in report["databases"] if e["name"] == "regel_k4c_pr104")
+        assert entry["classification"] == "in_use_anomaly"
+        assert "LIVENESS UNKNOWN" in entry["reason"]
+        assert any("connection count" in error for error in report["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_candidate_with_open_connections_is_an_anomaly_not_a_candidate(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("18", ("regel_k4c_pr104",), active=3)])
+        dead_pr_yaml = [{"name": "regel-k4c", "deployments": [{"name": "regelrecht", "cluster": "odcn-production"}]}]
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep(dead_pr_yaml, cluster="odcn-production")
+
+        entry = next(e for e in report["databases"] if e["name"] == "regel_k4c_pr104")
+        assert entry["classification"] == "in_use_anomaly"
+        assert entry["active_connections"] == 3
 
 
 class TestClassifyProjectRealmClient:

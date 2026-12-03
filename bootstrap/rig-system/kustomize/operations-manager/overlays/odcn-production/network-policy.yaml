@@ -71,6 +71,15 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    # De tweede gedeelde server, PostgreSQL 18 (RC-515). OPI beheert daar de
+    # projectdatabases van de projecten die 18 kozen; zijn eigen metadatabase staat op rig-db.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rig-db18
+      ports:
+        - protocol: TCP
+          port: 5432
     - to:
         - podSelector:
             matchLabels:

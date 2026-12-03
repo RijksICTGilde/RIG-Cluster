@@ -31,7 +31,7 @@ from opi.connectors.git_repo import (
 )
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.actor import get_actor
-from opi.core.cluster_config import is_reserved_project_name
+from opi.core.cluster_config import get_database_server, is_reserved_project_name
 from opi.core.config import settings
 from opi.core.metrics import (
     PHASE_GENERATE,
@@ -77,7 +77,7 @@ from opi.services.catalog.image_registries.resolution import (
     set_deployment_component_registry,
 )
 from opi.services.deployment_order import order_deployments_by_clone_dependency
-from opi.services.postgres_scope import project_uses_dedicated_postgres
+from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_file_handler import (
     ProjectFileHandler,
@@ -376,11 +376,12 @@ class ProjectManager:
                     )
                 logger.info(f"Initializing DatabaseManager with namespace-specific PostgreSQL: {db_host}")
         else:
-            # Shared database
-            db_host = settings.DATABASE_HOST
+            # Shared database: version decides host, not DATABASE_HOST (OPI's own db).
+            version = postgres_version(project_data)
+            db_host = get_database_server(settings.CLUSTER_MANAGER, version)
             admin_username = settings.DATABASE_ADMIN_NAME
             admin_password = settings.DATABASE_ADMIN_PASSWORD
-            logger.info(f"Initializing DatabaseManager with shared PostgreSQL: {db_host}")
+            logger.info(f"Initializing DatabaseManager with shared PostgreSQL {version}: {db_host}")
 
         self._database_manager = DatabaseManager(
             self, db_host=db_host, admin_username=admin_username, admin_password=admin_password

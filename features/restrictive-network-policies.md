@@ -622,6 +622,7 @@ de overlay van zijn component:
 | ArgoCD | `bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/argocd-network-policy.yaml` |
 | cert-manager-solver | `bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/acme-solver-network-policy.yaml` |
 | rig-db | `infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn/network-policies/` |
+| rig-db18 | `infrastructure/bootstrap/infrastructure/postgresql/database18/overlays/odcn/network-policies/` |
 | Redis, MinIO | de gelijknamige overlays onder `infrastructure/bootstrap/infrastructure/` |
 | Keycloak | `infrastructure/bootstrap/infrastructure/keycloak/controller/overlays/odcn/network-policies/` |
 | Prometheus, kube-state-metrics | `infrastructure/bootstrap/infrastructure/prometheus/controller/overlays/odcn/network-policies/` |

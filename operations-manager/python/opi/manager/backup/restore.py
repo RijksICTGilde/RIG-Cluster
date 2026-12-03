@@ -166,6 +166,7 @@ async def restore_database_with_versioning(
     """
     from opi.connectors.postgres import create_postgres_connector
     from opi.core.cluster_config import get_database_server
+    from opi.services.postgres_scope import postgres_version
     from opi.utils.passwords import generate_secure_password
 
     current_generation = project_file_handler.get_database_generation(project_data, deployment_name)
@@ -181,7 +182,7 @@ async def restore_database_with_versioning(
         f"(generation {current_generation} -> {next_generation})"
     )
 
-    db_host = get_database_server(deployment_cluster)
+    db_host = get_database_server(deployment_cluster, postgres_version(project_data))
     admin_username = settings.DATABASE_ADMIN_NAME
     admin_password = settings.DATABASE_ADMIN_PASSWORD
 
