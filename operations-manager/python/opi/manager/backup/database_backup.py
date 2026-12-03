@@ -560,6 +560,8 @@ class DatabaseBackupManager(BaseBackupManager):
                 "timeout_seconds": self.config.timeout_seconds,
                 "target_unusable_exit_code": RESTORE_TARGET_UNUSABLE_EXIT_CODE,
                 "source_schema": source_schema or "",
+                # The pod runs here, so this picks its securityContext branch.
+                "cluster": settings.CLUSTER_MANAGER,
             },
         )
 

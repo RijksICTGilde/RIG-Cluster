@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "job-myproject-prod-ab12"
+  namespace: "rig-myproject"
+  labels:
+    # app = the job's own name, so the log stream (kubectl logs -l app=...) and
+    # the job's own selectors target only this pod.
+    app: "job-myproject-prod-ab12"
+    # deployment = the TARGET deployment, so the existing tenant NetworkPolicy
+    # (which selects on `deployment`) already permits egress to PostgreSQL.
+    deployment: "prod"
+    project: "myproject"
+    component: application
+    network-policy: allow-db-access
+    rig.zad/run: "ab12"
+    rig.zad/run-kind: "job"
+  annotations:
+    rig.zad/job-image: "ghcr.io/org/web:1.2.3"
+spec:
+  # De eigen serviceaccount van het project, zonder pull-secrets; de registrypas hangt
+  # het benodigde secret onder deze pod.
+  serviceAccountName: myproject-sa
+  restartPolicy: Never
+  # Hard backstop: the pod self-terminates after the TTL even if the reaper is down.
+  activeDeadlineSeconds: 3600
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: job
+      image: "ghcr.io/org/web:1.2.3"
+      imagePullPolicy: IfNotPresent
+      # Run the user command via a shell so things like "alembic upgrade head" work.
+      # Omitted when no command is given, so the image's own entrypoint/cmd runs.
+      command:
+        - /bin/sh
+        - -c
+        - "alembic upgrade head"
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: HOME
+          value: "/tmp"
+      # The deployment's database connection (host/port/user/password/db + DATABASE_SERVER_FULL),
+      # exactly what a normal component gets, so migrations can connect.
+      envFrom:
+        - secretRef:
+            name: "prod-database"
+      volumeMounts:
+        - name: tool-home
+          mountPath: "/tmp"
+      resources:
+        requests:
+          memory: "64Mi"
+          cpu: "50m"
+        limits:
+          memory: "512Mi"
+          cpu: "1000m"
+  volumes:
+    - name: tool-home
+      emptyDir:
+        sizeLimit: "256Mi"

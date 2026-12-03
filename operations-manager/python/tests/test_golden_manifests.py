@@ -46,6 +46,7 @@ from pathlib import Path
 
 import pytest
 from opi.generation.manifests import render_template
+from tests.test_template_injection_sweep import BACKUP_CTX
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "manifests"
 
@@ -117,6 +118,18 @@ _AUTH_WALL = {
     "cookie_secret_name": "prod-web-oauth2-cookie",
     "banner": None,
 }
+
+# The namespace of default-deny-network-policy below, so the posture gate sees the run
+# pods as isolated, and the production cluster type like the deployment scenarios.
+_RUN_POD_CTX: dict[str, object] = {
+    **BACKUP_CTX,
+    "namespace": "rig-myproject",
+    "cluster": "odcn-production",
+    "service_account_name": "myproject-sa",
+}
+_BACKUP_IMAGE = (
+    "ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c"
+)
 
 # Each scenario: (id, template_name, variables). The id is the golden filename stem.
 SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
@@ -447,6 +460,66 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
         "networkpolicy-default-deny",
         "default-deny-network-policy.yaml.jinja",
         {"name": "default-deny-network-policy", "namespace": "rig-myproject"},
+    ),
+    # --- run pods (backup, restore, job, db-console) ----------------------------
+    # Not part of the deployment pipeline, but the posture gate lints this directory,
+    # so every pod OPI starts in a tenant namespace belongs here too.
+    *[
+        (
+            template.removesuffix(".yaml.jinja"),
+            template,
+            {**_RUN_POD_CTX, "backup_image": _BACKUP_IMAGE},
+        )
+        for template in (
+            "backup-pod.yaml.jinja",
+            "backup-database-pod.yaml.jinja",
+            "backup-bucket-pod.yaml.jinja",
+            "backup-bucket-mirror-pod.yaml.jinja",
+            "restore-pod.yaml.jinja",
+            "restore-database-pod.yaml.jinja",
+            "restore-bucket-pod.yaml.jinja",
+        )
+    ],
+    (
+        "job-pod",
+        "job-pod.yaml.jinja",
+        {
+            **_RUN_POD_CTX,
+            "name": "job-myproject-prod-ab12",
+            "project": {"name": "myproject"},
+            "extra_labels": {"rig.zad/run": "ab12", "rig.zad/run-kind": "job"},
+            "extra_annotations": {"rig.zad/job-image": "ghcr.io/org/web:1.2.3"},
+            "target_deployment": "prod",
+            "ttl_seconds": 3600,
+            "image": "ghcr.io/org/web:1.2.3",
+            "command": "alembic upgrade head",
+            "db_secret_name": "prod-database",
+        },
+    ),
+    (
+        "db-console-pod",
+        "db-console-pod.yaml.jinja",
+        {
+            **_RUN_POD_CTX,
+            "name": "dbconsole-myproject-prod-abcd1234",
+            "project": {"name": "myproject"},
+            "extra_labels": {"rig.zad/db-console": "abcd1234"},
+            "extra_annotations": {"rig.zad/expires-at": "2026-06-26T22:00:00+00:00"},
+            "target_deployment": "prod",
+            "ttl_seconds": 3600,
+            "tool_image": "ghcr.io/sosedoff/pgweb:0.16.2",
+            "application_port": 8081,
+            "tool_args": ["--bind=0.0.0.0", "--listen=8081", "--readonly"],
+            "secret_name": "dbconsole-myproject-prod-abcd1234",
+            "hostname": "dbconsole-abcd1234.example.com",
+            "authorization_wall": {
+                "issuer_url": "https://keycloak.example.com/realms/operations-manager",
+                "client_id": "dbconsole-abcd1234",
+                "keycloak_secret_name": "dbconsole-myproject-prod-abcd1234",
+                "cookie_secret_name": "dbconsole-myproject-prod-abcd1234",
+                "authenticated_emails_configmap": "dbconsole-myproject-prod-abcd1234-emails",
+            },
+        },
     ),
 ]
 

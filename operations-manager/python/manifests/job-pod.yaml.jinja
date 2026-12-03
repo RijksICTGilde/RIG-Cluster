@@ -46,14 +46,7 @@ spec:
         - {{ command | tojson }}
 {% endif %}
       securityContext:
-        allowPrivilegeEscalation: false
-        runAsNonRoot: true
-        readOnlyRootFilesystem: false
-        capabilities:
-          drop:
-            - ALL
-        seccompProfile:
-          type: RuntimeDefault
+{% include 'container-security-context.yaml.jinja' %}
       env:
         - name: HOME
           value: {{ (tool_home | default('/tmp', true)) | tojson }}

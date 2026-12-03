@@ -14,17 +14,13 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: {{ timeout_seconds | default(3600) | int }}
   securityContext:
-    {% if cluster in ['local', 'sandboxed-local'] %}
-    runAsUser: 1001
-    runAsGroup: 1001
-    fsGroup: 1001
-    {% else %}
-    runAsNonRoot: true
-    {% endif %}
+{% include 'pod-security-context.yaml.jinja' %}
   containers:
     - name: kopia
       image: {{ backup_image }}
       imagePullPolicy: IfNotPresent
+      securityContext:
+{% include 'container-security-context.yaml.jinja' %}
       command:
         - /bin/sh
         - -c

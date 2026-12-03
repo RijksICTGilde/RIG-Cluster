@@ -680,6 +680,7 @@ BUITEN_DE_SWEEP: dict[str, str] = {
     "quay-proxy-organization.yaml.jinja": f"{_BUITEN_RC296}: alles behalve upstreamRegistry",
     "decrypt-sops.yaml.jinja": "statische YAML, wordt met ruamel geladen in plaats van gerenderd",
     "kustomization.yaml.jinja": "statische YAML, wordt met ruamel geladen in plaats van gerenderd",
+    "container-security-context.yaml.jinja": "include without user values",
     "pod-security-context.yaml.jinja": "include zonder gebruikerswaarden; alleen het clustertype kiest een tak",
     "sidecar-authorization-wall.yaml.jinja": "include uit deployment.yaml.jinja, volledig via yaml_scalar met test_authwall_banner_yaml_injection.py als eigen test",
 }

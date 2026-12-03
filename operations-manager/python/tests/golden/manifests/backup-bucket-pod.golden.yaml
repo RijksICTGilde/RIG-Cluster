@@ -1,0 +1,212 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "wies-production-backup"
+  namespace: "rig-myproject"
+  labels:
+    app.kubernetes.io/name: bucket-backup
+    app.kubernetes.io/component: backup-job
+    app.kubernetes.io/managed-by: opi-backup
+    # Match the deployment's tenant NetworkPolicy so this pod is allowed egress to
+    # the source and backup MinIO (the baseline selects deployment=<name>).
+    deployment: "production"
+    backup.rig.nl/bucket: "production-postgresql"
+    backup.rig.nl/timestamp: "20260520-073000"
+    backup.rig.nl/trigger: "scheduled"
+spec:
+  serviceAccountName: "myproject-sa"
+  restartPolicy: Never
+  activeDeadlineSeconds: 3600
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: backup
+      image: ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c
+      imagePullPolicy: IfNotPresent
+      securityContext:
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -e
+
+          echo "Starting bucket backup for: ${REFERENCE_NAME}"
+          echo "Source MinIO Endpoint: ${SOURCE_MINIO_ENDPOINT}"
+          echo "Source Bucket: ${SOURCE_BUCKET_NAME}"
+          echo "Source Type: minio"
+          echo "Namespace: ${NAMESPACE}"
+          echo "S3 Endpoint: ${S3_ENDPOINT}"
+          echo "S3 Bucket: ${S3_BUCKET}"
+          echo "Backup Prefix: ${BACKUP_PREFIX}"
+          echo "S3 Disable TLS: ${S3_DISABLE_TLS}"
+
+          # Build TLS flag based on configuration
+          TLS_FLAG=""
+          if [ "${S3_DISABLE_TLS}" = "true" ]; then
+            TLS_FLAG="--disable-tls"
+          fi
+
+          # mc reads the `source` alias, keys included, from MC_HOST_source. `mc alias set`
+          # would put those keys in argv.
+
+          # Verify source bucket exists
+          echo "Verifying source bucket exists..."
+          if ! mc ls source/"${SOURCE_BUCKET_NAME}" > /dev/null 2>&1; then
+            echo "ERROR: Source bucket '${SOURCE_BUCKET_NAME}' does not exist or is not accessible"
+            exit 1
+          fi
+
+          # Pin a stable Kopia source identity per (project, deployment, bucket)
+          # via the connect-time override flags. Manual backups connect with a
+          # `-manual` suffix so scheduled retention never touches them.
+          KOPIA_IDENTITY_ARGS="--override-hostname=wies-production-pvc-data --override-username=opi-backup"
+          # Kopia takes the repository password from KOPIA_PASSWORD and the S3 keys from
+          # AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, so they stay out of argv.
+          KOPIA_S3_ARGS="--bucket=${S3_BUCKET} --prefix=${BACKUP_PREFIX}/ --endpoint=${S3_ENDPOINT} ${TLS_FLAG}"
+
+          echo "Connecting to Kopia repository as opi-backup@wies-production-pvc-data..."
+          if kopia repository connect s3 ${KOPIA_S3_ARGS} ${KOPIA_IDENTITY_ARGS} 2>/dev/null; then
+            echo "Connected to existing repository"
+          elif kopia repository create s3 ${KOPIA_S3_ARGS} ${KOPIA_IDENTITY_ARGS}; then
+            echo "Created new repository"
+          else
+            # Repository exists but cannot be opened. Do not empty the prefix: a pod should never remove backup data.
+            echo "ERROR: the Kopia repository at ${S3_BUCKET}/${BACKUP_PREFIX} exists but cannot be opened, and creating one failed. No backup data was removed."
+            exit 21
+          fi
+
+          echo "Repository connected successfully"
+
+          # Download bucket contents to temp directory
+          echo "Downloading bucket contents to temp directory..."
+          mkdir -p /tmp/bucket-backup
+
+          mc mirror --preserve source/"${SOURCE_BUCKET_NAME}" /tmp/bucket-backup/
+
+          # Get bucket stats
+          OBJECT_COUNT=$(find /tmp/bucket-backup -type f | wc -l)
+          TOTAL_SIZE=$(du -sh /tmp/bucket-backup 2>/dev/null | cut -f1 || echo "unknown")
+          echo "Downloaded ${OBJECT_COUNT} objects, total size: ${TOTAL_SIZE}"
+
+          echo "Creating Kopia snapshot..."
+          kopia snapshot create /tmp/bucket-backup \
+            --description="Bucket backup: ${REFERENCE_NAME}" \
+            --tags="resource_type:bucket" \
+            --tags="cluster:odcn-production" \
+            --tags="namespace:${NAMESPACE}" \
+            --tags="project:wies" \
+            --tags="deployment:production" \
+            --tags="component:frontend" \
+            --tags="bucket:${REFERENCE_NAME}" \
+            --tags="source_bucket:wies-production" \
+            --tags="source_endpoint:http://minio.rig-system.svc.cluster.local:9000" \
+            --tags="source_type:minio" \
+            --tags="generation:2" \
+            --tags="timestamp:20260520-073000" \
+            --tags="backup_run:20260520073000" \
+            --tags="trigger:scheduled"
+
+          echo "Snapshot created successfully"
+
+          # Scheduled backups apply retention scoped to this source only.
+          # Manual snapshots (separate source identity) are never affected.
+          echo "Setting retention policy for opi-backup@wies-production-pvc-data..."
+          kopia policy set "opi-backup@wies-production-pvc-data" \
+            --keep-latest=30 \
+            --keep-daily=30 \
+            --keep-weekly=4 \
+            --keep-monthly=12 \
+            --keep-annual=0
+
+          echo "Retention policy set"
+
+          echo "Applying retention policy (expiring old snapshots for this source)..."
+          kopia snapshot expire "opi-backup@wies-production-pvc-data" --delete
+
+          # Cleanup temp directory
+          echo "Cleaning up temp directory..."
+          rm -rf /tmp/bucket-backup
+
+          echo "Current snapshots after retention:"
+          kopia snapshot list
+
+          echo "Bucket backup completed successfully for ${REFERENCE_NAME}"
+      env:
+        - name: MC_CONFIG_DIR
+          value: "/tmp/mc"
+        # De namen die het script print en als tag meegeeft, komen via env binnen en
+        # niet in het script zelf: YAML-quoting is geen shell-quoting.
+        - name: NAMESPACE
+          value: "rig-myproject"
+        - name: REFERENCE_NAME
+          value: "production-postgresql"
+        - name: SOURCE_MINIO_ENDPOINT
+          value: "http://minio.rig-system.svc.cluster.local:9000"
+        - name: SOURCE_BUCKET_NAME
+          value: "wies-production"
+        - name: MC_HOST_source
+          valueFrom:
+            secretKeyRef:
+              name: "wies-production-backup-credentials"
+              key: MC_HOST_source
+        - name: S3_ENDPOINT
+          value: "minio.example:9000"
+        - name: S3_BUCKET
+          value: "backups"
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: "wies-production-backup-credentials"
+              key: AWS_ACCESS_KEY_ID
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: "wies-production-backup-credentials"
+              key: AWS_SECRET_ACCESS_KEY
+        - name: S3_DISABLE_TLS
+          value: "true"
+        - name: BACKUP_PREFIX
+          value: "local/rig-wies"
+        - name: KOPIA_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "wies-production-backup-credentials"
+              key: KOPIA_PASSWORD
+        # Use /tmp for Kopia paths (HOME is not writable on OpenShift)
+        - name: KOPIA_CONFIG_PATH
+          value: "/tmp/kopia-repository.config"
+        - name: KOPIA_CACHE_DIRECTORY
+          value: "/tmp/kopia-cache"
+        - name: KOPIA_LOG_DIR
+          value: "/tmp/kopia-logs"
+      volumeMounts:
+        # /tmp holds the plaintext bucket mirror plus the Kopia cache, config and
+        # logs. Without a volume that all lands on the node's own disk, unbounded:
+        # a bucket larger than the node's free space fills it and kubelet starts
+        # evicting pods, including neighbours. An emptyDir with a sizeLimit turns
+        # that into a failed backup for this bucket only.
+        - name: staging
+          mountPath: /tmp
+      resources:
+        requests:
+          memory: "512Mi"
+          cpu: "100m"
+          ephemeral-storage: "1Gi"
+        limits:
+          memory: "4Gi"
+          cpu: "2000m"
+          ephemeral-storage: "5Gi"
+  volumes:
+    - name: staging
+      emptyDir:
+        sizeLimit: "5Gi"

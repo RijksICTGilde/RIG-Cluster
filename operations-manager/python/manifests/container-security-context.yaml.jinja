@@ -1,0 +1,11 @@
+{# Shared container-level securityContext body for run pods, the Pod Security Standard
+   "restricted". Included under a container's `securityContext:` key (6-space indent), so
+   this body is 8-space indented. #}
+        allowPrivilegeEscalation: false
+        runAsNonRoot: true
+        readOnlyRootFilesystem: false
+        capabilities:
+          drop:
+            - ALL
+        seccompProfile:
+          type: RuntimeDefault

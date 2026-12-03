@@ -647,6 +647,8 @@ class BucketBackupManager(BaseBackupManager):
                 "timeout_seconds": self.config.timeout_seconds,
                 "target_unusable_exit_code": RESTORE_TARGET_UNUSABLE_EXIT_CODE,
                 "clear_target": clear_target,
+                # The pod runs here, so this picks its securityContext branch.
+                "cluster": settings.CLUSTER_MANAGER,
             },
         )
 

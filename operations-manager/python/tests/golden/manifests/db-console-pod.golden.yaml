@@ -1,0 +1,165 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: "dbconsole-myproject-prod-abcd1234"
+  namespace: "rig-myproject"
+  labels:
+    # app = the console's own name, so the console Service selects only this pod.
+    app: "dbconsole-myproject-prod-abcd1234"
+    # deployment = the TARGET deployment, so the existing tenant NetworkPolicy
+    # (which selects on `deployment`) already permits egress to PostgreSQL.
+    deployment: "prod"
+    project: "myproject"
+    component: application
+    network-policy: allow-db-access
+    rig.zad/db-console: "abcd1234"
+  annotations:
+    rig.zad/expires-at: "2026-06-26T22:00:00+00:00"
+spec:
+  # De eigen serviceaccount van het project, zonder pull-secrets; de registrypas hangt
+  # het benodigde secret onder deze pod.
+  serviceAccountName: myproject-sa
+  restartPolicy: Never
+  # Hard self-terminate backstop: even if the reaper is down, the pod stops
+  # serving after the TTL. The reaper still removes the rest of the bundle.
+  activeDeadlineSeconds: 3600
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  # NB: list items below are indented to match the shared sidecar partial
+  # (8-space items, 10-space fields), which is included verbatim.
+  containers:
+        - name: console
+          image: "ghcr.io/sosedoff/pgweb:0.16.2"
+          imagePullPolicy: IfNotPresent
+          args:
+            - "--bind=0.0.0.0"
+            - "--listen=8081"
+            - "--readonly"
+          ports:
+            - containerPort: 8081
+              name: http
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            # Give the tool a writable HOME (dbgate keeps state under $HOME);
+            # the emptyDir below makes it writable under an arbitrary UID.
+            - name: HOME
+              value: "/tmp"
+          envFrom:
+            - secretRef:
+                name: "dbconsole-myproject-prod-abcd1234"
+          volumeMounts:
+            - name: tool-home
+              mountPath: "/tmp"
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          startupProbe:
+            tcpSocket:
+              port: 8081
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            tcpSocket:
+              port: 8081
+            initialDelaySeconds: 3
+            periodSeconds: 10
+            failureThreshold: 3
+        - name: authorization-wall
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
+          args:
+            - --provider=oidc
+            - "--oidc-issuer-url=https://keycloak.example.com/realms/operations-manager"
+            - "--client-id=dbconsole-abcd1234"
+            - "--upstream=http://localhost:8081"
+            - --http-address=0.0.0.0:4180
+            - "--redirect-url=https://dbconsole-abcd1234.example.com/oauth2/callback"
+            # Access gate: only emails in this file pass (e.g. the project's members).
+            # Keycloak only authenticates; authorization happens here in the wall.
+            - --authenticated-emails-file=/etc/oauth2-proxy/authenticated-emails/emails.txt
+            - --cookie-secure=true
+            - --cookie-samesite=lax
+            - --cookie-expire=10h
+            - --cookie-refresh=3m
+            - --api-route=^/api/
+            - --api-route=\.(css|js|mjs|map|json|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot)$
+            - --skip-provider-button=false
+            - --cookie-csrf-per-request=true
+            - --custom-templates-dir=/etc/oauth2-proxy/templates
+            # Require a verified email address: reject any token whose email_verified is not true.
+            # Explicit (this is oauth2-proxy's default, but the security intent must be visible).
+            - --insecure-oidc-allow-unverified-email=false
+            - --scope=openid profile email
+          env:
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "dbconsole-myproject-prod-abcd1234"
+                  key: OIDC_CLIENT_SECRET
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: "dbconsole-myproject-prod-abcd1234"
+                  key: cookie-secret
+          ports:
+            - containerPort: 4180
+              name: oauth2-proxy
+          volumeMounts:
+            - name: oauth2-signin-templates
+              mountPath: /etc/oauth2-proxy/templates
+              readOnly: true
+            - name: oauth2-authenticated-emails
+              mountPath: /etc/oauth2-proxy/authenticated-emails
+              readOnly: true
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "50m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 3
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 3
+            periodSeconds: 30
+  volumes:
+        - name: tool-home
+          emptyDir:
+            sizeLimit: "256Mi"
+        - name: oauth2-signin-templates
+          configMap:
+            name: "dbconsole-myproject-prod-abcd1234-oauth2-signin"
+        - name: oauth2-authenticated-emails
+          configMap:
+            name: "dbconsole-myproject-prod-abcd1234-emails"
