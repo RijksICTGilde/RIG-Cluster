@@ -57,6 +57,9 @@ ROUTES_MET_STEP_UP = {
     ("POST", "/projects/{project_name}/leden/{naam}/tokens"): StepUpAction.TOKEN_ISSUE,
     ("POST", "/projects/{project_name}/leden/{naam}/tokens/{tokennaam}/roteren"): StepUpAction.TOKEN_ROTATE,
     ("POST", "/projects/{project_name}/leden/{naam}/tokens/{tokennaam}/intrekken"): StepUpAction.TOKEN_REVOKE,
+    # The database console that writes (RC-541): on production with a fresh step-up. The
+    # read route next to it is deliberately absent.
+    ("POST", "/projects/{project_name}/db-console/{deployment_name}/write"): StepUpAction.DB_CONSOLE_WRITE,
     # Omgevingsvariabelen (RC-388): al het lezen en schrijven van waarden, dus ook de
     # GET die het venster opent.
     ("GET", "/projects/{project_name}/componenten/{component_name}/env-vars"): StepUpAction.ENV_VARS_MANAGE,

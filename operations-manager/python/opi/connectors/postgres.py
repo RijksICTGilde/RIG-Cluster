@@ -1238,6 +1238,51 @@ class PostgresConnector:
             logger.exception(f"Failed to list schemas in database {database} on {self._host}")
             raise PostgresExecutionError(f"Schema listing failed: {e}") from e
 
+    async def list_schemas_owned_by(self, database: str, owner: str) -> list[str]:
+        """Every schema in ``database`` that ``owner`` owns, system schemas excluded.
+
+        A name that ``_validate_identifier`` would refuse is left out: the application may
+        create ``"my-schema"``, and a caller that grants on every returned name would then
+        fail on every processing round.
+
+        Raises:
+            PostgresExecutionError: the query failed.
+            PostgresValidationError: the database or owner name does not hold up.
+        """
+        validated_database = self._validate_identifier(database, "database")
+        validated_owner = self._validate_identifier(owner, "owner")
+
+        conn = await self._get_or_create_connection(validated_database)
+        try:
+            rows = await conn.fetch(
+                """
+                SELECT n.nspname AS schema_name
+                FROM pg_namespace n JOIN pg_roles o ON o.oid = n.nspowner
+                WHERE o.rolname = $1
+                  AND n.nspname <> 'information_schema'
+                  AND n.nspname NOT LIKE 'pg\\_%'
+                ORDER BY n.nspname
+                """,
+                validated_owner,
+            )
+        except Exception as e:
+            logger.exception(f"Failed to list schemas owned by {owner} in database {database} on {self._host}")
+            raise PostgresExecutionError(f"Schema owner listing failed: {e}") from e
+
+        usable: list[str] = []
+        for row in rows:
+            name = str(row["schema_name"])
+            try:
+                self._validate_identifier(name, "schema name")
+            except PostgresValidationError:
+                logger.warning(
+                    f"Schema '{name}' owned by {validated_owner} in {validated_database} is not a name the platform "
+                    f"can grant on; skipped"
+                )
+                continue
+            usable.append(name)
+        return usable
+
     async def describe_schemas(self, database: str) -> SchemaInventory:
         """Inventory a database's schemas for a clone.
 
@@ -1344,13 +1389,19 @@ class PostgresConnector:
             )
             raise PostgresExecutionError(f"Permission granting failed: {e}") from e
 
-    async def grant_readonly_on_schema(self, database: str, schema_name: str, username: str) -> dict[str, Any]:
+    async def grant_readonly_on_schema(
+        self, database: str, schema_name: str, username: str, object_owner: str | None = None
+    ) -> dict[str, Any]:
         """Grant strictly read-only access on a schema to a role.
 
         Unlike ``grant_schema_permissions``, which grants ALL on the tables, this grants only
         CONNECT, USAGE and SELECT, and sets default privileges so a table created later stays
         readable. This is the server-side boundary for a read-only database console; the
         tool's own read-only flag is no more than a hint.
+
+        Default privileges only cover what the role running them creates, so ``object_owner``
+        (the deployment's own database user) is needed as well: without it a table the
+        application itself creates stays unreadable until the next processing round.
 
         Raises:
             PostgresExecutionError: a GRANT failed.
@@ -1360,6 +1411,7 @@ class PostgresConnector:
             validated_database = self._validate_identifier(database, "database")
             validated_schema_name = self._validate_identifier(schema_name, "schema name")
             validated_username = self._validate_identifier(username, "username")
+            validated_owner = self._validate_identifier(object_owner, "object owner") if object_owner else None
 
             conn = await self._get_or_create_connection(validated_database)
 
@@ -1386,6 +1438,14 @@ class PostgresConnector:
                 f"GRANT SELECT ON ALL SEQUENCES IN SCHEMA {quoted_schema} TO {quoted_username}",
                 f"ALTER DEFAULT PRIVILEGES IN SCHEMA {quoted_schema} GRANT SELECT ON TABLES TO {quoted_username}",
             ]
+            if validated_owner:
+                quoted_owner = self._quote_identifier(validated_owner)
+                statements += [
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} IN SCHEMA {quoted_schema} "
+                    f"GRANT SELECT ON TABLES TO {quoted_username}",
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} IN SCHEMA {quoted_schema} "
+                    f"GRANT SELECT ON SEQUENCES TO {quoted_username}",
+                ]
             for statement in statements:
                 await conn.execute(statement)
 

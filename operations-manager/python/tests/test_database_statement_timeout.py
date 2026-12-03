@@ -96,6 +96,7 @@ async def test_every_processing_round_sets_the_timeout_on_the_read_only_role() -
         set_connection_limit=AsyncMock(return_value={"status": "unchanged", "previous": 20, "connection_limit": 20}),
         update_user_password=noop,
         grant_readonly_on_schema=noop,
+        list_schemas_owned_by=AsyncMock(return_value=[]),
         set_role_search_path=noop,
         set_role_setting=set_role_setting,
     )

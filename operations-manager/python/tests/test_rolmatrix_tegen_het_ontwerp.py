@@ -125,6 +125,11 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
             ("production", ("", "", "v", "", "", "")),
         )
     },
+    # Not in the design table, but in the register (RC-541): a console that WRITES weighs
+    # like rows 14 and 15, with the step-up of row 15 on production, because its writes land
+    # in the application's own data.
+    ("database.console.write", "non-production"): ("", "v", "v", "", "", ""),
+    ("database.console.write", "production"): ("", "", "v s", "", "", ""),
     # Niet in de tabel van het ontwerp, wel in het register (RC-392 securityreview). De
     # BRON van een kloon weegt als rij 2: klonen vanaf productie is ops, ongeacht het
     # doel. De hostnaam van een BESTAANDE deployment wijzigen is altijd ops, want de

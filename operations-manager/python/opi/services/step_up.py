@@ -83,6 +83,7 @@ class StepUpAction(StrEnum):
     SERVICE_ACCOUNT_ADD = "service-account-add"
     SERVICE_ACCOUNT_REMOVE = "service-account-remove"
     ENV_VARS_MANAGE = "env-vars-manage"
+    DB_CONSOLE_WRITE = "db-console-write"
     USER_CREATE = "user-create"
     USER_EDIT = "user-edit"
     USER_SESSIONS_REVOKE = "user-sessions-revoke"
@@ -120,6 +121,7 @@ _PHRASE = {
     StepUpAction.SERVICE_ACCOUNT_ADD: "een service account toe te voegen",
     StepUpAction.SERVICE_ACCOUNT_REMOVE: "dit service account te verwijderen",
     StepUpAction.ENV_VARS_MANAGE: "de omgevingsvariabelen van dit component te zien en te wijzigen",
+    StepUpAction.DB_CONSOLE_WRITE: "een databaseconsole te openen die schrijft",
     StepUpAction.USER_CREATE: "een gebruiker aan het portaal toe te voegen",
     StepUpAction.USER_EDIT: "deze gebruiker te wijzigen",
     StepUpAction.USER_SESSIONS_REVOKE: "de sessies van deze gebruiker te beëindigen",
@@ -156,6 +158,9 @@ _REASON = {
     StepUpAction.SERVICE_ACCOUNT_REMOVE: "'{doelwit}' en al zijn tokens gaan uit project '{project}'",
     StepUpAction.ENV_VARS_MANAGE: (
         "de omgevingsvariabelen van '{doelwit}' in project '{project}' kunnen geheimen bevatten"
+    ),
+    StepUpAction.DB_CONSOLE_WRITE: (
+        "de deployment '{doelwit}' staat op productie, en een console die schrijft wijzigt de gegevens van de applicatie"
     ),
     StepUpAction.USER_CREATE: "een nieuwe gebruiker kan op het portaal inloggen",
     StepUpAction.USER_EDIT: "het adres van een gebruiker bepaalt wie er met zijn account inlogt",

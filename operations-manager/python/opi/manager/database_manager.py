@@ -432,17 +432,10 @@ class DatabaseManager:
         db_host: str,
         rotate_password: bool = False,
     ) -> tuple[str, str]:
-        """Ensure a persistent read-only role exists for the deployment's database.
+        """Persistent read-only role with SELECT on all deployment schemas (from project file and app-created).
 
-        The role mirrors the main user's lifecycle: created alongside it, granted
-        SELECT-only on every schema of the deployment (the default schema plus any
-        extra schemas, RC-17 decision 10.4), with a default search_path over the same
-        list and a statement_timeout of ``READONLY_STATEMENT_TIMEOUT``. The read-only
-        database console (and read-only application use) connect as this role, so writes
-        are impossible server-side and the console can browse every schema. Its password
-        is kept stable across syncs by reusing the value already stored in the deployment's
-        database secret, and it is only set again when that value no longer logs in, like
-        the main user in ``_resolve_database_credentials``.
+        Password reused from the secret until it fails to log in. The role gets search_path
+        and statement_timeout set at every processing round.
 
         Args:
             schemas: The deployment's schemas, primary first; must be non-empty.
@@ -478,8 +471,13 @@ class DatabaseManager:
             await self.postgres_connector.update_user_password(username=ro_username, new_password=ro_password)
         await self._reconcile_connection_limit(ro_username, connection_limit)
 
-        for schema in schemas:
-            await self.postgres_connector.grant_readonly_on_schema(database, schema, ro_username)
+        # The schemas from the project file plus the ones the application created itself; the
+        # search_path stays the project file's list, in its own order.
+        owned = await self.postgres_connector.list_schemas_owned_by(database, main_username)
+        for schema in [*schemas, *(name for name in owned if name not in schemas)]:
+            await self.postgres_connector.grant_readonly_on_schema(
+                database, schema, ro_username, object_owner=main_username
+            )
         await self.postgres_connector.set_role_search_path(username=ro_username, database=database, schemas=schemas)
         await self.postgres_connector.set_role_setting(ro_username, "statement_timeout", READONLY_STATEMENT_TIMEOUT)
 

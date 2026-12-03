@@ -237,6 +237,15 @@ for _action, _label, _section in (
     )
 
 
+# Write access requires step-up on production because writes affect application data.
+rule(
+    Action.DATABASE_CONSOLE_WRITE,
+    label="De databaseconsole openen om te schrijven",
+    section=OPERATIONS,
+    grants=[Grant(Role.DEVELOPER, NON_PRODUCTION), Grant(Role.OPS, PRODUCTION, requires=STEP_UP)],
+)
+
+
 # Rows 17 through 19. Admin is user administration and not a top rung (B1): it reads the
 # project and manages who may come in, but does not build on it.
 

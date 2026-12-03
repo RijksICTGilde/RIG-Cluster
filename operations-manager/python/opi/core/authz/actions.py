@@ -94,6 +94,7 @@ class Action(StrEnum):
     ENVIRONMENT_SET = "environment.set"
     JOB_RUN = "job.run"
     DATABASE_CONSOLE = "database.console"
+    DATABASE_CONSOLE_WRITE = "database.console.write"
     ATTACHMENT_MANAGE = "attachment.manage"
     AUDIT_READ = "audit.read"
 
