@@ -44,6 +44,7 @@ public final class PrometheusExporter {
     private final Map<String, AtomicLong> loginErrorCounters = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> registrationCounters = new ConcurrentHashMap<>();
     private final Map<String, AtomicLong> logoutCounters = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> idpUnreachableCounters = new ConcurrentHashMap<>();
 
     private PrometheusExporter() {
         logger.info("RIG Keycloak metrics initialized");
@@ -89,6 +90,14 @@ public final class PrometheusExporter {
      */
     public void recordLogout(String realmName) {
         logoutCounters.computeIfAbsent(realmName, k -> new AtomicLong()).incrementAndGet();
+    }
+
+    /**
+     * Record a login that got the unreachable page instead of the redirect to the identity provider.
+     */
+    public void recordIdpUnreachable(String realmName, String idpAlias) {
+        String key = buildKey(realmName, idpAlias);
+        idpUnreachableCounters.computeIfAbsent(key, k -> new AtomicLong()).incrementAndGet();
     }
 
     /**
@@ -184,6 +193,16 @@ public final class PrometheusExporter {
         sb.append("# TYPE rig_keycloak_logouts_total counter\n");
         logoutCounters.forEach((realm, value) -> {
             sb.append(String.format("rig_keycloak_logouts_total{realm=\"%s\"} %d%n", escape(realm), value.get()));
+        });
+        sb.append("\n");
+
+        // Logins that found the identity provider unreachable
+        sb.append("# HELP rig_keycloak_idp_unreachable_total Logins that got the unreachable page instead of the redirect\n");
+        sb.append("# TYPE rig_keycloak_idp_unreachable_total counter\n");
+        idpUnreachableCounters.forEach((key, value) -> {
+            String[] parts = key.split("\\|", 2);
+            sb.append(String.format("rig_keycloak_idp_unreachable_total{realm=\"%s\",idp=\"%s\"} %d%n",
+                escape(parts[0]), escape(parts[1]), value.get()));
         });
         sb.append("\n");
     }

@@ -296,6 +296,7 @@ async def test_a_full_run_of_the_blueprint_leaves_the_outage_mode_standing() -> 
     blueprint = Path(handler_module.__file__).parent.parent.parent / "configs" / "keycloak" / "bootstrap.yaml"
     handler, keycloak = _handler(SSO_OUTAGE_BROWSER_FLOW)
     keycloak.ensure_magic_link_browser_flow = AsyncMock(return_value=True)
+    keycloak.ensure_idp_reachability_check = AsyncMock(return_value=True)
 
     await handler.ensure_authentication_flows(blueprint, {"realm_name": "rig-platform"})
 

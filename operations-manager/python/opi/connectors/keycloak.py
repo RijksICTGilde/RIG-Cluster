@@ -48,6 +48,10 @@ SSO_OUTAGE_BROWSER_FLOW = "SSO Rijk storing"
 #: (``images/keycloak-zad/extensions/custom-mapper/``).
 MAGIC_LINK_AUTHENTICATOR = "zad-magic-link-authenticator"
 
+#: The provider id of the check that shows a clear page when the identity provider does not
+#: answer. See features/keycloak-foutmeldingen.md.
+IDP_REACHABILITY_AUTHENTICATOR = "zad-idp-reachability"
+
 #: Browser flows that show a username/password form. A realm bound to anything else (such as
 #: "External IDP Redirector") redirects straight to the IdP, so a local account cannot log in
 #: there. Read by whoever decides whether a local account is a way in.
@@ -2789,6 +2793,46 @@ class KeycloakConnector:
             await self._ensure_execution_in_flow(flow_alias, "auth-cookie", "ALTERNATIVE", priority=10)
             await self._ensure_execution_in_flow(flow_alias, MAGIC_LINK_AUTHENTICATOR, "ALTERNATIVE", priority=20)
             logger.info(f"Magic-link browser flow '{flow_alias}' is in place in realm '{realm_name}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
+    async def ensure_idp_reachability_check(self, realm_name: str, flow_alias: str) -> bool:
+        """Put the reachability check between the cookie and the redirector of ``flow_alias``.
+
+        Returns False and changes nothing on a Keycloak without the authenticator, as
+        ``ensure_magic_link_browser_flow`` does.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            if not self._has_authenticator(IDP_REACHABILITY_AUTHENTICATOR):
+                logger.warning(
+                    f"Keycloak does not have '{IDP_REACHABILITY_AUTHENTICATOR}', so flow '{flow_alias}' in realm "
+                    f"'{realm_name}' gets no reachability check. Build and pin the keycloak-zad image."
+                )
+                return False
+
+            # The redirector already exists, often right after the cookie, so the check only
+            # lands between them once the redirector has moved up as well.
+            executions = self.admin.get_authentication_flow_executions(flow_alias=flow_alias)
+            cookie = next(e for e in executions if e.get("providerId") == "auth-cookie")
+            wanted = {
+                IDP_REACHABILITY_AUTHENTICATOR: cookie.get("priority", 0) + 10,
+                "identity-provider-redirector": cookie.get("priority", 0) + 20,
+            }
+            await self._ensure_execution_in_flow(
+                flow_alias,
+                IDP_REACHABILITY_AUTHENTICATOR,
+                "ALTERNATIVE",
+                priority=wanted[IDP_REACHABILITY_AUTHENTICATOR],
+            )
+            for execution in self.admin.get_authentication_flow_executions(flow_alias=flow_alias):
+                priority = wanted.get(execution.get("providerId", ""))
+                if priority is not None and execution.get("priority") != priority:
+                    execution["priority"] = priority
+                    self.admin.update_authentication_flow_executions(payload=execution, flow_alias=flow_alias)
+            logger.info(f"Reachability check is in place in flow '{flow_alias}' of realm '{realm_name}'")
             return True
         finally:
             self.admin.change_current_realm("master")

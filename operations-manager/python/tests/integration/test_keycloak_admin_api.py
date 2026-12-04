@@ -18,7 +18,13 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from opi.connectors.keycloak import DEFAULT_BROWSER_FLOW, MAGIC_LINK_AUTHENTICATOR, RealmType
+from opi.connectors.keycloak import (
+    DEFAULT_BROWSER_FLOW,
+    IDP_REACHABILITY_AUTHENTICATOR,
+    MAGIC_LINK_AUTHENTICATOR,
+    SSO_REDIRECT_BROWSER_FLOW,
+    RealmType,
+)
 from opi.core.config import settings
 from opi.manager.bootstrap.keycloak_setup import OPERATIONS_REALM_NAME, KeycloakSetup
 from tests.integration.keycloak_image import (
@@ -732,6 +738,25 @@ class TestFlows:
         else:
             assert changed is False
             assert after == before
+
+    async def test_ensure_idp_reachability_check_runs_before_the_redirector(
+        self, connector: KeycloakConnector, api: AdminApi, made_realm: str
+    ) -> None:
+        """Measured against a real server: whether a PUT moves the redirector up is Keycloak's
+        behaviour, not ours. Follows what the image carries, like the magic-link test above."""
+        providers = api.get(f"/admin/realms/{made_realm}/authentication/authenticator-providers")
+        carried = any(provider["id"] == IDP_REACHABILITY_AUTHENTICATOR for provider in providers)
+        await connector.configure_sso_redirect_flow(made_realm, "sso-rijk")
+
+        changed = await connector.ensure_idp_reachability_check(made_realm, SSO_REDIRECT_BROWSER_FLOW)
+
+        steps = [step.get("providerId") for step in api.executions(made_realm, SSO_REDIRECT_BROWSER_FLOW)]
+        if carried:
+            assert changed is True
+            assert steps == ["auth-cookie", IDP_REACHABILITY_AUTHENTICATOR, "identity-provider-redirector"]
+        else:
+            assert changed is False
+            assert steps == ["auth-cookie", "identity-provider-redirector"]
 
     async def test_create_restricted_browser_flow_gates_on_a_client_role(
         self, connector: KeycloakConnector, api: AdminApi, made_realm: str

@@ -164,6 +164,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Client Access Restriction](client-access-restriction.md)
 - [Cross-domain toegang (service)](cross-domain-access.md)
 - [De mailketen van Keycloak](keycloak-mail.md)
+- [Foutmeldingen van Keycloak in gewone taal, en de pagina als de identity provider niet antwoordt](keycloak-foutmeldingen.md)
 - [Een eigen Keycloak-image](keycloak-eigen-image.md)
 - [External Keycloak Provider](keycloak-external-provider.md)
 - [Invites](invites.md)

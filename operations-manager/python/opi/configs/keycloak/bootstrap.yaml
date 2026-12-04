@@ -181,6 +181,11 @@ authenticationFlows:
     # Zie features/sso-rijk-uitwijk.md.
     bindOnlyIfDefault: true
 
+    # Een controle tussen de cookie en de redirector: geeft de identity provider geen
+    # antwoord, dan krijgt de gebruiker een pagina die dat zegt. De connector plaatst hem
+    # (ensure_idp_reachability_check). Zie features/keycloak-foutmeldingen.md.
+    idpReachabilityCheck: true
+
   # De storingsstand van SSO Rijk: permanent aanwezig, nooit automatisch gebonden. Een
   # platformbeheerder zet hem aan op de beheerpagina van ZAD. De executions bouwt de
   # connector (ensure_magic_link_browser_flow): deze lezer kan geen authenticator uit de

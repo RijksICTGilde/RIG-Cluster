@@ -14,6 +14,7 @@ from keycloak.exceptions import KeycloakError
 from opi.connectors.keycloak import (
     AUTO_LINK_FIRST_BROKER_LOGIN_FLOW,
     DEFAULT_BROWSER_FLOW,
+    SSO_REDIRECT_BROWSER_FLOW,
     KeycloakConnector,
     RealmType,
     role_gate_flow_alias,
@@ -764,6 +765,8 @@ class KeycloakYamlHandler:
                 bind = await self._may_bind_browser_flow(realm_name, item)
                 logger.info(f"Configuring SSO redirect flow for realm {realm_name} with provider {provider_alias}")
                 await self.keycloak.configure_sso_redirect_flow(realm_name, provider_alias, bind_browser_flow=bind)
+                if item.get("idpReachabilityCheck"):
+                    await self.keycloak.ensure_idp_reachability_check(realm_name, SSO_REDIRECT_BROWSER_FLOW)
 
     async def _may_bind_browser_flow(self, realm_name: str, item: dict[str, Any]) -> bool:
         """Whether this reconcile may point the realm's ``browserFlow`` at this flow.
