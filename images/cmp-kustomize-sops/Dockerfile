@@ -1,5 +1,5 @@
 # Multi-stage build to download tools
-FROM alpine:3.24.3 AS tools-downloader
+FROM alpine:3.24.4 AS tools-downloader
 
 # TARGETARCH is set automatically by Docker buildx (amd64 or arm64)
 ARG TARGETARCH
@@ -34,9 +34,9 @@ ARG YQ_VERSION=v4.54.3
 ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
 # renovate: datasource=github-releases depName=helm/helm
-ARG HELM_VERSION=v3.21.4
-ARG HELM_SHA256_AMD64=61f88ab166748cb19604d7884cb100ae9ccb13804ddeb98e08af167eacbb6a14
-ARG HELM_SHA256_ARM64=b54c04b4e0b2540bbdc08c17a121dab70e9a2ed0de5705528fec68a5fd3b85a7
+ARG HELM_VERSION=v3.22.1
+ARG HELM_SHA256_AMD64=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
+ARG HELM_SHA256_ARM64=4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d
 # renovate: datasource=github-releases depName=helmfile/helmfile extractVersion=^v(?<version>.+)$
 ARG HELMFILE_VERSION=1.8.6
 ARG HELMFILE_SHA256_AMD64=2018c1c2a9a5f113f298565ad65199bde2a9c8f9b417a5237d998e55a8fd157b

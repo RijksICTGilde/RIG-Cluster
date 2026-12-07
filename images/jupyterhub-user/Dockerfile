@@ -2,11 +2,11 @@
 FROM quay.io/jupyter/minimal-notebook:2026-10-12
 
 # renovate: datasource=github-releases depName=coder/code-server extractVersion=^v(?<version>.+)$
-ARG CODE_SERVER_VERSION=4.141.0
+ARG CODE_SERVER_VERSION=4.146.0
 # renovate: datasource=pypi depName=jupyter-vscode-proxy
 ARG VSCODE_PROXY_VERSION=0.7
 # renovate: datasource=pypi depName=jupyter-server-proxy
-ARG SERVER_PROXY_VERSION=4.6.0
+ARG SERVER_PROXY_VERSION=4.6.1
 # renovate: datasource=pypi depName=jupyter-collaboration
 ARG COLLABORATION_VERSION=5.0.4
 # Geen datasource voor VS Code-extensiemarktplaats; handwerk.
@@ -17,8 +17,8 @@ ARG BASEDPYRIGHT_VERSION=1.40.2
 # Het .deb van de release in plaats van install.sh van internet: het script verandert per bouw.
 # code-server publiceert geen checksumbestand, dus deze sommen zijn van het artefact zelf berekend.
 ARG TARGETARCH
-ARG CODE_SERVER_SHA256_AMD64=f384beb4f3ba207e0bca27d0dbd36dd825d5aa909d78c6d4baa8703eaf6b77ba
-ARG CODE_SERVER_SHA256_ARM64=0bca33a9b01180ad88f0b8969a8e34ae1c76417df471697e7cd65c20ef5dd60d
+ARG CODE_SERVER_SHA256_AMD64=e4825ae7afb441dfa63a4f579c121569de7c7958d2f35c3d18d803c8a3c7018f
+ARG CODE_SERVER_SHA256_ARM64=485d87c3c8df5978a89419d4fed0b3e0604a9b203bd177c7effa47bf21055a97
 
 USER root
 RUN case "${TARGETARCH}" in \
