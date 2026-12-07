@@ -52,6 +52,10 @@ MAGIC_LINK_AUTHENTICATOR = "zad-magic-link-authenticator"
 #: answer. See features/keycloak-foutmeldingen.md.
 IDP_REACHABILITY_AUTHENTICATOR = "zad-idp-reachability"
 
+#: Since Keycloak 26.8.2 the admin API refuses a token without this scope's audience. Keycloak
+#: gives it to admin-cli only, and an upgrade does not add it to an existing client.
+ADMIN_API_CLIENT_SCOPE = "kc-admin-api"
+
 #: Browser flows that show a username/password form. A realm bound to anything else (such as
 #: "External IDP Redirector") redirects straight to the IdP, so a local account cannot log in
 #: there. Read by whoever decides whether a local account is a way in.
@@ -3902,6 +3906,13 @@ class KeycloakConnector:
         service_account_user = self.admin.get_client_service_account_user(client["id"])
         await self.assign_realm_roles_to_user("master", service_account_user["id"], ["admin"])
         logger.info(f"Granted master 'admin' role to service account of client '{client_id}'")
+
+        admin_api_scope = next(
+            (s for s in self.admin.get_client_scopes() if s.get("name") == ADMIN_API_CLIENT_SCOPE), None
+        )
+        if admin_api_scope:
+            self.admin.add_client_default_client_scope(client["id"], admin_api_scope["id"], {})
+            logger.info(f"Gave client '{client_id}' the default client scope '{ADMIN_API_CLIENT_SCOPE}'")
 
 
 async def create_keycloak_connector(

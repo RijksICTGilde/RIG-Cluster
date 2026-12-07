@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from keycloak.exceptions import KeycloakError
 from opi.connectors import keycloak as keycloak_mod
-from opi.connectors.keycloak import KeycloakConnector, create_keycloak_connector
+from opi.connectors.keycloak import ADMIN_API_CLIENT_SCOPE, KeycloakConnector, create_keycloak_connector
 from opi.core.config import settings
 
 
@@ -243,3 +243,33 @@ class TestTokenIsRefreshedAfterRealmCreation:
         result = await conn.create_realm(realm_name="proj-cluster")
 
         assert result is not None
+
+
+async def test_ensure_master_service_account_client_adds_the_admin_api_scope() -> None:
+    conn = object.__new__(KeycloakConnector)
+    conn.admin = MagicMock()
+    conn.admin.get_clients.return_value = [{"clientId": "opi-admin-service", "id": "cid"}]
+    conn.admin.get_client_service_account_user.return_value = {"id": "sa-uid"}
+    conn.admin.get_client_scopes.return_value = [
+        {"name": "profile", "id": "p"},
+        {"name": ADMIN_API_CLIENT_SCOPE, "id": "s"},
+    ]
+    conn.assign_realm_roles_to_user = AsyncMock(return_value={"assigned": ["admin"], "not_found": []})
+
+    await conn.ensure_master_service_account_client("opi-admin-service", "sekret")
+
+    conn.admin.add_client_default_client_scope.assert_called_once_with("cid", "s", {})
+
+
+async def test_ensure_master_service_account_client_without_the_admin_api_scope_adds_none() -> None:
+    """Keycloak before 26.8.2 has no such scope."""
+    conn = object.__new__(KeycloakConnector)
+    conn.admin = MagicMock()
+    conn.admin.get_clients.return_value = [{"clientId": "opi-admin-service", "id": "cid"}]
+    conn.admin.get_client_service_account_user.return_value = {"id": "sa-uid"}
+    conn.admin.get_client_scopes.return_value = [{"name": "profile", "id": "p"}]
+    conn.assign_realm_roles_to_user = AsyncMock(return_value={"assigned": ["admin"], "not_found": []})
+
+    await conn.ensure_master_service_account_client("opi-admin-service", "sekret")
+
+    conn.admin.add_client_default_client_scope.assert_not_called()

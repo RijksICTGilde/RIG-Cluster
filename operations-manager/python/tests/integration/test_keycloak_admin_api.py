@@ -19,6 +19,7 @@ from uuid import uuid4
 import httpx
 import pytest
 from opi.connectors.keycloak import (
+    ADMIN_API_CLIENT_SCOPE,
     DEFAULT_BROWSER_FLOW,
     IDP_REACHABILITY_AUTHENTICATOR,
     MAGIC_LINK_AUTHENTICATOR,
@@ -1383,6 +1384,11 @@ class TestBootstrapFlow:
 
         service_account = api.get(f"/admin/realms/master/clients/{stored['id']}/service-account-user")
         assert "admin" in api.realm_roles_of_user("master", service_account["id"])
+
+        scopes = {scope["name"] for scope in api.get("/admin/realms/master/client-scopes")}
+        if ADMIN_API_CLIENT_SCOPE in scopes:
+            default_scopes = api.get(f"/admin/realms/master/clients/{stored['id']}/default-client-scopes")
+            assert ADMIN_API_CLIENT_SCOPE in {scope["name"] for scope in default_scopes}
 
         # The connector still works on the rewritten client, so the secret survived.
         assert await connector.connection_works() is True
