@@ -24,7 +24,7 @@ phases:
   "1-postgres-minio-forgejo": "gedaan: PostgreSQL, MinIO en git/Forgejo, de kaart en de dekkingstoetsen"
   "2-kubernetes-argocd": "gedaan: kind met de gepinde node-image en de ArgoCD van het platform, en de kubectl- en Argo-connectoren methode voor methode"
   "3-opstarten": "gedaan: het hele opstarten (lifespan en run_startup_tasks) tegen alle echte afhankelijkheden tegelijk, in drie rondes plus een storing (groep startup_live)"
-  "4-taken": "gedaan: elk TaskType als scenario tegen de echte afhankelijkheden, via de echte taakweg met een invariant per taak (groep tasks_live)"
+  "4-taken": "gedaan: elk TaskType als scenario tegen de echte afhankelijkheden, via de echte taakweg met een invariant per taak, plus elke muterende ingang die het projectbestand in het verzoek schrijft en dus geen eigen TaskType heeft (groep tasks_live, twee bestanden)"
   "5-in-cluster": "OPI en zijn afhankelijkheden als pod in het testcluster, zodat ook een taak die zelf een pod start echt gemeten wordt (issue #362)"
   "6-deployment-shutdown-taak": "RC-524: SHUTDOWN_DEPLOYMENT en START_DEPLOYMENT toevoegen aan de keten in test_tasks_live.py, zoals SLEEP_DEPLOYMENT en WAKE_DEPLOYMENT er al in staan"
   later: "SeaweedFS, de mailconnector buiten het opstarten, metrics, DNS en wat de periodieke schedulers op hun interval doen"
@@ -330,6 +330,14 @@ startup:
 
 # Een taakregel gaat over de taak van BEGIN TOT EIND, dus met de handler, git en ArgoCD
 # erbij. Waar fase 1 de stap van de manager al meet, staat dat als measured met een note.
+#
+# Sinds RC-530 schrijft een muterende ingang het projectbestand in het VERZOEK en zet alleen
+# de uitrol als taak in de rij. Zo'n ingang heeft dus geen eigen TaskType en staat niet in
+# deze lijst; hij wordt gemeten in ``tests/integration/test_ingangen_live.py``, in dezelfde
+# groep en met dezelfde opstelling: leden en tokens over de API en het portaal, het
+# goedkeuringsbesluit, de portaalverwijderingen van een component, een deployment en een
+# bijlage, de resourcewens, de bewerkmodal, de config-PATCH en -DELETE, het verversen over de
+# API, de portaalwizard, en een taak van een oud type die nog in de rij staat.
 tasks:
   - task: CREATE_PROJECT
     dependencies:

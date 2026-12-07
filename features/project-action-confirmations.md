@@ -84,18 +84,19 @@ dat verwijderen een tweede, even smalle ingang kreeg in plaats van een generieke
 
 Alle vier de verwijderingen draaien als async taak, net als herverwerken:
 
-| Taaktype | Handler |
-|---|---|
-| `delete_project` | `opi/runtime/tasks/task_handlers_project.py` |
-| `delete_deployment` | `opi/runtime/tasks/task_handlers_deployment.py` (bestond al) |
-| `delete_component` | `opi/runtime/tasks/task_handlers_components.py` |
-| `delete_attachment` | `opi/services/catalog/attachments/task.py` |
+| Actie | Taaktype | Handler |
+|---|---|---|
+| Project verwijderen | `delete_project` | `opi/runtime/tasks/task_handlers_project.py` |
+| Deployment verwijderen | `delete_deployment` | `opi/runtime/tasks/task_handlers_deployment.py` |
+| Component verwijderen (API v2 DELETE en portaal) | `rollout_project` | `opi/runtime/tasks/task_handlers_rollout.py` - het bestand gaat door de engine, de taak rolt uit |
+| Bijlage verwijderen (API-acties en portaal) | `rollout_project` | `opi/runtime/tasks/task_handlers_rollout.py` - het bestand gaat door de engine, de taak rolt uit |
 
 Een project verwijderen sloopt git, ArgoCD, de namespace, databases en buckets; inline
 liet dat de browser minutenlang op een open POST staan zonder iets te tonen. Component
-verwijderen deed het bovendien half: het projectbestand werd in het verzoek aangepast en
-het herverwerken erna was al een taak, dus de dialoog meldde succes voordat het werk
-begon. Nu zit alles in één taak die je kunt volgen.
+en bijlage verwijderen gaan sinds RC-530 door de editables-engine (net als andere
+wijzigingen), dus het bestand wordt in het verzoek aangepast en alleen de rollout is
+een aparte taak. Dit onderscheid viel weg in de bevestigingsdialoog: hij volgt nu de
+rollout, niet de wijziging zelf.
 
 Waar "Ok" je heen brengt hangt van het taaktype af
 (`ON_COMPLETE_BY_TASK_TYPE` in `opi/http/task_progress.py`): terug naar `/projects` als het

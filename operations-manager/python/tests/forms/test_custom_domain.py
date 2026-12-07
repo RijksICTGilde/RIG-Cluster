@@ -808,3 +808,30 @@ class TestUrlPreviewNeedsApproval:
         }
         result = compute_url_preview(yaml_data, {"deployment_index": 0})
         assert result["needs_approval"] is False
+
+
+class TestDependentGeneratorsReachEveryEditable:
+    """One ``apply_dependent_generators``: the processor runs the engine's.
+
+    The processor used to recurse only inside a ``WidgetType.GROUP`` and to skip the group's
+    own editable, so a generator hanging under a non-group binding never ran. In the
+    edit-project flow that was the issuer, which the engine's full walk does reach.
+    """
+
+    def test_the_issuer_generator_runs_in_the_edit_project_flow(self, monkeypatch):
+        from opi.forms.editables.processor import EditableFormProcessor
+        from opi.forms.visualizers.flows import get_flow
+
+        seen: list[dict] = []
+
+        def _record(self, yaml_data):
+            seen.append(yaml_data)
+            return None
+
+        monkeypatch.setattr("opi.forms.editables.generators.IssuerGenerator.generate", _record)
+
+        editables = [e for section in get_flow("edit-project").sections for e in section.editables]
+        yaml_data = {"deployments": [{"base-domain": "example.nl"}]}
+        EditableFormProcessor().apply_dependent_generators(editables, yaml_data)
+
+        assert seen, "the issuer generator was not reached in the edit-project flow"

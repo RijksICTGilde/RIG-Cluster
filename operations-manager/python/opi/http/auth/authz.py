@@ -82,6 +82,7 @@ def authorize(
     deployment: str | None = None,
     component: str | None = None,
     project: ProjectSummary | None = None,
+    project_data: dict[str, Any] | None = None,
 ) -> tuple[ProjectSummary, str]:
     """Allow this action on this project, or refuse it. Gives (project, email address).
 
@@ -89,6 +90,9 @@ def authorize(
     that (the dialog), and that answer is lost if this gate turns it into a bare 403.
 
     ``project`` weighs against a project state the store does not hold, see :func:`_weigh`.
+    ``project_data`` does the same for a change that is not saved yet: the markings come out of
+    the state the change produces, the ROLES out of the stored project, so a change cannot
+    grant itself the rights it is weighed against.
 
     Raises:
         HTTPException: 404 when the project does not exist, 403 when the roles open too
@@ -98,6 +102,8 @@ def authorize(
         project = get_project_store().get(project_name)
     if not project:
         raise HTTPException(status_code=404, detail=f"Project '{project_name}' niet gevonden")
+    if project_data is not None:
+        project = project.model_copy(update={"data": project_data})
 
     principal = portal_principal(request, project)
     resource = build_resource(

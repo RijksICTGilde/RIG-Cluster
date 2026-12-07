@@ -146,9 +146,10 @@
           ]
         },
         "email": {
+          "description": "Het adres wordt een padsegment in OpenBao (de entity van dit lid), dus het patroon laat geen /, .. of ? door.",
           "type": "string",
           "format": "email",
-          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+\\Z"
+          "pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\\Z"
         },
         "name": {
           "type": "string",

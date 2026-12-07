@@ -34,6 +34,7 @@ from opi.forms.wizard.resolver import (
     resolve_active_section_ids,
     resolve_active_sections,
 )
+from opi.forms.wizard.save import section_editables
 from opi.forms.wizard.session import (
     clear_wizard_state,
     get_wizard_state,
@@ -2406,7 +2407,7 @@ async def _save_existing_project(
     # seeded when the wizard opened, and a shallow merge of that snapshot reverted whatever
     # landed in git since. The flow declares ``clusters`` and may submit it unchanged, so the
     # immutable fields are guarded on the VALUE and not on the declaration.
-    write_paths = flow_write_paths(active_sections)
+    write_paths = flow_write_paths(section_editables(active_sections))
 
     def apply(stored: dict[str, Any]) -> dict[str, Any]:
         refuse_immutable_changes(stored, data)

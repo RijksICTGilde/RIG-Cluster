@@ -19,12 +19,27 @@ like. The one field without an editable is the file itself, and it says why.
 
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import replace
 from typing import Any
 
 from pydantic import ValidationError
 
+from opi.forms.editables.editable import Editable
+from opi.forms.editables.engine import EditFlow
+from opi.http.attachment_edit import (
+    REMOVE_ATTACHMENT_REFUSAL_STATUS,
+    AttachmentOutcome,
+    remove_attachment_entrance,
+)
+from opi.http.project_edit import ApiEntrance, edit_project_file
+from opi.manager.project.attachment_mutations import (
+    AttachmentUpsert,
+    AttachmentWritten,
+    apply_upsert_attachment,
+)
+from opi.manager.project.errors import ProjectChangeError
 from opi.services.catalog.actions import (
     ActionContext,
     ActionField,
@@ -221,8 +236,6 @@ async def _store(ctx: ActionContext, binding: dict[str, Any] | None) -> ActionRe
     there is nothing to encrypt and nothing to store -- only the component's use of it is
     written, and the catalog entry it points at has to be there.
     """
-    from opi.manager.project_manager import ProjectManager
-
     upload = ctx.values.get("file")
     attachment_id = ctx.item_id or ctx.values.get("attachment_id") or ctx.values.get("reference")
     if not attachment_id:
@@ -230,33 +243,46 @@ async def _store(ctx: ActionContext, binding: dict[str, Any] | None) -> ActionRe
     if upload is not None and not upload.content:
         return ActionResult(422, {"detail": "Leeg bestand geupload"})
 
-    project_manager = ProjectManager(project_file_relative_path=f"projects/{ctx.project_name}.yaml")
-    try:
-        result = await project_manager.upsert_attachment(
-            attachment_id,
-            upload.filename if upload else None,
-            upload.content if upload else None,
-            on_existing=ctx.verb.on_existing,
-            on_absent=ctx.verb.on_absent,
-            component_name=ctx.component_name,
-            binding=binding,
-        )
-    finally:
-        await project_manager.close()
-
-    if result["success"]:
-        return ActionResult(
-            200 if result["replaced"] or upload is None else 201,
-            {
-                "attachment": result["attachment"],
-                "replaced": result["replaced"],
-                "component": result.get("component"),
-            },
-        )
-    status = {"conflict": 409, "not_found": 404, "validation_error": 422, "no_encryption_key": 409}.get(
-        result.get("error_type", ""), 500
+    upsert = AttachmentUpsert(
+        attachment_id=str(attachment_id),
+        filename=upload.filename if upload else None,
+        content=upload.content if upload else None,
+        on_existing=ctx.verb.on_existing,
+        on_absent=ctx.verb.on_absent,
+        component_name=ctx.component_name,
+        binding=binding,
     )
-    return ActionResult(status, {"detail": result["error"]})
+    written: list[AttachmentWritten] = []
+
+    def submission(stored: dict[str, Any], _values: dict[str, Any]) -> dict[str, Any]:
+        data = copy.deepcopy(stored)
+        written.append(apply_upsert_attachment(data, ctx.project_name, upsert))
+        return data
+
+    where = f" and coupled to component '{ctx.component_name}'" if ctx.component_name and binding else ""
+    what = "Couple attachment" if upload is None else "Upsert attachment"
+    entrance = ApiEntrance(
+        fields={},
+        flow=EditFlow(editables=[Editable(yaml_path="components"), Editable(yaml_path="services")]),
+        commit_message=f"{what} '{attachment_id}' in project '{ctx.project_name}'{where}",
+        submission=submission,
+    )
+    try:
+        await edit_project_file(ctx.request, ctx.project_name, entrance, {})
+    except ProjectChangeError as refusal:
+        return _refusal_result(refusal, {"conflict": 409, "not_found": 404, "no_encryption_key": 409})
+
+    done = written[0]
+    return ActionResult(
+        200 if done.replaced or upload is None else 201,
+        {"attachment": done.attachment_id, "replaced": done.replaced, "component": done.component},
+    )
+
+
+def _refusal_result(refusal: ProjectChangeError, status_per_type: dict[str, int]) -> ActionResult:
+    """One refusal of the engine as this action's answer."""
+    status = {**status_per_type, "validation_error": 422}.get(refusal.error_type, 500)
+    return ActionResult(status, {"detail": str(refusal), **refusal.details})
 
 
 async def _remove_attachment(ctx: ActionContext) -> ActionResult:
@@ -274,32 +300,26 @@ async def _remove_attachment(ctx: ActionContext) -> ActionResult:
     are removed together with the catalog entry in a single save -- half a deletion would
     leave a reference pointing at an id that no longer exists.
     """
-    from opi.manager.project_manager import ProjectManager
-
     attachment_id = ctx.item_id
     if not attachment_id:  # pragma: no cover - the route always addresses one item
         return ActionResult(422, {"detail": "attachment_id is verplicht"})
 
-    project_manager = ProjectManager(project_file_relative_path=f"projects/{ctx.project_name}.yaml")
+    outcome = AttachmentOutcome()
+    entrance = remove_attachment_entrance(
+        ctx.project_name, attachment_id, confirm_in_use=ctx.flags.get(CONFIRM_IN_USE, False), outcome=outcome
+    )
     try:
-        result = await project_manager.remove_attachment(
-            attachment_id, confirm_in_use=ctx.flags.get(CONFIRM_IN_USE, False)
-        )
-    finally:
-        await project_manager.close()
+        await edit_project_file(ctx.request, ctx.project_name, entrance, {})
+    except ProjectChangeError as refusal:
+        return _refusal_result(refusal, REMOVE_ATTACHMENT_REFUSAL_STATUS)
 
-    if result["success"]:
-        if not result["changed"]:
-            # The catalog is idempotent about this, but the route addresses one named
-            # attachment: reporting success for an id this project never had would tell
-            # the caller their id was right.
-            return ActionResult(404, {"detail": f"Bijlage '{attachment_id}' bestaat niet in dit project"})
-        return ActionResult(200, {"attachment": attachment_id, "uncoupled_from": result.get("uncoupled_from", [])})
-
-    if result.get("error_type") == "in_use":
-        return ActionResult(409, {"detail": result["error"], "used_by": result.get("used_by", [])})
-    status = {"not_found": 404, "validation_error": 422}.get(result.get("error_type", ""), 500)
-    return ActionResult(status, {"detail": result["error"]})
+    done = outcome.written
+    if not done.changed:
+        # The catalog is idempotent about this, but the route addresses one named
+        # attachment: reporting success for an id this project never had would tell the
+        # caller their id was right.
+        return ActionResult(404, {"detail": f"Bijlage '{attachment_id}' bestaat niet in dit project"})
+    return ActionResult(200, {"attachment": attachment_id, "uncoupled_from": done.uncoupled_from})
 
 
 async def _define_attachment(ctx: ActionContext) -> ActionResult:

@@ -14,7 +14,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from opi.manager.project.deployment_mutations import DeploymentMutations
 from opi.services.approvals import collect_approval_items
 from opi.services.services_enums import ServiceType
 
@@ -24,8 +23,9 @@ SEND_EMAIL = ServiceType.SEND_EMAIL.value
 @pytest.fixture(autouse=True)
 def _accept_component_references():
     """The fixture below names a component the project does define, but not the catalog check."""
-    with patch.object(
-        DeploymentMutations, "_validate_component_references", return_value={"success": True, "error": None}
+    with patch(
+        "opi.manager.project.deployment_mutations.validate_component_references",
+        return_value={"success": True, "error": None},
     ):
         yield
 

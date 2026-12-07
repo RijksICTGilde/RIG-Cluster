@@ -32,6 +32,7 @@ stringData:
    - `# @secret-gen:random:16` - Random password (16 characters)
    - `# @secret-gen:random:20` - Random password (20 characters)
    - `# @secret-gen:bcrypt:16` - BCrypt hash of random password (16 chars)
+   - `# @secret-gen:random:32,fixed=no` - Same, but never the sandbox's fixed password
 
 3. **Run the generator**:
 ```bash
@@ -43,6 +44,9 @@ task generate-infrastructure-secrets-for-cluster
 
 - **`random:N`** - Random alphanumeric password of N characters
 - **`bcrypt:N`** - BCrypt hash of a random N-character password (for ArgoCD, etc.)
+- **`,fixed=no`** - Suffix for a field whose length is prescribed (OpenBao's seal, a cookie
+  secret): the sandbox's `FIXED_PASSWORD` is skipped for it, so it always gets a real random
+  value of the annotated length.
 
 ## Een template geldt voor ELK cluster
 

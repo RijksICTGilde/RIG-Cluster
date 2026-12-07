@@ -45,7 +45,7 @@ def _project(*, restrict: bool, roles: Any) -> dict[str, Any]:
     keycloak_config: dict[str, Any] = {"template": "sso-support"}
     if restrict is not None:
         keycloak_config["restrict-access"] = {"enabled": restrict, "realm-role": "allowed-user"}
-    invite: dict[str, Any] = {"key": "Xk3pQ7rL2mNvB8dTfW1aYz"}
+    invite: dict[str, Any] = {"key": "example-key-Xk3pQ7rL2m"}
     if roles is not None:
         invite["realm-roles"] = roles
     return {

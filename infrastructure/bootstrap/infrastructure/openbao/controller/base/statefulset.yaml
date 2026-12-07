@@ -1,0 +1,180 @@
+# StatefulSet en geen Deployment: Raft houdt zijn log op schijf en elke node heeft een
+# eigen, stabiele identiteit en eigen volume.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: openbao
+  namespace: rig-system
+spec:
+  serviceName: openbao-internal
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openbao
+  template:
+    metadata:
+      labels:
+        app: openbao
+    spec:
+      serviceAccountName: openbao
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: openbao
+          image: openbao/openbao:2.7.2
+          command: ["/bin/sh", "-ec"]
+          args:
+            # node_id per pod, uit de ordinale naam van de StatefulSet: elke Raft-node
+            # heeft een eigen, stabiele identiteit nodig en de ConfigMap is voor alle
+            # pods dezelfde. De issuer en het subject van OPI komen uit de env, want ze
+            # verschillen per cluster.
+            #
+            # Wachten op de jwks-proxy voordat de server start: de zelf-initialisatie
+            # schrijft de config van de JWT-mount, en OpenBao haalt die URL daarbij meteen
+            # op. Faalt dat, dan breekt de initialisatie af en weigert ook een volgende
+            # start ("refusing to unseal", gemeten 03-12-2026).
+            - |
+              sed -e "s/NODE_ID_PLACEHOLDER/${HOSTNAME}/" \
+                  -e "s|TOKEN_ISSUER_PLACEHOLDER|${TOKEN_ISSUER}|" \
+                  -e "s|OPI_SUBJECT_PLACEHOLDER|system:serviceaccount:${POD_NAMESPACE}:${OPI_SERVICE_ACCOUNT}|" \
+                  /openbao/config-template/config.hcl > /openbao/config/config.hcl
+              until wget -q -O /dev/null http://127.0.0.1:8001/openid/v1/jwks; do
+                echo "openbao: de jwks-proxy antwoordt nog niet, over 2s opnieuw"
+                sleep 2
+              done
+              exec bao server -config=/openbao/config/config.hcl
+          ports:
+            - containerPort: 8200
+              name: api
+            - containerPort: 8201
+              name: cluster
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef:
+                  fieldPath: status.podIP
+            - name: BAO_ADDR
+              value: http://127.0.0.1:8200
+            # Na POD_IP, want de kubelet vult $(VAR) alleen uit een EERDERE entry.
+            - name: BAO_API_ADDR
+              value: http://$(POD_IP):8200
+            # https, want de clusterpoort van OpenBao praat altijd TLS met zijn eigen
+            # certificaat, ook als de listener dat niet doet.
+            - name: BAO_CLUSTER_ADDR
+              value: https://$(POD_IP):8201
+            # Het subject van OPI in de login-role van de zelf-initialisatie. De namespace
+            # komt van de pod zelf: OPI staat in dezelfde namespace als OpenBao, en de CMP
+            # zet die namespace per cluster.
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: OPI_SERVICE_ACCOUNT
+              value: namespace-manager
+            # Het iss-claim van een serviceaccount-token van DIT cluster. Kind en OpenShift
+            # schrijven niet dezelfde string, dus de overlays patchen deze waarde.
+            - name: TOKEN_ISSUER
+              value: https://kubernetes.default.svc.cluster.local
+          volumeMounts:
+            - name: config-template
+              mountPath: /openbao/config-template
+              readOnly: true
+            - name: config
+              mountPath: /openbao/config
+            - name: seal
+              mountPath: /openbao/seal
+              readOnly: true
+            - name: data
+              mountPath: /openbao/data
+            # Een schrijfbare /tmp naast de read-only root: het TERUGZETTEN van een
+            # Raft-snapshot schrijft daar eerst een tijdelijk bestand neer, en faalde
+            # zonder dit met "failed to create temp snapshot file: read-only file system"
+            # (gemeten op de sandbox, 28-11-2026). Snapshot MAKEN werkte wel, dus zonder
+            # deze meting was het pas bij een herstel aan het licht gekomen.
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests:
+              memory: 256Mi
+              cpu: 100m
+            limits:
+              memory: 512Mi
+              cpu: 500m
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          # sys/health geeft 200 alleen als deze node geinitialiseerd, open en de leider
+          # of een werkende standby is. standbyok, want een standby hoort in de Service.
+          readinessProbe:
+            httpGet:
+              path: /v1/sys/health?standbyok=true
+              port: 8200
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200
+              port: 8200
+            initialDelaySeconds: 30
+            periodSeconds: 30
+        # De JWKS-sidecar. OpenBao's JWT-methode haalt jwks_url ANONIEM op, en dat geeft
+        # op ODCN een 403 (gemeten 27-11-2026). kubectl proxy stuurt het eigen token van
+        # dit serviceaccount mee, dus jwks_url wordt http://127.0.0.1:8001/openid/v1/jwks
+        # en een rotatie van het cluster volgt vanzelf.
+        - name: jwks-proxy
+          image: registry.k8s.io/kubectl:v1.33.13
+          args:
+            - proxy
+            - --port=8001
+            - --address=127.0.0.1
+            - --accept-paths=^/openid/v1/jwks$
+          ports:
+            - containerPort: 8001
+              name: jwks
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 10m
+            limits:
+              memory: 64Mi
+              cpu: 100m
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: config-template
+          configMap:
+            name: openbao-config
+        # De gerenderde config, met het node_id erin. emptyDir omdat de root read-only is.
+        - name: config
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+        - name: seal
+          secret:
+            secretName: openbao-seal
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi

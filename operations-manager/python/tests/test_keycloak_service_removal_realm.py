@@ -24,6 +24,7 @@ from opi.core.config import settings
 from opi.manager.delete_project_manager import DeleteProjectManager
 from opi.manager.keycloak_manager import KeycloakManager, find_realm_entry_for_cluster
 from opi.services.project_file_handler import ProjectFileHandler
+from opi.services.services_enums import ManagerKey
 from opi.utils.naming import (
     generate_project_admin_username,
     generate_project_platform_client_id,
@@ -89,6 +90,16 @@ class FakeProjectManager:
         # manager attribute has to be there even when only Keycloak is resolved.
         for other in ("_minio_manager", "_seaweedfs_manager", "_redis_manager", "_pvc_manager", "_mail_manager"):
             setattr(self, other, MagicMock())
+
+    async def get_manager(self, manager_key: ManagerKey) -> Any:
+        return {
+            ManagerKey.MINIO: self._minio_manager,
+            ManagerKey.SEAWEEDFS: self._seaweedfs_manager,
+            ManagerKey.REDIS: self._redis_manager,
+            ManagerKey.KEYCLOAK: self._keycloak_manager,
+            ManagerKey.PVC: self._pvc_manager,
+            ManagerKey.MAIL: self._mail_manager,
+        }[manager_key]
 
     async def get_name(self) -> str:
         return str(self.project_data["name"])

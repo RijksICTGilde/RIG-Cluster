@@ -6,14 +6,18 @@ import time
 from typing import TYPE_CHECKING
 
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from opi.core.actor import ACTOR_UNKNOWN, get_actor
 from opi.core.config import settings
 from opi.core.request_user import get_current_user
 from opi.manager.project.deployment_removal import find_removable_deployment
 from opi.services.project_store import get_project_store
+from opi.services.tasks.task_rollout import PAYLOAD_KEY as ROLLOUT_KEY
 
 if TYPE_CHECKING:
+    from opi.manager.project.update import ProjectUpdateResult
     from opi.services.tasks.async_task_service import AsyncTaskService
 
 logger = logging.getLogger(__name__)
@@ -121,22 +125,70 @@ async def create_async_task(
     )
 
 
-async def queue_rollout(request: Request, project_name: str, deployment_names: list[str] | None) -> str:
+async def queue_rollout(
+    request: Request, project_name: str, deployment_names: list[str] | None, *, rollout: bool = True
+) -> str:
     """Queue the rollout of a change this request already saved. Returns the task id.
 
-    ``deployment_names`` None means the whole project. The scope travels in the payload
-    because that is where ``opi.services.tasks.task_supersede.scope_of`` reads it for this
-    task type, so a waiting task is only superseded by a round that really covers it.
+    ``deployment_names`` None means the whole project, a list narrows the round and an empty
+    list leaves it nothing to do. The scope travels in the payload because that is where
+    ``opi.services.tasks.task_supersede.scope_of`` reads it for this task type, so a waiting
+    task is only superseded by a round that really covers it.
+
+    ``rollout=False`` is the caller's "save but do not deploy": the task reports the skipped
+    round and counts towards ``pending_rollout`` until a refresh reads the file.
     """
     task = await create_async_task(
         request=request,
         task_type="rollout_project",
         project_name=project_name,
         deployment_name=deployment_names[0] if deployment_names and len(deployment_names) == 1 else None,
-        payload={"project_name": project_name, "deployment_names": deployment_names},
+        payload={"project_name": project_name, "deployment_names": deployment_names, ROLLOUT_KEY: rollout},
         max_attempts=1,
     )
     return str(task["task_id"])
+
+
+class RolloutTail(BaseModel):
+    """The rollout half of the answer of a write that already happened in the request.
+
+    Every entrance that saves inline answers one shape: 202 with the rollout task to poll.
+    The fields are filled by :func:`written_response`, never by a route.
+    """
+
+    status: str | None = Field(default=None, description="Always 'accepted': the rollout is queued")
+    task_id: str | None = Field(default=None, description="The rollout task")
+    task_type: str | None = Field(default=None, description="Always 'rollout_project'")
+    poll_url: str | None = Field(default=None, description="URL to poll the rollout, e.g. /api/tasks/{task_id}")
+
+
+async def rollout_of(
+    request: Request,
+    project_name: str,
+    result: ProjectUpdateResult,
+    *,
+    rollout: bool = True,
+    changed: bool = True,
+) -> str:
+    """The rollout task of a change this request already saved.
+
+    There is always one, so a caller polls the same task whether or not the cluster has
+    anything left to do: a route that answered 202 with a task id before this change answers
+    202 now too. The task reports a skipped round when the caller asked for none, and an
+    empty scope when the difference leaves the cluster nothing to apply.
+    """
+    deployments = result.rollout_deployments if (changed and result.needs_rollout) else []
+    return await queue_rollout(request, project_name, deployments, rollout=rollout)
+
+
+def written_response(answer: RolloutTail, task_id: str, *, by_alias: bool = False) -> JSONResponse:
+    """The answer of an inline write: 202 with the rollout task in its Location."""
+    answer.status = "accepted"
+    answer.task_id = task_id
+    answer.task_type = "rollout_project"
+    answer.poll_url = f"/api/tasks/{task_id}"
+    content = answer.model_dump(by_alias=by_alias, exclude_none=True)
+    return JSONResponse(content=content, status_code=202, headers={"Location": f"/api/tasks/{task_id}"})
 
 
 async def wait_for_task_completion(

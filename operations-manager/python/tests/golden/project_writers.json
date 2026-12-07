@@ -1,0 +1,84 @@
+{
+  "writers": {
+    "opi/manager/project/update.py": {
+      "writes": 3,
+      "reason": "de use cases zelf: elke gebruikerswijziging gaat hierdoor, plus het goedkeuringsbesluit en het aanmaken van het eerste bestand"
+    },
+    "opi/api/resource_router.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: de sanitize-pass schrijft wat het cluster meldde (crashlus, herstartstorm), geen waarde die de aanroeper meegeeft (plan RC-530, B10)"
+    },
+    "opi/api/router.py": {
+      "writes": 1,
+      "reason": "create_self_service_project is niet gerouteerd, en was dat al niet voor RC-530: alleen een toets roept hem aan. Weghalen hoort bij een opschoonronde (hoofdstuk 11 van coding-rules.md)"
+    },
+    "opi/manager/backup/restore_run.py": {
+      "writes": 2,
+      "reason": "systeemschrijver: een restore zet de generatie en de herstelde staat terug, geen gebruikerswijziging"
+    },
+    "opi/manager/delete_project_manager.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: de teardown markeert het project tijdens het opruimen"
+    },
+    "opi/manager/keycloak_manager.py": {
+      "writes": 3,
+      "reason": "systeemschrijver: OPI legt de realm-credentials die hij zelf aanmaakt terug in het bestand"
+    },
+    "opi/manager/project/attachment_mutations.py": {
+      "writes": 2,
+      "reason": "alleen nog voor een delete_attachment-taak die al in de rij stond toen deze versie startte (plan RC-530, B7); geen ingang zet die taak meer in de rij, de service-actions en het portaal lopen via de engine, op dezelfde apply_-functies"
+    },
+    "opi/manager/project/component_mutations.py": {
+      "writes": 4,
+      "reason": "alleen nog voor een add_component-, update_component-, delete_component- of add_component_to_deployment-taak die al in de rij stond toen deze versie startte (plan RC-530, B7); geen ingang zet die taken meer in de rij, de API-routes en het portaal lopen via de engine, op dezelfde apply_-functies"
+    },
+    "opi/manager/project/database_schema_mutations.py": {
+      "writes": 1,
+      "reason": "alleen nog voor een taak van het type manage_database_schemas die al in de rij stond toen deze versie startte (plan RC-530, B7); de routes lopen via de engine"
+    },
+    "opi/manager/project/deployment_mutations.py": {
+      "writes": 1,
+      "reason": "alleen nog voor een upsert_deployment-taak die al in de rij stond toen deze versie startte (plan RC-530, B7); de route loopt via de engine"
+    },
+    "opi/manager/project/deployment_removal.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: het bestandsdeel is de afsluiting van de teardown en hangt aan de bevestiging dat de manifests en de ArgoCD-app weg zijn (plan RC-530, B10)"
+    },
+    "opi/manager/project/service_config_mutations.py": {
+      "writes": 5,
+      "reason": "alleen nog voor een configure_service-, configure_service_values- of add_service-taak die al in de rij stond toen deze versie startte (plan RC-530, B7); geen ingang zet die taken meer in de rij, de API-routes en het env-vars-venster lopen via de engine"
+    },
+    "opi/manager/project_manager.py": {
+      "writes": 8,
+      "reason": "systeemschrijvers: de processing-save, de schemamigratie, de OOM-heractivering en de clone-state, plus update_image_and_regenerate voor een update_image-taak die al in de rij stond (plan RC-530, B7); de routes lopen via de engine"
+    },
+    "opi/runtime/tasks/task_handlers_operations.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: het roteren van de projectsleutel vervangt materiaal dat OPI zelf beheert"
+    },
+    "opi/runtime/tasks/task_handlers_project.py": {
+      "writes": 2,
+      "reason": "de wizard-create schrijft in zijn taak: de gebruiker kijkt naar het voortgangspaneel waarin die stap staat, en het afgeronde bestand wordt al in het verzoek gevalideerd. De API-create schrijft wel in het verzoek (create_project_file) en laat de taak alleen rapporteren"
+    },
+    "opi/services/catalog/deployment_shutdown/flow.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: het stilzetten van een deployment legt de staat vast die de dienst zelf bijhoudt"
+    },
+    "opi/services/catalog/sleep_mode/flow.py": {
+      "writes": 3,
+      "reason": "systeemschrijver: slaapstand legt vast wat de dienst zelf in- en uitschakelt"
+    },
+    "opi/services/catalog/sleep_mode/scheduler.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: de planner zet een deployment buiten een verzoek in slaap"
+    },
+    "opi/services/deployment_observation.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: de observatie na een sync schrijft wat het cluster meldde"
+    },
+    "opi/services/resource_tuning_service.py": {
+      "writes": 1,
+      "reason": "systeemschrijver: de tuner schrijft de gemeten resourcewaarden"
+    }
+  }
+}

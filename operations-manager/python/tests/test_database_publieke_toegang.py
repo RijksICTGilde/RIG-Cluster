@@ -20,7 +20,7 @@ import yaml
 from opi.connectors.postgres import PostgresConnector, PostgresExecutionError, PostgresValidationError
 from opi.core.config import Settings, settings
 from opi.manager.database_manager import DatabaseManager
-from opi.manager.db_console_manager import DbConsoleError, DbConsoleManager, DbConsoleTool
+from opi.manager.db_console_manager import DbConsoleAccess, DbConsoleError, DbConsoleManager, DbConsoleTool
 from opi.runtime.startup.platform_database_access import (
     PLATFORM_BACKUP_ROLE,
     PLATFORM_DATABASE_ROLES,
@@ -165,6 +165,10 @@ class _Server:
     async def noop(self, *args: Any, **kwargs: Any) -> dict[str, str]:
         return {"status": "success"}
 
+    async def no_own_schemas(self, *args: Any, **kwargs: Any) -> list[str]:
+        """The application creates no schemas of its own in these tests (RC-541)."""
+        return []
+
 
 def _project(schemas: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     config: dict[str, Any] = {"schemas": schemas} if schemas else {}
@@ -191,6 +195,7 @@ def _manager(server: _Server) -> DatabaseManager:
         set_role_search_path=server.noop,
         set_role_setting=server.noop,
         grant_readonly_on_schema=server.noop,
+        list_schemas_owned_by=server.no_own_schemas,
         restrict_database_to_roles=server.restrict_database_to_roles,
     )
     return mgr
@@ -569,7 +574,7 @@ async def _open_console(secret: SimpleNamespace, gebruikt: list[str]) -> None:
     manager._kubectl = SimpleNamespace()  # type: ignore[attr-defined]
     manager._zad_realm = lambda: "zad"  # type: ignore[method-assign]
 
-    def tool_config(tool: Any, db_secret: Any, user: str, password: str) -> None:
+    def tool_config(tool: Any, db_secret: Any, user: str, password: str, access: Any) -> None:
         gebruikt.append(user)
         raise _Genoeg
 
@@ -586,7 +591,9 @@ async def _open_console(secret: SimpleNamespace, gebruikt: list[str]) -> None:
         ),
         patch("opi.manager.db_console_manager.mark_client_created", lambda client_id: None),
     ):
-        await manager._provision_bundle("proj", "test", "sessie", DbConsoleTool.PGWEB, "iemand@example.com")
+        await manager._provision_bundle(
+            "proj", "test", "sessie", DbConsoleTool.PGWEB, DbConsoleAccess.READ, "iemand@example.com"
+        )
 
 
 @pytest.mark.asyncio

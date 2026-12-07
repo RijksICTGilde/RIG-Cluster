@@ -12,6 +12,13 @@ Een PostgreSQL-database voor je project. Standaard krijg je een eigen database o
 
 In de configuratie kies je bij **scope** tussen **shared** (een database op de gedeelde server, de standaard) en **project** (een eigen databasecluster voor je project). Kies een eigen cluster als je extensies, een eigen image of SUPERUSER-rechten nodig hebt, of gescheiden wilt staan van andere projecten. Dat is hetzelfde resultaat als de aparte service **Namespace PostgreSQL Database**. In alle andere gevallen is gedeeld eenvoudiger en zuiniger.
 
+## Welke PostgreSQL-versie?
+
+Bij een gedeelde database kies je bij het toevoegen de versie: **17** of **18**. Elke versie
+staat op zijn eigen gedeelde server. Een nieuwe database krijgt de nieuwste versie die je
+clusters aanbieden. Daarna ligt de keuze vast: datamigratie vereist dump en restore.
+Kies je een eigen cluster, dan volgt de versie uit je `image`. Zie `features/postgresql-versie-kiezen.md`.
+
 ## Wat wordt er ingesteld?
 
 Er worden een database, een gebruiker en een wachtwoord aangemaakt. Je component krijgt onder meer **DATABASE_SERVER_HOST**, **DATABASE_SERVER_PORT**, **DATABASE_SERVER_USER**, **DATABASE_PASSWORD** en **DATABASE_DB**. Er is ook een meelezende gebruiker (**DATABASE_SERVER_USER_RO**) voor rapportages of analyses.

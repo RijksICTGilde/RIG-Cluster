@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError, create_kubectl_connector
-from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod_selector
+from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, application_pod_selector, deployment_pod_selector
 from opi.services.project_key_secret import SOPS_SECRET_NAME
 from opi.utils.argocd_tracking import INSTANCE_LABEL, TrackedResource
 from tests.integration.kubernetes_live import (
@@ -501,6 +501,26 @@ async def test_get_application_pods_is_empty_for_a_deployment_without_pods(
         )
         == []
     )
+
+
+async def test_get_pod_init_states_reads_a_running_pods_init_containers(
+    connector: KubectlConnector, workload: str
+) -> None:
+    """RC-528's sanitize check (``_still_starting``) reads this for every init container,
+    not just the vault's own. A pod without one is neither initializing nor crash-looping."""
+    states = await connector.get_pod_init_states(NAMESPACE, application_pod_selector(workload))
+
+    assert len(states) == 1, states
+    pod = states[0]
+    assert pod["initializing"] is False
+    assert pod["init_crash_loop"] is False
+
+
+async def test_get_pod_init_states_is_empty_for_a_deployment_without_pods(
+    connector: KubectlConnector, namespaces: tuple[str, str]
+) -> None:
+    namespace, _ = namespaces
+    assert await connector.get_pod_init_states(namespace, application_pod_selector(f"{PREFIX}-absent")) == []
 
 
 async def test_get_pod_container_image_names_the_image_the_pod_runs(

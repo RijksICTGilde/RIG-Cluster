@@ -44,7 +44,7 @@ BEKENDE_LEZERS: dict[str, str] = {
     "services/persistence/__init__.py": "de ORM-tabel users, niet de ledenlijst",
     "services/project.py": "bouwt de leden uit het bestand; filtert ze niet",
     "services/project_members.py": "de filter zelf",
-    "services/project_roles.py": "looks up the roles of the signed-in human by email; a service account never matches",
+    "services/project_roles.py": "looks up the roles of the signed-in human by email; a service account never matches, and members_allowed filters",
     "services/project_service.py": "bouwt de leden, en filtert voor de inloglijst",
     "services/project_store.py": "leest het bestand, en filtert voor de inloglijst",
     "services/schema_migration.py": "zet de projectsleutel om in een lid",
@@ -64,8 +64,8 @@ MENSENLEZERS = (
     "services/project_store.py",
     # De contactpersoon van een uitnodiging krijgt mail.
     "services/catalog/invite/defaults.py",
-    # De databaseconsole opent voor adressen die kunnen inloggen.
-    "manager/db_console_manager.py",
+    # De inloglijst van de databaseconsole: alleen een mens logt daar in.
+    "services/project_roles.py",
     # "Mag deze aanmelding dit project openen": een service account meldt zich nergens aan.
     "services/project_authorization.py",
     # Het Team-blok en zijn bewerkmodaal nodigen mensen uit en sturen ze mail.

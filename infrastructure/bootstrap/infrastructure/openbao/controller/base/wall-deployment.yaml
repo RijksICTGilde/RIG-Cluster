@@ -1,0 +1,118 @@
+# De Authorization Wall voor de UI, als EIGEN Deployment en niet als sidecar in de
+# OpenBao-pods. Dat wijkt bewust af van de projectdienst authorization_wall, die altijd
+# een sidecar is: een haperende sidecar haalt de OpenBao-pod uit de interne Service, en
+# die Service is precies wat elke pod-start nodig heeft. Image en Keycloak-koppeling zijn
+# van die dienst overgenomen.
+#
+# Elke gebruiker van het platformrealm mag hier langs. Wat iemand in OpenBao ziet,
+# bepalen de policies; de wall is er om het internet buiten te houden, niet om te
+# autoriseren.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbao-wall
+  namespace: rig-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: openbao-wall
+  template:
+    metadata:
+      labels:
+        app: openbao-wall
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: authorization-wall
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
+          args:
+            - --provider=oidc
+            - --oidc-issuer-url=$(OIDC_ISSUER_URL)
+            - --client-id=$(OIDC_CLIENT_ID)
+            # Zonder namespace: de wall staat in dezelfde namespace als OpenBao, en de
+            # CMP zet die namespace per cluster. Een vaste FQDN zou op ODCN naar
+            # rig-system wijzen, dat daar niet bestaat.
+            - --upstream=http://openbao:8200
+            - --http-address=0.0.0.0:4180
+            - --redirect-url=$(WALL_URL)/oauth2/callback
+            - --email-domain=*
+            - --cookie-secure=true
+            - --cookie-samesite=lax
+            # Langer dan de token-TTL van OpenBao (1 uur), met verversen aan, zodat de
+            # UI geen half verlopen sessie krijgt.
+            - --cookie-expire=10h
+            - --cookie-refresh=3m
+            - --cookie-csrf-per-request=true
+            # De UI van OpenBao praat met zijn eigen API via fetch(): een 302 naar
+            # Keycloak komt daar aan als netwerkfout zonder statuscode, dus /v1/ hoort
+            # een 401 te krijgen en geen redirect.
+            - --api-route=^/v1/
+            - --api-route=\.(css|js|mjs|map|json|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot)$
+            - --skip-provider-button=false
+            - --insecure-oidc-allow-unverified-email=false
+            - --scope=openid profile email
+          env:
+            # OPI maakt deze client in het platformrealm aan en schrijft dit Secret; zie
+            # VaultManager._ensure_platform_setup.
+            - name: OIDC_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: openbao-wall-oidc
+                  key: OIDC_CLIENT_ID
+            - name: OAUTH2_PROXY_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: openbao-wall-oidc
+                  key: OIDC_CLIENT_ID
+            - name: OAUTH2_PROXY_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: openbao-wall-oidc
+                  key: OIDC_CLIENT_SECRET
+            - name: OAUTH2_PROXY_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: openbao-wall-cookie
+                  key: cookie-secret
+            # Het issuer-adres en de eigen URL staan per cluster in de overlay: het zijn
+            # de twee waarden die per cluster verschillen.
+            - name: OIDC_ISSUER_URL
+              value: https://keycloak.sandbox.rijksapp.dev/realms/rig-platform
+            - name: WALL_URL
+              value: https://vault.sandbox.rijksapp.dev
+          ports:
+            - containerPort: 4180
+              name: http
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 10m
+            limits:
+              memory: 64Mi
+              cpu: 100m
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: 4180
+            initialDelaySeconds: 3
+            periodSeconds: 30

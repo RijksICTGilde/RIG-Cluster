@@ -4,6 +4,8 @@ kind: Kustomization
 resources:
   - ../../infrastructure/secrets/config/overlays/odcn
   - ../../infrastructure/postgresql/database/overlays/odcn
+  # De tweede gedeelde server, PostgreSQL 18 (RC-515). Projecten kiezen hun versie.
+  - ../../infrastructure/postgresql/database18/overlays/odcn
 #  - ../../infrastructure/vault/controller/overlays/odcn
 #  - ../../infrastructure/vault/config/overlays/odcn
   - ../../infrastructure/keycloak/controller/overlays/odcn
@@ -15,6 +17,14 @@ resources:
   - ../../infrastructure/seaweedfs/controller/overlays/odcn
   - ../../infrastructure/prometheus/controller/overlays/odcn
   - ../../infrastructure/redis/controller/overlays/odcn
+  # De vault per project (RC-528): OpenBao plus de wall voor zijn UI. Staat hier nog UIT,
+  # want er is een stap die vooraf moet gaan: de secrets openbao-seal en
+  # openbao-wall-cookie genereren voor dit cluster. Zonder die stap rolt dit een
+  # StatefulSet uit die zijn seal-secret niet vindt. OpenBao initialiseert daarna
+  # zichzelf en OPI logt in met zijn eigen serviceaccount, dus handwerk op het cluster
+  # is er niet. De stappen staan in docs/operations/openbao.md, onder "Aanzetten op een
+  # cluster".
+#  - ../../infrastructure/openbao/controller/overlays/odcn
   # De mailrelay draait NIET via deze kustomization en die regel komt hier ook niet
   # terug: de CMP injecteert de destination-namespace (rig-prd-operations) over deze
   # hele build, en dat zou de rig-prd-ron-resources van de mail-overlay platslaan tot

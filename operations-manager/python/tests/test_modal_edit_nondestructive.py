@@ -31,6 +31,7 @@ from opi.forms.editables.service_path import smart_delete_value, smart_get_value
 from opi.forms.visualizers.fields.components import COMPONENTS_SEQUENCE
 from opi.forms.visualizers.flows import get_flow
 from opi.forms.visualizers.sections import FormSection
+from opi.forms.visualizers.wizard_sections import _extract_services
 from opi.forms.wizard.save import apply_list_item_merge as _apply_list_item_merge
 from opi.forms.wizard.state import CLEARED_FIELD
 from opi.services.catalog.base import ConfigLayer
@@ -70,7 +71,7 @@ def _simulate_modal_save(
 
     target = get_flow(flow_id).target
     if target is not None:
-        _apply_list_item_merge(result, merged, target.list_key, target.index, target.is_new)
+        _apply_list_item_merge(result, merged, target)
         merged.pop(target.list_key, None)
 
     result.update(merged)
@@ -461,6 +462,10 @@ def _seed(vis: Any) -> tuple[dict[str, Any], str]:
         smart_set_value(data, resolve_path(ed.depends_on, 0), [ed.show_when["contains"]])
 
     smart_set_value(data, pad, copy.deepcopy(_BEWAARDE_ITEMS))
+    # Like the modal route: the services as they stood when the form opened. Render-only
+    # context, read by a field that is fixed as soon as its service stands.
+    if isinstance(data.get("services"), list):
+        data["existing_services"] = _extract_services(data)
     return data, pad
 
 

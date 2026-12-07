@@ -237,6 +237,57 @@ async def test_grant_readonly_on_schema_allows_select_and_refuses_insert(
         await live_connector.grant_readonly_on_schema(DATABASE, f"{PREFIX}_geen_schema", READER)
 
 
+async def test_grant_readonly_on_schema_with_object_owner_covers_a_table_made_afterwards(
+    live_connector: PostgresConnector, schoon: None
+) -> None:
+    """Without ``object_owner`` the default privileges only cover ZAD's own connection (RC-541).
+
+    ``ALTER DEFAULT PRIVILEGES`` without ``FOR ROLE`` binds to the role running the GRANT, so a
+    table the application user creates AFTER the grant stays unreadable without it.
+    """
+    await live_connector.create_user(OWNER, PASSWORD, connection_limit=5)
+    await live_connector.create_user(READER, OTHER_PASSWORD, connection_limit=5)
+    await live_connector.create_database(DATABASE, OWNER)
+    await live_connector.create_schema(SCHEMA, DATABASE, OWNER)
+
+    assert (await live_connector.grant_readonly_on_schema(DATABASE, SCHEMA, READER, object_owner=OWNER))[
+        "status"
+    ] == "granted"
+
+    owner = await connection_as(OWNER, PASSWORD, DATABASE)
+    try:
+        await owner.execute(f'CREATE TABLE "{SCHEMA}".later (id int)')
+        await owner.execute(f'INSERT INTO "{SCHEMA}".later VALUES (1)')
+    finally:
+        await owner.close()
+
+    reader = await connection_as(READER, OTHER_PASSWORD, DATABASE)
+    try:
+        assert await reader.fetchval(f'SELECT count(*) FROM "{SCHEMA}".later') == 1
+    finally:
+        await reader.close()
+
+
+async def test_list_schemas_owned_by_finds_only_that_owners_schemas(
+    live_connector: PostgresConnector, schoon: None
+) -> None:
+    await live_connector.create_user(OWNER, PASSWORD, connection_limit=5)
+    await live_connector.create_user(OTHER, OTHER_PASSWORD, connection_limit=5)
+    await live_connector.create_database(DATABASE, OWNER)
+    await live_connector.create_schema(SCHEMA, DATABASE, OWNER)
+    await live_connector.create_schema(f"{SCHEMA}_ander", DATABASE, OTHER)
+
+    found = await live_connector.list_schemas_owned_by(DATABASE, OWNER)
+    assert found == [SCHEMA]
+    assert await live_connector.list_schemas_owned_by(DATABASE, OTHER) == [f"{SCHEMA}_ander"]
+
+    # The admin role owns the system schemas; they never come back even for it.
+    admin_username, _ = admin_credentials()
+    found_for_admin = await live_connector.list_schemas_owned_by(DATABASE, admin_username)
+    assert "information_schema" not in found_for_admin
+    assert not [name for name in found_for_admin if name.startswith("pg_")]
+
+
 async def test_set_role_setting_gives_the_reader_a_statement_timeout(
     live_connector: PostgresConnector, schoon: None
 ) -> None:

@@ -8,6 +8,8 @@ the federation routing path is followed when federation_service is present.
 
 from __future__ import annotations
 
+import copy
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -15,8 +17,11 @@ import pytest
 from fastapi.testclient import TestClient
 from opi.services.project_service import ProjectSummary, ProjectUser
 from opi.services.project_store import GitProjectStore
+from opi.services.services import service_entry_config, service_entry_name
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from fastapi import FastAPI
 
 SAMPLE_TASK_ID = "550e8400-e29b-41d4-a716-446655440000"
@@ -33,11 +38,90 @@ def _make_task(*, task_type: str = "upsert_deployment", status: str = "pending")
     return {"task_id": SAMPLE_TASK_ID, "task_type": task_type, "status": status}
 
 
+def _test_project_data() -> dict[str, Any]:
+    """The project file behind ``test-project``, with the components and deployments the
+    writes below address."""
+    return {
+        "name": "test-project",
+        # A create fills cluster, namespace and repository in from the project.
+        "clusters": ["local"],
+        "repositories": [{"name": "main-repo"}],
+        # A created project has members: the creator as admin with the hash of their token,
+        # and the service account the API calls with. A write that edits neither must leave
+        # both alone instead of reading itself as a change to the member list.
+        "users": [
+            {
+                "email": "user@example.com",
+                "roles": ["admin"],
+                "tokens": [{"name": "cli", "hash": "argon2id$dummy", "created": "2026-01-01T00:00:00+00:00"}],
+            },
+            {"name": "ci", "type": "service-account", "roles": ["developer"]},
+        ],
+        "components": [
+            {"name": "backend", "type": "single"},
+            {"name": "api", "type": "single"},
+            {"name": "web", "type": "single"},
+        ],
+        "deployments": [
+            {
+                "name": "main",
+                "cluster": "local",
+                "components": [{"reference": "backend"}, {"reference": "api"}, {"reference": "web"}],
+            },
+            {"name": "staging", "cluster": "local", "components": [{"reference": "web"}]},
+            {"name": "production", "cluster": "local", "components": [{"reference": "web"}]},
+        ],
+    }
+
+
 @pytest.fixture
 def mock_task_service() -> AsyncMock:
     service = AsyncMock()
     service.create_task.return_value = _make_task()
     return service
+
+
+@pytest.fixture
+def commit_messages() -> list[str]:
+    """The commit message of each save, in order; filled by the ``saved`` fixture."""
+    return []
+
+
+@pytest.fixture(autouse=True)
+def saved(commit_messages: list[str]) -> Iterator[list[dict[str, Any]]]:
+    """The write boundary: since RC-530 a project-file route writes in the request itself,
+    and only the rollout goes to the queue. Yields the project as each save offered it."""
+    writes: list[dict[str, Any]] = []
+
+    async def _save(data: dict[str, Any], message: str, **_kw: Any) -> None:
+        writes.append(copy.deepcopy(data))
+        commit_messages.append(message)
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: _test_project_data())
+    manager.save_and_commit_project = AsyncMock(side_effect=_save)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+    ):
+        yield writes
+
+
+def _last_save(writes: list[dict[str, Any]]) -> dict[str, Any]:
+    assert writes, "the route saved nothing, so this test measures nothing"
+    return writes[-1]
+
+
+def _written_config(writes: list[dict[str, Any]], service_name: str, *, component: str | None = None) -> Any:
+    """The config of *service_name* as the last save left it, on the project or a component."""
+    saved_project = _last_save(writes)
+    if component is None:
+        entries = saved_project.get("services") or []
+    else:
+        entries = next(c for c in saved_project["components"] if c["name"] == component).get("services") or []
+    entry = next(e for e in entries if service_entry_name(e) == service_name)
+    return service_entry_config(entry)
 
 
 @pytest.fixture
@@ -51,23 +135,7 @@ def mock_auth_project_service() -> Any:
         api_key=API_KEY,
         filename="test-project.yaml",
         users=[ProjectUser(email="user@example.com", role="Developer")],
-        data={
-            "name": "test-project",
-            "components": [
-                {"name": "backend", "type": "single"},
-                {"name": "api", "type": "single"},
-                {"name": "web", "type": "single"},
-            ],
-            "deployments": [
-                {
-                    "name": "main",
-                    "cluster": "local",
-                    "components": [{"reference": "backend"}, {"reference": "api"}, {"reference": "web"}],
-                },
-                {"name": "staging", "cluster": "local", "components": [{"reference": "web"}]},
-                {"name": "production", "cluster": "local", "components": [{"reference": "web"}]},
-            ],
-        },
+        data=_test_project_data(),
     )
 
     def get_project(name: str) -> ProjectSummary | None:
@@ -102,11 +170,11 @@ def v2_client(
 
 
 class TestUpsertDeploymentFlow:
-    """Verify create_async_task is called with correct args for upsert."""
+    """What an upsert writes, and the rollout it leaves behind."""
 
-    def test_task_type_and_names(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
-
+    def test_the_rollout_is_scoped_to_that_deployment(
+        self, v2_client: TestClient, mock_task_service: AsyncMock
+    ) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/:upsert-deployment",
             headers=HEADERS,
@@ -118,57 +186,77 @@ class TestUpsertDeploymentFlow:
 
         mock_task_service.create_task.assert_awaited_once()
         call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "upsert_deployment"
+        assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["project_name"] == "test-project"
         assert call_kwargs["deployment_name"] == "staging"
 
-    def test_payload_contains_all_fields(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
-
-        v2_client.post(
+    def test_every_field_of_the_body_lands_on_the_deployment(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
+        response = v2_client.post(
             "/api/v2/projects/test-project/:upsert-deployment",
             headers=HEADERS,
             json={
-                "deploymentName": "staging",
+                "deploymentName": "pr-7",
                 "components": [{"reference": "api", "image": "python:3.11"}],
-                "cloneFrom": "production",
-                "forceClone": True,
                 "domain_format": "component-deployment-project",
                 "subdomain": "myapp",
                 "base_domain": "example.com",
             },
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["project_name"] == "test-project"
-        assert payload["deployment_name"] == "staging"
-        assert payload["cloneFrom"] == "production"
-        assert payload["forceClone"] is True
-        assert payload["domain_format"] == "component-deployment-project"
-        assert payload["subdomain"] == "myapp"
-        assert payload["base_domain"] == "example.com"
-        assert len(payload["components"]) == 1
-        assert payload["components"][0]["reference"] == "api"
-        assert payload["components"][0]["image"] == "python:3.11"
+        assert response.status_code == 202, response.text
+        written = next(d for d in _last_save(saved)["deployments"] if d["name"] == "pr-7")
+        assert written["components"] == [{"reference": "api", "image": "python:3.11"}]
+        assert "myapp" in str(written)
+        assert "example.com" in str(written)
 
-    def test_optional_fields_default_to_none(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
+    def test_an_update_commits_what_it_changed_and_not_a_create(
+        self, v2_client: TestClient, commit_messages: list[str]
+    ) -> None:
+        """The message is asked for after the merge, so it knows what the merge did.
 
-        v2_client.post(
+        Fixed before it, an update called itself "Add deployment" and lost the image:
+        ``change_parts`` is by definition still empty at that point.
+        """
+        response = v2_client.post(
             "/api/v2/projects/test-project/:upsert-deployment",
             headers=HEADERS,
             json={
-                "deploymentName": "main",
-                "components": [{"reference": "web", "image": "nginx:latest"}],
+                "deploymentName": "staging",
+                "components": [{"reference": "web", "image": "python:3.11"}],
             },
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["cloneFrom"] is None
-        assert payload["forceClone"] is False
-        assert payload["domain_format"] is None
-        assert payload["subdomain"] is None
-        assert payload["base_domain"] is None
+        assert response.status_code == 202, response.text
+        assert commit_messages == ["Update deployment 'staging' in project 'test-project': web image to python:3.11"]
+
+    def test_a_create_commits_as_a_create(self, v2_client: TestClient, commit_messages: list[str]) -> None:
+        response = v2_client.post(
+            "/api/v2/projects/test-project/:upsert-deployment",
+            headers=HEADERS,
+            json={
+                "deploymentName": "pr-9",
+                "components": [{"reference": "api", "image": "python:3.11"}],
+            },
+        )
+
+        assert response.status_code == 202, response.text
+        assert commit_messages == ["Add deployment 'pr-9' to project 'test-project'"]
+
+    def test_a_clone_source_the_project_does_not_have_is_refused(self, v2_client: TestClient, saved) -> None:
+        response = v2_client.post(
+            "/api/v2/projects/test-project/:upsert-deployment",
+            headers=HEADERS,
+            json={
+                "deploymentName": "pr-8",
+                "components": [{"reference": "api", "image": "python:3.11"}],
+                "cloneFrom": "bestaat-niet",
+            },
+        )
+
+        assert response.status_code == 422, response.text
+        assert not saved, "a refused upsert writes nothing"
 
 
 # ---------------------------------------------------------------------------
@@ -242,11 +330,11 @@ class TestDeleteDeploymentFlow:
 
 
 class TestUpdateImageFlow:
-    """Verify create_async_task is called correctly for update image."""
+    """What an image replacement writes, and the rollout it leaves behind."""
 
-    def test_task_type_and_names(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
+    def test_the_rollout_is_scoped_to_that_deployment(
+        self, v2_client: TestClient, mock_task_service: AsyncMock
+    ) -> None:
         v2_client.put(
             "/api/v2/projects/test-project/deployments/main/image",
             headers=HEADERS,
@@ -254,42 +342,50 @@ class TestUpdateImageFlow:
         )
 
         call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "update_image"
+        assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["project_name"] == "test-project"
         assert call_kwargs["deployment_name"] == "main"
 
-    def test_payload_fields(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
-        v2_client.put(
+    def test_the_image_lands_on_that_component_only(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
+        response = v2_client.put(
             "/api/v2/projects/test-project/deployments/staging/image",
             headers=HEADERS,
-            json={
-                "componentName": "api",
-                "newImageUrl": "registry.example.com/api:v2.0",
-                "registry": "my-registry",
-            },
+            json={"componentName": "web", "newImageUrl": "registry.example.com/api:v2.0"},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["project_name"] == "test-project"
-        assert payload["deployment_name"] == "staging"
-        assert payload["component_name"] == "api"
-        assert payload["image"] == "registry.example.com/api:v2.0"
-        assert payload["registry"] == "my-registry"
+        assert response.status_code == 202, response.text
+        project = _last_save(saved)
+        staging = next(d for d in project["deployments"] if d["name"] == "staging")
+        assert staging["components"][0]["image"] == "registry.example.com/api:v2.0"
+        main = next(d for d in project["deployments"] if d["name"] == "main")
+        assert all("image" not in entry for entry in main["components"]), "another deployment is not touched"
 
-    def test_optional_registry_defaults_none(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
-        v2_client.put(
+    def test_the_answer_reports_what_it_replaced(self, v2_client: TestClient) -> None:
+        response = v2_client.put(
             "/api/v2/projects/test-project/deployments/main/image",
             headers=HEADERS,
             json={"componentName": "web", "newImageUrl": "nginx:latest"},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["registry"] is None
-        assert payload["service_actions"] is None
+        assert response.status_code == 202, response.text
+        answer = response.json()
+        assert answer["image"] == "nginx:latest"
+        assert answer["component"] == "web"
+        assert answer["deployment"] == "main"
+        assert answer["storage_generations"] == {}
+
+    def test_an_uppercase_image_is_refused_rather_than_lowercased(self, v2_client: TestClient, saved) -> None:
+        """The shared editable judges the image on every entrance, so the refusal comes
+        before anything is written; the normalization behind it is the task path's fallback."""
+        response = v2_client.put(
+            "/api/v2/projects/test-project/deployments/main/image",
+            headers=HEADERS,
+            json={"componentName": "web", "newImageUrl": "NGINX:latest"},
+        )
+
+        assert response.status_code == 422
+        assert "newImageUrl" in response.json()["detail"]["field_errors"]
+        assert not saved
 
 
 # ---------------------------------------------------------------------------
@@ -453,79 +549,63 @@ class TestRefreshDeploymentFlow:
 
 
 class TestAddComponentFlow:
-    """Verify create_async_task is called correctly for add component."""
+    """What an add writes, and the rollout it leaves behind."""
 
-    def test_task_type_and_names(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_the_rollout_is_scoped_to_the_deployments_it_touched(
+        self, v2_client: TestClient, mock_task_service: AsyncMock
+    ) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers=HEADERS,
-            json={"name": "api", "image": "python:3.13", "deployment_names": ["main"]},
+            json={"name": "mgr", "image": "python:3.13", "deployment_names": ["main"]},
         )
 
         call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "add_component"
+        assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["project_name"] == "test-project"
-        # add_component has no deployment_name at the task level
-        assert call_kwargs.get("deployment_name") is None
+        # The round is read off the difference: only the deployment the component was
+        # referenced in has anything to apply.
+        assert call_kwargs["payload"]["deployment_names"] == ["main"]
 
-    def test_payload_contains_all_fields(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_every_field_of_the_body_lands_on_the_component(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers=HEADERS,
             json={
-                "name": "api",
+                "name": "mgr",
                 "type": "backend",
                 "image": "python:3.13",
                 "port": 8080,
                 "path": "/api",
-                "services": ["postgresql-database"],
                 "cpu_limit": "500m",
                 "memory_limit": "512Mi",
-                "env_vars": "KEY=value",
-                "aliases": "DB_URL: $HOST:$PORT/$DB",
                 "root": True,
                 "deployment_names": ["main", "staging"],
             },
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["project_name"] == "test-project"
-        assert payload["name"] == "api"
-        assert payload["type"] == "backend"
-        assert payload["image"] == "python:3.13"
-        assert payload["port"] == 8080
-        assert payload["path"] == "/api"
-        assert payload["services"] == ["postgresql-database"]
-        assert payload["cpu_limit"] == "500m"
-        assert payload["memory_limit"] == "512Mi"
-        assert payload["env_vars"] == "KEY=value"
-        assert payload["aliases"] == "DB_URL: $HOST:$PORT/$DB"
-        assert payload["root"] is True
-        assert payload["deployment_names"] == ["main", "staging"]
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "mgr")
+        assert written["type"] == "backend"
+        assert written["ports"]["inbound"] == [8080]
+        assert written["path"] == [{"match": "/api"}]
+        assert written["resources"]["limits"] == {"cpu": "500m", "memory": "512Mi"}
+        for deployment_name in ("main", "staging"):
+            deployment = next(d for d in _last_save(saved)["deployments"] if d["name"] == deployment_name)
+            assert any(entry["reference"] == "mgr" for entry in deployment["components"])
 
-    def test_optional_fields_default(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_optional_fields_default(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers=HEADERS,
-            json={"name": "web", "image": "nginx:latest", "deployment_names": ["main"]},
+            json={"name": "mgr", "image": "nginx:latest", "deployment_names": ["main"]},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["type"] == "single"
-        assert payload["port"] is None
-        assert payload["path"] == "/"
-        assert payload["services"] is None
-        assert payload["cpu_limit"] is None
-        assert payload["memory_limit"] is None
-        assert payload["env_vars"] is None
-        assert payload["aliases"] is None
-        assert payload["root"] is False
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "mgr")
+        assert written["type"] == "single"
+        assert written["path"] == [{"match": "/"}]
+        assert "resources" not in written
 
 
 # ---------------------------------------------------------------------------
@@ -536,34 +616,30 @@ class TestAddComponentFlow:
 class TestAddComponentToDeploymentFlow:
     """Verify create_async_task is called correctly for add component to deployment."""
 
-    def test_task_type_and_names(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component_to_deployment")
-
+    def test_the_rollout_is_scoped_to_that_deployment(
+        self, v2_client: TestClient, mock_task_service: AsyncMock
+    ) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/deployments/staging/components",
             headers=HEADERS,
-            json={"component_name": "web", "image": "nginx:latest"},
+            json={"component_name": "api", "image": "nginx:latest"},
         )
 
         call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "add_component_to_deployment"
+        assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["project_name"] == "test-project"
         assert call_kwargs["deployment_name"] == "staging"
+        assert call_kwargs["payload"]["deployment_names"] == ["staging"]
 
-    def test_payload_fields(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component_to_deployment")
-
+    def test_the_reference_lands_in_that_deployment(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.post(
-            "/api/v2/projects/test-project/deployments/main/components",
+            "/api/v2/projects/test-project/deployments/staging/components",
             headers=HEADERS,
             json={"component_name": "api", "image": "python:3.13"},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["project_name"] == "test-project"
-        assert payload["deployment_name"] == "main"
-        assert payload["component_name"] == "api"
-        assert payload["image"] == "python:3.13"
+        deployment = next(d for d in _last_save(saved)["deployments"] if d["name"] == "staging")
+        assert {"reference": "api", "image": "python:3.13"} in deployment["components"]
 
 
 # ---------------------------------------------------------------------------
@@ -574,9 +650,7 @@ class TestAddComponentToDeploymentFlow:
 class TestAddServiceFlow:
     """Verify create_async_task is called correctly for add service."""
 
-    def test_task_type_and_names(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_service")
-
+    def test_the_rollout_covers_the_whole_project(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/services",
             headers=HEADERS,
@@ -584,35 +658,36 @@ class TestAddServiceFlow:
         )
 
         call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "add_service"
+        assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["project_name"] == "test-project"
-        assert call_kwargs.get("deployment_name") is None
+        assert call_kwargs["payload"]["deployment_names"] is None
 
-    def test_payload_with_components(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_service")
-
+    def test_the_named_components_get_the_service_too(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/services",
             headers=HEADERS,
-            json={"service": "minio-bucket", "components": ["web", "api"]},
+            json={"service": "minio-storage", "components": ["web", "api"]},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["project_name"] == "test-project"
-        assert payload["service"] == "minio-bucket"
-        assert payload["components"] == ["web", "api"]
+        project = _last_save(saved)
+        assert "minio-storage" in [service_entry_name(e) for e in project["services"]]
+        for name in ("web", "api"):
+            component = next(c for c in project["components"] if c["name"] == name)
+            assert "minio-storage" in [service_entry_name(e) for e in component["services"]]
 
-    def test_payload_without_components(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_service")
-
+    def test_without_components_only_the_project_gets_it(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/services",
             headers=HEADERS,
             json={"service": "postgresql-database"},
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["components"] is None
+        project = _last_save(saved)
+        assert "postgresql-database" in [service_entry_name(e) for e in project["services"]]
+        for component in project["components"]:
+            assert "postgresql-database" not in [service_entry_name(e) for e in component.get("services") or []]
 
     def test_not_marked_deprecated_in_the_spec(self, v2_client: TestClient) -> None:
         # It was marked deprecated with a successor that never shipped; as it is the
@@ -651,38 +726,30 @@ class TestConfigureServiceFlow:
         scheme = spec["components"]["schemas"][hc_ref.split("/")[-1]]["properties"]["scheme"]
         assert {"none", "tcp", "http", "https"} <= set(scheme["anyOf"][0]["enum"])
 
-    def test_upsert_project_target_enqueues_typed_config(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_upsert_project_target_writes_the_typed_config(
+        self, v2_client: TestClient, mock_task_service: AsyncMock, saved: list[dict[str, Any]]
     ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
         response = v2_client.put(
             "/api/v2/projects/test-project/services/keycloak/config/project",
             headers=HEADERS,
             json={"template": "algor"},
         )
-        assert response.status_code == 202
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "configure_service"
-        payload = call_kwargs["payload"]
-        assert payload["service"] == "keycloak"
-        assert payload["target"] == "project"
-        assert payload["operation"] == "upsert"
-        assert payload["config"] == {"template": "algor"}
+        assert response.status_code == 202, response.text
+        assert mock_task_service.create_task.call_args[1]["task_type"] == "rollout_project"
+        assert _written_config(saved, "keycloak") == {"template": "algor"}
 
-    def test_upsert_component_target_carries_component_name(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_upsert_component_target_writes_on_that_component(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
         response = v2_client.put(
             "/api/v2/projects/test-project/services/health-check/config/component/backend",
             headers=HEADERS,
             json={"scheme": "http", "port": 8080},
         )
-        assert response.status_code == 202
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["target"] == "component"
-        assert payload["component"] == "backend"
-        assert payload["config"] == {"scheme": "http", "port": 8080}
+        assert response.status_code == 202, response.text
+        assert _written_config(saved, "health-check", component="backend") == {"scheme": "http", "port": 8080}
+        other = next(c for c in _last_save(saved)["components"] if c["name"] == "api")
+        assert not any(service_entry_name(e) == "health-check" for e in other.get("services") or [])
 
     def test_invalid_value_rejected_by_typed_body_before_enqueue(
         self, v2_client: TestClient, mock_task_service: AsyncMock
@@ -751,27 +818,48 @@ class TestConfigureServiceFlow:
         assert response.status_code == 200
         assert response.json()["configurations"] == [{"target": "project", "config": {"template": "algor"}}]
 
-    def test_clear_enqueues_clear_operation(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
+    def test_clear_on_a_config_that_is_not_there_changes_nothing(self, v2_client: TestClient) -> None:
         response = v2_client.delete(
             "/api/v2/projects/test-project/services/keycloak/config/project",
             headers=HEADERS,
         )
-        assert response.status_code == 202
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "clear"
-        assert payload["service"] == "keycloak"
-        assert payload["target"] == "project"
+        # Clearing config that is not there is still a success; the rollout task reports a
+        # round it did not have to make.
+        assert response.status_code == 202, response.text
+        assert response.json()["changed"] is False
 
 
-def _stored_invites(*active: dict[str, Any]) -> Any:
-    """Patch the project store so `invite.active` holds exactly these entries."""
+@contextmanager
+def _stored_invites(*active: dict[str, Any]) -> Iterator[list[dict[str, Any]]]:
+    """`invite.active` holds exactly these entries, for the read AND for the write.
+
+    Yields the project as each save offered it: the write happens in the request since
+    RC-530, so both the pre-check in the router and the merge read this same state.
+    """
     from types import SimpleNamespace
 
-    data = {"services": [{"name": "invite", "config": {"default-language": "nl", "active": list(active)}}]}
+    def stored() -> dict[str, Any]:
+        return {
+            "name": "test-project",
+            "services": [{"name": "invite", "config": {"default-language": "nl", "active": list(active)}}],
+        }
+
+    writes: list[dict[str, Any]] = []
+
+    async def _save(data: dict[str, Any], _message: str, **_kw: Any) -> None:
+        writes.append(copy.deepcopy(data))
+
     store = MagicMock()
-    store.get.return_value = SimpleNamespace(data=data)
-    return patch("opi.api.v2.router.get_project_store", return_value=store)
+    store.get.return_value = SimpleNamespace(data=stored())
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: stored())
+    manager.save_and_commit_project = AsyncMock(side_effect=_save)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.api.v2.router.get_project_store", return_value=store),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+    ):
+        yield writes
 
 
 class TestSingularServiceConfigSurface:
@@ -808,34 +896,30 @@ class TestSingularServiceConfigSurface:
         assert "single-entry surface" in patch_op["description"]
 
     def test_put_takes_one_invite_and_stores_a_list(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-        with _stored_invites():
+        with _stored_invites() as writes:
             response = v2_client.put(
                 self._PATH,
                 headers=HEADERS,
                 json={"default-language": "en", "active": {"key": "geheim", "realm-roles": ["editor"]}},
             )
         assert response.status_code == 202
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        # The storage shape is untouched: what leaves for the task is the list it always was.
-        assert payload["config"] == {
+        # The storage shape is untouched: what lands is the list it always was.
+        assert _written_config(writes, "invite") == {
             "default-language": "en",
             "active": [{"key": "geheim", "realm-roles": ["editor"]}],
         }
 
     def test_put_without_the_list_writes_no_list(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-        with _stored_invites({"key": "eerste"}):
+        with _stored_invites({"key": "eerste"}) as writes:
             response = v2_client.put(self._PATH, headers=HEADERS, json={"default-language": "en"})
         assert response.status_code == 202
-        assert mock_task_service.create_task.call_args[1]["payload"]["config"] == {"default-language": "en"}
+        assert _written_config(writes, "invite") == {"default-language": "en"}
 
     def test_put_null_clears_the_list(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-        with _stored_invites({"key": "eerste"}):
+        with _stored_invites({"key": "eerste"}) as writes:
             response = v2_client.put(self._PATH, headers=HEADERS, json={"active": None})
         assert response.status_code == 202
-        assert mock_task_service.create_task.call_args[1]["payload"]["config"] == {"active": []}
+        assert _written_config(writes, "invite") == {"active": []}
 
     def test_put_is_refused_when_the_file_holds_two(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         with _stored_invites({"key": "eerste"}, {"key": "tweede"}):
@@ -877,28 +961,25 @@ class TestSingularServiceConfigSurface:
         assert response.status_code == 409
         assert "hide the others" in response.json()["detail"]
 
-    def test_patch_is_the_way_to_a_second_invite(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
+    def test_patch_is_the_way_to_a_second_invite(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.patch(
             self._PATH + "/active",
             headers=HEADERS,
             json={"add": [{"key": "tweede", "realm-roles": ["editor"]}]},
         )
-        assert response.status_code == 202
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "patch"
-        assert payload["list_field"] == "active"
-        assert payload["add"] == [{"key": "tweede", "realm-roles": ["editor"]}]
+
+        assert response.status_code == 202, response.text
+        assert _written_config(saved, "invite")["active"] == [{"key": "tweede", "realm-roles": ["editor"]}]
 
     def test_delete_still_clears_the_whole_block(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         # Deliberately NOT refused: DELETE says "clear this config" and does exactly that,
         # facade or no facade. Refusing it would leave a project with several invites no
         # way back at all.
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-        with _stored_invites({"key": "eerste"}, {"key": "tweede"}):
+        with _stored_invites({"key": "eerste"}, {"key": "tweede"}) as writes:
             response = v2_client.delete(self._PATH, headers=HEADERS)
         assert response.status_code == 202
-        assert mock_task_service.create_task.call_args[1]["payload"]["operation"] == "clear"
+        # The service stays selected; only its config goes, invites included.
+        assert _written_config(writes, "invite") in (None, {})
 
 
 class TestDeUitnodigingscodeIsTerugTeLezen:
@@ -937,7 +1018,7 @@ class TestDeUitnodigingscodeIsTerugTeLezen:
     def test_het_aanmaken_kan_een_gegenereerde_code_melden(self, v2_client: TestClient) -> None:
         """De andere helft van het besluit: bij het aanmaken krijg je hem ook."""
         spec = v2_client.app.openapi()  # type: ignore[attr-defined]
-        generated = spec["components"]["schemas"]["ConfigureServiceResult"]["properties"]["generated"]
+        generated = spec["components"]["schemas"]["ServiceConfigWrittenResponse"]["properties"]["generated"]
 
         assert generated["description"]
         assert "invite" in generated["description"]
@@ -1003,7 +1084,7 @@ class TestFederationRouting:
         mock_federation_service.resolve_cluster.assert_awaited_once_with("test-project", "main")
         mock_federation_service.create_task.assert_awaited_once()
         federation_call = mock_federation_service.create_task.call_args[1]
-        assert federation_call["task_type"] == "upsert_deployment"
+        assert federation_call["task_type"] == "rollout_project"
         assert federation_call["project_name"] == "test-project"
         assert federation_call["target_cluster"] == "target-cluster-1"
 
@@ -1031,22 +1112,17 @@ class TestFederationRouting:
         mock_federation_service: AsyncMock,
     ) -> None:
         """Federation create_task receives the complete payload dict."""
-        mock_federation_service.create_task.return_value = _make_task(task_type="update_image")
+        mock_federation_service.create_task.return_value = _make_task(task_type="rollout_project")
 
         v2_client_with_federation.put(
             "/api/v2/projects/test-project/deployments/main/image",
             headers=HEADERS,
-            json={
-                "componentName": "web",
-                "newImageUrl": "nginx:1.22",
-                "registry": "my-registry",
-            },
+            json={"componentName": "web", "newImageUrl": "nginx:1.22"},
         )
 
         federation_call = mock_federation_service.create_task.call_args[1]
-        assert federation_call["payload"]["component_name"] == "web"
-        assert federation_call["payload"]["image"] == "nginx:1.22"
-        assert federation_call["payload"]["registry"] == "my-registry"
+        assert federation_call["payload"]["project_name"] == "test-project"
+        assert federation_call["payload"]["deployment_names"] == ["main"]
 
 
 # ---------------------------------------------------------------------------

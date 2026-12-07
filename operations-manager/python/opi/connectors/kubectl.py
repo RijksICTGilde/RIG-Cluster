@@ -19,6 +19,11 @@ from opi.utils.manifest_render import render_template_source
 
 logger = logging.getLogger(__name__)
 
+#: The waiting reason of a container the kubelet has given up restarting for now. Read on
+#: an INIT container, where it is the one state that tells a pod that is broken apart from a
+#: pod that is still waiting for something it needs.
+CRASH_LOOP_REASON = "CrashLoopBackOff"
+
 
 #: What kubectl answers when a pod has no previous attempt to read. Measured on
 #: production, 28 August 2026:
@@ -1315,6 +1320,61 @@ class KubectlConnector:
         except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
             logger.error(f"Error getting namespace events: {e}")
             return []
+
+    async def get_pod_init_states(self, namespace: str, selector: str) -> list[dict[str, Any]]:
+        """Per pod matching *selector*, what its init containers are doing.
+
+        One dict per pod with ``name``, ``initializing`` (an init container is still running
+        or waiting for something other than a crash loop) and ``init_crash_loop``. A pod
+        whose init containers have all finished yields both False.
+
+        Best-effort like the rest of this connector: a failing command or unparsable output
+        logs and yields an empty list, never raises.
+        """
+        if not KubectlConnector.is_connected:
+            logger.debug("kubectl not available; no init states for %s", selector)
+            return []
+
+        args = ["get", "pods", "-n", namespace, "-l", selector, "-o", "json"]
+        try:
+            stdout, stderr, code = await self._run_kubectl_command(args, timeout=15)
+        except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as exc:
+            logger.warning(f"Could not list init states for {namespace} ({selector}): {exc}")
+            return []
+
+        if code != 0:
+            logger.warning(f"Could not list init states for {namespace} ({selector}): {stderr}")
+            return []
+
+        try:
+            items = json.loads(stdout).get("items", []) or []
+        except (json.JSONDecodeError, AttributeError) as exc:
+            logger.warning(f"Unparsable pod list for {namespace} ({selector}): {exc}")
+            return []
+
+        states: list[dict[str, Any]] = []
+        for item in items:
+            running = False
+            crash_loop = False
+            for status in (item.get("status", {}) or {}).get("initContainerStatuses", []) or []:
+                state = status.get("state", {}) or {}
+                if state.get("running"):
+                    running = True
+                reason = (state.get("waiting", {}) or {}).get("reason", "")
+                if reason == CRASH_LOOP_REASON:
+                    crash_loop = True
+                elif reason:
+                    running = True
+            states.append(
+                {
+                    "name": (item.get("metadata", {}) or {}).get("name", ""),
+                    "initializing": running and not crash_loop,
+                    "init_crash_loop": crash_loop,
+                }
+            )
+
+        logger.debug("Read init state of %d pod(s) in %s for %s", len(states), namespace, selector)
+        return states
 
     async def get_application_pods(self, namespace: str, selector: str, container: str) -> list[dict[str, Any]]:
         """The application pods of one deployment, with what each of them is actually doing.

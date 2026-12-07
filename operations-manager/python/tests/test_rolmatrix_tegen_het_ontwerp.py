@@ -91,6 +91,14 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
             ("project-with-production", ("", "", "v", "", "", "")),
         )
     },
+    # RC-528, the vault. Not a row from the original design: these three actions have no
+    # route in ZAD, because OpenBao enforces them on policies generated from exactly these
+    # grants. The developer-ci column is open on listing for the same reason as on
+    # token.step-up (human-only lives in the engine, not in the matrix); the generated
+    # policies do not know the CI roles at all, so a service account gets in there either.
+    ("vault.list", ""): ("v", "v", "v", "v", "v", ""),
+    ("vault.read", ""): ("", "v", "v", "", "", ""),
+    ("vault.write", ""): ("", "v", "v", "", "", ""),
     # rij 12 en 13: component verwijderen
     ("component.delete", "component-not-in-production"): ("", "v", "v", "", "", ""),
     ("component.delete", "component-in-production"): ("", "", "v s", "", "", ""),
@@ -117,6 +125,11 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
             ("production", ("", "", "v", "", "", "")),
         )
     },
+    # Not in the design table, but in the register (RC-541): a console that WRITES weighs
+    # like rows 14 and 15, with the step-up of row 15 on production, because its writes land
+    # in the application's own data.
+    ("database.console.write", "non-production"): ("", "v", "v", "", "", ""),
+    ("database.console.write", "production"): ("", "", "v s", "", "", ""),
     # Niet in de tabel van het ontwerp, wel in het register (RC-392 securityreview). De
     # BRON van een kloon weegt als rij 2: klonen vanaf productie is ops, ongeacht het
     # doel. De hostnaam van een BESTAANDE deployment wijzigen is altijd ops, want de

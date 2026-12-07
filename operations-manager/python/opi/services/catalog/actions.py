@@ -32,6 +32,8 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from fastapi import Request
+
     from opi.forms.editables.editable import Editable
     from opi.services.catalog.base import ConfigLayer, ConfigRole
 
@@ -239,6 +241,9 @@ class ActionContext:
     verb: ActionVerb
     #: Field name -> value. A FILE field carries ``bytes``; the rest carry strings.
     values: dict[str, Any]
+    #: The request this action runs in: a handler that writes the project file hands it to
+    #: the editables engine, which weighs the change against the caller on it.
+    request: Request
     #: The id in the path for UPDATE/UPSERT; None for CREATE (the caller supplies it as
     #: a field, because there is nothing to address yet).
     item_id: str | None = None

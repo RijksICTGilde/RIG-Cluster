@@ -15,22 +15,22 @@ from typing import TYPE_CHECKING, Any
 from opi.core import config as opi_config
 from opi.core.cluster_config import get_ingress_postfix
 from opi.forms.editables.service_path import smart_get_value
+from opi.forms.editables.tree import walk_editables
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from opi.forms.editables.editable import TransientValueResolver
-    from opi.forms.visualizers.visualizer import EditableVisualizer
+    from opi.forms.editables.tree import EditableNode
 
 
-def build_resolver_map(editables: list[EditableVisualizer]) -> dict[str, TransientValueResolver]:
+def build_resolver_map(editables: Sequence[EditableNode]) -> dict[str, TransientValueResolver]:
     """Build a {yaml_path: resolver} map from all editables, recursing into children."""
-    resolvers: dict[str, TransientValueResolver] = {}
-    for vis in editables:
-        ed = vis.editable
-        if ed.transient_value_when_none:
-            resolvers[ed.yaml_path] = ed.transient_value_when_none
-        if vis.children:
-            resolvers.update(build_resolver_map(vis.children))
-    return resolvers
+    return {
+        editable.yaml_path: editable.transient_value_when_none
+        for editable in walk_editables(editables)
+        if editable.transient_value_when_none
+    }
 
 
 def get_effective_value(

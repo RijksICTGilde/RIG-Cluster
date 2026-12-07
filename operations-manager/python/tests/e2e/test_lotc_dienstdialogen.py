@@ -89,9 +89,11 @@ def test_de_consoledialoog_vuurt_zijn_verzoek_af(app_server: str, auth_page: Pag
     auth_page.get_by_text("Databaseconsole", exact=True).first.click()
     auth_page.locator("#db-console-modal-body").wait_for(state="attached", timeout=10000)
 
-    verzoeken = _vang(auth_page, "**/db-console")
+    verzoeken = _vang(auth_page, "**/db-console/**")
     auth_page.locator("#db-console-modal-body nldd-button").first.click()
     auth_page.wait_for_timeout(2000)
 
-    assert verzoeken, "de knop 'Console starten' vuurde geen enkel verzoek af"
-    assert "deployment=" in (verzoeken[0].post_data or "")
+    assert verzoeken, "de knop 'Alleen lezen' vuurde geen enkel verzoek af"
+    # Since RC-541 the deployment sits in the path and the chosen tool in the form.
+    assert "/db-console/default" in verzoeken[0].url
+    assert "tool=" in (verzoeken[0].post_data or "")

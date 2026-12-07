@@ -880,6 +880,28 @@ class MinioConnector:
             logger.exception(f"Failed to grant access to user {username} for bucket {bucket_name}")
             raise MinioExecutionError(f"Granting access failed: {e}") from e
 
+    async def put_object(self, alias: str, bucket_name: str, object_key: str, content: str) -> dict[str, Any]:
+        """Write *content* as one object in a bucket, through stdin.
+
+        ``mc pipe`` and not ``mc cp``: the content never becomes a file on OPI's own disk and
+        never reaches argv, which matters because the one caller writes an export of a
+        project's vault.
+
+        Raises:
+            MinioValidationError: the bucket name or the object key does not hold up.
+            MinioExecutionError: mc pipe failed.
+        """
+        validated_bucket = self._validate_bucket_name(bucket_name)
+        # A key with ".." or a leading slash would write outside the path the caller meant.
+        if not object_key or object_key.startswith("/") or ".." in object_key.split("/"):
+            raise MinioValidationError(f"Object key '{object_key}' is not a valid path inside the bucket")
+
+        target = f"{alias}/{validated_bucket}/{object_key}"
+        _, stderr, return_code = await self._run_mc_command(["pipe", target], stdin_input=content)
+        if return_code != 0:
+            raise MinioExecutionError(f"mc pipe command failed: {stderr or 'Unknown error'}")
+        return {"success": True, "bucket": validated_bucket, "object": object_key}
+
     async def mirror_bucket_cross_alias(
         self, source_alias: str, source_bucket: str, target_alias: str, target_bucket: str
     ) -> dict[str, Any]:

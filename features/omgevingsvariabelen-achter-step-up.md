@@ -52,11 +52,13 @@ houdt dat vast.
   `#edit-section-inner`). De inhoud die terugkomt opent de gedeelde modal zelf: de haak
   in `static/js/edit_modal.js` kijkt naar `data-step-up` (de dialoog) of
   `data-modal-fragment` (het venster, dat zijn titel meedraagt in `data-modal-title`).
-- Schrijven loopt sinds RC-481 door dezelfde use case als de values-endpoints:
-  `set_component_values` met de operatie `replace`, want het venster stuurt de hele set.
+- Schrijven loopt sinds RC-530 door dezelfde entrance van de editables-engine als de
+  values-endpoints (`values_entrance` plus `run_entrance`), met de operatie `replace`, want
+  het venster stuurt de hele set.
   Daarmee gelden dezelfde validatie (`validate_value_for_storage`), dezelfde canonieke
   opslagvorm (`component_values.encode`) en hetzelfde opnieuw-toepassen bij een
-  gelijktijdige wijziging als op de API. Een ongewijzigde set levert geen commit op, nu uit
+  gelijktijdige wijziging als op de API, en dezelfde weging in `update_project`. Een
+  ongewijzigde set levert geen commit op, nu uit
   de vergelijking van de ONTSLEUTELDE waarden in plaats van uit
   `keep_existing_ciphertext_if_unchanged`. Zie
   [env-vars-en-service-values-een-pad.md](env-vars-en-service-values-een-pad.md).

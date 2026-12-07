@@ -20,9 +20,9 @@ from typing import TYPE_CHECKING, Any
 
 from opi.connectors.kopia import KopiaConnectionError, KopiaExecutionError
 from opi.connectors.minio_mc import MinioConnector, create_minio_connector
-from opi.connectors.postgres import PostgresConnector, create_postgres_connector
 from opi.connectors.seaweedfs_shell import SeaweedfsConnector, create_seaweedfs_connector
 from opi.core.config import settings
+from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.services.project_store import get_project_store
 from opi.utils.naming import (
@@ -34,6 +34,9 @@ from opi.utils.naming import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+    from opi.connectors.postgres import PostgresConnector
     from opi.services.project_file_handler import ProjectFileHandler
 
 logger = logging.getLogger(__name__)
@@ -278,18 +281,18 @@ async def _purge_marks(
     namespace_marks = [m for m in marks if m["resource_type"] == "namespace"]
     backup_marks = [m for m in marks if m["resource_type"] == "backup_data"]
 
-    # PostgreSQL databases and users
+    # PostgreSQL databases and users, on whichever shared server holds them: a project on
+    # PostgreSQL 18 has its database on the other cluster, and purging the mark against the
+    # server that never had it would leave the database behind.
     if db_marks or db_user_marks:
         try:
-            postgres_conn = create_postgres_connector(
-                host=settings.DATABASE_HOST,
-                admin_username=settings.DATABASE_ADMIN_NAME,
-                admin_password=settings.DATABASE_ADMIN_PASSWORD,
-            )
+            servers = shared_postgres_servers()
+            await servers.load_inventory()
+            results["errors"].extend(servers.errors)
             for mark in db_marks:
-                await _purge_postgres_database(postgres_conn, mark, service, results, dry_run)
+                await _purge_on_holder(servers, mark, _purge_postgres_database, service, results, dry_run)
             for mark in db_user_marks:
-                await _purge_postgres_user(postgres_conn, mark, service, results, dry_run)
+                await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
         except Exception as e:
             error_msg = f"Failed to initialize PostgreSQL connector for purge: {e}"
             logger.exception(error_msg)
@@ -419,6 +422,31 @@ async def reconcile(
     )
 
     return results
+
+
+async def _purge_on_holder(
+    servers: SharedPostgresServers,
+    mark: dict,
+    purge: Callable[[PostgresConnector, dict, MarkedForDeletionService, dict[str, list], bool], Awaitable[None]],
+    service: MarkedForDeletionService,
+    results: dict[str, list],
+    dry_run: bool,
+    of_roles: bool = False,
+) -> None:
+    """Purge one mark against the shared server that holds its resource.
+
+    A server that did not answer makes the holder unknown, and then the mark is left for the
+    next run: purging it elsewhere would delete the administration of a live resource.
+    """
+    holder = servers.holder(mark["resource_name"], of_roles=of_roles)
+    if holder is None:
+        logger.warning(
+            "Skipping purge of %s '%s': a shared PostgreSQL did not answer, so its server is unknown",
+            mark["resource_type"],
+            mark["resource_name"],
+        )
+        return
+    await purge(holder.connector, mark, service, results, dry_run)
 
 
 async def _purge_postgres_database(

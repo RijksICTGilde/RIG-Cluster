@@ -60,8 +60,8 @@ hebben:
 
 Regels, in beide smaken gelijk: `add` neemt hele entries, `remove` neemt sleutels.
 Verwijderen gaat eerst, dus een sleutel die in beide lijsten staat wordt vervangen. Een
-sleutel die er niet is, is een no-op. Het taakresultaat meldt `added`, `updated` en
-`removed`.
+sleutel die er niet is, is een no-op. Het antwoord meldt `added`, `updated` en
+`removed_count`.
 
 De sleutel komt uit het configmodel zelf (`opi/services/config_lists.py`): `ITEM_KEY` op
 een `RootModel`-lijst, `ITEM_KEYS` op een model met lijsten erin. Een lijst met platte
@@ -207,14 +207,17 @@ De portal vult een leeggelaten sleutel al sinds RC-13 met een willekeurige 128-b
 (`post_merge`). De API-schrijfweg deed dat niet, dus wie `key: ""` stuurde -- wat het
 hulpteksten-verhaal van het formulier uitnodigt -- kreeg een uitnodiging met de link
 `/invite/`. Beide wegen lopen nu door dezelfde `Service.generate_missing_values`, en het
-taakresultaat draagt wat er ingevuld is:
+antwoord draagt wat er ingevuld is:
 
 ```json
 {
-  "status": "success",
   "service": "invite",
   "target": "project",
-  "generated": {"services/invite/config/active[0]/key": "Xk3pQ7rL2mNvB8dTfW1aYz"}
+  "changed": true,
+  "generated": {"services/invite/config/active[0]/key": "example-key-Xk3pQ7rL2m"},
+  "status": "accepted",
+  "task_id": "...",
+  "task_type": "rollout_project"
 }
 ```
 
@@ -323,7 +326,8 @@ Twee kanttekeningen bij de huidige inventaris:
 curl -X PUT https://.../api/v2/projects/algor-odc/services/keycloak/config/project \
   -H "X-API-Key: $KEY" -H "Content-Type: application/json" \
   -d '{"template": "algoritmeregister", "additional_redirect_uris": ["http://localhost:8080/*"]}'
-# -> 202 Accepted, {task_id, poll_url}; poll /api/tasks/{task_id}
+# -> 202 Accepted: the config IS written; task_id is the ROLLOUT, also when there is
+#    nothing to roll out. Poll /api/tasks/{task_id} to follow the round.
 
 # health-check on a named component. scheme is a Literal -> the spec lists the enum.
 curl -X PUT https://.../api/v2/projects/algor-odc/services/health-check/config/component/backend \
@@ -352,13 +356,15 @@ Elke provider die een service-configveld vult declareert zelf welke van de twee 
 ## How it works
 
 The typed body is validated by FastAPI at request time (an unknown or out-of-enum
-value returns 422 immediately). The write then goes through the async task system
-(`TaskType.CONFIGURE_SERVICE` -> `handle_configure_service` -> the use case
-`opi/manager/service/configure.py` -> `ProjectManager.configure_service` /
-`clear_service_config` / `patch_service_config_list`), exactly like the other
-v2 mutations. The task handler only translates; the dispatch over the three operations,
-the approval requests, the rollout scope and the error types live in the use case (RC-481,
-see [env-vars-en-service-values-een-pad.md](env-vars-en-service-values-een-pad.md)). The mutation itself is the pure `ServiceAdapter.set_service_config` /
+value returns 422 immediately). Since RC-530 the write happens IN the request, through the
+editables engine: `_write_service_config` builds an `ApiEntrance`
+(`opi/http/service_config_edit.py`) whose write set is the services list of the target
+layer plus the project-level one, and `edit_project_file` validates, merges, weighs the
+change (`service.configure`, or the action the difference names) and saves. Only the
+rollout goes to the queue, as `rollout_project`. A refusal that used to be a failed
+`configure_service` task is a 4xx now; see
+[project-wijzigen-een-pad.md](project-wijzigen-een-pad.md). The task type and its handler
+stay for a task that was already queued when this version started. The mutation itself is the pure `ServiceAdapter.set_service_config` /
 `remove_service_config`: it writes the same `{name, config}` (project) /
 `{reference, config}` (component/deployment) records the wizard writes, finds an
 existing entry with `service_entry_name` and promotes a bare-string selection in

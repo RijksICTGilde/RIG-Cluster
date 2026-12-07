@@ -63,7 +63,9 @@ JSON/form data
 | `editables/fields/*.py` | All `Editable` constants (data definitions) |
 | `editables/converters.py` | Converter implementations (EnsureList, ServiceList, KeyValue, AGE, etc.) |
 | `editables/validators.py` | Validator implementations (Slug, Email, etc.) |
-| `editables/processor.py` | Form submission handling (parse, validate, apply to YAML) |
+| `editables/processor.py` | Form submission handling (parse a rendered form, validate, write) |
+| `editables/engine.py` | The data-only engine behind every change: merge, write set, hooks |
+| `editables/tree.py` | `walk_editables` - one tree walk for a visualizer and a bare editable |
 | `visualizers/visualizer.py` | `EditableVisualizer` dataclass |
 | `visualizers/fields/*.py` | All `EditableVisualizer` constants (UI definitions) |
 | `visualizers/bridge.py` | `editable_to_form_field()` - converts EditableVisualizer to FormField |
@@ -176,7 +178,7 @@ The editable system also powers inline editing from the project detail page. Eac
 
 1. Detail page renders edit buttons for each section
 2. Clicking opens a modal with the section's editables rendered as form fields
-3. On submit, `router_detail_edit.py` processes the form data through the same `EditableFormProcessor` pipeline
+3. On submit, `router_detail_edit.py` processes the form data through the same `EditableFormProcessor`, and hands the result to the engine in `editables/engine.py` -- the same engine an API body goes through (`features/project-wijzigen-een-pad.md`)
 4. Based on `post_save_action`: either saves YAML only (`save_only`) or also triggers a full project processing cycle (`process_project`)
 
 ### Key Files

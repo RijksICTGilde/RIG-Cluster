@@ -1,0 +1,73 @@
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: rig-db18
+  namespace: rig-system
+  annotations:
+    # NIET automatisch prunen, om dezelfde reden als bij rig-db: verdwijnt deze resource uit
+    # de gerenderde manifests, dan ruimt CNPG de instantie en haar PVC op, en daarmee elke
+    # projectdatabase op PostgreSQL 18 in een klap.
+    argocd.argoproj.io/sync-options: Prune=false
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.6
+  primaryUpdateStrategy: unsupervised
+  enableSuperuserAccess: true
+
+  # Shutdown timeouts: wait 30s for clients to disconnect, then force-kill
+  smartShutdownTimeout: 30
+  stopDelay: 60
+
+  # Add Prometheus scrape annotations to all CNPG pods
+  inheritedMetadata:
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "9187"
+      prometheus.io/path: "/metrics"
+
+  # Hetzelfde superuser-secret als rig-db: OPI beheert beide servers met dezelfde
+  # DATABASE_ADMIN_NAME en DATABASE_ADMIN_PASSWORD.
+  superuserSecret:
+    name: postgres-admin-credentials
+
+  # Ontwikkelwaarde; de ODCN-overlays zetten storageClass en grootte.
+  storage:
+    size: 1Gi
+    storageClass: standard
+
+  postgresql:
+    parameters:
+      max_connections: "250"
+      reserved_connections: "10"
+
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+  bootstrap:
+    initdb:
+      database: postgres
+      owner: postgres
+      secret:
+        name: postgres-admin-credentials
+      postInitApplicationSQL:
+        - CREATE EXTENSION IF NOT EXISTS vector;
+
+  # GEEN managed.roles: de platformrollen (keycloak, forgejo, mailrelay, platform_backup,
+  # operations_manager) en hun databases blijven op rig-db. Hier staan alleen
+  # projectdatabases, die OPI aanmaakt.
+
+  monitoring:
+    enablePodMonitor: false
+    # De default-entry staat er expliciet in, anders injecteert de CNPG-webhook hem in de
+    # live spec en self-healt ArgoCD continu op niets. De eigen query-ConfigMap is die van
+    # rig-db: hij staat in dezelfde namespace en meet per server.
+    customQueriesConfigMap:
+      - name: cnpg-default-monitoring
+        key: queries
+      - name: rig-db-monitoring-queries
+        key: queries.yaml

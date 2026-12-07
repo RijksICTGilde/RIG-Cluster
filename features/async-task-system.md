@@ -10,12 +10,16 @@ Most deployment API endpoints block for 5-30+ minutes, causing HTTP 504 timeouts
 
 | Endpoint | Method | Typical Duration |
 |----------|--------|-----------------|
-| `/api/projects/{name}/:upsert-deployment` | POST | 5-30 min |
-| `/api/projects/{name}/deployments/{dep}/image` | PUT | 3-15 min |
-| `/api/projects/{name}/{dep}` | DELETE | 5-15 min |
-| `.../:clone-database-from-external` | POST | 10-60 min |
-| `.../:clone-bucket-from-external` | POST | 10-30 min |
-| `.../:refresh` | GET | 5-20 min |
+| `/api/v2/projects/{name}/:upsert-deployment` | POST | 5-30 min |
+| `/api/v2/projects/{name}/deployments/{dep}/image` | PUT | 3-15 min |
+| `/api/v2/projects/{name}/{dep}` | DELETE | 5-15 min |
+| `.../:clone-database` | POST | 10-60 min |
+| `.../:clone-bucket` | POST | 10-30 min |
+| `.../:refresh` | POST | 5-20 min |
+
+De duur hierboven is die van de UITROL. Het schrijven van het projectbestand zit sinds
+RC-530 in het verzoek (`features/project-wijzigen-een-pad.md`), dus een afkeuring komt
+synchroon terug en alleen de ronde in het cluster staat in de rij.
 
 ### Current Limitations
 
@@ -568,15 +572,21 @@ The `Location` header (per RFC 7231) enables HTTP-aware clients and API gateways
 
 ### Endpoint to Task Type Mapping
 
+Sinds RC-530 schrijft een route die het projectbestand wijzigt in het verzoek zelf, en is
+de taak alleen de uitrol: die heet dan `rollout_project`. Een taaktype als
+`upsert_deployment` of `update_image` bestaat nog voor een taak die al in de rij stond toen
+die versie startte.
+
 | Endpoint | Task Type |
 |----------|-----------|
-| `POST /api/projects/{name}/:upsert-deployment` | `upsert_deployment` |
-| `PUT /api/projects/{name}/deployments/{dep}/image` | `update_image` |
-| `DELETE /api/projects/{name}/{dep}` | `delete_deployment` |
-| `POST .../:clone-database-from-external` | `clone_database` |
-| `POST .../:clone-bucket-from-external` | `clone_bucket` |
-| `GET .../:refresh` | `refresh_deployment` |
+| `POST /api/v2/projects/{name}/:upsert-deployment` | `rollout_project` |
+| `PUT /api/v2/projects/{name}/deployments/{dep}/image` | `rollout_project` |
+| `DELETE /api/v2/projects/{name}/{dep}` | `delete_deployment` |
+| `POST .../:clone-database` | `clone_database` |
+| `POST .../:clone-bucket` | `clone_bucket` |
+| `POST .../:refresh` | `refresh_deployment` |
 | Web portal project creation | `create_project` |
+| `POST /api/v2/projects` (aanmaken) | `create_project`, op een bestand dat er al staat |
 
 ---
 

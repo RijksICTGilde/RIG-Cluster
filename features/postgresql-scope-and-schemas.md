@@ -36,6 +36,10 @@ superuser-credentials, backup-brontype, delete-opruiming) routeren daardoorheen.
 > toegewijde database naar de projectnamespace zijn bewust **niet** in deze ronde
 > gebouwd.
 
+Bij `scope: shared` kiest het project ook een **versie** (17 of 18), elk op zijn eigen
+gedeelde cluster. Zie `features/postgresql-versie-kiezen.md`. Bij `scope: project` volgt de
+versie uit `image` en wordt het veld `version` geweigerd.
+
 ## Meerdere schema's
 
 Naast het standaardschema kan een project extra schema's declareren. Ze zijn

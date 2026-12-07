@@ -19,28 +19,49 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse
 
 from opi.core.authz.actions import Action, action
 from opi.core.config import settings
 from opi.core.request_user import get_current_user
-from opi.http.auth.auth_decorators import requires_sso
+from opi.http.auth.auth_decorators import requires_sso, requires_step_up
 from opi.http.auth.authz import may
 from opi.http.render.lotc_switch import render
 from opi.manager.db_console_manager import (
+    ACCESS_ACTIONS,
+    DbConsoleAccess,
     DbConsoleError,
+    DbConsoleSession,
     DbConsoleTool,
     get_db_console_manager,
 )
+from opi.services.project_roles import members_allowed
+from opi.services.project_store import get_project_store
 from opi.services.runs_service import RunKind, get_runs_service
 from opi.services.runs_support import pending_state, spawn
+from opi.services.step_up import StepUpAction
 
 logger = logging.getLogger(__name__)
 
 db_console_router = APIRouter(prefix="/projects", tags=["db-console"])
 
 _MODAL_TEMPLATE = "shared/_db-console-modal.html.j2"
+
+
+def _may_open(request: Request, session: DbConsoleSession | None) -> bool:
+    """Whether the auth wall of this running console would admit the current user."""
+    if session is None:
+        return False
+    email = str((get_current_user(request) or {}).get("email", "")).lower()
+    if not email:
+        return False
+    if email == session.opened_by.lower():
+        return True
+    project = get_project_store().get(session.project)
+    if project is None:
+        return False
+    return email in members_allowed(project, ACCESS_ACTIONS[session.access], deployment=session.deployment)
 
 
 async def _render(
@@ -95,7 +116,15 @@ async def _render(
             "error": error,
             "ttl_seconds": settings.DB_CONSOLE_TTL_SECONDS,
             "enabled": settings.DB_CONSOLE_ENABLED,
-            "mag_uitvoeren": may(request, action=Action.DATABASE_CONSOLE, project_name=project_name),
+            # Weighed on THIS deployment: a developer in a project with production may open a
+            # console on a deployment that is not production (RC-541).
+            "mag_lezen": may(
+                request, action=Action.DATABASE_CONSOLE, project_name=project_name, deployment=deployment_name
+            ),
+            "mag_schrijven": may(
+                request, action=Action.DATABASE_CONSOLE_WRITE, project_name=project_name, deployment=deployment_name
+            ),
+            "mag_openen": _may_open(request, session),
         },
     )
 
@@ -116,17 +145,32 @@ async def db_console_status(request: Request, project_name: str, deployment_name
     return await _render(request, project_name, deployment_name, include_pending=True)
 
 
-@db_console_router.post("/{project_name}/db-console", response_class=HTMLResponse)
+@db_console_router.post("/{project_name}/db-console/{deployment_name}", response_class=HTMLResponse)
 @action(Action.DATABASE_CONSOLE)
 @requires_sso
-async def db_console_start(request: Request, project_name: str) -> HTMLResponse:
-    """Start a console: validate + register synchronously, provision in the background."""
+async def db_console_start(request: Request, project_name: str, deployment_name: str) -> HTMLResponse:
+    """Start a console that reads."""
+    return await _start(request, project_name, deployment_name, DbConsoleAccess.READ)
+
+
+@db_console_router.post("/{project_name}/db-console/{deployment_name}/write", response_class=HTMLResponse)
+@action(Action.DATABASE_CONSOLE_WRITE)
+@requires_sso
+@requires_step_up(action=StepUpAction.DB_CONSOLE_WRITE, fields=("tool",))
+async def db_console_start_write(request: Request, project_name: str, deployment_name: str) -> HTMLResponse:
+    """Start a console that writes, as the deployment's own database user."""
+    return await _start(request, project_name, deployment_name, DbConsoleAccess.WRITE)
+
+
+async def _start(request: Request, project_name: str, deployment_name: str, access: DbConsoleAccess) -> HTMLResponse:
+    """Start a console: validate + register synchronously, provision in the background.
+
+    The deployment sits in the PATH, so the portal gate and the step-up weigh the action
+    against the deployment the console lands on, without a check of their own here.
+    """
     user_email = str((get_current_user(request) or {}).get("email", "")).lower()
 
     form = await request.form()
-    deployment_name = str(form.get("deployment", ""))
-    if not deployment_name:
-        raise HTTPException(status_code=400, detail="Geen deployment opgegeven")
 
     if not settings.DB_CONSOLE_ENABLED:
         return await _render(request, project_name, deployment_name, error="Databaseconsole is uitgeschakeld.")
@@ -138,7 +182,7 @@ async def db_console_start(request: Request, project_name: str) -> HTMLResponse:
 
     manager = get_db_console_manager()
     try:
-        session = await manager.begin(project_name, deployment_name, tool, opened_by=user_email)
+        session = await manager.begin(project_name, deployment_name, tool, access, opened_by=user_email)
     except DbConsoleError as exc:
         return await _render(request, project_name, deployment_name, error=str(exc))
     except Exception:
@@ -150,24 +194,24 @@ async def db_console_start(request: Request, project_name: str) -> HTMLResponse:
     # Provision in the background so the click returns immediately; the modal
     # then polls /status, which shows 'starting' from the registry until the pod
     # is up (or 'failed' if provisioning errors).
-    spawn(manager.provision(project_name, deployment_name, session.session_id, tool, user_email))
+    spawn(manager.provision(project_name, deployment_name, session.session_id, tool, access, user_email))
     return await _render(request, project_name, deployment_name, force_state="starting")
 
 
-@db_console_router.post("/{project_name}/db-console/{session_id}/stop", response_class=HTMLResponse)
+@db_console_router.post("/{project_name}/db-console/{deployment_name}/{session_id}/stop", response_class=HTMLResponse)
 @action(Action.DATABASE_CONSOLE)
 @requires_sso
-async def db_console_stop(request: Request, project_name: str, session_id: str) -> HTMLResponse:
-    """Stop a console immediately; returns the modal body (back to the start form)."""
-    user_email = str((get_current_user(request) or {}).get("email", "")).lower()
+async def db_console_stop(request: Request, project_name: str, deployment_name: str, session_id: str) -> HTMLResponse:
+    """Stop a console immediately; returns the modal body (back to the start form).
 
-    form = await request.form()
-    deployment_name = str(form.get("deployment", ""))
+    The deployment sits in the PATH for the same reason as on the start routes: the gate
+    weighs on this deployment, so whoever may start a console may also stop it.
+    """
+    user_email = str((get_current_user(request) or {}).get("email", "")).lower()
 
     manager = get_db_console_manager()
     try:
-        torn_down_deployment = await manager.teardown_session(project_name, session_id, ended_by=user_email)
-        deployment_name = deployment_name or torn_down_deployment or ""
+        await manager.teardown_session(project_name, deployment_name, session_id, ended_by=user_email)
     except Exception:
         logger.exception("Failed to stop database console %s for %s", session_id, project_name)
         return await _render(request, project_name, deployment_name, error="Kon de console niet stoppen.")

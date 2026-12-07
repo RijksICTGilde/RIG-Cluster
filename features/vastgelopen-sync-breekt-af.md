@@ -113,7 +113,6 @@ erven. Wie hem zet:
 | `POST /api/v2/projects/{p}/:refresh` | ja | de resetknop op projectschaal |
 | `POST /api/v2/projects/{p}/deployments/{d}/:refresh` | ja | dezelfde knop op een deployment, en wat zadctl aanroept |
 | `POST /projects/{p}/refresh` en `/projects/{p}/refresh/{d}` | ja | de knop "Herverwerken" op de projectpagina post hierheen en niet naar v2 (`opi/web/project_actions.py` bouwt dat pad), dus zonder dit reset de resetknop niets |
-| `GET /api/projects/{p}/:refresh` en de deployment-variant (v1) | ja | hetzelfde gebaar op de oudere API; de projectvariant draait zelfs nog inline |
 | het component-delete-pad | ja, expliciet | een verwijdering moet landen, en een sync op de oude staat hoort dat niet te vertragen |
 | sleep-mode-sweeper, resource-tuner, OOM-watcher, en elke andere push | nee | die houden hun drempel van 300s |
 

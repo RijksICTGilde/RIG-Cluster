@@ -237,15 +237,20 @@ async def test_deleting_an_attachment_the_project_does_not_have_is_a_404() -> No
 
 
 async def test_an_attachment_the_project_does_have_starts_the_task() -> None:
+    """The removal runs in the request; the task that follows is the rollout (RC-530)."""
     from opi.web import router_attachments
 
+    engine = AsyncMock(return_value=SimpleNamespace(changed=True, rollout_deployments=None))
     with (
         patch.object(router_attachments, "authorized_project", return_value=_project(PROJECT)),
+        patch.object(router_attachments, "run_entrance", new=engine),
         patch.object(router_attachments, "create_task_and_render_progress", new=AsyncMock()) as create,
     ):
         await router_attachments.delete_attachment(_request(), "demo", "a1")
 
+    engine.assert_awaited_once()
     create.assert_awaited_once()
+    assert create.await_args.kwargs["task_type"] == "rollout_project"
 
 
 # ---------------------------------------------------------------------------

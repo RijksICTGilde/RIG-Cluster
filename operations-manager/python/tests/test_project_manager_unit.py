@@ -6,12 +6,46 @@ Focuses on: async correctness, command construction, edge cases in deployment pr
 import ast
 import inspect
 import pathlib
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from opi.manager.project.aliases import generate_storage_env_vars_from_services, get_service_category_name
 from opi.manager.project.argocd_sync import ArgoCDSync
 from opi.manager.project_manager import ProjectManager
+from opi.services.services_enums import ManagerKey
 from tests import project_manager_sources
+
+
+class TestGetManager:
+    """The one resolver ``provision`` and the removal path both go through (RC-528): a
+    service names its manager by key, not by a field of its own on the context, so this
+    dict is the whole contract between a key and the instance a service actually reaches.
+    """
+
+    @pytest.mark.parametrize(
+        ("manager_key", "attribute"),
+        [
+            (ManagerKey.MINIO, "_minio_manager"),
+            (ManagerKey.SEAWEEDFS, "_seaweedfs_manager"),
+            (ManagerKey.REDIS, "_redis_manager"),
+            (ManagerKey.KEYCLOAK, "_keycloak_manager"),
+            (ManagerKey.PVC, "_pvc_manager"),
+            (ManagerKey.MAIL, "_mail_manager"),
+            (ManagerKey.VAULT, "_vault_manager"),
+        ],
+    )
+    async def test_every_plain_key_resolves_to_its_own_attribute(self, manager_key, attribute) -> None:
+        manager = ProjectManager()
+        assert await manager.get_manager(manager_key) is getattr(manager, attribute)
+
+    async def test_the_database_key_goes_through_the_async_ensure(self) -> None:
+        """Database is special: it is lazily built on first access rather than a plain
+        attribute set in __init__, so it cannot sit in the dict with the rest."""
+        manager = ProjectManager()
+        db_manager = object()
+        with patch.object(manager, "_ensure_database_manager", AsyncMock(return_value=db_manager)) as ensure:
+            assert await manager.get_manager(ManagerKey.DATABASE) is db_manager
+        ensure.assert_awaited_once_with()
 
 
 class TestLooksLikeRenderFailure:

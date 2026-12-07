@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
+from opi.forms.editables.engine import convert_fields, enforce_rules, validate_fields
 from opi.forms.editables.fields.components import (
     COMPONENT_DESCRIPTION_EDITABLE,
     COMPONENT_IMAGE_EDITABLE,
@@ -28,7 +29,6 @@ from opi.forms.editables.fields.domains import (
     DOMAIN_SUBDOMAIN_EDITABLE,
     WIZARD_DEPLOYMENT_NAME_EDITABLE,
 )
-from opi.forms.editables.pipeline import convert_fields, enforce_rules, validate_fields
 from opi.services.catalog.user_env_vars.editables import COMPONENT_USER_ENV_VARS_EDITABLE
 
 if TYPE_CHECKING:

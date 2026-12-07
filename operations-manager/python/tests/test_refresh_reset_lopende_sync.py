@@ -33,7 +33,6 @@ from opi.manager.project.argocd_sync import ArgoCDSync
 from opi.manager.project.manifests.repository import RepositoryManifests
 from opi.manager.project_manager import ProjectManager
 from opi.runtime.tasks.task_handlers_operations import handle_refresh_deployment, handle_refresh_project
-from opi.server import app
 from opi.services.argocd_operation import STUCK_OPERATION_THRESHOLD_SECONDS
 from opi.services.oom_watcher import _queue_refresh_task as queue_oom_refresh_task
 from opi.services.tasks import progress_steps
@@ -429,27 +428,6 @@ class TestDeTaakuitkomst:
         status = ProcessingStatus(status="completed", terminated_syncs=[DEPLOYMENT])
 
         assert status.model_dump()["terminated_syncs"] == [DEPLOYMENT]
-
-    @pytest.mark.parametrize(
-        "pad",
-        [
-            "/api/projects/{project_name}/:refresh",
-            "/api/projects/{project_name}/deployments/{deployment_name}/:refresh",
-        ],
-    )
-    def test_de_spec_van_de_inline_refreshes_noemt_het_veld(self, pad: str) -> None:
-        """Er zijn twee ``ProcessingStatus``-modellen; de inline refreshes gebruiken die uit
-        ``opi.api.router``, dus zonder het veld daar kent de OpenAPI het niet."""
-        spec = app.openapi()
-        schemas = spec["components"]["schemas"]
-        antwoord = schemas[
-            spec["paths"][pad]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"].rsplit(
-                "/", 1
-            )[-1]
-        ]
-        processing = schemas[antwoord["properties"]["processing"]["$ref"].rsplit("/", 1)[-1]]
-
-        assert "terminated_syncs" in processing["properties"]
 
 
 def _echte_project_manager(monkeypatch: pytest.MonkeyPatch) -> ProjectManager:

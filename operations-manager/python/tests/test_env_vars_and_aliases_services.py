@@ -55,6 +55,17 @@ class TestSystemServiceShape:
         assert service.owned_property == service.service_type.value
         assert service in property_owning_services()
 
+    def test_owned_property_keys_covers_the_registry(self) -> None:
+        """The constant below the registry has to name every owner.
+
+        ``OWNED_PROPERTY_KEYS`` sits below the registry, where the step-up and the weighing
+        read it, so a third owner falls out of the production step-up on values silently.
+        """
+        from opi.services.component_values import OWNED_PROPERTY_KEYS
+
+        declared = {service.owned_property for service in property_owning_services()}
+        assert declared == set(OWNED_PROPERTY_KEYS)
+
 
 class TestLayersAndPaths:
     def test_env_vars_live_on_both_component_layers(self) -> None:

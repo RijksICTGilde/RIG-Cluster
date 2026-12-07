@@ -31,7 +31,7 @@ from opi.connectors.git_repo import (
 )
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.actor import get_actor
-from opi.core.cluster_config import is_reserved_project_name
+from opi.core.cluster_config import get_database_server, is_reserved_project_name
 from opi.core.config import settings
 from opi.core.metrics import (
     PHASE_GENERATE,
@@ -48,7 +48,12 @@ from opi.manager.project.argocd_sync import ArgoCDSync
 from opi.manager.project.attachment_mutations import AttachmentMutations
 from opi.manager.project.component_mutations import ComponentMutations
 from opi.manager.project.database_schema_mutations import DatabaseSchemaMutations
-from opi.manager.project.deployment_mutations import DeploymentMutations
+from opi.manager.project.deployment_mutations import (
+    DeploymentMutations,
+    ImageReplacement,
+    apply_update_image,
+    image_commit_message,
+)
 from opi.manager.project.deployment_removal import (
     DeploymentRemoval,
     DeploymentRemovalResult,
@@ -62,7 +67,6 @@ from opi.manager.project.helm_deployment import (
 from opi.manager.project.infrastructure import Infrastructure
 from opi.manager.project.manifests.application import ApplicationManifests
 from opi.manager.project.manifests.repository import RepositoryManifests
-from opi.manager.project.registry_mutations import RegistryMutations
 from opi.manager.project.results import (  # noqa: TC001 - used in an eagerly-evaluated annotation (no future-annotations)
     DeploymentResult,
 )
@@ -73,11 +77,8 @@ from opi.services.catalog.base import (
     ProvisionContext,
     SecretFileSpec,
 )
-from opi.services.catalog.image_registries.resolution import (
-    set_deployment_component_registry,
-)
 from opi.services.deployment_order import order_deployments_by_clone_dependency
-from opi.services.postgres_scope import project_uses_dedicated_postgres
+from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_file_handler import (
     ProjectFileHandler,
@@ -88,17 +89,16 @@ from opi.services.project_schema import ProjectIntegrityError, validate_project_
 from opi.services.project_store import MutationResult, get_project_store
 from opi.services.project_utils import (
     RESERVED_PROJECT_NAME_MESSAGE,
-    normalize_container_image,
     resolve_deployment_filter,
 )
 from opi.services.project_validation import validate_project_structure
-from opi.services.redeploy import run_redeploy_hooks
 from opi.services.registry import (
     provisioning_services,
 )
 from opi.services.secrets import (
     BaseSecret,
 )
+from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_errors import TaskInputError
 
@@ -288,6 +288,7 @@ class ProjectManager:
         from opi.manager.pvc_manager import PVCManager
         from opi.manager.redis_manager import RedisManager
         from opi.manager.seaweedfs_manager import SeaweedfsManager
+        from opi.manager.vault_manager import VaultManager
 
         # DatabaseManager will be lazily initialized on first access
         # This allows us to determine the correct database host based on project services
@@ -297,10 +298,30 @@ class ProjectManager:
         self._keycloak_manager = KeycloakManager(self)
         self._redis_manager = RedisManager(self)
         self._mail_manager = MailManager(self)
+        self._vault_manager = VaultManager(self)
         self._argo_manager = ArgoManager(self)
         self._bootstrap_manager = BootstrapManager(self)
         self._delete_project_manager = DeleteProjectManager(self)
         self._pvc_manager = PVCManager(self)
+
+    async def get_manager(self, manager_key: ManagerKey) -> Any:  # noqa: ANN401  # one of the service managers, which share no base
+        """The manager a service delegates to, by key.
+
+        Database is special (an async ensure); the rest are plain attributes, so a dict
+        lookup does. The enum makes the set exhaustive at type-check time, so a bad key is a
+        pyright error and not a failure halfway through a provision or a teardown.
+        """
+        if manager_key is ManagerKey.DATABASE:
+            return await self._ensure_database_manager()
+        return {
+            ManagerKey.MINIO: self._minio_manager,
+            ManagerKey.SEAWEEDFS: self._seaweedfs_manager,
+            ManagerKey.REDIS: self._redis_manager,
+            ManagerKey.KEYCLOAK: self._keycloak_manager,
+            ManagerKey.PVC: self._pvc_manager,
+            ManagerKey.MAIL: self._mail_manager,
+            ManagerKey.VAULT: self._vault_manager,
+        }[manager_key]
 
     async def __aenter__(self) -> ProjectManager:
         return self
@@ -376,11 +397,12 @@ class ProjectManager:
                     )
                 logger.info(f"Initializing DatabaseManager with namespace-specific PostgreSQL: {db_host}")
         else:
-            # Shared database
-            db_host = settings.DATABASE_HOST
+            # Shared database: version decides host, not DATABASE_HOST (OPI's own db).
+            version = postgres_version(project_data)
+            db_host = get_database_server(settings.CLUSTER_MANAGER, version)
             admin_username = settings.DATABASE_ADMIN_NAME
             admin_password = settings.DATABASE_ADMIN_PASSWORD
-            logger.info(f"Initializing DatabaseManager with shared PostgreSQL: {db_host}")
+            logger.info(f"Initializing DatabaseManager with shared PostgreSQL {version}: {db_host}")
 
         self._database_manager = DatabaseManager(
             self, db_host=db_host, admin_username=admin_username, admin_password=admin_password
@@ -1739,6 +1761,7 @@ class ProjectManager:
                         mail_manager=self._mail_manager,
                         clone_interrupted=current_deployment_name in interrupted_clones,
                         rotate_credentials=rotate_credentials,
+                        get_manager=self.get_manager,
                     )
                     with rollout_phase(PHASE_PROVISION):
                         for provider in provisioning_services():
@@ -2139,16 +2162,6 @@ class ProjectManager:
         """Add an existing component to a deployment that does not yet include it."""
         return await ComponentMutations(self).add_component_to_deployment(deployment_name, component_name, image)
 
-    async def upsert_registry_by_secret(self, name: str, url: str, secret_name: str) -> dict[str, Any]:
-        """Add or update a registry that references a pre-existing Kubernetes secret."""
-        return await RegistryMutations(self).upsert_registry_by_secret(name, url, secret_name)
-
-    async def upsert_registry_by_credentials(
-        self, name: str, url: str, username: str | None, password: str
-    ) -> dict[str, Any]:
-        """Add or update a registry with username/password credentials."""
-        return await RegistryMutations(self).upsert_registry_by_credentials(name, url, username, password)
-
     async def update_image_and_regenerate(
         self,
         deployment_name: str,
@@ -2192,100 +2205,33 @@ class ProjectManager:
 
         project_name = await self.get_name()
 
-        # Normalize image to lowercase (OCI spec requirement)
-        new_image_url, image_was_normalized = normalize_container_image(new_image_url)
-
         logger.info(f"Updating image for {project_name}/{deployment_name}/{component_name} to {new_image_url}")
 
-        # 1. Load project data
         project_data = await self.get_contents()
+        replacement = ImageReplacement(
+            deployment_name=deployment_name,
+            component_name=component_name,
+            image=new_image_url,
+            registry=registry,
+            service_actions=service_actions,
+        )
+        # The same change the API entrance applies, so a task that was already queued when
+        # this version started writes exactly what a fresh request would (RC-530).
+        try:
+            written = await apply_update_image(project_data, project_name, replacement)
+        except ProjectChangeError as refusal:
+            if refusal.error_type == "registry_not_found":
+                raise ValueError(str(refusal)) from refusal
+            raise TaskInputError(str(refusal), error_type=refusal.error_type) from refusal
 
-        # 2. Validate registry exists if provided
-        if registry:
-            registries = self._project_file_handler.extract_registries(project_data)
-            registry_names = [r.get("name") for r in registries]
-            if registry not in registry_names:
-                raise ValueError(
-                    f"Registry '{registry}' not found in project '{project_name}'. "
-                    f"Available registries: {registry_names or 'none'}"
-                )
+        new_image_url = written.image
+        image_was_normalized = written.normalized
+        old_image = written.old_image
+        state_notices = written.state_cleared
+        generation_changes = written.storage_generations
 
-        # 3. Find the deployment WITHIN project_data -- the exact dict we save below.
-        # Using get_deployment_by_name() here was the bug: it runs its own get_contents(),
-        # so it returns a SEPARATE copy of the project, and setting comp["image"] on it
-        # never reached the project_data that gets committed. The store then saw no diff
-        # (current == data) and committed nothing, silently dropping the image update.
-        # Match get_deployments' cluster filter so we pick the same deployment it would.
-        deployment = Project(project_data).find("deployments", name=deployment_name, cluster=settings.CLUSTER_MANAGER)
-        if not deployment:
-            # TaskInputError and not ValueError: this is no outage but a request that cannot
-            # be met, so the worker makes a lasting failure of it WITH a reason the caller can
-            # read. The same word the other paths here already use.
-            raise TaskInputError(
-                f"Deployment '{deployment_name}' not found in project '{project_name}'",
-                error_type="deployment_not_found",
-            )
-
-        # 3. Find component in deployment
-        component_found = False
-        old_image = None
-        for comp in deployment.get("components", []):
-            if comp.get("reference") == component_name:
-                component_found = True
-                old_image = comp.get("image")
-                comp["image"] = new_image_url
-                if registry:
-                    set_deployment_component_registry(comp, registry)
-                    logger.info(f"Set registry '{registry}' on component '{component_name}'")
-                break
-
-        if not component_found:
-            raise TaskInputError(
-                f"Component '{component_name}' not found in deployment '{deployment_name}' of project '{project_name}'",
-                error_type="component_not_found",
-            )
-
-        logger.info(f"Updated image: {old_image} -> {new_image_url}")
-
-        # A new image replaces what ran here, so every state a service recorded about the
-        # old content is cleared -- by the services themselves, through the hook. This
-        # used to be one hardcoded ``if`` for image-pull disables plus a call into
-        # sleep-mode, which left an OOM-disabled component switched off after its image
-        # was fixed (RC-37).
-        state_notices = await run_redeploy_hooks(project_name, project_data, deployment, [component_name])
-
-        # 4. Process service actions (e.g., increment PVC generations for persistent-storage)
-        generation_changes = {}
-        if service_actions:
-            # Handle persistent-storage service actions
-            persistent_storage_actions = service_actions.get("persistent-storage", {})
-            storage_refs = persistent_storage_actions.get("reference", {})
-
-            for storage_name, storage_config in storage_refs.items():
-                action = storage_config.get("action")
-
-                if action == "recreate":
-                    # Get current generation
-                    current_gen = self._project_file_handler.get_storage_generation(
-                        project_data, deployment_name, component_name, storage_name
-                    )
-                    new_gen = current_gen + 1
-
-                    # Set new generation
-                    self._project_file_handler.set_storage_generation(
-                        project_data, deployment_name, component_name, storage_name, new_gen
-                    )
-
-                    generation_changes[storage_name] = {"old": current_gen, "new": new_gen}
-                    logger.info(
-                        f"Incremented generation for {component_name}/{storage_name}: {current_gen} -> {new_gen}"
-                    )
-
-        # 5 + 6. Validate (schema + structural), save and commit through the single path
-        commit_msg = f"Update {component_name} image to {new_image_url}"
-        if generation_changes:
-            storage_list = ", ".join(generation_changes.keys())
-            commit_msg += f" and recreate PVCs: {storage_list}"
+        # Validate (schema + structural), save and commit through the single path
+        commit_msg = image_commit_message(replacement)
         commit_step = self._begin_step(steps.IMAGE_SAVE)
         try:
             await self.save_and_commit_project(project_data, commit_msg)

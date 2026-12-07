@@ -1,7 +1,8 @@
 """``release_component_resource_pin``: the portal button "Laat de tuner dit weer regelen" (RC-518).
 
-Reads fresh from git (never the cache), writes only when something was actually released,
-and rejects an unknown field or component with a 404 before anything is read.
+Reads fresh from git (never the cache) and rejects an unknown field or component with a 404
+before anything is read. Since RC-530 the write goes through the one use case, so the save is
+unconditional and the store turns a byte-identical result into no commit.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ COMPONENT = "api"
 
 
 def _request(htmx: bool = False) -> SimpleNamespace:
-    return SimpleNamespace(headers={"HX-Request": "true"} if htmx else {})
+    return SimpleNamespace(headers={"HX-Request": "true"} if htmx else {}, state=SimpleNamespace())
 
 
 def _store_with_component(component: str = COMPONENT) -> MagicMock:
@@ -97,6 +98,7 @@ async def test_a_pinned_field_is_released_and_committed() -> None:
         patch("opi.web.router.get_current_user", return_value={"email": "x@example.com"}),
         patch("opi.web.router.get_project_store", return_value=_store_with_component()),
         patch("opi.manager.project_manager.ProjectManager", return_value=pm),
+        patch("opi.http.auth.request_authority.authorize"),
     ):
         response = await release_component_resource_pin(_request(), PROJECT, COMPONENT, "limits_memory")
 
@@ -108,7 +110,7 @@ async def test_a_pinned_field_is_released_and_committed() -> None:
 
 
 async def test_an_unpinned_field_writes_nothing() -> None:
-    """The field was never pinned, so there is nothing to release and nothing to commit."""
+    """The field was never pinned, so there is nothing to release and the result is unchanged."""
     project_data = {
         "name": PROJECT,
         "components": [
@@ -122,10 +124,14 @@ async def test_an_unpinned_field_writes_nothing() -> None:
         patch("opi.web.router.get_current_user", return_value={"email": "x@example.com"}),
         patch("opi.web.router.get_project_store", return_value=_store_with_component()),
         patch("opi.manager.project_manager.ProjectManager", return_value=pm),
+        patch("opi.http.auth.request_authority.authorize"),
     ):
         await release_component_resource_pin(_request(), PROJECT, COMPONENT, "limits_memory")
 
-    pm.save_and_commit_project.assert_not_awaited()
+    # The save is unconditional since this write goes through the one use case; what it must
+    # not do is change anything, and a byte-identical result is no commit in the store.
+    committed = pm.save_and_commit_project.await_args.args[0]
+    assert committed["components"][0]["resources"] == {"requests": {"memory": "64Mi"}, "limits": {"memory": "256Mi"}}
     pm.close.assert_awaited_once()
 
 
@@ -141,6 +147,7 @@ async def test_an_htmx_request_gets_an_hx_redirect() -> None:
         patch("opi.web.router.get_current_user", return_value={"email": "x@example.com"}),
         patch("opi.web.router.get_project_store", return_value=_store_with_component()),
         patch("opi.manager.project_manager.ProjectManager", return_value=pm),
+        patch("opi.http.auth.request_authority.authorize"),
     ):
         response = await release_component_resource_pin(_request(htmx=True), PROJECT, COMPONENT, "limits_memory")
 
@@ -157,6 +164,7 @@ async def test_the_project_manager_is_always_closed_even_on_failure() -> None:
         patch("opi.web.router.get_current_user", return_value={"email": "x@example.com"}),
         patch("opi.web.router.get_project_store", return_value=_store_with_component()),
         patch("opi.manager.project_manager.ProjectManager", return_value=pm),
+        patch("opi.http.auth.request_authority.authorize"),
         pytest.raises(RuntimeError),
     ):
         await release_component_resource_pin(_request(), PROJECT, COMPONENT, "limits_memory")

@@ -20,7 +20,7 @@
     {
      "name": "kubectl",
      "file": "opi/connectors/kubectl.py",
-     "uses": 44
+     "uses": 45
     }
    ],
    "services": [
@@ -174,7 +174,7 @@
     {
      "name": "keycloak",
      "file": "opi/connectors/keycloak.py",
-     "uses": 15
+     "uses": 16
     }
    ],
    "services": [
@@ -266,6 +266,10 @@
     {
      "file": "features/postgresql-tls.md",
      "title": "TLS naar de gedeelde PostgreSQL"
+    },
+    {
+     "file": "features/postgresql-versie-kiezen.md",
+     "title": "PostgreSQL-versie kiezen: 17 of 18"
     }
    ]
   },
@@ -317,7 +321,7 @@
     {
      "name": "minio_mc",
      "file": "opi/connectors/minio_mc.py",
-     "uses": 8
+     "uses": 9
     }
    ],
    "services": [
@@ -664,11 +668,26 @@
    "docs": []
   },
   {
+   "id": "openbao",
+   "title": "OpenBao",
+   "group": "platform",
+   "layer": "zad",
+   "what": "Een kluis per project: het team bewaart er zijn eigen secrets.",
+   "clusters": {
+    "odcn": "uit",
+    "odcn-staging": "uit",
+    "sandboxed-local": "aan"
+   },
+   "connectors": [],
+   "services": [],
+   "docs": []
+  },
+  {
    "id": "vault",
    "title": "Vault",
    "group": "platform",
    "layer": "zad",
-   "what": "Geheimenbeheer; staat in productie uit.",
+   "what": "Oude, uitgezette HashiCorp Vault; vervangen door OpenBao.",
    "clusters": {
     "odcn": "uit",
     "odcn-staging": "afwezig",

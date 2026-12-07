@@ -80,6 +80,11 @@ async def _run(endpoint: Any, path_params: dict[str, str], data: dict[str, Any],
         patch("opi.web.router.get_project_store", return_value=store),
         patch("opi.http.task_helpers.get_project_store", return_value=store),
         patch("opi.web.router.is_user_authorized_for_project", return_value=True),
+        # Deleting a component writes in the request since RC-530; the task left is the rollout.
+        patch(
+            "opi.web.router.run_entrance",
+            new=AsyncMock(return_value=SimpleNamespace(changed=True, rollout_deployments=None)),
+        ),
         patch("opi.web.router.create_task_and_render_progress", new=AsyncMock(return_value="getaakt")) as create_task,
     ):
         await enforce_route_action(request)

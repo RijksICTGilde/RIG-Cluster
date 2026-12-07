@@ -115,7 +115,13 @@ async def opstelling(
     """
     private_key, public_key = startup_live.new_platform_keys()
     with pytest.MonkeyPatch.context() as patch:
-        startup_live.patch_settings(patch, forgejo, platform_private_key=private_key, platform_public_key=public_key)
+        startup_live.patch_settings(
+            patch,
+            forgejo,
+            platform_private_key=private_key,
+            platform_public_key=public_key,
+            temp_dir=tmp_path_factory.mktemp("temp"),
+        )
         startup_live.enable_background_tasks(patch)
         startup_live.resolve_platform_names(patch)
         # An empty cluster comes with an empty disk: a copy left by an earlier run holds the
@@ -257,6 +263,7 @@ async def _assert_the_platform_repos_are_warm(forgejo: forgejo_live.ForgejoApi, 
 
     namen = {project.name for project in get_project_store().get_all()}
     assert PROJECT in namen, f"{step}: het projectbestand uit git staat niet in de cache: {sorted(namen)}"
+    startup_live.assert_warm_worktree_is_the_setup()
 
 
 def _assert_both_mail_accounts_are_there(relay: RelayApi, kubectl: kubernetes_live.Kubectl, *, step: str) -> None:

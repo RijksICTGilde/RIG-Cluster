@@ -85,7 +85,7 @@ State is stored as JSON files under `{TEMP_DIR}/wizard-sessions/{token}.json`.
 | File | Role |
 |------|------|
 | `opi/web/router_detail_edit.py` | Modal wizard routes and submission logic |
-| `opi/forms/wizard/save.py` | `apply_modal_edit()` - the whole save path, no I/O |
+| `opi/forms/wizard/save.py` | `apply_modal_edit()` - the portal's way into `opi/forms/editables/engine.py` |
 | `opi/forms/wizard/write_set.py` | Which paths a flow may write, derived from its editables |
 | `opi/forms/wizard/resolver.py` | `resolve_active_section_ids()` - conditional section resolution |
 | `opi/forms/wizard/session.py` | Modal wizard session state (file-based store) |

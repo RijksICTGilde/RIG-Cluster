@@ -1,0 +1,90 @@
+{% if section == 'container' %}
+        - name: vault
+          {# Het OpenBao-image zelf: het draagt de bao-CLI, en meer dan inloggen en lezen
+             doet deze stap niet. Een eigen image zou een tweede ding zijn om te
+             onderhouden en bij te werken. #}
+          image: {{ vault.image | tojson }}
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            {# Wachten en niet falen zolang de vault er niet is: de pod staat dan op
+               Init:0/1 en niet in CrashLoopBackOff, en de draaiende versie van de
+               applicatie merkt er niets van. Falen doet deze stap alleen op een definitief
+               antwoord: geen recht, of een sleutel die er niet is. Zie features/vault.md. #}
+            - |
+              umask 077
+              until token=$(bao write -field=token "auth/$JWT_MOUNT/login" role="$ROLE" jwt=@"$TOKEN_FILE" 2>&1); do
+                echo "vault-init: inloggen lukt nog niet, over 5s opnieuw: $token"
+                sleep 5
+              done
+              export VAULT_TOKEN="$token"
+              for key in $KEYS; do
+                {# Waarde rechtstreeks naar bestand; $(...) zou afsluitende newline van meerregelige waarden wegstrippen. #}
+                until output=$(bao kv get -mount="$KV_MOUNT" -field=value "$KV_PATH/$key" 2>&1 >"$SECRETS_PATH/$key"); do
+                  case "$output" in
+                    *"permission denied"*|*"preflight capability check"*)
+                      echo "vault-init: geen recht op sleutel '$key'" >&2; exit 1 ;;
+                    *"No value found"*|*"Not Found"*)
+                      echo "vault-init: sleutel '$key' staat niet in de vault" >&2; exit 1 ;;
+                    *"field 'value'"*)
+                      echo "vault-init: sleutel '$key' heeft geen veld 'value'" >&2; exit 1 ;;
+                  esac
+                  echo "vault-init: sleutel '$key' nog niet te lezen, over 5s opnieuw"
+                  sleep 5
+                done
+                echo "vault-init: sleutel '$key' staat klaar"
+              done
+          env:
+            - name: VAULT_ADDR
+              value: {{ vault.address | tojson }}
+            - name: JWT_MOUNT
+              value: {{ vault.jwt_mount | tojson }}
+            - name: ROLE
+              value: {{ vault.role | tojson }}
+            - name: KV_MOUNT
+              value: {{ vault.kv_mount | tojson }}
+            - name: KV_PATH
+              value: {{ vault.kv_path | tojson }}
+            - name: KEYS
+              {# key_names en niet keys: Jinja zoekt eerst een ATTRIBUUT, en `vault.keys`
+                 is dan de methode van de dict in plaats van de lijst. #}
+              value: {{ vault.key_names | join(' ') | tojson }}
+            - name: SECRETS_PATH
+              value: {{ vault.secrets_path | tojson }}
+            - name: TOKEN_FILE
+              value: {{ (vault.token_path ~ "/token") | tojson }}
+          volumeMounts:
+            - name: {{ vault.secrets_volume | tojson }}
+              mountPath: {{ vault.secrets_path | tojson }}
+            - name: {{ vault.token_volume | tojson }}
+              mountPath: {{ vault.token_path | tojson }}
+              readOnly: true
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "100m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+{% elif section == 'volumes' %}
+        {# In geheugen en niet op schijf: de waarden staan nergens op een node. #}
+        - name: {{ vault.secrets_volume | tojson }}
+          emptyDir:
+            medium: Memory
+            sizeLimit: "1Mi"
+        - name: {{ vault.token_volume | tojson }}
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ vault.token_audience | tojson }}
+                  expirationSeconds: 3600
+{% endif %}

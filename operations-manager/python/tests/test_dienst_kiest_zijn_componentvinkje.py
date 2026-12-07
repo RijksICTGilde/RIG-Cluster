@@ -29,6 +29,9 @@ NIET_PER_COMPONENT = {
     ServiceType.DEPLOYMENT_HEALTH,
     ServiceType.RESOURCE_TUNING,
     ServiceType.DEPLOYMENT_SHUTDOWN,
+    # The keys belong to the deployment and every component of that deployment reads the
+    # same files, so there is no per-component choice to make (RC-528).
+    ServiceType.VAULT,
 }
 
 
@@ -56,7 +59,7 @@ def test_de_declaratie_klopt_met_de_lagen(service_type: ServiceType) -> None:
 
 
 @pytest.mark.parametrize("service_type", sorted(NIET_PER_COMPONENT, key=lambda s: s.value), ids=lambda s: s.value)
-def test_de_zes_zonder_vinkje_declareren_dat(service_type: ServiceType) -> None:
+def test_de_diensten_zonder_vinkje_declareren_dat(service_type: ServiceType) -> None:
     assert SERVICES[service_type].definition.selectable_per_component is False
 
 

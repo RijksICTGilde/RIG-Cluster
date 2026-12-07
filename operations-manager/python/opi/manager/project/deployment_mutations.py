@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
+from opi.core.config import settings
 from opi.forms.editables.enforcers import DomainConfigEnforcer, FieldWarning
+from opi.manager.project.errors import ProjectChangeError, result_from_error
 from opi.manager.project.notices import approval_notices, certificate_warnings
 from opi.services.approvals import ensure_approval_requests
+from opi.services.catalog.image_registries.resolution import set_deployment_component_registry
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, set_domain_setting
 from opi.services.clone_validation import derive_deployment_from_source, resolve_clone_source_deployment
 from opi.services.project import Project
 from opi.services.project_environment import Omgeving, environment_markings, log_production_downgrades
+from opi.services.project_file_handler import ProjectFileHandler
 from opi.services.project_store import ConcurrencyError, ConflictError
 from opi.services.project_utils import normalize_container_image
 from opi.services.project_validation import validate_component_references
@@ -282,34 +286,51 @@ class DeploymentMutations:
     async def _upsert_deployment_once(self, request: DeploymentUpsertRequest) -> dict[str, Any]:
         """One attempt at creating or updating a deployment; ``upsert_deployment`` retries.
 
-        An absent deployment is created, an existing one has its component images updated.
-        ``clone_from`` is honoured on create, and on update only with ``force_clone``:
-        cloning an existing deployment's config over itself is otherwise a silent reset of
-        everything the owner changed since.
+        The change itself is ``apply_upsert_deployment``, the same function the API entrance
+        runs, so a task that was already queued when this version started applies exactly
+        what a fresh request would.
         """
         try:
             project_data = await self._host.get_contents()
             project_name = await self._host.get_name()
 
-            # V2 validates synchronously (400 to caller), but project changes between accept
-            # and run, so we validate here too.
-            validation_result = self._validate_component_references(project_data, request.components, "deployment")
-            if not validation_result["success"]:
-                return {
-                    "success": False,
-                    "created": False,
-                    "error": validation_result["error"],
-                    "error_type": "invalid_component_references",
-                }
-
             # The markings from BEFORE this change, so a downgrade away from production can
             # be reported once the new state is there.
             environment_before = environment_markings(project_data)
 
-            if await self._deployment_exists(request.deployment_name):
-                return await self._update_deployment(request, project_data, project_name, environment_before)
-            return await self._create_deployment(request, project_data, project_name)
+            written = await apply_upsert_deployment(project_data, project_name, request)
+            # The whole catalog walk and not publish-on-web alone: send-email declares two
+            # approvals at deployment level, which an upsert can introduce directly or copy
+            # in with a clone-from. The entrance gets this from the guard in update_project;
+            # this path writes the whole file itself, so it asks here.
+            ensure_approval_requests(project_data)
+            await self._host.save_and_commit_project(
+                project_data, upsert_commit_message(request, project_name, written)
+            )
 
+            # After the save: if it refused the change, nothing was downgraded.
+            log_production_downgrades(
+                environment_before,
+                environment_markings(project_data),
+                project_name=project_name,
+                actor=request.actor or "de API",
+            )
+
+            result: dict[str, Any] = {
+                "success": True,
+                "created": written.created,
+                "error": None,
+                "error_type": None,
+                "approvals": approval_notices(project_data, request.deployment_name),
+            }
+            if written.warnings:
+                result["warnings"] = written.warnings
+            if written.state_cleared:
+                result["state_cleared"] = written.state_cleared
+            return result
+
+        except ProjectChangeError as refusal:
+            return {"created": False, **result_from_error(refusal)}
         except ConflictError, ConcurrencyError:
             # Retried by upsert_deployment on a fresh read. Must propagate, not become a
             # generic error dict, or the retry never sees it.
@@ -319,209 +340,276 @@ class DeploymentMutations:
             logger.exception(error_msg)
             return {"success": False, "created": False, "error": error_msg, "error_type": "internal_error"}
 
-    async def _deployment_exists(self, deployment_name: str) -> bool:
-        """Whether the project already has a deployment of this name, on any cluster."""
-        deployments = await self._host.get_deployments(cluster_filter=False)
-        return any(deployment.get("name") == deployment_name for deployment in deployments)
 
-    def _apply_deployment_settings(
-        self, request: DeploymentUpsertRequest, deployment: dict[str, Any], project_data: dict[str, Any]
-    ) -> None:
-        """Write the requested environment, domain and clone settings onto the deployment."""
-        if request.environment is not None:
-            # .value: the v1 route passes an enum member, and the YAML dumper knows plain
-            # strings only.
-            deployment["environment"] = Omgeving(request.environment).value
+@dataclass(frozen=True)
+class ImageReplacement:
+    """One image replacement as its entrance states it."""
 
-        if request.domain_format is not None:
-            set_domain_setting(deployment, DomainSetting.DOMAIN_FORMAT, request.domain_format)
-        if request.subdomain is not None:
-            set_domain_setting(deployment, DomainSetting.SUBDOMAIN, request.subdomain)
-        if request.base_domain is not None:
-            set_domain_setting(deployment, DomainSetting.BASE_DOMAIN, request.base_domain)
+    deployment_name: str
+    component_name: str
+    image: str
+    registry: str | None = None
+    #: Service-specific actions, today only ``persistent-storage`` asking for a recreate.
+    service_actions: dict[str, Any] | None = None
 
-        if request.clone_from and request.force_clone:
-            resolve_clone_source_deployment(project_data, request.clone_from, request.deployment_name)
-            deployment["clone-from"] = {
-                "type": "deployment",
-                "reference": request.clone_from,
-                "mode": "once",
-            }
-            logger.info(f"Setting clone-from to deployment '{request.clone_from}' (force_clone=true)")
 
-    async def _domain_validation(
-        self, request: DeploymentUpsertRequest, project_data: dict[str, Any]
-    ) -> tuple[dict[str, Any] | None, list[str]]:
-        """The error result when the requested domain config is invalid, plus the warnings.
+@dataclass
+class ImageWritten:
+    """What the replacement produced, for the answer of the entrance."""
 
-        Gated on the request actually setting a domain field, so an image-only update never
-        fails on a deployment whose domain config predates this check.
-        """
-        if not request.changes_domain_settings:
-            return None, []
+    old_image: str | None = None
+    image: str = ""
+    normalized: bool = False
+    storage_generations: dict[str, dict[str, int]] = field(default_factory=dict)
+    state_cleared: list[str] = field(default_factory=list)
 
-        domain_error = await self._enforce_domain_config(project_data, request.deployment_name)
-        if domain_error:
-            return {
-                "success": False,
-                "created": False,
-                "error": domain_error,
-                "error_type": "domain_validation",
-            }, []
-        return None, list(certificate_warnings(project_data, request.deployment_name))
 
-    async def _update_deployment(
-        self,
-        request: DeploymentUpsertRequest,
-        project_data: dict[str, Any],
-        project_name: str,
-        environment_before: dict[str, Omgeving],
-    ) -> dict[str, Any]:
-        """Apply the request to the deployment that is already there, and commit."""
-        logger.info(f"Updating existing deployment '{request.deployment_name}' in project '{project_name}'")
+async def apply_update_image(
+    project_data: dict[str, Any], project_name: str, replacement: ImageReplacement
+) -> ImageWritten:
+    """Replace the image of one component inside one deployment of *project_data*.
 
-        change_parts: list[str] = []
+    Pure data: no read and no save, so the route that writes in the request and the task that
+    still carries an old payload apply the same change.
+    """
+    handler = ProjectFileHandler()
+    image, was_normalized = normalize_container_image(replacement.image)
 
-        normalized_warnings: list[str] = []
-        deployment = Project(project_data).find("deployments", name=request.deployment_name)
-        if deployment is not None:
-            normalized_warnings = _apply_component_images(request, deployment, change_parts)
-            self._apply_deployment_settings(request, deployment, project_data)
-
-        domain_error, certificate_notes = await self._domain_validation(request, project_data)
-        if domain_error:
-            return domain_error
-        normalized_warnings.extend(certificate_notes)
-
-        # The services clear what they recorded about the old content through this hook
-        # (RC-37), for the components this call names.
-        state_notices: list[str] = []
-        if deployment is not None:
-            state_notices = await run_redeploy_hooks(
-                project_name,
-                project_data,
-                deployment,
-                [component.reference for component in request.components],
+    if replacement.registry:
+        names = [entry.get("name") for entry in handler.extract_registries(project_data)]
+        if replacement.registry not in names:
+            raise ProjectChangeError(
+                f"Registry '{replacement.registry}' not found in project '{project_name}'. "
+                f"Available registries: {names or 'none'}",
+                "registry_not_found",
             )
 
-        # The whole catalog walk and not publish-on-web alone: send-email declares two
-        # approvals at deployment level, which an upsert can introduce directly or copy in
-        # with a clone-from. It is the same function the portal's save paths run.
-        ensure_approval_requests(project_data)
-
-        commit_message = _update_commit_message(request, project_name, change_parts)
-
-        await self._host.save_and_commit_project(project_data, commit_message)
-
-        # After the save: if it refused the change, nothing was downgraded.
-        log_production_downgrades(
-            environment_before,
-            environment_markings(project_data),
-            project_name=project_name,
-            actor=request.actor or "de API",
+    deployment = Project(project_data).find(
+        "deployments", name=replacement.deployment_name, cluster=settings.CLUSTER_MANAGER
+    )
+    if not deployment:
+        raise ProjectChangeError(
+            f"Deployment '{replacement.deployment_name}' not found in project '{project_name}'",
+            "deployment_not_found",
         )
 
-        logger.info(f"Successfully updated deployment '{request.deployment_name}' in project '{project_name}'")
-        result: dict[str, Any] = {
-            "success": True,
-            "created": False,
-            "error": None,
-            "error_type": None,
-            "approvals": approval_notices(project_data, request.deployment_name),
-        }
-        if normalized_warnings:
-            result["warnings"] = normalized_warnings
-        if state_notices:
-            result["state_cleared"] = state_notices
-        return result
-
-    async def _create_deployment(
-        self, request: DeploymentUpsertRequest, project_data: dict[str, Any], project_name: str
-    ) -> dict[str, Any]:
-        """Build the deployment the request asks for, add it to the project, and commit."""
-        logger.info(f"Creating new deployment '{request.deployment_name}' in project '{project_name}'")
-
-        draft = _build_new_deployment(request)
-        if request.clone_from:
-            _clone_onto_new_deployment(request, project_data, project_name, draft)
-        new_deployment = draft.deployment
-        normalized_warnings_create = draft.warnings
-
-        inference_error = _infer_missing_deployment_fields(new_deployment, project_data, project_name)
-        if inference_error:
-            return inference_error
-
-        # A project created through POST /api/v2/projects has no `deployments` key, so the
-        # first deployment added to it creates the list (RC-66).
-        project_data.setdefault("deployments", []).append(new_deployment)
-
-        domain_error, certificate_notes = await self._domain_validation(request, project_data)
-        if domain_error:
-            return domain_error
-        normalized_warnings_create.extend(certificate_notes)
-
-        # The whole catalog walk and not publish-on-web alone: send-email declares two
-        # approvals at deployment level, which an upsert can introduce directly or copy in
-        # with a clone-from. It is the same function the portal's save paths run.
-        ensure_approval_requests(project_data)
-
-        # Run on a create as well: there is no earlier state to clear, but a service also
-        # sets here what a rollout implies, such as sleep-mode starting its clock (RC-37).
-        state_notices_create = await run_redeploy_hooks(
-            project_name,
-            project_data,
-            new_deployment,
-            [component.reference for component in request.components],
+    written = ImageWritten(image=image, normalized=was_normalized)
+    for entry in deployment.get("components", []):
+        if entry.get("reference") != replacement.component_name:
+            continue
+        written.old_image = entry.get("image")
+        entry["image"] = image
+        if replacement.registry:
+            set_deployment_component_registry(entry, replacement.registry)
+        break
+    else:
+        raise ProjectChangeError(
+            f"Component '{replacement.component_name}' not found in deployment "
+            f"'{replacement.deployment_name}' of project '{project_name}'",
+            "component_not_found",
         )
 
-        commit_message = f"Add deployment '{request.deployment_name}' to project '{project_name}'"
-        if request.clone_from:
-            commit_message += f" (cloned from '{request.clone_from}')"
+    # New content replaces what ran here, so every state a service recorded about the old
+    # content is cleared, by the services themselves (RC-37).
+    written.state_cleared = await run_redeploy_hooks(
+        project_name, project_data, deployment, [replacement.component_name]
+    )
 
-        await self._host.save_and_commit_project(project_data, commit_message)
+    storage = (replacement.service_actions or {}).get("persistent-storage", {}).get("reference", {})
+    for storage_name, wish in storage.items():
+        if wish.get("action") != "recreate":
+            continue
+        current = int(
+            handler.get_storage_generation(
+                project_data, replacement.deployment_name, replacement.component_name, storage_name
+            )
+            or 0
+        )
+        handler.set_storage_generation(
+            project_data, replacement.deployment_name, replacement.component_name, storage_name, current + 1
+        )
+        written.storage_generations[storage_name] = {"old": current, "new": current + 1}
+    return written
 
-        logger.info(f"Successfully created deployment '{request.deployment_name}' in project '{project_name}'")
-        result_create: dict[str, Any] = {
-            "success": True,
-            "created": True,
-            "error": None,
-            "error_type": None,
-            "approvals": approval_notices(project_data, request.deployment_name),
-        }
-        if normalized_warnings_create:
-            result_create["warnings"] = normalized_warnings_create
-        if state_notices_create:
-            result_create["state_cleared"] = state_notices_create
-        return result_create
 
-    async def _enforce_domain_config(self, project_data: dict[str, Any], deployment_name: str) -> str | None:
-        """Run the shared domain enforcer against an upserted deployment.
+def image_commit_message(replacement: ImageReplacement) -> str:
+    """The commit message of an image replacement, the PVCs it recreates named.
 
-        Reuses the wizard's ``DomainConfigEnforcer``, so the API enforces the same
-        cross-field domain rules, notably that a dot-separated URL format requires a
-        domain that supports dots (a dash-only ODCN domain with a dot format produces an
-        unreachable multi-label hostname).
+    Read off the request and not off the result, because the message is fixed before the
+    merge runs. The recreates are what the caller asked for, which is what a reader of the
+    history wants to know.
+    """
+    image, _ = normalize_container_image(replacement.image)
+    message = f"Update {replacement.component_name} image to {image}"
+    recreated = sorted(
+        name
+        for name, wish in (
+            (replacement.service_actions or {}).get("persistent-storage", {}).get("reference", {})
+        ).items()
+        if wish.get("action") == "recreate"
+    )
+    if recreated:
+        message += f" and recreate PVCs: {', '.join(recreated)}"
+    return message
 
-        A ``FieldWarning`` is not a violation: the enforcer raises it for a domain or
-        subdomain that is on request, which ``ensure_domain_requests`` then creates. The
-        caller reads back where it stands under ``approvals``.
 
-        Returns an error message on violation, or None when the config is valid.
-        """
-        index = deployment_index(project_data, deployment_name)
-        if index is None:
-            return None
+@dataclass
+class UpsertWritten:
+    """What one upsert produced, for the answer of the entrance that asked for it.
+
+    No approvals: a request is recorded by ``EditGuard.APPROVAL_REQUESTS`` after the merge,
+    so the entrance reads them off the saved state (``approval_notices(result.after, ...)``)
+    like every other route does.
+    """
+
+    created: bool = False
+    warnings: list[str] = field(default_factory=list)
+    state_cleared: list[str] = field(default_factory=list)
+    change_parts: list[str] = field(default_factory=list)
+
+
+async def apply_upsert_deployment(
+    project_data: dict[str, Any], project_name: str, request: DeploymentUpsertRequest
+) -> UpsertWritten:
+    """Create or update one deployment in *project_data*, with everything that belongs to it.
+
+    Pure data: no read and no save, so the route that writes in the request and the task that
+    still carries an old payload apply the same change. An absent deployment is created, an
+    existing one has its component images and its settings written.
+
+    Raises:
+        ProjectChangeError: when the upsert cannot be made; ``error_type`` says why.
+    """
+    refusal = validate_component_references(project_data, request.components, "deployment")
+    if not refusal["success"]:
+        raise ProjectChangeError(refusal["error"], "invalid_component_references")
+
+    exists = any(
+        entry.get("name") == request.deployment_name
+        for entry in project_data.get("deployments") or []
+        if isinstance(entry, dict)
+    )
+    written = UpsertWritten(created=not exists)
+    if exists:
+        await _write_existing_deployment(project_data, project_name, request, written)
+    else:
+        await _write_new_deployment(project_data, project_name, request, written)
+
+    return written
+
+
+async def _write_existing_deployment(
+    project_data: dict[str, Any], project_name: str, request: DeploymentUpsertRequest, written: UpsertWritten
+) -> None:
+    """Apply the request to the deployment that is already there."""
+    deployment = Project(project_data).find("deployments", name=request.deployment_name)
+    if deployment is not None:
+        written.warnings.extend(_apply_component_images(request, deployment, written.change_parts))
+        _apply_deployment_settings(request, deployment, project_data)
+    await _refuse_invalid_domain_config(project_data, project_name, request)
+    written.warnings.extend(certificate_warnings(project_data, request.deployment_name))
+    if deployment is not None:
+        # The services clear what they recorded about the old content, for the components
+        # this call names (RC-37).
+        written.state_cleared = await run_redeploy_hooks(
+            project_name, project_data, deployment, [component.reference for component in request.components]
+        )
+
+
+async def _write_new_deployment(
+    project_data: dict[str, Any], project_name: str, request: DeploymentUpsertRequest, written: UpsertWritten
+) -> None:
+    """Build the deployment the request asks for and add it to the project."""
+    draft = _build_new_deployment(request)
+    if request.clone_from:
         try:
-            await DomainConfigEnforcer(deployment_index=index).enforce(
-                project_data, {"project_name": await self._host.get_name()}
-            )
-        except FieldWarning as e:
-            logger.info("Domain on request for deployment '%s': %s", deployment_name, e)
-        except ValueError as e:  # FieldError is a ValueError subclass
-            return str(e)
-        return None
+            _clone_onto_new_deployment(request, project_data, project_name, draft)
+        except ValueError as error:
+            raise ProjectChangeError(str(error), "clone_source_not_found") from error
+    new_deployment = draft.deployment
+    written.warnings.extend(draft.warnings)
 
-    def _validate_component_references(
-        self, project_data: dict, components: list, context: str = "deployment"
-    ) -> dict[str, Any]:
-        return validate_component_references(project_data, components, context)
+    inference_error = _infer_missing_deployment_fields(new_deployment, project_data, project_name)
+    if inference_error:
+        raise ProjectChangeError(str(inference_error["error"]), str(inference_error["error_type"]))
+
+    # A project created through POST /api/v2/projects has no `deployments` key, so the first
+    # deployment added to it creates the list (RC-66).
+    project_data.setdefault("deployments", []).append(new_deployment)
+
+    await _refuse_invalid_domain_config(project_data, project_name, request)
+    written.warnings.extend(certificate_warnings(project_data, request.deployment_name))
+
+    # Run on a create as well: there is no earlier state to clear, but a service also sets
+    # here what a rollout implies, such as sleep-mode starting its clock (RC-37).
+    written.state_cleared = await run_redeploy_hooks(
+        project_name, project_data, new_deployment, [component.reference for component in request.components]
+    )
+
+
+def _apply_deployment_settings(
+    request: DeploymentUpsertRequest, deployment: dict[str, Any], project_data: dict[str, Any]
+) -> None:
+    """Write the requested environment, domain and clone settings onto the deployment."""
+    if request.environment is not None:
+        # .value: an entrance may pass an enum member, and the YAML dumper knows plain
+        # strings only.
+        deployment["environment"] = Omgeving(request.environment).value
+
+    for setting, value in (
+        (DomainSetting.DOMAIN_FORMAT, request.domain_format),
+        (DomainSetting.SUBDOMAIN, request.subdomain),
+        (DomainSetting.BASE_DOMAIN, request.base_domain),
+    ):
+        if value is not None:
+            set_domain_setting(deployment, setting, value)
+
+    if request.clone_from and request.force_clone:
+        resolve_clone_source_deployment(project_data, request.clone_from, request.deployment_name)
+        deployment["clone-from"] = {"type": "deployment", "reference": request.clone_from, "mode": "once"}
+        logger.info(f"Setting clone-from to deployment '{request.clone_from}' (force_clone=true)")
+
+
+async def domain_config_error(project_data: dict[str, Any], project_name: str, deployment_name: str) -> str | None:
+    """Why the domain config of this deployment is invalid, or None when it is valid.
+
+    The wizard's own ``DomainConfigEnforcer``, so the API enforces the same cross-field
+    rules, notably that a dot-separated URL format needs a domain that supports dots (a
+    dash-only ODCN domain with a dot format produces an unreachable multi-label hostname).
+
+    A ``FieldWarning`` is not a violation: the enforcer raises it for a domain or subdomain
+    that is on request, which ``ensure_approval_requests`` then records.
+    """
+    index = deployment_index(project_data, deployment_name)
+    if index is None:
+        return None
+    try:
+        await DomainConfigEnforcer(deployment_index=index).enforce(project_data, {"project_name": project_name})
+    except FieldWarning as warning:
+        logger.info("Domain on request for deployment '%s': %s", deployment_name, warning)
+    except ValueError as error:  # FieldError is a ValueError subclass
+        return str(error)
+    return None
+
+
+async def _refuse_invalid_domain_config(
+    project_data: dict[str, Any], project_name: str, request: DeploymentUpsertRequest
+) -> None:
+    """Refuse a domain config the shared enforcer rejects, when this call sets one.
+
+    Gated on the request actually setting a domain field, so an image-only update never fails
+    on a deployment whose domain config predates this check.
+    """
+    if not request.changes_domain_settings:
+        return
+    error = await domain_config_error(project_data, project_name, request.deployment_name)
+    if error:
+        raise ProjectChangeError(error, "domain_validation")
+
+
+def upsert_commit_message(request: DeploymentUpsertRequest, project_name: str, written: UpsertWritten) -> str:
+    """The commit message of an upsert: a create names its source, an update its fields."""
+    if written.created:
+        message = f"Add deployment '{request.deployment_name}' to project '{project_name}'"
+        return message + (f" (cloned from '{request.clone_from}')" if request.clone_from else "")
+    return _update_commit_message(request, project_name, written.change_parts)

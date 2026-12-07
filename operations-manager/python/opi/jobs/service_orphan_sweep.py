@@ -28,9 +28,9 @@ from opi.connectors.git_repo import argo_repo_config, credentials_from_repo_conf
 from opi.connectors.keycloak import create_keycloak_connector
 from opi.connectors.mail import MailRelayNotConfiguredError, create_mail_connector
 from opi.connectors.minio_mc import create_minio_connector
-from opi.connectors.postgres import create_postgres_connector
 from opi.core.config import settings
 from opi.jobs.reconciliation import _build_expected_resources
+from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.utils.naming import (
     MAIL_PROJECT_ACCOUNT_PREFIX,
@@ -191,32 +191,47 @@ async def sweep(
 
     actual_databases: set[str] = set()
 
-    # PostgreSQL databases
+    # PostgreSQL databases, on every shared server: a project on PostgreSQL 18 has its
+    # database on the other cluster, and reading only the default one would report every
+    # 18 database as absent. A server that does not answer degrades the report (its error is
+    # recorded) instead of failing the sweep.
     try:
-        postgres = create_postgres_connector(
-            host=settings.DATABASE_HOST,
-            admin_username=settings.DATABASE_ADMIN_NAME,
-            admin_password=settings.DATABASE_ADMIN_PASSWORD,
-        )
-        for db in await postgres.list_databases():
-            db_name = db.get("name") or db.get("datname", "")
-            if not db_name:
-                continue
+        servers = shared_postgres_servers()
+        await servers.load_inventory()
+    except Exception as e:
+        logger.exception("Orphan sweep: database inventory failed")
+        report["errors"].append(f"database inventory failed: {e}")
+        servers = SharedPostgresServers()
+    report["errors"].extend(f"database inventory failed: {error}" for error in servers.errors)
+    for server in servers.servers:
+        for db_name in sorted(server.databases or ()):
             actual_databases.add(db_name)
             classification, reason = _classify_database(db_name, cluster, expected, projects)
-            entry: dict[str, Any] = {"name": db_name, "classification": classification, "reason": reason}
+            entry: dict[str, Any] = {
+                "name": db_name,
+                "classification": classification,
+                "reason": reason,
+                "postgres_version": server.version,
+            }
             if classification == CONFIRMABLE:
                 # Liveness gate: an orphan candidate with open connections is
                 # an anomaly, not a candidate.
-                active = await postgres.count_active_connections(db_name)
+                try:
+                    active = await server.connector.count_active_connections(db_name)
+                except Exception as e:
+                    # Fails closed: a candidate whose liveness could not be measured is not a
+                    # candidate, or the confirm endpoint would hand it to the purge unmeasured.
+                    logger.exception(f"Orphan sweep: connection count failed for '{db_name}'")
+                    report["errors"].append(f"connection count for '{db_name}' failed: {e}")
+                    entry["classification"] = "in_use_anomaly"
+                    entry["reason"] = f"{reason}; LIVENESS UNKNOWN ({e}) - investigate, do not delete"
+                    report["databases"].append(entry)
+                    continue
                 if active > 0:
                     entry["classification"] = "in_use_anomaly"
                     entry["reason"] = f"{reason}; HAS {active} ACTIVE CONNECTION(S) - investigate, do not delete"
                 entry["active_connections"] = active
             report["databases"].append(entry)
-    except Exception as e:
-        logger.exception("Orphan sweep: database inventory failed")
-        report["errors"].append(f"database inventory failed: {e}")
 
     # Keycloak realms and clients
     try:

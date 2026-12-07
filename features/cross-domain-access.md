@@ -188,7 +188,7 @@ een regel wil toevoegen doet GET, lijst aanvullen, PUT.
 
 ## Configuratie
 
-Aanzetten doe je met de service-selectie (wizard-kaart of `POST /api/projects/{name}/services`);
+Aanzetten doe je met de service-selectie (wizard-kaart of `POST /api/v2/projects/{name}/services`);
 configureren met de UI-modal of de config-API hierboven. De service provisioneert niets
 server-side: het effect zit volledig in de gegenereerde manifests, en de generieke
 service-manifest-prune ruimt de policy-bestanden op zodra de service wordt uitgezet.

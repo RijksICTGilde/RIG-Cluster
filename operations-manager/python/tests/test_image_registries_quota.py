@@ -391,6 +391,7 @@ class TestTheModalPathRecordsTheRequest:
         with (
             patch("opi.web.router_detail_edit.apply_modal_edit", new=AsyncMock(return_value=copy.deepcopy(project))),
             patch("opi.web.router_detail_edit.extract_attachment_catalog", return_value={}),
+            patch("opi.http.auth.request_authority.authorize"),
         ):
             result = await _process_and_save_modal_edit(
                 request=MagicMock(),

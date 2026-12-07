@@ -1,4 +1,4 @@
-"""Where a project's PostgreSQL database is placed: shared instance or dedicated cluster.
+"""Where a project's PostgreSQL database is placed: which instance, and which version.
 
 Two services can ask for a dedicated (project-owned CNPG) cluster today:
 
@@ -12,15 +12,24 @@ infrastructure namespace), so the "which placement?" decision and "read the clus
 config" live here, once, instead of being re-derived at each gate. ``scope`` defaults
 to ``shared``, so a project that sets nothing gets the shared instance exactly as
 before.
+
+A shared database also has a VERSION, and each version has its own shared cluster, so
+:func:`postgres_version` is the second half of the same question: which server is this
+project's database on. The declaration of the field lives with the service
+(``catalog/postgresql_database/version.py``).
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION
 from opi.services.project import Project
 from opi.services.registry import get_service
 from opi.services.services_enums import ServiceType
+
+if TYPE_CHECKING:
+    from opi.core.cluster_config import PostgresVersion
 
 PostgresScope = Literal["shared", "project"]
 
@@ -42,6 +51,24 @@ def postgres_scope(project_data: dict[str, Any]) -> PostgresScope | None:
         # PostgresqlDatabaseProjectConfig is a RootModel; the member carries `scope`.
         return model.root.scope  # type: ignore[attr-defined,no-any-return]
     return None
+
+
+def postgres_version(project_data: dict[str, Any]) -> PostgresVersion:
+    """Which PostgreSQL major version this project's SHARED database runs on.
+
+    ``"17"`` for a project file that names no version, which is where every project stood
+    before the choice existed. A dedicated cluster carries its version in its own ``image``,
+    so this answers the default there too and nothing on that path reads it.
+    """
+    default = POSTGRES_VERSION.default
+    view = Project(project_data)
+    if not view.uses_service(ServiceType.POSTGRESQL_DATABASE.value):
+        return default
+    model = view.service_config_model(ServiceType.POSTGRESQL_DATABASE.value)
+    if model is None:
+        return default
+    # ProjectScopeConfig (scope: project) carries no version field.
+    return getattr(model.root, "version", default)
 
 
 def project_uses_dedicated_postgres(project_data: dict[str, Any]) -> bool:

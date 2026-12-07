@@ -134,6 +134,9 @@ class TestDatabaseHandleServiceRemoval:
 
         mgr = MagicMock(spec=DatabaseManager)
         mgr.handle_service_removal = DatabaseManager.handle_service_removal.__get__(mgr)
+        # The mark records the server the database is actually on, so the manager's bound host
+        # has to be there; spec= does not carry an instance attribute.
+        mgr._db_host = "rig-db-rw.rig-system.svc.cluster.local"
         mgr.delete_resources_for_deployment = AsyncMock(
             return_value={"service": "database", "operations": [], "errors": [], "success": True}
         )
@@ -307,6 +310,14 @@ class TestCleanupRemovedServicesOrchestrator:
         pm._keycloak_manager.handle_service_removal = AsyncMock(
             return_value={"service": "keycloak", "operations": [], "errors": [], "success": True}
         )
+
+        # The REAL resolver, bound to this fake: since RC-528 the removal dispatch passes
+        # ``ProjectManager.get_manager`` instead of reading the private attributes itself,
+        # and binding the real method keeps the mapping in one place while the fake still
+        # only fakes the managers.
+        from opi.manager.project_manager import ProjectManager
+
+        pm.get_manager = ProjectManager.get_manager.__get__(pm)
 
         dpm = DeleteProjectManager(pm)
         return dpm

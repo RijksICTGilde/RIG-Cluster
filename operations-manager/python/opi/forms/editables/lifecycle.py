@@ -21,35 +21,36 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from opi.forms.editables.editable import FormState  # noqa: TC001 - used at runtime for dict key lookup
+from opi.forms.editables.tree import walk_editables
 
 if TYPE_CHECKING:
-    from opi.forms.visualizers.visualizer import EditableVisualizer
+    from collections.abc import Sequence
+
+    from opi.forms.editables.tree import EditableNode
 
 logger = logging.getLogger(__name__)
 
 
 def collect_hooks(
-    editables: list[EditableVisualizer],
+    editables: Sequence[EditableNode],
     state: FormState,
 ) -> list[tuple[str, Any]]:
     """Collect all hooks for a given state from editables, recursing into children.
 
     Returns a list of (yaml_path, hook) tuples sorted by hook.order.
     """
-    hooks: list[tuple[str, Any]] = []
-    for vis in editables:
-        ed = vis.editable
-        if ed.hooks and state in ed.hooks:
-            hooks.append((ed.yaml_path, ed.hooks[state]))
-        if vis.children:
-            hooks.extend(collect_hooks(vis.children, state))
+    hooks = [
+        (editable.yaml_path, editable.hooks[state])
+        for editable in walk_editables(editables)
+        if editable.hooks and state in editable.hooks
+    ]
     hooks.sort(key=lambda h: getattr(h[1], "order", 0))
     return hooks
 
 
 async def run_hooks(
     state: FormState,
-    editables: list[EditableVisualizer],
+    editables: Sequence[EditableNode],
     yaml_data: dict[str, Any],
     context: dict[str, Any] | None = None,
 ) -> None:

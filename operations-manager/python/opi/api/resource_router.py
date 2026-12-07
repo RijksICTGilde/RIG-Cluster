@@ -14,6 +14,7 @@ from opi.core.cluster_config import get_prefixed_namespace
 from opi.core.config import settings
 from opi.http.auth.endpoint_util import validate_api_token
 from opi.manager.project_manager import ProjectManager
+from opi.services.catalog.base import application_pod_selector
 from opi.services.metrics_queries import pod_restarts
 from opi.services.project_file_handler import IMAGE_PULL_REASONS, ProjectFileHandler
 from opi.services.project_store import get_project_store
@@ -94,18 +95,10 @@ async def sanitize_deployment(
     project_name: ProjectNamePath,
     deployment: str | None = Query(None, description="Specific deployment to sanitize (optional)"),
 ) -> JSONResponse:
-    """Detect broken deployments (crash loops, restart storms) and disable them.
+    """Disable broken components (crash loops, restart storms) in the project YAML.
 
-    Sets disabled=true on broken components in the project YAML, which renders replicas: 0
-    in the deployment template.
-
-    An OOM kill on its own is not a reason to disable: it is what the resource tuner
-    repairs, and disabling removes the pods whose OOM metric is the only signal the
-    tuner has, turning a memory that is set too low into a permanent outage. A
-    component that keeps dying for it still trips the restart threshold below.
-
-    An image that cannot be pulled is not a reason either. It is a reason to skip the
-    component entirely, symptoms included: see ``_run_sanitize``.
+    OOM kills and image pull failures are not disabled: OOM is what the tuner repairs,
+    image pulls are skipped elsewhere. Both are detected and handled by _run_sanitize.
     """
     # Existence check via the cache; load fresh (migrated) data from git for the
     # mutation so a stale cache cannot overwrite concurrent changes on commit.
@@ -115,6 +108,26 @@ async def sanitize_deployment(
         return await _run_sanitize(project_manager, project_name, deployment, filename)
     finally:
         await project_manager.close()
+
+
+async def _still_starting(kubectl: KubectlConnector, namespace: str, unique_name: str) -> str | None:
+    """Zero ready pods mean starting (not broken) if an image is arriving or init waits.
+
+    Disabling then removes the pod that would recover. Init in CrashLoopBackOff is broken.
+    """
+    try:
+        events = await kubectl.get_namespace_events(namespace, limit=50, max_age_hours=1)
+    except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
+        logger.warning(f"Failed to check image pull events for {unique_name}: {e}")
+    else:
+        for event in events:
+            if event.get("reason") in IMAGE_PULL_REASONS and event.get("object", "").startswith(unique_name):
+                return f"cannot pull its image, so kubelet keeps retrying: {event.get('message', '')}"
+
+    for pod in await kubectl.get_pod_init_states(namespace, application_pod_selector(unique_name)):
+        if pod["initializing"]:
+            return f"an init container of {pod['name']} is still running"
+    return None
 
 
 async def _run_sanitize(
@@ -204,26 +217,9 @@ async def _run_sanitize(
             # the resource tuner, which raises the memory; disabling the component takes
             # away the pods that produce the very metric the tuner reads.
 
-            # An image that does not arrive skips this component entirely, symptoms included:
-            # a failing pull EXPLAINS every other reason on the list (zero pods ready, a
-            # container that "restarts"), and disabling on those symptoms removes the pod
-            # that would have retried the pull. Whatever the registry said: an image-pull
-            # event is an image-pull event.
-            image_pull_seen = False
-            try:
-                events = await kubectl.get_namespace_events(namespace, limit=50, max_age_hours=1)
-                for event in events:
-                    if event.get("reason") in IMAGE_PULL_REASONS and event.get("object", "").startswith(unique_name):
-                        image_pull_seen = True
-                        logger.info(
-                            f"{unique_name} cannot pull its image; leaving it enabled so kubelet retries "
-                            f"the pull, and skipping the sanitize for it: {event.get('message', '')}"
-                        )
-                        break
-            except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
-                logger.warning(f"Failed to check image pull events for {unique_name}: {e}")
-
-            if image_pull_seen:
+            starting = await _still_starting(kubectl, namespace, unique_name)
+            if starting:
+                logger.info(f"{unique_name} is starting, not broken, so the sanitize skips it: {starting}")
                 continue
 
             if reasons:

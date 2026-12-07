@@ -396,8 +396,20 @@ Form submit (JSON)
 9. Propagate renames (als veld hernoemd is)
 10. Strip transients (tijdelijke velden verwijderen)
     ↓
-Result data → opslaan
+Result data → de engine → opslaan
 ```
+
+De processor leest een GERENDERD formulier: hij weet welk widget een waarde opleverde en
+hoe die te lezen is. Wat daarna gebeurt is geen UI meer en staat in de engine,
+`opi/forms/editables/engine.py`: de merge op de opgeslagen staat, de write set, de
+generators, de hooks en de normalisatie. Een API-ingang slaat de processor over en bouwt
+zijn submission zelf, maar loopt door dezelfde engine. Zie
+`features/project-wijzigen-een-pad.md`.
+
+Vier stappen die op beide wegen nodig zijn, draaien daarom op een boomwandeling die zowel
+een `EditableVisualizer` als een kale `Editable` neemt (`walk_editables` in
+`opi/forms/editables/tree.py`): de write set, de hooks, de resolvers en het strippen van
+transients.
 
 ## Pad-gebaseerde autorisatie (toekomst)
 

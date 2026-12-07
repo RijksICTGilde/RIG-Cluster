@@ -29,14 +29,13 @@ from opi.manager.project.deployment_removal import (
     remove_deployment,
 )
 from opi.services import ServiceAdapter, ServiceType
-from opi.services.catalog.base import RemovalContext
+from opi.services.catalog.base import ProjectRemovalContext, RemovalContext
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.postgres_scope import project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_store import get_project_store
 from opi.services.registry import get_service
 from opi.services.services import service_entry_name
-from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
 from opi.utils.argocd_tracking import LABEL_VALUE_MAX, may_be_cut_from
 from opi.utils.naming import generate_project_admin_username, generate_project_realm_name
@@ -1278,6 +1277,68 @@ class DeleteProjectManager:
                 deletion_results["errors"].append(f"Namespace '{namespace}' was not confirmed gone after its delete")
                 deletion_results["success"] = False
 
+    def _project_cleanup_providers(self, project_data: dict[str, Any]) -> list[Any]:
+        """The services of this project that own something beyond their deployments.
+
+        Resolved through the provider registry, like the per-deployment removal: a service
+        that declares a ``project_cleanup_manager_key`` is in, so this list never names a
+        service.
+        """
+        providers: list[Any] = []
+        for entry in project_data.get("services", []) or []:
+            name = service_entry_name(entry)
+            if not name:
+                continue
+            try:
+                service_type = ServiceAdapter.get_service_by_value(name)
+            except ValueError:
+                continue
+            provider = get_service(service_type)
+            if provider.project_cleanup_manager_key is not None:
+                providers.append(provider)
+        return providers
+
+    async def _cleanup_project_services(
+        self, project_name: str, project_data: dict[str, Any], deletion_results: dict[str, Any], force: bool
+    ) -> bool:
+        """Give every such service its project-level cleanup, and say whether to carry on.
+
+        Before the deployments, because this is where data leaves the platform: the vault
+        exports its keys to the backup destination before it wipes them, and a failing
+        export has to stop the deletion rather than be overruled by the re-measurement
+        later on (that one decides on what still stands in the cluster, which says nothing
+        about an export). With ``force`` the failure is recorded and the deletion carries
+        on, the same as everywhere else in this flow.
+        """
+        providers = self._project_cleanup_providers(project_data)
+        if not providers:
+            return True
+
+        step = self._begin_step(steps.PROJECT_SERVICES_CLEANUP)
+        errors_before = len(deletion_results["errors"])
+        for provider in providers:
+            service_name = provider.service_type.value
+            try:
+                result = await provider.handle_project_removal(
+                    ProjectRemovalContext(
+                        project_name=project_name,
+                        project_data=project_data,
+                        get_manager=self.project_manager.get_manager,
+                    )
+                )
+            except Exception as e:  # a step of this flow records its failure in the result
+                error_msg = f"Error cleaning up {service_name} resources for project {project_name}: {e}"
+                deletion_results["errors"].append(error_msg)
+                deletion_results["success"] = False
+                logger.exception(error_msg)
+                continue
+            deletion_results["operations"].extend(result.get("operations", []))
+            if result.get("errors"):
+                deletion_results["errors"].extend(result["errors"])
+                deletion_results["success"] = False
+        self._end_step(step, self._new_errors(deletion_results, errors_before))
+        return deletion_results["success"] or force
+
     async def _judge_and_delete_project_file(
         self,
         project_name: str,
@@ -1361,6 +1422,9 @@ class DeleteProjectManager:
 
         This method implements the project deletion logic:
         1. Validate no deployments exist on other clusters
+        1b. Clean up what services own for the project itself and not for a deployment
+           (the vault: its keys are exported and then wiped). First, because this is where
+           data leaves the platform, and a failure here stops the deletion.
         2. Delete all deployments on the current cluster (deployment-level resources only)
         3. Clean up project-level infrastructure (namespace-specific PostgreSQL/Redis)
         4. Clean up project Keycloak realm(s)
@@ -1438,6 +1502,9 @@ class DeleteProjectManager:
                 logger.warning(
                     f"Project deletion blocked - {project_name} has deployments on other clusters: {other_clusters}"
                 )
+                return deletion_results
+
+            if not await self._cleanup_project_services(project_name, project_data, deletion_results, force):
                 return deletion_results
 
             #
@@ -1739,27 +1806,6 @@ class DeleteProjectManager:
         except DeploymentRemovalError as e:
             raise HTTPException(status_code=500, detail=f"Critical error during deployment deletion: {e!s}") from e
 
-    # The service-type to manager-key mapping lives on each provider as
-    # `cleanup_manager_key`; this only resolves a key to its manager instance, and is invoked
-    # via RemovalContext.get_manager.
-    async def _get_manager_for_service(self, manager_key: ManagerKey) -> Any:  # noqa: ANN401  # one of the service managers, which share no base
-        """Resolve the manager instance for a given manager key.
-
-        Database is special (an async ensure); the rest are plain attributes, so a dict lookup
-        does. The enum makes the set exhaustive at type-check time, so a bad key is a pyright
-        error and not a teardown-time crash.
-        """
-        if manager_key is ManagerKey.DATABASE:
-            return await self.project_manager._ensure_database_manager()
-        return {
-            ManagerKey.MINIO: self.project_manager._minio_manager,
-            ManagerKey.SEAWEEDFS: self.project_manager._seaweedfs_manager,
-            ManagerKey.REDIS: self.project_manager._redis_manager,
-            ManagerKey.KEYCLOAK: self.project_manager._keycloak_manager,
-            ManagerKey.PVC: self.project_manager._pvc_manager,
-            ManagerKey.MAIL: self.project_manager._mail_manager,
-        }[manager_key]
-
     async def cleanup_removed_services_from_yaml_change(
         self,
         project_name: str,
@@ -1845,7 +1891,7 @@ class DeleteProjectManager:
                                 deployment_data=prev_dep_data,
                                 project_data=previous_yaml,
                                 marked_for_deletion_service=marked_for_deletion_service,
-                                get_manager=self._get_manager_for_service,
+                                get_manager=self.project_manager.get_manager,
                             )
                         )
                         results["service_results"].append(svc_result)

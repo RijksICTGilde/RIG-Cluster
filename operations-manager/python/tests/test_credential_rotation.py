@@ -49,6 +49,10 @@ class _Rollen:
     async def noop(self, *args: Any, **kwargs: Any) -> dict[str, str]:
         return {"status": "success"}
 
+    async def no_own_schemas(self, *args: Any, **kwargs: Any) -> list[str]:
+        """The application creates no schemas of its own in these tests (RC-541)."""
+        return []
+
 
 def _db_manager(rollen: _Rollen) -> DatabaseManager:
     project_manager = SimpleNamespace(
@@ -66,6 +70,7 @@ def _db_manager(rollen: _Rollen) -> DatabaseManager:
         set_role_search_path=rollen.noop,
         set_role_setting=rollen.noop,
         grant_readonly_on_schema=rollen.noop,
+        list_schemas_owned_by=rollen.no_own_schemas,
     )
     return mgr
 

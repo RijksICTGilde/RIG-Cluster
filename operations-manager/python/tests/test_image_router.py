@@ -164,25 +164,80 @@ class TestErrorHandling:
 
 class TestDeploymentUpdate:
     def test_push_with_deployment_update(self, client, mock_project_service, mock_connector, mock_settings):
-        mock_pm = MagicMock()
-        mock_pm.update_image_and_regenerate = AsyncMock(return_value={})
-        mock_pm.close = AsyncMock()
-        with patch("opi.api.image_router.ProjectManager", return_value=mock_pm):
+        """The pushed image is written through the same entrance as PUT .../image, and the
+        round that applies it goes to the queue (RC-530)."""
+        import copy
+
+        def stored() -> dict:
+            return {
+                "name": "test-project",
+                "components": [{"name": "frontend", "type": "frontend"}],
+                "deployments": [
+                    {
+                        "name": "production",
+                        "cluster": "local",
+                        "components": [{"reference": "frontend", "image": "nginx:1"}],
+                    }
+                ],
+            }
+
+        saved: list[dict] = []
+
+        async def save(data: dict, _message: str, **_kw: object) -> None:
+            saved.append(copy.deepcopy(data))
+
+        manager = MagicMock()
+        manager.get_contents = AsyncMock(side_effect=lambda **_kw: stored())
+        manager.save_and_commit_project = AsyncMock(side_effect=save)
+        manager.close = AsyncMock()
+        with (
+            patch("opi.http.project_edit.ProjectManager", return_value=manager),
+            patch("opi.http.project_edit.require_api_action"),
+            patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})),
+        ):
             response = client.post(
                 "/api/v1/projects/test-project/images/push"
                 "?image_name=myapp&tag=v1.0&deployment=production&component=frontend",
                 headers={"X-API-Key": "test-key"},
                 files={"file": ("myapp.tar", b"data")},
             )
-        assert response.status_code == 200
+        assert response.status_code == 200, response.text
         data = response.json()
         assert data["status"] == "success"
         assert data["deployment_updated"] is True
         assert data["deployment"] == "production"
         assert data["component"] == "frontend"
-        mock_pm.update_image_and_regenerate.assert_called_once_with(
-            "production", "frontend", "rcr.rijksapps.nl/rig/zad:myapp-v1.0"
+        assert data["task_id"] == "t-1"
+        written = saved[-1]["deployments"][0]["components"][0]
+        assert written["image"] == "rcr.rijksapps.nl/rig/zad:myapp-v1.0"
+
+    def test_a_component_the_deployment_does_not_have_says_the_image_did_land(
+        self, client, mock_project_service, mock_connector, mock_settings
+    ):
+        """The push succeeded and the file was not written: the answer has to say both."""
+        manager = MagicMock()
+        manager.get_contents = AsyncMock(
+            side_effect=lambda **_kw: {
+                "name": "test-project",
+                "deployments": [{"name": "production", "cluster": "local", "components": []}],
+            }
         )
+        manager.save_and_commit_project = AsyncMock()
+        manager.close = AsyncMock()
+        with (
+            patch("opi.http.project_edit.ProjectManager", return_value=manager),
+            patch("opi.http.project_edit.require_api_action"),
+        ):
+            response = client.post(
+                "/api/v1/projects/test-project/images/push"
+                "?image_name=myapp&tag=v1.0&deployment=production&component=frontend",
+                headers={"X-API-Key": "test-key"},
+                files={"file": ("myapp.tar", b"data")},
+            )
+
+        assert response.status_code == 404
+        assert "staat in het register" in response.json()["detail"]
+        manager.save_and_commit_project.assert_not_awaited()
 
     def test_only_deployment_name_returns_400(self, client, mock_project_service, mock_connector, mock_settings):
         response = client.post(

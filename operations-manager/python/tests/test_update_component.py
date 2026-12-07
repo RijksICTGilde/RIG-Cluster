@@ -327,3 +327,93 @@ def test_request_rejects_services_with_add_or_remove() -> None:
     # each form on its own is fine
     UpdateComponentRequest(services=["redis"])
     UpdateComponentRequest(add_services=["redis"], remove_services=["attachments"])
+
+
+# ---------------------------------------------------------------------------
+# The resource wish through the real route (RC-530)
+# ---------------------------------------------------------------------------
+#
+# Recording a limit does three things at once: write the value into the catalog, clear the
+# tuner's override on that same field, and pin it in the history. The write set of the
+# component update does not carry `deployments`, so as long as that second step sat in the
+# submission it was dropped silently, and because the pin stops the tuner the user's value
+# never arrived later either.
+
+
+def _project_with_tuner_override() -> dict:
+    return {
+        "schema-version": 2,
+        "name": "wens",
+        "components": [
+            {
+                "name": "api",
+                "type": "single",
+                "resources": {"requests": {"memory": "64Mi"}, "limits": {"memory": "128Mi"}},
+            }
+        ],
+        "deployments": [
+            {
+                "name": "productie",
+                "cluster": "odcn-production",
+                "namespace": "wens-productie",
+                "components": [
+                    {"reference": "api", "image": "nginx:1.25", "resources": {"limits": {"memory": "999Mi"}}}
+                ],
+            }
+        ],
+    }
+
+
+def test_a_limit_through_the_route_clears_the_tuner_override_in_the_saved_file() -> None:
+    import copy
+    from unittest.mock import patch
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from opi.api.v2.router import v2_router
+    from opi.services.project_file_handler import ProjectFileHandler
+
+    entry = MagicMock()
+    entry.name = "wens"
+    entry.api_key = "test-key"
+    entry.data = _project_with_tuner_override()
+    store = MagicMock()
+    store.get.return_value = entry
+
+    saved: dict = {}
+
+    async def _save(data: dict, _message: str, **_kw: object) -> None:
+        saved.clear()
+        saved.update(copy.deepcopy(data))
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: _project_with_tuner_override())
+    manager.save_and_commit_project = AsyncMock(side_effect=_save)
+    manager.close = AsyncMock(return_value=None)
+
+    app = FastAPI()
+    app.include_router(v2_router)
+    with (
+        patch("opi.http.auth.endpoint_util.get_project_store", return_value=store),
+        patch("opi.api.v2.router.get_project_store", return_value=store),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})),
+    ):
+        response = TestClient(app).patch(
+            "/api/v2/projects/wens/components/api",
+            headers={"X-API-Key": "test-key"},
+            json={"memory_limit": "512Mi"},
+        )
+
+    assert response.status_code in (200, 202), response.text
+    assert saved, "the route saved nothing"
+    override = saved["deployments"][0]["components"][0].get("resources") or {}
+    assert "memory" not in (override.get("limits") or {}), (
+        "the tuner override on limits.memory must be gone, or manifest generation lays it over the catalog"
+    )
+    handler = ProjectFileHandler()
+    assert handler.extract_component_resources(saved, "api")["limits_memory"] == "512Mi"
+    intent = handler.get_user_resource_intent(saved, "productie", "api")
+    assert intent is not None
+    assert intent.fields == {"limits_memory": "512Mi"}

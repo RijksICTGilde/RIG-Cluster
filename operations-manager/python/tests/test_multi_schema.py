@@ -90,6 +90,7 @@ def _manager() -> DatabaseManager:
     mgr._postgres_connector = AsyncMock()
     mgr._postgres_connector.create_user.return_value = {"status": "created"}
     mgr._postgres_connector.set_connection_limit.return_value = {"status": "unchanged", "previous": 20}
+    mgr._postgres_connector.list_schemas_owned_by.return_value = []
     return mgr
 
 
@@ -137,10 +138,65 @@ async def test_readonly_role_granted_on_every_schema():
     assert ro_username == "proj_dep_ro"
     granted = [call.args[1] for call in mgr._postgres_connector.grant_readonly_on_schema.call_args_list]
     assert granted == schemas
+    # Default privileges also for what the application itself creates (RC-541).
+    owners = {call.kwargs["object_owner"] for call in mgr._postgres_connector.grant_readonly_on_schema.call_args_list}
+    assert owners == {"proj_dep"}
     # search_path set once over the full ordered list.
     mgr._postgres_connector.set_role_search_path.assert_awaited_once_with(
         username="proj_dep_ro", database="proj_dep", schemas=schemas
     )
+
+
+@pytest.mark.asyncio
+async def test_readonly_role_also_granted_on_a_schema_the_application_made_itself():
+    """A schema the app user owns is read as well; the search_path stays the project file's."""
+    mgr = _manager()
+    mgr._get_existing_database_credentials_from_k8s = AsyncMock(return_value=None)
+    mgr._postgres_connector.list_schemas_owned_by.return_value = ["proj_dep", "eigen_schema"]
+
+    await mgr._ensure_readonly_user(
+        deployment_name="dep",
+        deployment={"name": "dep"},
+        main_username="proj_dep",
+        database="proj_dep",
+        schemas=["proj_dep"],
+        connection_limit=20,
+        db_host="h",
+    )
+
+    granted = [call.args[1] for call in mgr._postgres_connector.grant_readonly_on_schema.call_args_list]
+    assert granted == ["proj_dep", "eigen_schema"]
+    mgr._postgres_connector.set_role_search_path.assert_awaited_once_with(
+        username="proj_dep_ro", database="proj_dep", schemas=["proj_dep"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_provisioning_survives_a_schema_name_the_grant_cannot_address():
+    """``list_schemas_owned_by`` filters, so no grant is attempted on "my-schema"."""
+    mgr = _manager()
+    mgr._get_existing_database_credentials_from_k8s = AsyncMock(return_value=None)
+    real = PostgresConnector("h", "postgres", "pw12345678")
+    conn = AsyncMock()
+    conn.fetchval.return_value = 1
+    conn.fetch.return_value = [{"schema_name": "proj_dep"}, {"schema_name": "my-schema"}]
+    real._get_or_create_connection = AsyncMock(return_value=conn)  # type: ignore[method-assign]
+    mgr._postgres_connector.list_schemas_owned_by = real.list_schemas_owned_by
+    mgr._postgres_connector.grant_readonly_on_schema = real.grant_readonly_on_schema
+
+    await mgr._ensure_readonly_user(
+        deployment_name="dep",
+        deployment={"name": "dep"},
+        main_username="proj_dep",
+        database="proj_dep",
+        schemas=["proj_dep"],
+        connection_limit=20,
+        db_host="h",
+    )
+
+    assert not [
+        statement for statement in (call.args[0] for call in conn.execute.await_args_list) if "my-schema" in statement
+    ]
 
 
 # --- clone path -----------------------------------------------------------------

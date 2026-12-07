@@ -683,6 +683,10 @@ BUITEN_DE_SWEEP: dict[str, str] = {
     "container-security-context.yaml.jinja": "include without user values",
     "pod-security-context.yaml.jinja": "include zonder gebruikerswaarden; alleen het clustertype kiest een tak",
     "sidecar-authorization-wall.yaml.jinja": "include uit deployment.yaml.jinja, volledig via yaml_scalar met test_authwall_banner_yaml_injection.py als eigen test",
+    "init-vault.yaml.jinja": "include uit deployment.yaml.jinja (vraagt section en de context van de ouder), "
+    "volledig via tojson. De enige gebruikerswaarde is de lijst sleutelnamen, en die is bovendien "
+    "gebonden aan KUBERNETES_NAME_PATTERN in het configmodel en in de editable, dus een naam kan geen "
+    "aanhalingsteken of regeleinde dragen",
 }
 
 

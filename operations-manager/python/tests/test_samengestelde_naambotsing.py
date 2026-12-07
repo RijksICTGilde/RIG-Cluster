@@ -28,7 +28,6 @@ import pytest
 import yaml
 from opi.manager.database_manager import DatabaseManager
 from opi.manager.minio_manager import MinioManager
-from opi.manager.project.deployment_mutations import DeploymentMutations
 from opi.services.clone_validation import composite_name_collision, other_project_deployments
 from opi.services.project_schema import ProjectIntegrityError
 from opi.services.project_service import get_project_service
@@ -44,8 +43,9 @@ def _accept_component_references():
     DeploymentMutations, one object further, so an instance stub would silently stop
     reaching it.
     """
-    with patch.object(
-        DeploymentMutations, "_validate_component_references", return_value={"success": True, "error": None}
+    with patch(
+        "opi.manager.project.deployment_mutations.validate_component_references",
+        return_value={"success": True, "error": None},
     ):
         yield
 

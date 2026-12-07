@@ -11,11 +11,7 @@ DELETE /api/v2/projects/{project}/components/{component}
 
 ## Waarom dit er niet al was
 
-De machinerie lag er volledig: `TaskType.DELETE_COMPONENT` bestaat,
-`handle_delete_component` bestaat en is geregistreerd, en het portaal verwijdert
-componenten er al mee. Alleen de route ontbrak, en dat is van buiten niet te zien: het pad
-antwoordde alleen op `PATCH`, dus een client kon een component aanmaken en wijzigen maar
-nooit weghalen. De zad-cli meldde dat zo:
+De route ontbrak; de rest lag er al. De zad-cli meldde dat zo:
 
 ```
 Error: This platform has no way to delete a component, so 'web' was left alone.
@@ -69,9 +65,10 @@ publish-on-web-certificaat bij bijlagen krijgt.
 
 ## Uitrol
 
-De taak verwerkt het project altijd opnieuw, anders blijft het component in het cluster
-draaien terwijl het uit het projectbestand weg is. `rollout=false` wordt daarom met 422
-geweigerd in plaats van stilzwijgend genegeerd.
+Sinds RC-530 gaat het verwijderen door de editables-engine: het projectbestand wordt al
+in het verzoek aangepast, en de taak is alleen de uitrol (`rollout_project`). Het antwoord
+is altijd 202 met een taak-id. `rollout=false` wordt met 422 geweigerd: verwijderen hoort
+altijd de cluster te bereiken, en zonder uitrol zou het component nog draaien.
 
 ## Resultaat van de taak
 
@@ -119,9 +116,10 @@ het component op productie, dan vraagt de opslag bovendien een verse OTP
 |---|---|
 | route | `opi/api/v2/router.py`: `delete_component_v2` |
 | de verwijderregel | `remove_component` in `opi/services/project_file_handler.py` |
-| guard + opslaan | `ProjectManager.delete_component` |
+| editables | `opi/forms/editables/component.py` |
+| engine + opslaan | editables-engine + `update_project` in `opi/manager/project/update.py` |
 | de wandeling | `component_usage_sites` / `remove_component_references` in `opi/services/project_file_handler.py` |
 | dezelfde regel in de modal | `_apply_component_removals` in `opi/forms/wizard/save.py` |
 | welke rij de modal weghaalt | `reeksrij-sleutel-in-de-inzending.md` |
-| taak | `handle_delete_component` in `opi/runtime/tasks/task_handlers_components.py` |
+| taak | `rollout_project` in `opi/runtime/tasks/task_handlers_rollout.py` |
 | bevestigingsvenster | `opi/web/project_actions.py` |

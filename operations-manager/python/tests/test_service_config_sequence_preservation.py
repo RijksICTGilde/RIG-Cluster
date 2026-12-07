@@ -23,6 +23,7 @@ from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.rendered_sequences import RENDERED_SEQUENCES_FIELD
 from opi.forms.renderer import FormRenderer
 from opi.forms.widgets.lotc import LOTCWidgetAdapter
+from opi.forms.wizard.save import section_editables
 from opi.forms.wizard.state import WizardState
 from opi.forms.wizard.write_set import apply_write_paths, flow_write_paths
 from opi.services.catalog.base import ConfigLayer
@@ -102,7 +103,7 @@ async def _save(submission: dict[str, Any]) -> dict[str, Any]:
     state.store_step_data(section.section_id, sectiegegevens)
     samengevoegd = state.get_merged_data(strip_cleared=False)
 
-    return apply_write_paths(opgeslagen, samengevoegd, flow_write_paths([section]))
+    return apply_write_paths(opgeslagen, samengevoegd, flow_write_paths(section_editables([section])))
 
 
 def _inzending(*getekende_reeksen: str, **config: Any) -> dict[str, Any]:

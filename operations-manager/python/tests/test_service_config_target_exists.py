@@ -12,7 +12,7 @@ not there and no amount of retrying would have helped.
 
 Two things are measured here, and they are the two halves of that log line:
 
-* the request answers what it can answer now, exactly like ``_enqueue_values_write``
+* the request answers what it can answer now, exactly like ``_write_component_values``
   next door already did (``tests/test_component_values_api.py``);
 * the miss names the project, so three simultaneous failures are three distinct
   sentences.
@@ -68,9 +68,25 @@ def store():
 
 
 @pytest.fixture(autouse=True)
+def project_manager():
+    """The write boundary: since RC-530 the route writes in the request, not in a task."""
+    import copy
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(_project_data()))
+    manager.save_and_commit_project = AsyncMock(return_value=None)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+    ):
+        yield manager
+
+
+@pytest.fixture(autouse=True)
 def created_task():
-    """The enqueue boundary: nothing may reach it for a target that does not exist."""
-    with patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
+    """The rollout boundary: nothing may reach it for a target that does not exist."""
+    with patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
         yield mock
 
 
@@ -93,13 +109,14 @@ class TestTheRequestAnswersItself:
         assert response.json()["detail"] == "Component 'nope' not found in project 'demo'"
         created_task.assert_not_called()
 
-    def test_a_deployment_that_is_there_still_enqueues(self, client, created_task) -> None:
+    def test_a_deployment_that_is_there_is_not_a_404(self, client) -> None:
+        """What it refuses instead is the missing project-level selection, a 422."""
         response = client.patch(
             INBOUND.format(deployment="deployment-1"), headers=HEADERS, json={"remove": ["some-rule"]}
         )
 
-        assert response.status_code == 202, response.text
-        created_task.assert_called_once()
+        assert response.status_code == 422, response.text
+        assert "needs a project-level decision" in response.json()["detail"]
 
 
 class TestTheMissNamesTheProject:

@@ -116,8 +116,8 @@ meet het op de broncode van elke actie-handler.
 - De scan: `opi/services/redeploy.py` (`run_redeploy_hooks`)
 - Bewoners: `opi/services/catalog/deployment_health/__init__.py`,
   `opi/services/catalog/sleep_mode/__init__.py`
-- Aanroepers: `opi/manager/project_manager.py` --
-  `update_image_and_regenerate` en `_upsert_deployment_once` (alleen de update-tak; een
-  nieuwe deployment heeft geen eerdere toestand)
+- Aanroepers: `opi/manager/project/deployment_mutations.py` -- `apply_update_image` en
+  `apply_upsert_deployment` (op een create is er geen eerdere toestand om te wissen, maar
+  een dienst zet daar wel wat een uitrol impliceert, zoals de slaapklok)
 - Tests: `tests/test_redeploy_hook.py` (wat de diensten doen),
   `tests/test_redeploy_on_rollout_paths.py` (dat de paden de haak ook echt aanroepen)

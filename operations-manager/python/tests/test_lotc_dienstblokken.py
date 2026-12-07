@@ -90,6 +90,11 @@ BLOKKEN: dict[str, dict[str, Any]] = {
             }
         ),
     },
+    "vault/section-detail.html.j2": {
+        "section": _section(
+            {"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/kv/list/projects/p/", "token_ttl": "1h"}
+        ),
+    },
     "vlam/section-detail.html.j2": {
         "section": _section(
             {
@@ -167,6 +172,7 @@ _JOB = SimpleNamespace(
 )
 _SESSIE = SimpleNamespace(
     tool="pgweb",
+    access="read",
     opened_by="a@b.nl",
     session_id="sessie-2",
     url="https://console.voorbeeld/",
@@ -180,8 +186,11 @@ _DIALOOG_BASIS: dict[str, Any] = {
     "ttl_seconds": 1800,
     "enabled": True,
     # Starten en stoppen vragen een operationele rol (RC-323); de dialogen worden hier
-    # gemeten zoals wie dat mag ze ziet, want dat is de tak met de knoppen.
+    # gemeten zoals wie dat mag ze ziet, want dat is de tak met de knoppen. De
+    # consoledialoog weegt lezen en schrijven apart (RC-541).
     "mag_uitvoeren": True,
+    "mag_lezen": True,
+    "mag_schrijven": True,
 }
 DIALOGEN: list[tuple[str, str, dict[str, Any]]] = [
     ("job/nieuw", "bg/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": None, "state": "none"}),

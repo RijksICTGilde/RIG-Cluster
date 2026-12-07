@@ -14,6 +14,7 @@ Daarom zes lagen. Kies de laagste laag die het gedrag echt meet.
 | scenario | de ORDE van meerdere acties, met een invariant na elke stap | `tests/integration/test_*_scenarios.py` | dezelfde task als de groep |
 | het opstarten | de hele opstartvolgorde over ALLE afhankelijkheden tegelijk, in drie rondes | `tests/integration/test_startup_live.py` | `task test-startup` |
 | de taken | elk `TaskType` van begin tot eind, via de echte taakweg, met een invariant per taak | `tests/integration/test_tasks_live.py` | `task test-taken` |
+| de ingangen | elke muterende ingang die het bestand in het verzoek schrijft, op een project met echte leden | `tests/integration/test_ingangen_live.py` | `task test-taken` |
 | e2e | het portaal in een browser, en de sandbox | `tests/e2e/` | `uv run pytest tests/e2e -m "e2e and not sandbox"`, `task test-e2e-sandbox` |
 
 De standaardrun (`uv run pytest`, `task test`) draait de snelle helft van de unit-laag en
@@ -319,6 +320,39 @@ task test-cluster-down
 Wat met opzet buiten de groep blijft, staat met een reden op `actions.yaml`: SeaweedFS en
 Redis (de opstelling heeft er geen server voor) en de chisel-tunnel van de kloontaken (die
 vraagt een tweede omgeving).
+
+### De tweede keten: de ingangen zonder eigen taak
+
+Sinds RC-530 schrijft elke wijziging van een projectbestand, uit de UI en uit de API, in het
+VERZOEK en zet alleen de uitrol als taak in de rij. Zo'n ingang heeft dus geen eigen
+`TaskType` en valt buiten de keten hierboven. `tests/integration/test_ingangen_live.py`
+meet ze, in dezelfde groep en met dezelfde opstelling; `task test-taken` draait beide
+bestanden achter elkaar.
+
+- **Een eigen project, met echte leden.** De keten draait op een project dat via
+  `POST /api/v2/projects` is aangemaakt en daarna leden krijgt: een tweede persoon via de
+  team-modal, een service account met een token via de API, en een rol die geen admin is.
+  Elke toets die iets anders dan de leden wijzigt, leest daarna na dat de ledenlijst
+  byte-identiek is gebleven, tokenhashes erbij. Dat is precies het geval dat de
+  unit-fixtures van RC-530 misten, en waardoor twee fouten pas in een live run opvielen.
+- **Wat er gemeten wordt.** Leden en tokens over de API en over het portaal (uitgeven,
+  roteren, intrekken, rollen, verwijderen), het goedkeuringsbesluit van een
+  platformbeheerder, de portaalverwijderingen van een component, een deployment en een
+  bijlage, de resourcewens die naar de tuner teruggaat, de reeks- en de skip-route van de
+  bewerkmodal, de PATCH en de DELETE op een service-config, het verversen over de API, de
+  aanmaakwizard van het portaal zonder browser, en een taak van een oud type die nog in de
+  rij staat.
+- **Per ingang ook een weigering.** Een lid zonder `member.manage` dat een rol wijzigt, een
+  schrijfactie zonder verse step-up, het verwijderen van een component dat door een deployment
+  in PRODUCTIE wordt gebruikt (de markering wordt daarvoor over de deploymentmodal gezet en
+  daarna teruggezet), de projectsleutel die een credential wil uitgeven, een gewone write
+  die een goedkeuringsstatus zet, een `rollout=false` op het verversen, een onafgemaakte
+  wizard-submit, en een beslissing door iemand die geen platformbeheerder is. Na elke
+  weigering is het bestand in Forgejo ongewijzigd.
+- **De autorisaties zijn de echte.** De ledenroutes van de API vragen een SSO-token EN een
+  step-up: de groep richt de tweede factor van de beheerder in zoals een gebruiker dat doet
+  (`/account/otp`) en activeert het venster over `POST /api/v2/step-up`. De portaalroutes
+  gaan met een sessie, een CSRF-token en het step-up-stempel.
 
 ## Achtergrond
 

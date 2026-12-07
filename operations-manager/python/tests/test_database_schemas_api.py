@@ -23,6 +23,7 @@ them.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -395,18 +396,17 @@ def test_a_status_code_named_in_the_description_is_one_the_route_can_actually_re
     assert promised <= declared, f"{method} promises {sorted(promised - declared)} but declares {sorted(declared)}"
 
 
-def test_the_add_description_points_at_the_task_result_for_every_asynchronous_refusal() -> None:
-    """The refusals live at save time, so the endpoint cannot answer them with a status code.
+def test_the_add_description_says_which_refusal_is_which_status_code() -> None:
+    """Since RC-530 the write happens in the request, so every refusal IS a status code.
 
-    That is a deliberate choice -- uniqueness, the 63-character limit and colliding
-    variable names have one home, the save path -- but it means a 202 does not mean the
-    schema exists. The description has to say which `error_type` values come back, or the
-    caller has no way to tell the three outcomes apart.
+    Uniqueness, the 63-character limit and colliding variable names still have one home,
+    the save path, but that path now runs inside this request. The description has to say
+    which code belongs to which case, or the caller cannot tell the three apart.
     """
     description = _schema_operations()["post"]["description"]
 
-    for error_type in ("conflict", "not_found", "validation_error"):
-        assert error_type in description
+    for code in ("409", "404", "422"):
+        assert code in description
     assert "/api/tasks/{task_id}" in description
 
 
@@ -440,6 +440,83 @@ def test_the_request_model_carries_the_same_postfix_rule_as_the_stored_model() -
         AddDatabaseSchemaRequest(postfix="1e-schema")
 
 
+def _route_write(operation: str, postfix: str, *, description: str = "", forget: bool = False):
+    """Run the route itself, with only git and the authority mocked. Returns (response, save).
+
+    Since RC-530 the route writes in the request: it names its editables, builds the new
+    list on the fresh state and hands both to the engine. So this measures the engine too.
+    """
+    from opi.api.v2.router import (
+        AddDatabaseSchemaRequest,
+        add_database_schema_v2,
+        remove_database_schema_v2,
+    )
+
+    data = _project([{"postfix": "rapportage", "description": "Bestaand"}])
+    store = MagicMock()
+    store.get.return_value = MagicMock(data=data)
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(data))
+    save = AsyncMock(return_value=None)
+    manager.save_and_commit_project = save
+    manager.close = AsyncMock(return_value=None)
+
+    with (
+        patch("opi.api.v2.router.get_project_store", return_value=store),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "abc"})),
+    ):
+        if operation == "add":
+            response = asyncio.run(
+                add_database_schema_v2.__wrapped__(
+                    MagicMock(), "demo", AddDatabaseSchemaRequest(postfix=postfix, description=description)
+                )
+            )
+        else:
+            response = asyncio.run(remove_database_schema_v2.__wrapped__(MagicMock(), "demo", postfix, forget=forget))
+    return response, save
+
+
+def test_the_route_writes_the_schema_list_itself_and_nothing_else() -> None:
+    """The write set of this entrance is one path: the schema list of the project config."""
+    response, save = _route_write("add", "analyse", description="Nieuw")
+
+    assert response.status_code == 202
+    saved = save.await_args.args[0]
+    assert [entry["postfix"] for entry in Project(saved).service_config(_SERVICE).get("schemas")] == [
+        "rapportage",
+        "analyse",
+    ]
+    validate_project_schema(saved)
+    validate_service_configs(saved)
+
+
+def test_the_route_marks_instead_of_dropping_and_forget_takes_the_entry_out() -> None:
+    marked, save = _route_write("remove", "rapportage")
+    assert marked.status_code == 202
+    assert _saved_schemas(save) == [{"postfix": "rapportage", "description": "Bestaand", "marked-for-deletion": True}]
+
+    forgotten, save = _route_write("remove", "rapportage", forget=True)
+    assert forgotten.status_code == 202
+    assert _saved_schemas(save) == []
+
+
+def test_a_postfix_that_is_already_there_is_a_conflict_in_the_request() -> None:
+    """Was an ``error_type`` in the task result; the write happens here now, so it is a 409."""
+    with pytest.raises(HTTPException) as refusal:
+        _route_write("add", "rapportage")
+
+    assert refusal.value.status_code == 409
+
+
+def test_an_unknown_postfix_is_a_404_in_the_request() -> None:
+    with pytest.raises(HTTPException) as refusal:
+        _route_write("remove", "onbekend")
+
+    assert refusal.value.status_code == 404
+
+
 def test_adding_a_schema_answers_with_the_names_it_will_carry() -> None:
     """Adding is a real action, and a caller should not have to ask twice.
 
@@ -452,9 +529,17 @@ def test_adding_a_schema_answers_with_the_names_it_will_carry() -> None:
     data = _project()
     store = MagicMock()
     store.get.return_value = MagicMock(data=data)
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(data))
+    manager.save_and_commit_project = AsyncMock(return_value=None)
+    manager.close = AsyncMock(return_value=None)
     with (
         patch("opi.api.v2.router.get_project_store", return_value=store),
-        patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "abc"})),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.auth.request_authority.authorize"),
+        patch("opi.http.auth.endpoint_util.require_api_action"),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "abc"})),
     ):
         endpoint = add_database_schema_v2.__wrapped__
         response = asyncio.run(

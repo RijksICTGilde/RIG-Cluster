@@ -74,6 +74,14 @@ class Action(StrEnum):
 
     PROJECT_KEY_READ = "project-key.read"
 
+    # The project's own vault. These actions carry no route: ZAD arranges WHO may reach the
+    # vault and OpenBao enforces it, so the handling happens outside ZAD. They are here
+    # because the generated policies are read off their grants, which keeps the matrix on
+    # "/rollen" the one statement about who gets in.
+    VAULT_LIST = "vault.list"
+    VAULT_READ = "vault.read"
+    VAULT_WRITE = "vault.write"
+
     TOKEN_READ = "token.read"  # noqa: S105  # the name of an action, not a secret
     TOKEN_MANAGE = "token.manage"  # noqa: S105  # the name of an action, not a secret
     MEMBER_MANAGE = "member.manage"
@@ -86,6 +94,7 @@ class Action(StrEnum):
     ENVIRONMENT_SET = "environment.set"
     JOB_RUN = "job.run"
     DATABASE_CONSOLE = "database.console"
+    DATABASE_CONSOLE_WRITE = "database.console.write"
     ATTACHMENT_MANAGE = "attachment.manage"
     AUDIT_READ = "audit.read"
 

@@ -4,14 +4,22 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import unquote
 
 import pytest
 import yaml
+from opi.core.authz.actions import Action
 from opi.core.cluster_config import CLUSTER_CONFIG, RoutingApi
 from opi.generation.manifests import render_template
 from opi.http.render.templates_lotc import templates_lotc
 from opi.manager.db_console_manager import (
+    ANNOT_ACCESS,
+    ANNOT_OPENED_BY,
+    ANNOT_TOOL,
+    DbConsoleAccess,
+    DbConsoleError,
     DbConsoleManager,
     DbConsoleSession,
     DbConsoleTool,
@@ -221,28 +229,52 @@ async def test_the_bundle_route_is_an_httproute_on_the_shared_listener_in_gatewa
 # ------------------------------------------------------------------ tool config
 
 
-def _db_secret() -> DatabaseSecret:
-    return DatabaseSecret(
-        host="rig-db-rw",
-        port=5432,
-        username="proj_dep",
-        password="secretpw1",
-        database="proj_dep",
-        schema="proj_dep",
-    )
+def _db_secret(**kw) -> DatabaseSecret:
+    base = {
+        "host": "rig-db-rw",
+        "port": 5432,
+        "username": "proj_dep",
+        "password": "secretpw1",
+        "database": "proj_dep",
+        "schema": "proj_dep",
+        "ro_username": "proj_dep_ro",
+        "ro_password": "readpw1",
+    }
+    return DatabaseSecret(**{**base, **kw})
 
 
 def test_tool_config_pgweb_builds_database_url():
-    _image, port, args, secret = DbConsoleManager._tool_config(DbConsoleTool.PGWEB, _db_secret(), "app_user", "app_pw")
+    _image, port, args, secret = DbConsoleManager._tool_config(
+        DbConsoleTool.PGWEB, _db_secret(), "app_user", "app_pw", DbConsoleAccess.READ
+    )
     assert port == 8081
     assert "--lock-session" in args  # pins to the single connection; no host switching
     assert secret["DATABASE_URL"].startswith("postgresql://app_user:app_pw@rig-db-rw:5432/proj_dep")
-    assert "search_path" in secret["DATABASE_URL"]
+
+
+def test_tool_config_pgweb_sets_no_search_path():
+    """The role's own default search_path holds, so the console sees every schema it may read."""
+    _image, _port, _args, secret = DbConsoleManager._tool_config(
+        DbConsoleTool.PGWEB, _db_secret(), "proj_dep_ro", "readpw1", DbConsoleAccess.READ
+    )
+    assert "search_path" not in secret["DATABASE_URL"]
+
+
+@pytest.mark.parametrize(("access", "lock_timeout"), [(DbConsoleAccess.READ, False), (DbConsoleAccess.WRITE, True)])
+def test_the_session_timeouts_travel_in_the_connection_options(access, lock_timeout):
+    """An abandoned transaction ends by itself; only a write console carries a lock_timeout."""
+    _image, _port, _args, secret = DbConsoleManager._tool_config(
+        DbConsoleTool.PGWEB, _db_secret(), "proj_dep", "secretpw1", access
+    )
+    options = unquote(secret["DATABASE_URL"].split("?options=", 1)[1])
+    assert "-c idle_in_transaction_session_timeout=60s" in options
+    assert "-c statement_timeout=60s" in options
+    assert ("-c lock_timeout=5s" in options) is lock_timeout
 
 
 def test_tool_config_dbgate_single_connection_env():
     _image, port, _args, secret = DbConsoleManager._tool_config(
-        DbConsoleTool.DBGATE, _db_secret(), "proj_dep", "secretpw1"
+        DbConsoleTool.DBGATE, _db_secret(), "proj_dep", "secretpw1", DbConsoleAccess.READ
     )
     assert port == 3000
     assert secret["CONNECTIONS"] == "con1"
@@ -250,6 +282,54 @@ def test_tool_config_dbgate_single_connection_env():
     assert secret["USER_con1"] == "proj_dep"
     assert secret["ENGINE_con1"] == "postgres@dbgate-plugin-postgres"
     assert secret["DISABLE_VOLATILE_CONNECTIONS"] == "1"  # no ad-hoc connections
+
+
+def test_reading_connects_as_the_read_only_role():
+    assert DbConsoleManager._credentials(_db_secret(), DbConsoleAccess.READ) == ("proj_dep_ro", "readpw1")
+
+
+def test_writing_connects_as_the_deployments_own_user():
+    assert DbConsoleManager._credentials(_db_secret(), DbConsoleAccess.WRITE) == ("proj_dep", "secretpw1")
+
+
+def test_reading_without_a_read_only_role_refuses():
+    """No fallback to the read-write user: a console that says read-only may not write."""
+    with pytest.raises(DbConsoleError, match="read-only databaserol"):
+        DbConsoleManager._credentials(_db_secret(ro_username="", ro_password=""), DbConsoleAccess.READ)
+
+
+def test_writing_is_pgweb_only():
+    """dbgate reads its connection out of separate env vars, which carry no session settings."""
+    DbConsoleManager._check_tool_supports(DbConsoleTool.PGWEB, DbConsoleAccess.WRITE)
+    DbConsoleManager._check_tool_supports(DbConsoleTool.DBGATE, DbConsoleAccess.READ)
+    with pytest.raises(DbConsoleError, match="alleen met pgweb"):
+        DbConsoleManager._check_tool_supports(DbConsoleTool.DBGATE, DbConsoleAccess.WRITE)
+
+
+# ------------------------------------------------------- the access level on the pod
+
+
+def _pod(annotations: dict[str, str]) -> dict:
+    return {
+        "metadata": {
+            "name": "dbconsole-proj-dep-abcd1234",
+            "labels": {"rig.zad/run": "abcd1234", "deployment": "dep"},
+            "annotations": annotations,
+        }
+    }
+
+
+def test_the_access_level_travels_in_a_pod_annotation():
+    session = DbConsoleManager._session_from_pod(
+        _pod({ANNOT_TOOL: "pgweb", ANNOT_ACCESS: "write", ANNOT_OPENED_BY: "u@x.nl"}), "rig-proj", "proj"
+    )
+    assert session.access is DbConsoleAccess.WRITE
+
+
+def test_a_pod_without_the_annotation_reads_as_read_only():
+    """A console from before RC-541 has no annotation, and read-only is the safe answer."""
+    session = DbConsoleManager._session_from_pod(_pod({ANNOT_TOOL: "pgweb"}), "rig-proj", "proj")
+    assert session.access is DbConsoleAccess.READ
 
 
 # --------------------------------------------------------------- realm parsing
@@ -283,8 +363,26 @@ def _render_modal_html(**ctx) -> str:
     tmpl = templates_lotc.get_template("shared/_db-console-modal.html.j2")
     # Een console starten of stoppen vraagt een operationele rol (RC-323). Deze renders
     # meten het aanzicht van wie dat mag; de leesrol heeft zijn eigen test.
-    ctx.setdefault("mag_uitvoeren", True)
+    ctx.setdefault("mag_lezen", True)
+    ctx.setdefault("mag_schrijven", True)
+    ctx.setdefault("mag_openen", True)
     return tmpl.render(request=_fake_request(), **ctx)
+
+
+def _session(access: DbConsoleAccess = DbConsoleAccess.READ) -> DbConsoleSession:
+    return DbConsoleSession(
+        session_id="abcd1234",
+        name="dbconsole-proj-dep-abcd1234",
+        namespace="rig-proj",
+        project="proj",
+        deployment="dep",
+        tool=DbConsoleTool.PGWEB,
+        access=access,
+        opened_by="u@x.nl",
+        hostname="dbconsole-abcd1234.example.com",
+        url="https://dbconsole-abcd1234.example.com/",
+        expires_at=datetime(2026, 6, 26, 22, 0, tzinfo=UTC),
+    )
 
 
 def test_modal_start_form_renders_through_roos():
@@ -297,8 +395,10 @@ def test_modal_start_form_renders_through_roos():
         ttl_seconds=3600,
         enabled=True,
     )
-    assert "Console starten" in html
-    assert "/projects/proj/db-console" in html
+    assert "Alleen lezen" in html
+    assert "Lezen en schrijven" in html
+    assert "/projects/proj/db-console/dep" in html
+    assert "/projects/proj/db-console/dep/write" in html
 
 
 def test_modal_starting_state_polls_status():
@@ -316,22 +416,10 @@ def test_modal_starting_state_polls_status():
 
 
 def test_modal_running_state_renders_through_roos():
-    session = DbConsoleSession(
-        session_id="abcd1234",
-        name="dbconsole-proj-dep-abcd1234",
-        namespace="rig-proj",
-        project="proj",
-        deployment="dep",
-        tool=DbConsoleTool.PGWEB,
-        opened_by="u@x.nl",
-        hostname="dbconsole-abcd1234.example.com",
-        url="https://dbconsole-abcd1234.example.com/",
-        expires_at=datetime(2026, 6, 26, 22, 0, tzinfo=UTC),
-    )
     html = _render_modal_html(
         project_name="proj",
         deployment_name="dep",
-        session=session,
+        session=_session(),
         state="running",
         error=None,
         ttl_seconds=3600,
@@ -341,32 +429,56 @@ def test_modal_running_state_renders_through_roos():
     assert "Nu stoppen" in html
 
 
-def test_modal_running_hides_stop_for_the_read_role():
-    """De console blijft draaien voor wie er maar naar kijkt; member mag hem niet stoppen."""
-    session = DbConsoleSession(
-        session_id="abcd1234",
-        name="dbconsole-proj-dep-abcd1234",
-        namespace="rig-proj",
-        project="proj",
-        deployment="dep",
-        tool=DbConsoleTool.PGWEB,
-        opened_by="u@x.nl",
-        hostname="dbconsole-abcd1234.example.com",
-        url="https://dbconsole-abcd1234.example.com/",
-        expires_at=datetime(2026, 6, 26, 22, 0, tzinfo=UTC),
-    )
+def test_modal_running_names_the_access_level():
+    """Visible on a running console, so a reader knows whether it can write."""
     html = _render_modal_html(
         project_name="proj",
         deployment_name="dep",
-        session=session,
+        session=_session(DbConsoleAccess.WRITE),
         state="running",
         error=None,
         ttl_seconds=3600,
         enabled=True,
-        mag_uitvoeren=False,
     )
-    assert "Console openen" in html  # opening the console is membership-level, still shown
+    assert "lezen en schrijven" in html
+
+
+def test_modal_running_hides_the_console_for_the_read_role():
+    """A role that may not start this console may not use a running one either (RC-541)."""
+    html = _render_modal_html(
+        project_name="proj",
+        deployment_name="dep",
+        session=_session(),
+        state="running",
+        error=None,
+        ttl_seconds=3600,
+        enabled=True,
+        mag_lezen=False,
+        mag_schrijven=False,
+        mag_openen=False,
+    )
+    assert "Console openen" not in html
+    assert "https://dbconsole-abcd1234.example.com/" not in html
     assert "Nu stoppen" not in html
+
+
+def test_modal_running_hides_the_link_for_whoever_the_auth_wall_refuses():
+    """mag_openen is the emails file of this console, so the link never outruns it (RC-541)."""
+    html = _render_modal_html(
+        project_name="proj",
+        deployment_name="dep",
+        session=_session(DbConsoleAccess.WRITE),
+        state="running",
+        error=None,
+        ttl_seconds=3600,
+        enabled=True,
+        mag_lezen=True,
+        mag_schrijven=True,
+        mag_openen=False,
+    )
+    assert "Console openen" not in html
+    assert "https://dbconsole-abcd1234.example.com/" not in html
+    assert "Nu stoppen" in html
 
 
 def test_modal_new_shows_explanation_for_the_read_role():
@@ -378,10 +490,26 @@ def test_modal_new_shows_explanation_for_the_read_role():
         error=None,
         ttl_seconds=3600,
         enabled=True,
-        mag_uitvoeren=False,
+        mag_lezen=False,
+        mag_schrijven=False,
     )
     assert "Je rol in dit project is alleen-lezen" in html
     assert "/projects/proj/db-console" not in html  # no start form
+
+
+def test_modal_without_write_rights_offers_only_reading():
+    html = _render_modal_html(
+        project_name="proj",
+        deployment_name="dep",
+        session=None,
+        state="none",
+        error=None,
+        ttl_seconds=3600,
+        enabled=True,
+        mag_schrijven=False,
+    )
+    assert "Alleen lezen" in html
+    assert "Lezen en schrijven" not in html
 
 
 def test_modal_error_renders_through_roos():
@@ -466,6 +594,7 @@ def test_de_databaseconsole_hangt_aan_database_console(rollen: list[str], mag: b
 
 @pytest.mark.asyncio
 async def test_db_console_start_allows_developer(project_with_roles) -> None:
+    from opi.manager.db_console_manager import DbConsoleAccess as Access
     from opi.services.catalog.shared.db_console import db_console_start
 
     manager = MagicMock()
@@ -477,12 +606,14 @@ async def test_db_console_start_allows_developer(project_with_roles) -> None:
         patch("opi.services.catalog.shared.db_console._render", new=AsyncMock(return_value="rendered")),
     ):
         result = await db_console_start(
-            request=_role_request(DEVELOPER_EMAIL, {"deployment": "dep1", "tool": "pgweb"}),
+            request=_role_request(DEVELOPER_EMAIL, {"tool": "pgweb"}),
             project_name=PROJECT_NAME,
+            deployment_name="dep1",
         )
 
     manager.begin.assert_called_once()
-    _, kwargs = manager.begin.call_args
+    args, kwargs = manager.begin.call_args
+    assert args[:4] == (PROJECT_NAME, "dep1", DbConsoleTool.PGWEB, Access.READ)
     assert kwargs["opened_by"] == DEVELOPER_EMAIL
     assert result == "rendered"
 
@@ -499,12 +630,13 @@ async def test_db_console_stop_allows_developer(project_with_roles) -> None:
         patch("opi.services.catalog.shared.db_console._render", new=AsyncMock(return_value="rendered")),
     ):
         result = await db_console_stop(
-            request=_role_request(DEVELOPER_EMAIL, {"deployment": "dep1"}),
+            request=_role_request(DEVELOPER_EMAIL, {}),
             project_name=PROJECT_NAME,
+            deployment_name="dep1",
             session_id="run1",
         )
 
-    manager.teardown_session.assert_called_once_with(PROJECT_NAME, "run1", ended_by=DEVELOPER_EMAIL)
+    manager.teardown_session.assert_called_once_with(PROJECT_NAME, "dep1", "run1", ended_by=DEVELOPER_EMAIL)
     assert result == "rendered"
 
 
@@ -636,9 +768,267 @@ def test_the_block_routes_are_mounted_on_the_web_router() -> None:
 
     paths = {getattr(route, "path", "") for route in web_router.routes}
     for path in (
-        "/projects/{project_name}/db-console",
+        "/projects/{project_name}/db-console/{deployment_name}",
+        "/projects/{project_name}/db-console/{deployment_name}/write",
         "/projects/{project_name}/db-console/{deployment_name}/modal",
         "/projects/{project_name}/db-console/{deployment_name}/status",
-        "/projects/{project_name}/db-console/{session_id}/stop",
+        "/projects/{project_name}/db-console/{deployment_name}/{session_id}/stop",
     ):
         assert path in paths, f"{path} is not mounted"
+
+
+# ------------------- the gate and the step-up on the start routes (RC-541)
+#
+# The route carries the deployment in its PATH, so ``enforce_route_action`` weighs on THAT
+# deployment and not on the project's highest marking. Every test runs the whole chain,
+# first the gate and then the route, because the step-up comes out of the gate's decision.
+
+CONSOLE_PROJECT = "db-console-deployment-weighing"
+DEV_EMAIL = "dev@example.org"
+OPS_EMAIL = "ops@example.org"
+CONSOLE_PROJECT_DATA = {
+    "name": CONSOLE_PROJECT,
+    "deployments": [
+        {"name": "prod", "cluster": "local", "environment": "productie", "components": [{"reference": "web"}]},
+        {"name": "acc", "cluster": "local", "environment": "acceptatie", "components": [{"reference": "web"}]},
+    ],
+    "components": [{"name": "web"}],
+}
+
+
+def _console_project():
+    from opi.services.members import MemberKind
+    from opi.services.project_service import ProjectSummary, ProjectUser
+
+    return ProjectSummary(
+        name=CONSOLE_PROJECT,
+        filename=f"{CONSOLE_PROJECT}.yaml",
+        data=CONSOLE_PROJECT_DATA,
+        users=[
+            ProjectUser(email=DEV_EMAIL, roles=["developer"], type=MemberKind.PERSON),
+            ProjectUser(email=OPS_EMAIL, roles=["ops"], type=MemberKind.PERSON),
+        ],
+    )
+
+
+def _console_start_request(endpoint, email: str, deployment: str, *, verse_step_up: bool):
+    from opi.services.step_up import STEP_UP_SESSION_KEY
+
+    session = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()} if verse_step_up else {}
+    return SimpleNamespace(
+        state=SimpleNamespace(user={"email": email}, csrf_token="tok"),
+        session=session,
+        headers={},
+        method="POST",
+        url=SimpleNamespace(path=f"/projects/{CONSOLE_PROJECT}/db-console/{deployment}", query=""),
+        scope={"route": SimpleNamespace(endpoint=endpoint), "type": "http"},
+        path_params={"project_name": CONSOLE_PROJECT, "deployment_name": deployment},
+        form=AsyncMock(return_value={"tool": "pgweb"}),
+    )
+
+
+async def _start_console(endpoint, email: str, deployment: str, *, verse_step_up: bool = False):
+    """Run the route gate and then the route itself, and give back the manager it used."""
+    from opi.http.auth.authz import enforce_route_action
+
+    store = MagicMock()
+    store.get.return_value = _console_project()
+    users = MagicMock()
+    users.is_platform_admin.return_value = False
+    manager = MagicMock()
+    manager.begin = AsyncMock(return_value=SimpleNamespace(session_id="run1"))
+    request = _console_start_request(endpoint, email, deployment, verse_step_up=verse_step_up)
+
+    with (
+        patch("opi.http.auth.authz.get_project_store", return_value=store),
+        patch("opi.http.auth.authz.get_user_service", return_value=users),
+        patch("opi.services.catalog.shared.db_console.get_db_console_manager", return_value=manager),
+        patch("opi.services.catalog.shared.db_console.spawn", lambda coro: coro.close()),
+        patch("opi.services.catalog.shared.db_console._render", new=AsyncMock(return_value="rendered")),
+    ):
+        await enforce_route_action(request)
+        result = await endpoint(request=request, project_name=CONSOLE_PROJECT, deployment_name=deployment)
+    return result, manager
+
+
+def _start_routes():
+    from opi.services.catalog.shared.db_console import db_console_start, db_console_start_write
+
+    return db_console_start, db_console_start_write
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route_index", [0, 1])
+async def test_a_developer_may_open_no_console_on_production(route_index: int) -> None:
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as excinfo:
+        await _start_console(_start_routes()[route_index], DEV_EMAIL, "prod", verse_step_up=True)
+    assert excinfo.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_a_developer_may_read_and_write_on_a_deployment_outside_production() -> None:
+    """The project HAS production; the weighing is about the deployment you pick."""
+    from opi.manager.db_console_manager import DbConsoleAccess as Access
+
+    for endpoint, access in zip(_start_routes(), (Access.READ, Access.WRITE), strict=True):
+        result, manager = await _start_console(endpoint, DEV_EMAIL, "acc")
+        assert result == "rendered"
+        assert manager.begin.call_args[0][3] is access
+
+
+@pytest.mark.asyncio
+async def test_a_developer_may_stop_a_console_outside_production() -> None:
+    """The stop route carries the deployment too, so whoever may start may also stop."""
+    from opi.http.auth.authz import enforce_route_action
+    from opi.services.catalog.shared.db_console import db_console_stop
+
+    store = MagicMock()
+    store.get.return_value = _console_project()
+    users = MagicMock()
+    users.is_platform_admin.return_value = False
+    manager = MagicMock()
+    manager.teardown_session = AsyncMock(return_value="acc")
+    request = SimpleNamespace(
+        state=SimpleNamespace(user={"email": DEV_EMAIL}, csrf_token="tok"),
+        session={},
+        headers={},
+        method="POST",
+        url=SimpleNamespace(path=f"/projects/{CONSOLE_PROJECT}/db-console/acc/run1/stop", query=""),
+        scope={"route": SimpleNamespace(endpoint=db_console_stop), "type": "http"},
+        path_params={"project_name": CONSOLE_PROJECT, "deployment_name": "acc", "session_id": "run1"},
+        form=AsyncMock(return_value={}),
+    )
+
+    with (
+        patch("opi.http.auth.authz.get_project_store", return_value=store),
+        patch("opi.http.auth.authz.get_user_service", return_value=users),
+        patch("opi.services.catalog.shared.db_console.get_db_console_manager", return_value=manager),
+        patch("opi.services.catalog.shared.db_console._render", new=AsyncMock(return_value="rendered")),
+    ):
+        await enforce_route_action(request)
+        result = await db_console_stop(
+            request=request, project_name=CONSOLE_PROJECT, deployment_name="acc", session_id="run1"
+        )
+
+    assert result == "rendered"
+    manager.teardown_session.assert_called_once_with(CONSOLE_PROJECT, "acc", "run1", ended_by=DEV_EMAIL)
+
+
+@pytest.mark.asyncio
+async def test_stopping_a_session_of_another_deployment_finds_no_console() -> None:
+    """The path deployment is the authorisation subject, so the session must belong to it."""
+    with patch("opi.manager.db_console_manager.create_kubectl_connector", return_value=MagicMock()):
+        manager = DbConsoleManager()
+    manager._kubectl.get_resources_by_label = AsyncMock(return_value=[])
+    manager.teardown = AsyncMock()
+
+    result = await manager.teardown_session(CONSOLE_PROJECT, "acc", "run-of-prod", ended_by=DEV_EMAIL)
+
+    assert result is None
+    manager.teardown.assert_not_called()
+    selector = manager._kubectl.get_resources_by_label.call_args[0][2]
+    assert "rig.zad/run=run-of-prod" in selector
+    assert "rig.zad/run-deployment=acc" in selector
+
+
+@pytest.mark.asyncio
+async def test_ops_reads_on_production_without_a_step_up() -> None:
+    result, manager = await _start_console(_start_routes()[0], OPS_EMAIL, "prod")
+    assert result == "rendered"
+    manager.begin.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_ops_writes_on_production_only_with_a_fresh_step_up() -> None:
+    from fastapi import HTTPException
+    from opi.manager.db_console_manager import DbConsoleAccess as Access
+
+    _read, write_route = _start_routes()
+    with pytest.raises(HTTPException) as excinfo:
+        await _start_console(write_route, OPS_EMAIL, "prod")
+    assert excinfo.value.status_code == 403
+    assert "2-factor" in str(excinfo.value.detail)
+
+    result, manager = await _start_console(write_route, OPS_EMAIL, "prod", verse_step_up=True)
+    assert result == "rendered"
+    assert manager.begin.call_args[0][3] is Access.WRITE
+
+
+# ------------------------------------------------- the auth wall's list of addresses
+# oauth2-proxy has no roles of its own, so whoever is on the list may use the console.
+# The list therefore holds the members who may START this console (RC-541).
+
+VIEWER_EMAIL = "viewer@example.org"
+SERVICE_ACCOUNT_NAME = "project-api"
+
+
+def _console_project_with_a_viewer():
+    from opi.services.members import MemberKind
+    from opi.services.project_service import ProjectSummary, ProjectUser
+
+    return ProjectSummary(
+        name=CONSOLE_PROJECT,
+        filename=f"{CONSOLE_PROJECT}.yaml",
+        data=CONSOLE_PROJECT_DATA,
+        users=[
+            ProjectUser(email=DEV_EMAIL, roles=["developer"], type=MemberKind.PERSON),
+            ProjectUser(email=OPS_EMAIL, roles=["ops"], type=MemberKind.PERSON),
+            ProjectUser(email=VIEWER_EMAIL, roles=["viewer"], type=MemberKind.PERSON),
+            ProjectUser(name=SERVICE_ACCOUNT_NAME, roles=["ops"], type=MemberKind.SERVICE_ACCOUNT),
+        ],
+    )
+
+
+def _allowed(action, deployment: str) -> list[str]:
+    from opi.services.project_roles import members_allowed
+
+    return members_allowed(_console_project_with_a_viewer(), action, deployment=deployment)
+
+
+def test_the_read_console_leaves_out_a_viewer():
+    assert _allowed(Action.DATABASE_CONSOLE, "acc") == [DEV_EMAIL, OPS_EMAIL]
+
+
+def test_the_write_console_leaves_out_a_developer_on_production():
+    assert _allowed(Action.DATABASE_CONSOLE_WRITE, "acc") == [DEV_EMAIL, OPS_EMAIL]
+
+
+def test_a_step_up_grant_puts_nobody_on_the_list():
+    """A list cannot carry a fresh step-up, so on production only the opener gets in.
+
+    The manager adds the opener, whose step-up the gate just weighed (RC-541).
+    """
+    assert _allowed(Action.DATABASE_CONSOLE_WRITE, "prod") == []
+    assert _allowed(Action.DATABASE_CONSOLE, "prod") == [OPS_EMAIL]
+
+
+def test_a_service_account_is_never_on_the_list():
+    assert SERVICE_ACCOUNT_NAME not in _allowed(Action.DATABASE_CONSOLE, "acc")
+
+
+# ---------------------------------- the link weighs the same list as the auth wall
+
+
+def _may_open(email: str, access: DbConsoleAccess, deployment: str, opened_by: str) -> bool:
+    from opi.services.catalog.shared import db_console as module
+
+    project = _console_project_with_a_viewer()
+    session = SimpleNamespace(project=CONSOLE_PROJECT, deployment=deployment, access=access, opened_by=opened_by)
+    with (
+        patch.object(module, "get_current_user", return_value={"email": email}),
+        patch.object(module, "get_project_store", return_value=SimpleNamespace(get=lambda _name: project)),
+    ):
+        return module._may_open(cast("Any", None), cast("Any", session))
+
+
+def test_a_second_ops_member_sees_no_link_to_a_write_console_on_production():
+    """The step-up of the opener authorises the opener, not a second ops member (RC-541)."""
+    assert _may_open(OPS_EMAIL, DbConsoleAccess.WRITE, "prod", opened_by="first@example.org") is False
+    assert _may_open(OPS_EMAIL, DbConsoleAccess.WRITE, "prod", opened_by=OPS_EMAIL) is True
+
+
+def test_the_read_console_on_production_stays_open_for_every_ops_member():
+    assert _may_open(OPS_EMAIL, DbConsoleAccess.READ, "prod", opened_by="first@example.org") is True
+    assert _may_open(VIEWER_EMAIL, DbConsoleAccess.READ, "prod", opened_by="first@example.org") is False

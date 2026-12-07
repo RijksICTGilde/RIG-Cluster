@@ -28,25 +28,40 @@ flow zelf wel.
 
 ## Hoe het werkt
 
-`opi/forms/wizard/save.py` is de hele weg van "gebruiker drukt op opslaan" naar
-"dit gaat naar schijf". Geen I/O: de router leest uit git en schrijft terug, de
-samenvoeging zelf is op gewone dicts te testen.
+`opi/forms/editables/engine.py` is de hele weg van "gebruiker drukt op opslaan" naar
+"dit gaat naar schijf", en sinds RC-530 ook die van een API-body. Geen I/O: de router
+leest uit git en schrijft terug, de samenvoeging zelf is op gewone dicts te testen.
+`opi/forms/wizard/save.py` is nog de portaalkant ervan: hij zet een `FormFlow` plus een
+`WizardState` om in de `EditFlow` en `EditContext` die de engine neemt.
 
 ```
-apply_modal_edit(existing_data, merged_data, flow=..., active_sections=...)
+apply_edit(existing_data, submission, flow=EditFlow(...), context=EditContext(...))
   |
+  +-- versleutelde waarden terug, platform-velden terug, verborgen leden terug
   +-- nieuw lijstitem?  -> in zijn geheel toevoegen (er was nog niets te beschermen)
-  +-- schrijfverzameling ophalen: flow_write_paths(active_sections)
+  +-- schrijfverzameling ophalen: flow.write_paths  (flow_write_paths op de editables)
   +-- alleen die paden schrijven: apply_write_paths(...)
   +-- grafstenen weg, post_merge-haken, afgeleide waarden, PRE_SAVE-haken
   +-- transients strippen, AGE-waarden als blok, resultaat terug
 ```
 
+Twee vlaggen op de `EditFlow` zeggen wat een ingang zelf bezit:
+
+- **`owns_users`** (afgeleid uit de verklaarde paden): de ledenlijst mag in zijn geheel
+  worden herschreven. Een flow die `users` niet verklaart schrijft hem nooit: draagt zijn
+  submissie de sleutel `users` toch, en wijkt die af van het bestand, dan weigert
+  `guard_member_list`. Draagt de submissie `users` niet, dan wijzigt hij geen lid, ongeacht
+  wat er in het bestand staat; een API-ingang stuurt alleen de velden die hij schrijft.
+- **`writes_hidden_members`**: deze ingang schrijft de verborgen ledenvelden zelf (de
+  service accounts en de tokenhashes), dus `restore_hidden_members` blijft achterwege; die
+  zou de wijziging precies ongedaan maken. Alleen de leden- en tokeningang zet hem aan; een
+  formulier dat die velden niet draagt krijgt de restore wel, want anders gooit het ze weg.
+
 ### De schrijfverzameling (`opi/forms/wizard/write_set.py`)
 
 | Regel | Betekenis |
 |---|---|
-| Pad per editable | `yaml_path`, inclusief kinderen van groepen en sequences |
+| Pad per editable | `yaml_path`, inclusief kinderen van groepen en sequences (`walk_editables`) |
 | Afgekapt bij de eerste `[*]` | `components[*]/name` schrijft de hele lijst `components` |
 | Genest pad valt weg | Staat een pad al binnen een ander pad, dan schrijft de buitenste het al |
 | Ondiep eerst | De lijst wordt geschreven voordat een veld erbinnen wordt gezet |
@@ -146,9 +161,13 @@ teruggeven.
 
 | Bestand | Rol |
 |---|---|
-| `opi/forms/wizard/save.py` | `apply_modal_edit` - de hele opslagweg, zonder I/O |
-| `opi/forms/wizard/write_set.py` | `flow_write_paths` / `apply_write_paths` |
-| `opi/forms/visualizers/flows.py` | `FlowTarget`, `INDEXED_FLOWS`, `get_flow` |
+| `opi/forms/editables/engine.py` | `apply_edit` - de hele opslagweg, zonder I/O, UI of request |
+| `opi/forms/wizard/save.py` | `apply_modal_edit` - de portaalkant: flow en sessie naar de engine |
+| `opi/forms/wizard/write_set.py` | `flow_write_paths` / `apply_write_paths`, op editables |
+| `opi/forms/editables/tree.py` | `walk_editables` - één boomwandeling voor visualizer en editable |
+| `opi/forms/editables/flow_target.py` | `FlowTarget`, `ListSelectable` |
+| `opi/forms/visualizers/flows.py` | `INDEXED_FLOWS`, `get_flow` |
+| `opi/http/project_edit.py` | `ApiEntrance` / `edit_project_file` - de API-kant |
 | `opi/forms/editables/merge.py` | de enige diepe samenvoeging van het formulierpad |
 | `opi/api/validation.py` | API-profielen, afgeleid van dezelfde editables |
 | `opi/web/router_detail_edit.py` | routes; leest en schrijft git rond `apply_modal_edit` |

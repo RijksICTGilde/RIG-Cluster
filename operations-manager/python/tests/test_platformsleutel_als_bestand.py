@@ -196,7 +196,7 @@ def _namen_uit_env_bronnen() -> set[str]:
 
 # Namen die de lijst bewust draagt zonder dat een manifest ze zet. Geen manifest betekent
 # hier niet "kan niet voorkomen": de sandbox maakt zijn env-secret uit een `.env` die deze
-# repo niet kent. Leeg sinds RC-345: ARGOCD_PASSWORD staat weer in de sandbox-overlay.
+# repo niet kent. Leeg sinds RC-542: het statische vault-token bestaat niet meer.
 ZONDER_MANIFEST: frozenset[str] = frozenset()
 
 

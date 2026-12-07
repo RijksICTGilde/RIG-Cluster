@@ -11,6 +11,7 @@ All V2 endpoints should:
 
 from __future__ import annotations
 
+import copy
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -19,6 +20,7 @@ import pytest
 from fastapi.testclient import TestClient
 from opi.services.project_service import ProjectSummary, ProjectUser
 from opi.services.project_store import GitProjectStore
+from opi.services.services import service_entry_config, service_entry_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -34,6 +36,33 @@ def _test_project_data() -> dict[str, Any]:
     config-write routes here address, so their existence check passes."""
     return {
         "name": "test-project",
+        # A create fills cluster, namespace and repository in from the project, and refuses
+        # to guess when there is more than one of either.
+        "clusters": ["local"],
+        "repositories": [{"name": "main-repo"}],
+        # attachments cannot be selected on a project by assumption, so a component-layer
+        # write for it is refused until the project itself carries the service. The keycloak
+        # entry carries the platform's own ``realms``, the field the incident below destroyed.
+        "services": [
+            "attachments",
+            # The image routes below link a component to a registry, and a name that is not
+            # in the project is refused.
+            {"name": "image-registries", "config": {"registries": [{"name": "my-registry", "upstream": "ghcr.io"}]}},
+            {
+                "name": "keycloak",
+                "config": {
+                    "template": "algoritmeregister",
+                    "realms": [
+                        {
+                            "host": "https://keycloak.example",
+                            "realm": "test-project",
+                            "username": "admin",
+                            "password": "base64+age:Y2lwaGVydGV4dA==",
+                        }
+                    ],
+                },
+            },
+        ],
         "components": [
             {"name": "backend", "type": "single"},
             {"name": "api", "type": "single"},
@@ -110,6 +139,45 @@ def mock_auth_project_service() -> Any:
         yield mock_service
 
 
+@pytest.fixture(autouse=True)
+def saved() -> Iterator[list[dict[str, Any]]]:
+    """The write boundary: since RC-530 a project-file route writes in the request itself.
+
+    Yields the project as each save offered it, so a test can read what really landed
+    instead of what a task payload said. Without this the route reaches the real git clone.
+    """
+    writes: list[dict[str, Any]] = []
+
+    async def _save(data: dict[str, Any], _message: str, **_kw: Any) -> None:
+        writes.append(copy.deepcopy(data))
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: _test_project_data())
+    manager.save_and_commit_project = AsyncMock(side_effect=_save)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+    ):
+        yield writes
+
+
+def _last_save(writes: list[dict[str, Any]]) -> dict[str, Any]:
+    assert writes, "the route saved nothing, so this test measures nothing"
+    return writes[-1]
+
+
+def _written_config(writes: list[dict[str, Any]], service_name: str, *, component: str | None = None) -> Any:
+    """The config of *service_name* as the last save left it, on the project or a component."""
+    saved = _last_save(writes)
+    if component is None:
+        entries = saved.get("services") or []
+    else:
+        entries = next(c for c in saved["components"] if c["name"] == component).get("services") or []
+    entry = next(e for e in entries if service_entry_name(e) == service_name)
+    return service_entry_config(entry)
+
+
 @pytest.fixture(scope="module")
 def v2_app() -> FastAPI:
     """Build the app once for this module: `create_app` costs half a second per call.
@@ -134,6 +202,11 @@ def v2_client(
     return TestClient(v2_app)
 
 
+def _assert_rollout_accepted(response: Any) -> dict:
+    """Assert the answer of a route that writes inline and queues only the rollout."""
+    return _assert_accepted(response, "rollout_project")
+
+
 def _assert_accepted(response: Any, expected_task_type: str) -> dict:
     """Assert a 202 Accepted response with standard fields."""
     assert response.status_code == 202, f"Expected 202, got {response.status_code}: {response.text}"
@@ -154,9 +227,7 @@ def _assert_accepted(response: Any, expected_task_type: str) -> dict:
 class TestV2ComponentPorts:
     """V2 multi-port: add forwards ports[], and PATCH is async and forwards ports[]."""
 
-    def test_add_forwards_ports_in_payload(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_add_writes_every_port(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers={"X-API-Key": API_KEY},
@@ -168,40 +239,36 @@ class TestV2ComponentPorts:
             },
         )
 
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "add_component"
-        assert call_kwargs["payload"]["ports"] == [8443, 9443, 9444]
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "mgr")
+        assert written["ports"]["inbound"] == [8443, 9443, 9444]
 
-    def test_patch_returns_202_and_forwards_ports(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_component")
-
+    def test_patch_returns_202_and_writes_every_port(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.patch(
-            "/api/v2/projects/test-project/components/mgr",
+            "/api/v2/projects/test-project/components/backend",
             headers={"X-API-Key": API_KEY},
             json={"ports": [8443, 9443, 9444]},
         )
 
-        _assert_accepted(response, "update_component")
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["payload"]["ports"] == [8443, 9443, 9444]
+        _assert_rollout_accepted(response)
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "backend")
+        assert written["ports"]["inbound"] == [8443, 9443, 9444]
 
-    def test_patch_forwards_add_and_remove_services(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_component")
-
+    def test_patch_adds_and_removes_the_named_services(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
         response = v2_client.patch(
-            "/api/v2/projects/test-project/components/mgr",
+            "/api/v2/projects/test-project/components/backend",
             headers={"X-API-Key": API_KEY},
             json={"add_services": ["redis"], "remove_services": ["attachments"]},
         )
 
-        _assert_accepted(response, "update_component")
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["payload"]["add_services"] == ["redis"]
-        assert call_kwargs["payload"]["remove_services"] == ["attachments"]
+        _assert_rollout_accepted(response)
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "backend")
+        names = [service_entry_name(entry) for entry in written.get("services") or []]
+        assert "redis" in names
+        assert "attachments" not in names
 
-    def test_add_forwards_description_in_payload(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_add_writes_the_description(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers={"X-API-Key": API_KEY},
@@ -213,21 +280,19 @@ class TestV2ComponentPorts:
             },
         )
 
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["payload"]["description"] == "Wat dit component doet"
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "mgr")
+        assert written["description"] == "Wat dit component doet"
 
-    def test_patch_forwards_description(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_component")
-
+    def test_patch_writes_the_description(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.patch(
-            "/api/v2/projects/test-project/components/mgr",
+            "/api/v2/projects/test-project/components/backend",
             headers={"X-API-Key": API_KEY},
             json={"description": "Nieuwe omschrijving"},
         )
 
-        _assert_accepted(response, "update_component")
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["payload"]["description"] == "Nieuwe omschrijving"
+        _assert_rollout_accepted(response)
+        written = next(c for c in _last_save(saved)["components"] if c["name"] == "backend")
+        assert written["description"] == "Nieuwe omschrijving"
 
     def test_patch_rejects_services_with_add_services(
         self, v2_client: TestClient, mock_task_service: AsyncMock
@@ -267,21 +332,18 @@ class TestServiceConfigPatch:
         add_items = spec["components"]["schemas"]["StorageConfigPatch"]["properties"]["add"]["anyOf"][0]["items"]
         assert add_items["$ref"].endswith("StorageEntry")
 
-    def test_patch_forwards_operation_add_and_remove(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_patch_adds_and_removes_on_the_named_component(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
         response = v2_client.patch(
             "/api/v2/projects/test-project/services/persistent-storage/config/component/backend",
             headers={"X-API-Key": API_KEY},
             json={"add": [{"name": "data2", "size": "1Gi", "mount-path": "/data2"}], "remove": ["data1"]},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "patch"
-        assert payload["add"] == [{"name": "data2", "size": "1Gi", "mount-path": "/data2"}]
-        assert payload["remove"] == ["data1"]
-        assert payload["component"] == "backend"
+        _assert_rollout_accepted(response)
+        written = _written_config(saved, "persistent-storage", component="backend")
+        assert written == [{"name": "data2", "size": "1Gi", "mount-path": "/data2"}]
 
     def test_patch_without_add_or_remove_is_a_422(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         response = v2_client.patch(
@@ -312,8 +374,8 @@ class TestPlatformOwnedFieldsAreNotTheApiS:
 
     _KEYCLOAK = "/api/v2/projects/test-project/services/keycloak/config/project"
 
-    def test_the_incident_body_is_accepted_and_forwards_no_realms(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_the_incident_body_is_accepted_and_keeps_the_realms(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
         """THE regression test: the exact request that destroyed a project file.
 
@@ -321,14 +383,19 @@ class TestPlatformOwnedFieldsAreNotTheApiS:
         that is what happens. What must never again be in the payload is `realms`, and
         `set_service_config` carries the stored one over untouched.
         """
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.put(self._KEYCLOAK, headers={"X-API-Key": API_KEY}, json={"template": "sso-only"})
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["config"] == {"template": "sso-only"}
-        assert "realms" not in payload["config"]
+        _assert_rollout_accepted(response)
+        written = _written_config(saved, "keycloak")
+        assert written["template"] == "sso-only"
+        assert written["realms"] == [
+            {
+                "host": "https://keycloak.example",
+                "realm": "test-project",
+                "username": "admin",
+                "password": "base64+age:Y2lwaGVydGV4dA==",
+            }
+        ], "the platform's own realms must survive a PUT that replaces the block"
 
     def test_a_body_carrying_realms_is_refused_and_nothing_is_enqueued(
         self, v2_client: TestClient, mock_task_service: AsyncMock
@@ -443,17 +510,16 @@ class TestPlatformOwnedFieldsAreNotTheApiS:
         }
 
     def test_a_service_without_platform_fields_is_unaffected(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.put(
             "/api/v2/projects/test-project/services/sleep-mode/config/project",
             headers={"X-API-Key": API_KEY},
             json={"enabled": True, "match": ["acc-*"]},
         )
 
-        _assert_accepted(response, "configure_service")
+        _assert_rollout_accepted(response)
+        assert _written_config(saved, "sleep-mode") == {"enabled": True, "match": ["acc-*"]}
 
     def test_the_read_leaves_the_platform_fields_out(self, v2_client: TestClient) -> None:
         """So refusing can never punish a read-modify-write client: it is never handed
@@ -538,32 +604,26 @@ class TestListShapedConfigWrites:
     route, so nothing caught it.
 
     Both component states are asserted at the mutator instead (a component that already has
-    the service and one that does not, in tests/test_service_config_api.py): these routes
-    only enqueue a task, so the project file is not read here and the two states are one and
-    the same request.
+    the service and one that does not, in tests/test_service_config_api.py); what is measured
+    here is the write the route performs on a component that does not have the service yet.
     """
 
     @pytest.mark.parametrize("service_name", sorted(LIST_SHAPED_CONFIGS))
-    def test_put_a_list_config_is_accepted(
-        self, service_name: str, v2_client: TestClient, mock_task_service: AsyncMock
-    ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_put_a_list_config_is_accepted(self, service_name: str, v2_client: TestClient) -> None:
         response = v2_client.put(
             f"/api/v2/projects/test-project/services/{service_name}/config/component/api",
             headers={"X-API-Key": API_KEY},
             json=LIST_SHAPED_CONFIGS[service_name]["put"],
         )
 
-        _assert_accepted(response, "configure_service")
+        _assert_rollout_accepted(response)
 
     @pytest.mark.parametrize("service_name", sorted(LIST_SHAPED_CONFIGS))
-    def test_put_forwards_the_whole_list_verbatim(
-        self, service_name: str, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_put_writes_the_whole_list_verbatim(
+        self, service_name: str, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
         """The PUT promises to replace the block with the list it was sent, so the list has
-        to reach the task as it was sent: same entries, same order, same on-disk keys."""
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
+        to land as it was sent: same entries, same order, same on-disk keys."""
         sent = LIST_SHAPED_CONFIGS[service_name]["put"]
 
         v2_client.put(
@@ -572,29 +632,22 @@ class TestListShapedConfigWrites:
             json=sent,
         )
 
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "upsert"
-        assert payload["config"] == sent
-        assert payload["component"] == "api"
+        assert _written_config(saved, service_name, component="api") == sent
 
     @pytest.mark.parametrize("service_name", sorted(LIST_SHAPED_CONFIGS))
     def test_patch_a_list_config_keeps_working(
-        self, service_name: str, v2_client: TestClient, mock_task_service: AsyncMock
+        self, service_name: str, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
         """The half that never broke, asserted next to the half that did: the reporter's
         workaround must keep working after the fix."""
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.patch(
             f"/api/v2/projects/test-project/services/{service_name}/config/component/api",
             headers={"X-API-Key": API_KEY},
             json={"add": LIST_SHAPED_CONFIGS[service_name]["add"]},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "patch"
-        assert payload["add"] == LIST_SHAPED_CONFIGS[service_name]["add"]
+        _assert_rollout_accepted(response)
+        assert _written_config(saved, service_name, component="api") == LIST_SHAPED_CONFIGS[service_name]["add"]
 
     def test_every_list_shaped_service_is_covered_here(self) -> None:
         """Read from the registry, so a service that starts keeping its config in a list
@@ -665,57 +718,43 @@ class TestListInsideObjectConfigPatch:
         assert match_ref.endswith("SleepModeConfigMatchPatch")
         assert schemas["SleepModeConfigMatchPatch"]["properties"]["add"]["anyOf"][0]["items"] == {"type": "string"}
 
-    def test_adding_an_invite_forwards_only_that_entry(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
-    ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_adding_an_invite_writes_only_that_entry(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.patch(
             "/api/v2/projects/test-project/services/invite/config/project/active",
             headers={"X-API-Key": API_KEY},
             json={"add": [{"key": "tweede-geheim", "realm-roles": ["editor"]}]},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["operation"] == "patch"
-        assert payload["list_field"] == "active"
-        assert payload["add"] == [{"key": "tweede-geheim", "realm-roles": ["editor"]}]
-        assert payload["remove"] == []
+        _assert_rollout_accepted(response)
+        written = _written_config(saved, "invite")
+        assert written["active"] == [{"key": "tweede-geheim", "realm-roles": ["editor"]}]
 
-    def test_removing_a_cross_domain_rule_names_its_direction(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_removing_a_cross_domain_rule_touches_only_that_direction(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.patch(
             "/api/v2/projects/test-project/services/cross-domain-access/config/project/outbound",
             headers={"X-API-Key": API_KEY},
             json={"remove": ["naar-api"]},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["list_field"] == "outbound"
-        assert payload["remove"] == ["naar-api"]
-        assert payload["add"] == []
+        answer = _assert_rollout_accepted(response)
+        assert answer["removed_count"] == 0, "there was nothing by that name to remove"
+        # The addressed direction is the only one the write may touch, so the other one is
+        # not created along the way.
+        assert "inbound" not in (_written_config(saved, "cross-domain-access") or {})
 
-    def test_a_plain_value_list_forwards_the_values_themselves(
-        self, v2_client: TestClient, mock_task_service: AsyncMock
+    def test_a_plain_value_list_writes_the_values_themselves(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
     ) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.patch(
             "/api/v2/projects/test-project/services/sleep-mode/config/project/match",
             headers={"X-API-Key": API_KEY},
             json={"add": ["test-*"], "remove": ["acc-*"]},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["list_field"] == "match"
-        assert payload["add"] == ["test-*"]
-        assert payload["remove"] == ["acc-*"]
+        _assert_rollout_accepted(response)
+        assert _written_config(saved, "sleep-mode")["match"] == ["test-*"]
 
     def test_a_list_the_service_does_not_have_is_a_404(
         self, v2_client: TestClient, mock_task_service: AsyncMock
@@ -755,9 +794,9 @@ def _store_with_components(names: list[str]) -> Any:
 class TestV2UpsertDeployment:
     """Tests for POST /api/v2/projects/{project_name}/:upsert-deployment."""
 
-    def test_returns_202_with_task_id(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
-
+    def test_an_existing_deployment_is_updated_and_rolled_out(
+        self, v2_client: TestClient, mock_task_service: AsyncMock, saved: list[dict[str, Any]]
+    ) -> None:
         response = v2_client.post(
             "/api/v2/projects/test-project/:upsert-deployment",
             headers={"X-API-Key": API_KEY},
@@ -767,34 +806,29 @@ class TestV2UpsertDeployment:
             },
         )
 
-        _assert_accepted(response, "upsert_deployment")
-        mock_task_service.create_task.assert_awaited_once()
+        answer = _assert_rollout_accepted(response)
+        assert answer["created"] is False
+        production = next(d for d in _last_save(saved)["deployments"] if d["name"] == "production")
+        assert production["components"][0]["image"] == "nginx:1.21"
 
-    def test_passes_correct_payload(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
-
-        v2_client.post(
+    def test_a_new_deployment_is_created_with_its_settings(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
+        response = v2_client.post(
             "/api/v2/projects/test-project/:upsert-deployment",
             headers={"X-API-Key": API_KEY},
             json={
-                "deploymentName": "staging",
+                "deploymentName": "pr-123",
                 "components": [{"reference": "api", "image": "python:3.11"}],
-                "cloneFrom": "production",
-                "forceClone": True,
                 "environment": "acceptatie",
             },
         )
 
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["task_type"] == "upsert_deployment"
-        assert call_kwargs["project_name"] == "test-project"
-        assert call_kwargs["deployment_name"] == "staging"
-        payload = call_kwargs["payload"]
-        assert payload["cloneFrom"] == "production"
-        assert payload["forceClone"] is True
-        assert payload["environment"] == "acceptatie"
-        # De aanroeper die de ingang herkende, niet meer het vlakke "API" (RC-322).
-        assert payload["actor"] == "project-api-key:test-project"
+        answer = _assert_rollout_accepted(response)
+        assert answer["created"] is True
+        written = next(d for d in _last_save(saved)["deployments"] if d["name"] == "pr-123")
+        assert written["environment"] == "acceptatie"
+        assert written["components"] == [{"reference": "api", "image": "python:3.11"}]
 
     def test_invalid_project_name_returns_400(self, v2_client: TestClient) -> None:
         response = v2_client.post(
@@ -863,8 +897,6 @@ class TestV2UpsertDeployment:
         mock_task_service.create_task.assert_not_awaited()
 
     def test_known_component_still_returns_202(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="upsert_deployment")
-
         with patch("opi.api.router.get_project_store", return_value=_store_with_components(["web"])):
             response = v2_client.post(
                 "/api/v2/projects/test-project/:upsert-deployment",
@@ -875,7 +907,7 @@ class TestV2UpsertDeployment:
                 },
             )
 
-        _assert_accepted(response, "upsert_deployment")
+        _assert_rollout_accepted(response)
         mock_task_service.create_task.assert_awaited_once()
 
 
@@ -943,9 +975,7 @@ class TestV2DeleteDeployment:
 class TestV2UpdateImage:
     """Tests for PUT /api/v2/projects/{project_name}/deployments/{deployment_name}/image."""
 
-    def test_returns_202_with_task_id(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
+    def test_returns_202_with_the_rollout_task(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.put(
             "/api/v2/projects/test-project/deployments/main/image",
             headers={"X-API-Key": API_KEY},
@@ -955,13 +985,15 @@ class TestV2UpdateImage:
             },
         )
 
-        _assert_accepted(response, "update_image")
+        _assert_rollout_accepted(response)
+        deployment = next(d for d in _last_save(saved)["deployments"] if d["name"] == "main")
+        assert next(c for c in deployment["components"] if c["reference"] == "web")["image"] == "nginx:1.22"
 
-    def test_passes_correct_payload_with_registry(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
-        v2_client.put(
-            "/api/v2/projects/test-project/deployments/staging/image",
+    def test_the_registry_is_written_on_that_component(
+        self, v2_client: TestClient, saved: list[dict[str, Any]]
+    ) -> None:
+        response = v2_client.put(
+            "/api/v2/projects/test-project/deployments/main/image",
             headers={"X-API-Key": API_KEY},
             json={
                 "componentName": "api",
@@ -970,10 +1002,22 @@ class TestV2UpdateImage:
             },
         )
 
-        call_kwargs = mock_task_service.create_task.call_args[1]
-        assert call_kwargs["payload"]["component_name"] == "api"
-        assert call_kwargs["payload"]["image"] == "registry.example.com/api:v2.0"
-        assert call_kwargs["payload"]["registry"] == "my-registry"
+        assert response.status_code == 202, response.text
+        deployment = next(d for d in _last_save(saved)["deployments"] if d["name"] == "main")
+        entry = next(c for c in deployment["components"] if c["reference"] == "api")
+        assert entry["image"] == "registry.example.com/api:v2.0"
+        assert "my-registry" in str(entry)
+
+    def test_a_registry_the_project_does_not_have_is_refused(self, v2_client: TestClient, saved) -> None:
+        """A name that is not in the project would leave the component without a pull secret."""
+        response = v2_client.put(
+            "/api/v2/projects/test-project/deployments/main/image",
+            headers={"X-API-Key": API_KEY},
+            json={"componentName": "api", "newImageUrl": "nginx:1", "registry": "niet-bestaand"},
+        )
+
+        assert response.status_code == 422
+        assert not saved, "a refused replacement writes nothing"
 
     def test_missing_api_key_returns_401(self, v2_client: TestClient) -> None:
         response = v2_client.put(
@@ -1283,55 +1327,59 @@ class TestV2TaskPolling:
 class TestV2RolloutFlag:
     """The flag must reach the task payload, and be refused where it cannot be honoured."""
 
-    def test_default_payload_says_roll_out(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
-
+    def test_a_write_queues_the_rollout_by_default(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         v2_client.post(
             "/api/v2/projects/test-project/components",
             headers={"X-API-Key": API_KEY},
-            json={"name": "web", "image": "example.com/web:v1", "deployment_names": ["main"]},
+            json={"name": "mgr", "image": "example.com/mgr:v1", "deployment_names": ["main"]},
         )
 
-        assert mock_task_service.create_task.call_args[1]["payload"]["rollout"] is True
+        assert mock_task_service.create_task.call_args[1]["task_type"] == "rollout_project"
 
-    def test_add_component_forwards_rollout_false(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="add_component")
+    def test_add_component_with_rollout_false_defers_the_round(
+        self, v2_client: TestClient, mock_task_service: AsyncMock, saved: list[dict[str, Any]]
+    ) -> None:
+        """The write still happens in the request; the task reports the skipped round.
 
+        The flag travels in the payload because that is what makes the change count towards
+        ``pending_rollout`` until a refresh reads the file.
+        """
         response = v2_client.post(
             "/api/v2/projects/test-project/components?rollout=false",
             headers={"X-API-Key": API_KEY},
-            json={"name": "web", "image": "example.com/web:v1", "deployment_names": ["main"]},
+            json={"name": "mgr", "image": "example.com/mgr:v1", "deployment_names": ["main"]},
         )
 
-        _assert_accepted(response, "add_component")
-        assert mock_task_service.create_task.call_args[1]["payload"]["rollout"] is False
+        assert response.status_code == 202, response.text
+        assert any(c["name"] == "mgr" for c in _last_save(saved)["components"])
+        payload = mock_task_service.create_task.call_args[1]["payload"]
+        assert payload["rollout"] is False
 
-    def test_update_image_forwards_rollout_false(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="update_image")
-
-        v2_client.put(
+    def test_update_image_with_rollout_false_defers_the_round(
+        self, v2_client: TestClient, mock_task_service: AsyncMock, saved: list[dict[str, Any]]
+    ) -> None:
+        response = v2_client.put(
             "/api/v2/projects/test-project/deployments/main/image?rollout=false",
             headers={"X-API-Key": API_KEY},
             json={"componentName": "web", "newImageUrl": "example.com/web:v2"},
         )
 
+        assert response.status_code == 202, response.text
+        assert _last_save(saved), "the image is still written; only the rollout is left out"
         assert mock_task_service.create_task.call_args[1]["payload"]["rollout"] is False
 
-    def test_service_config_route_forwards_rollout_false(
+    def test_service_config_route_with_rollout_false_defers_the_round(
         self, v2_client: TestClient, mock_task_service: AsyncMock
     ) -> None:
         """The generated per-service config routes take the flag too."""
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.delete(
             "/api/v2/projects/test-project/services/keycloak/config/project?rollout=false",
             headers={"X-API-Key": API_KEY},
         )
 
-        _assert_accepted(response, "configure_service")
-        payload = mock_task_service.create_task.call_args[1]["payload"]
-        assert payload["rollout"] is False
-        assert payload["operation"] == "clear"
+        assert response.status_code == 202, response.text
+        assert response.json()["changed"] is True, "the config was there, so clearing it changed something"
+        assert mock_task_service.create_task.call_args[1]["payload"]["rollout"] is False
 
     @pytest.mark.parametrize(
         ("method", "path"),
@@ -1451,16 +1499,12 @@ class TestServiceConfigWritesOnlyWhatWasSent:
     verzonnen ``true``. Andersom: wat hij wel stuurt gaat mee, ``false`` incluis, want
     "uit" is een keuze en geen afwezigheid.
 
-    Op de payload van de taak en niet op het projectbestand: hier wordt besloten wat er
-    geschreven wordt, en de schrijver zelf ligt vast in tests/test_service_config_api.py.
+    Op het opgeslagen bestand: sinds RC-530 schrijft de route in het verzoek, dus daar is te
+    zien wat er werkelijk landde. De schrijver zelf ligt vast in
+    tests/test_service_config_api.py.
     """
 
-    def _payload_config(self, mock_task_service: AsyncMock) -> Any:
-        return mock_task_service.create_task.call_args[1]["payload"]["config"]
-
-    def test_empty_body_writes_no_field(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_empty_body_writes_no_field(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         response = v2_client.put(
             "/api/v2/projects/test-project/services/minio-storage/config/project?rollout=false",
             headers={"X-API-Key": API_KEY},
@@ -1468,29 +1512,25 @@ class TestServiceConfigWritesOnlyWhatWasSent:
         )
 
         assert response.status_code == 202, response.text
-        assert self._payload_config(mock_task_service) == {}
+        assert _written_config(saved, "minio-storage") == {}
 
-    def test_explicit_false_is_kept(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_explicit_false_is_kept(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.put(
             "/api/v2/projects/test-project/services/minio-storage/config/project?rollout=false",
             headers={"X-API-Key": API_KEY},
             json={"enable-versioning": False},
         )
 
-        assert self._payload_config(mock_task_service) == {"enable-versioning": False}
+        assert _written_config(saved, "minio-storage") == {"enable-versioning": False}
 
-    def test_explicit_true_is_kept(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
+    def test_explicit_true_is_kept(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         v2_client.put(
             "/api/v2/projects/test-project/services/minio-storage/config/project?rollout=false",
             headers={"X-API-Key": API_KEY},
             json={"enable-versioning": True},
         )
 
-        assert self._payload_config(mock_task_service) == {"enable-versioning": True}
+        assert _written_config(saved, "minio-storage") == {"enable-versioning": True}
 
     def test_de_kloonstatus_is_niet_van_de_aanroeper(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
         """``generation`` was hier het deelbericht waarmee dit geval werd gemeten, en dat
@@ -1695,16 +1735,16 @@ class TestHetAfzenderadresLangsDeApi:
         assert "from-address-approval" in response.json()["detail"]
         mock_task_service.create_task.assert_not_called()
 
-    def test_een_geldig_adres_gaat_gewoon_door(self, v2_client: TestClient, mock_task_service: AsyncMock) -> None:
+    def test_een_geldig_adres_gaat_gewoon_door(self, v2_client: TestClient, saved: list[dict[str, Any]]) -> None:
         """De tegenproef: zonder deze blijven de twee hierboven groen als de route elke
         body zou weigeren."""
-        mock_task_service.create_task.return_value = _make_task(task_type="configure_service")
-
         response = v2_client.put(
             self._URL, headers={"X-API-Key": API_KEY}, json={"from-address": "noreply@rijksoverheid.nl"}
         )
 
-        _assert_accepted(response, "configure_service")
-        assert mock_task_service.create_task.call_args[1]["payload"]["config"] == {
-            "from-address": "noreply@rijksoverheid.nl"
-        }
+        _assert_rollout_accepted(response)
+        written = _written_config(saved, "send-email")
+        assert written["from-address"] == "noreply@rijksoverheid.nl"
+        # The caller does not write a verdict, but asking for the address does make the
+        # request for one: the approval guard runs on every entrance since RC-530.
+        assert written["from-address-approval"]["status"] == "requested"

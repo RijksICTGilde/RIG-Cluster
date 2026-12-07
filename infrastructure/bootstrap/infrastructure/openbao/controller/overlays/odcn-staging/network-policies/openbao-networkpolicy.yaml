@@ -1,0 +1,63 @@
+# podSelector + policyTypes maakt de OpenBao-pods deny-by-default; alleen wat hieronder
+# staat komt erdoor.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-access
+  namespace: rig-staging-operations
+spec:
+  podSelector:
+    matchLabels:
+      app: openbao
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # De wall en OPI staan in dezelfde namespace; de Raft-peers onderling ook.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rig-staging-operations
+      ports:
+        - protocol: TCP
+          port: 8200
+        - protocol: TCP
+          port: 8201
+    # De pods van projecten, die hun sleutels als bestand lezen. Dezelfde selector als
+    # de gedeelde Redis gebruikt; de egress-kant per deployment komt van de dienst.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              created-by: operations-manager
+      ports:
+        - protocol: TCP
+          port: 8200
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # De Raft-peers.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200
+        - protocol: TCP
+          port: 8201
+    # De API-server op 6443, voor de JWKS via de kubectl-proxy-sidecar, en 443 naar buiten
+    # voor Keycloak op zijn publieke hostnaam (de oidc_discovery_url van de OIDC-mount).
+    # Geen `to`: beide bestemmingen zijn geen pod, dus een namespaceSelector dekt ze niet,
+    # en `to: []` wordt door de API-server weggelaten. Zelfde vorm als de egress van OPI.
+    - ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 443

@@ -883,8 +883,8 @@ tasks:
           exit 0
         fi
 
-        echo "📦 Installing CloudNativePG operator v1.27.3..."
-        kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.27/releases/cnpg-1.27.3.yaml
+        echo "📦 Installing CloudNativePG operator v1.30.2..."
+        kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
         echo ""
         echo "⏳ Waiting for operator to be ready..."
@@ -1987,17 +1987,25 @@ tasks:
               continue
             fi
 
+            # Een sleutel met een voorgeschreven lengte (de seal van OpenBao, een
+            # cookiegeheim) mag het vaste sandbox-wachtwoord niet krijgen: die is korter en
+            # dan start het component niet.
+            fixed_allowed="yes"
+            if echo "$annotation" | grep -q "fixed=no"; then
+              fixed_allowed="no"
+            fi
+
             # Generate password based on type
             case "$password_type" in
               "random")
-                if [ -n "{{.FIXED_PASSWORD}}" ]; then
+                if [ -n "{{.FIXED_PASSWORD}}" ] && [ "$fixed_allowed" = "yes" ]; then
                   password="{{.FIXED_PASSWORD}}"
                 else
                   password=$(openssl rand -base64 $password_length | tr -d "=+/\n" | cut -c1-$password_length)
                 fi
                 ;;
               "bcrypt")
-                if [ -n "{{.FIXED_PASSWORD}}" ]; then
+                if [ -n "{{.FIXED_PASSWORD}}" ] && [ "$fixed_allowed" = "yes" ]; then
                   plain_password="{{.FIXED_PASSWORD}}"
                 else
                   plain_password=$(openssl rand -base64 16 | tr -d "=+/" | cut -c1-16)
@@ -2869,11 +2877,16 @@ tasks:
       pin van de OPI-image erbij: de backup- en restore-scenario's draaien de kopia die in
       productie draait.
 
+      Daarnaast draait test_ingangen_live.py in dezelfde groep: de ingangen die het
+      projectbestand in het verzoek schrijven en geen eigen taak hebben (leden en tokens,
+      het goedkeuringsbesluit, de portaalverwijderingen, de bewerkmodal, de config-PATCH en
+      -DELETE, de portaalwizard, en een taak van een oud type die nog in de rij staat).
+
       Deze groep is de zwaarste van allemaal: hij wacht op echte ArgoCD-syncs.
     cmds:
       - task: _live-opstelling
         vars:
-          PYTEST_DOEL: tests/integration/test_tasks_live.py
+          PYTEST_DOEL: tests/integration/test_tasks_live.py tests/integration/test_ingangen_live.py
           MARKER: tasks_live
           KOPIA: ja
 
@@ -5403,6 +5416,11 @@ tasks:
 
         FORGEJO_REPO="https://rig-admin:admin1234@forgejo.sandbox.rijksapp.dev/rig-admin/zad-argo-infrastructure.git"
         TEMP_DIR=$(mktemp -d)
+        PF_PID=""
+        PF_LOG=""
+        # De port-forward blijft staan tot na de push: alleen de clone eromheen liet de
+        # terugvalweg stranden op een push naar een poort die al dicht was.
+        trap 'if [ -n "$PF_PID" ]; then kill "$PF_PID" 2>/dev/null; fi; if [ -n "$PF_LOG" ]; then rm -f "$PF_LOG"; fi; rm -rf "${TEMP_DIR:?}"' EXIT
 
         # Clone the repo (use HTTPS to avoid credential stripping on HTTP->HTTPS redirect)
         git clone "$FORGEJO_REPO" "$TEMP_DIR" 2>/dev/null || {
@@ -5411,13 +5429,26 @@ tasks:
           # so wait for it to be Ready before attempting port-forward
           echo "Waiting for Forgejo pod to be ready..."
           kubectl wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=120s
-          # Fallback: use kubectl port-forward
-          kubectl port-forward -n rig-system svc/forgejo 3000:3000 &
+          # Een vrije poort door kubectl laten kiezen: op een gedeelde machine is 3000 vaak
+          # bezet, en dan kloonde deze terugvalweg van iets anders dan Forgejo.
+          PF_LOG=$(mktemp)
+          kubectl port-forward -n rig-system svc/forgejo :3000 > "$PF_LOG" 2>&1 &
           PF_PID=$!
-          sleep 3
-          FORGEJO_REPO="http://rig-admin:admin1234@localhost:3000/rig-admin/zad-argo-infrastructure.git"
+          PF_PORT=""
+          i=0
+          while [ -z "$PF_PORT" ] && [ "$i" -lt 60 ]; do
+            PF_PORT=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$PF_LOG" | head -1)
+            [ -n "$PF_PORT" ] && break
+            i=$((i + 1))
+            sleep 1
+          done
+          if [ -z "$PF_PORT" ]; then
+            echo "Port-forward naar Forgejo kwam niet op:"
+            cat "$PF_LOG"
+            exit 1
+          fi
+          FORGEJO_REPO="http://rig-admin:admin1234@localhost:$PF_PORT/rig-admin/zad-argo-infrastructure.git"
           git clone "$FORGEJO_REPO" "$TEMP_DIR"
-          kill $PF_PID 2>/dev/null || true
         }
 
         # Sync infrastructure directory content (strip infrastructure/ prefix)
@@ -5436,9 +5467,6 @@ tasks:
           echo "Changes pushed to Forgejo"
         }
         cd -
-
-        # Clean up
-        rm -rf "$TEMP_DIR"
 
         # Trigger ArgoCD to refresh the infrastructure application
         echo "Triggering ArgoCD refresh for sandbox-infrastructure..."

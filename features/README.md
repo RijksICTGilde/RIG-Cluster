@@ -225,6 +225,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 
 - [AGE-ontsleuteling in het proces](age-ontsleuteling-in-proces.md)
 - [De SOPS-sleutel en een GitHub-token roteren](sops-sleutel-roteren.md)
+- [Vault per project (vault)](vault.md)
 - [Een projectsleutel vervangen](projectsleutel-vervangen.md)
 - [SOPS Skip-If-Unchanged Re-encryption](sops-skip-unchanged-reencryption.md)
 - [SOPS-bestandsnamen](sops-bestandsnamen.md)
@@ -273,6 +274,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Platformdatabase: één instance](platformdatabase-een-instance.md)
 - [PostgreSQL Connection Limits and Pool Resilience](postgresql-connection-limits.md)
 - [PostgreSQL: scope-keuze en meerdere schema's](postgresql-scope-and-schemas.md)
+- [PostgreSQL-versie kiezen: 17 of 18](postgresql-versie-kiezen.md)
 - [Redis ACL Persistence](redis-acl-persistence.md)
 - [Redis Cloning - Consideration](redis-cloning-consideration.md)
 - [Redis zonder sleutelprefix is een aanvraag](redis-sleutelprefix-op-aanvraag.md)

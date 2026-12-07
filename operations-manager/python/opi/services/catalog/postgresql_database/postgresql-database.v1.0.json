@@ -246,6 +246,16 @@
           "description": "A database on the shared cluster instance; the default.",
           "title": "Scope",
           "type": "string"
+        },
+        "version": {
+          "default": "17",
+          "description": "The PostgreSQL major version, each on its own shared cluster. Absent means 17, which is what every project had before the choice existed. Fixed once the service is in the project file: a major upgrade is a dump and a restore, not a change of this field.",
+          "enum": [
+            "17",
+            "18"
+          ],
+          "title": "Version",
+          "type": "string"
         }
       },
       "title": "SharedScopeConfig",

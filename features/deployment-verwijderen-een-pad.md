@@ -26,9 +26,7 @@ Welke ingang hoe binnenkomt:
 
 | ingang | hoe |
 |---|---|
-| v1 `DELETE /api/projects/{p}/{d}` | 404-controle, dan de taak `delete_deployment`, 202 |
-| v1 `DELETE /api/projects/{p}/{d}?sync=true` | dezelfde taak, in het verzoek uitgewacht: 200, of 207 als er iets bleef staan |
-| v2 `DELETE /api/v2/projects/{p}/{d}` | 404-controle, dan dezelfde taak, 202 |
+| v2 `DELETE /api/v2/projects/{p}/{d}` | 404-controle, dan de taak `delete_deployment`, 202 |
 | web `POST /projects/{p}/delete-deployment/{d}` | 404-controle, dan dezelfde taak, met voortgangsvenster |
 | task handler `handle_delete_deployment` | `remove_deployment`, trigger `EXPLICIT`, `force=True` |
 | project verwijderen | `delete_deployment` per deployment, trigger `EXPLICIT` |

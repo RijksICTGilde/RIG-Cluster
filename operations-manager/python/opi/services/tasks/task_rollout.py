@@ -29,6 +29,7 @@ PAYLOAD_KEY = "rollout"
 DEFERRABLE_TASK_TYPES = frozenset(
     {
         "create_project",
+        "rollout_project",
         "add_component",
         "update_component",
         "add_component_to_deployment",
@@ -46,7 +47,6 @@ DEFERRABLE_TASK_TYPES = frozenset(
 # tell the caller what is wrong rather than silently rolling out anyway.
 NON_DEFERRABLE_REASONS: dict[str, str] = {
     "refresh_project": "processing the project is the whole point of this operation",
-    "rollout_project": "the change is already saved; rolling it out is all this task does",
     "refresh_deployment": "processing the deployment is the whole point of this operation",
     "rotate_credentials": (
         "the new credential only reaches the pods through the rollout; deferring it would leave "

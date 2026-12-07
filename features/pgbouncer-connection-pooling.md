@@ -10,6 +10,10 @@ Project workloads hold excessive numbers of database connections (20-30 per depl
 
 Increasing `max_connections` (done as an immediate fix from 100 to 200) is a stopgap. Each PostgreSQL connection consumes memory (~5-10MB), and the real issue is that application connection pools are oversized relative to actual query concurrency. Connection pooling at the infrastructure level is the proper solution.
 
+> Let op bij uitwerken: sinds RC-515 staat de gedeelde PostgreSQL-host niet meer in de
+> clustersleutel `database_server` maar in `postgres_servers`, een entry per major-versie.
+> De voorbeelden hieronder noemen de oude sleutel.
+
 ## Why PgBouncer
 
 CloudNativePG has built-in support for PgBouncer via the `Pooler` custom resource. This means:

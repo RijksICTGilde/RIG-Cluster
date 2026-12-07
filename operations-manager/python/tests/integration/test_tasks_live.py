@@ -153,7 +153,13 @@ async def wereld(
     """
     private_key, public_key = tasks_live.platform_keys(kubectl)
     with pytest.MonkeyPatch.context() as patch:
-        tasks_live.patch_settings(patch, forgejo, platform_private_key=private_key, platform_public_key=public_key)
+        tasks_live.patch_settings(
+            patch,
+            forgejo,
+            platform_private_key=private_key,
+            platform_public_key=public_key,
+            temp_dir=tmp_path_factory.mktemp("temp"),
+        )
         tasks_live.enable_background_tasks(patch)
         tasks_live.resolve_platform_names(patch)
         # Een lege schijf hoort bij een leeg cluster: een warme kopie van een eerdere run
@@ -170,6 +176,9 @@ async def wereld(
 
         app = AppUnderTest()
         await app.start()
+        # After the boot, because the store clones its warm working copy only when it uses
+        # it; before the first scenario, because everything after writes to that copy.
+        tasks_live.assert_warm_worktree_is_the_setup()
         try:
             yield Wereld(app)
         finally:

@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol
 
 from opi.core.authz.actions import Action
 from opi.core.authz.engine import ROLE_DESCRIPTIONS, Role, role_label
-from opi.core.cluster_config import CLUSTER_CONFIG, get_selectable_clusters
+from opi.core.cluster_config import CLUSTER_CONFIG, get_selectable_clusters, postgres_versions_on_cluster
 from opi.core.config import settings
 from opi.forms.editables.service_path import smart_get_value
 from opi.services.catalog.base import ConfigLayer, config_path, offers_component_checkbox
@@ -21,6 +21,12 @@ from opi.services.catalog.postgresql_database.connection_limit import (
     CONNECTION_LIMIT_STEPS,
     project_connection_limit,
 )
+from opi.services.catalog.postgresql_database.version import (
+    POSTGRES_VERSION,
+    POSTGRES_VERSIONS,
+    project_clusters,
+    shared_database_stands,
+)
 from opi.services.catalog.shared.noncurrent_versions import (
     MAX_NONCURRENT_VERSIONS,
     MAX_NONCURRENT_VERSIONS_STEPS,
@@ -30,6 +36,7 @@ from opi.services.catalog.shared.noncurrent_versions import (
     project_noncurrent_expire_days,
 )
 from opi.services.catalog.shared.storage import STORAGE_SIZES
+from opi.services.postgres_scope import postgres_scope
 from opi.services.project import Project
 from opi.services.project_environment import DEFAULT_ENVIRONMENT, ENVIRONMENT_LABELS, Omgeving
 from opi.services.project_roles import actor_may_set
@@ -526,6 +533,59 @@ class DeploymentConnectionLimitOptionsProvider(ConnectionLimitOptionsProvider):
 
     def empty_label(self) -> str:
         return f"Volg het project ({project_connection_limit(self.yaml_data)})"
+
+
+class PostgresVersionOptionsProvider:
+    """The PostgreSQL versions this project may pick, newest first so the newest is preselected.
+
+    Once the database STANDS it offers only the version that stands: the choice is fixed as
+    soon as the service is in the project file (``POSTGRES_VERSION.locked``), so a second
+    option there would be a refusal waiting to happen. A project file without the field
+    stands on the default, and that is what the one option then shows.
+
+    "Stands" is not ``edit_mode``: an existing project adds the database through a modal,
+    which renders with ``edit_mode=True``, and that choice is open. ``shared_database_stands``
+    reads the services as they were when the flow opened.
+
+    A cluster that runs no PostgreSQL 18 does not offer it, which is a convenience: the
+    refusal that counts is ``validate_postgres_version``, since the API and a hand-written
+    project file never pass a form field.
+    """
+
+    options_source: ClassVar[OptionsSource | None] = OptionsSource(
+        description=(
+            "De PostgreSQL-versies die elk cluster van dit project aanbiedt. Hangt af van "
+            "clusters en deployments[*].cluster; staat de database er al, dan alleen de versie "
+            "die er staat, want die ligt vast."
+        ),
+    )
+
+    def __init__(
+        self,
+        current_value: str | None = None,
+        yaml_data: dict[str, Any] | None = None,
+    ) -> None:
+        self.current_value = current_value
+        self.yaml_data = yaml_data or {}
+
+    def _available(self) -> tuple[str, ...]:
+        clusters = project_clusters(self.yaml_data)
+        if not clusters:
+            return postgres_versions_on_cluster(settings.CLUSTER_MANAGER)
+        # Every cluster has to offer it, or the project cannot be deployed everywhere it says.
+        offered = [set(postgres_versions_on_cluster(cluster)) for cluster in clusters]
+        return tuple(v for v in POSTGRES_VERSIONS if all(v in versions for versions in offered))
+
+    def get_options(self) -> list[dict[str, Any]]:
+        if postgres_scope(self.yaml_data) == "project":
+            # A dedicated cluster carries its version in its image, and the config model
+            # forbids the field there. Nothing to offer, so the field is not rendered
+            # (``hidden_without_options``).
+            return []
+        if shared_database_stands(self.yaml_data):
+            standing = self.current_value or POSTGRES_VERSION.default
+            return [{"value": standing, "label": f"PostgreSQL {standing}"}]
+        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(self._available())]
 
 
 class MaxNoncurrentVersionsOptionsProvider(IntegerStepOptionsProvider):
@@ -2255,6 +2315,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "PostgresStorageSizeOptionsProvider": PostgresStorageSizeOptionsProvider,
     "StorageSizeOverrideOptionsProvider": StorageSizeOverrideOptionsProvider,
     "ConnectionLimitOptionsProvider": ConnectionLimitOptionsProvider,
+    "PostgresVersionOptionsProvider": PostgresVersionOptionsProvider,
     "DeploymentConnectionLimitOptionsProvider": DeploymentConnectionLimitOptionsProvider,
     "MaxNoncurrentVersionsOptionsProvider": MaxNoncurrentVersionsOptionsProvider,
     "NoncurrentExpireDaysOptionsProvider": NoncurrentExpireDaysOptionsProvider,

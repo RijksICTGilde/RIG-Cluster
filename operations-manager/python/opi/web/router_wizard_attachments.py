@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 from opi.core.authz.actions import Action, action
-from opi.forms.editables.pipeline import validate_field
+from opi.forms.editables.engine import validate_field
 from opi.forms.wizard.session import (
     get_wizard_state,
     load_modal_state_for_user,

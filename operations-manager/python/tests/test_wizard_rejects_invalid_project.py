@@ -215,6 +215,7 @@ async def test_edit_rejects_invalid_project_before_saving() -> None:
 
     with (
         patch("opi.web.router_wizard.authorize"),
+        patch("opi.http.auth.request_authority.authorize"),
         _patch_project_manager(stored, captured),
         patch("opi.web.router_wizard.clear_wizard_state"),
         pytest.raises(ProjectSchemaError) as exc,
@@ -238,6 +239,7 @@ async def test_edit_saves_a_valid_project() -> None:
 
     with (
         patch("opi.web.router_wizard.authorize"),
+        patch("opi.http.auth.request_authority.authorize"),
         _patch_project_manager(stored, captured),
         patch("opi.web.router_wizard.clear_wizard_state"),
     ):

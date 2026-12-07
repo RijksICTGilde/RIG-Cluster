@@ -7,16 +7,60 @@ from fastapi.responses import JSONResponse
 from starlette.requests import Request
 
 from opi.api.params import ProjectNamePath
+from opi.api.validation import UPDATE_IMAGE_VALIDATORS
 from opi.connectors.skopeo import SkopeoConnectionError, SkopeoConnector, SkopeoExecutionError, SkopeoValidationError
 from opi.core.authz.actions import Action, action
 from opi.core.config import settings
 from opi.http.auth.endpoint_util import validate_api_token
-from opi.manager.project_manager import ProjectManager
+from opi.http.deployment_edit import ImageOutcome, update_image_entrance
+from opi.http.project_edit import edit_project_file
+from opi.http.task_helpers import rollout_of
+from opi.manager.project.deployment_mutations import ImageReplacement
+from opi.manager.project.errors import ProjectChangeError
 from opi.utils.uploads import spill_capped, upload_slot
 
 logger = logging.getLogger(__name__)
 
 image_router = APIRouter(prefix="/api/v1/projects", tags=["images"])
+
+
+async def _point_at_the_new_image(
+    request: Request, project_name: str, deployment: str, component: str, image_ref: str
+) -> dict[str, object]:
+    """Write the pushed image on that component, and queue the round that applies it.
+
+    The write goes through the same entrance as ``PUT .../image``, so a push and a plain
+    image replacement are judged and weighed by one rule.
+    """
+    replacement = ImageReplacement(deployment_name=deployment, component_name=component, image=image_ref)
+    try:
+        result = await edit_project_file(
+            request,
+            project_name,
+            update_image_entrance(project_name, replacement, fields=UPDATE_IMAGE_VALIDATORS, outcome=ImageOutcome()),
+            {"newImageUrl": image_ref},
+        )
+    except ProjectChangeError as refusal:
+        # The image IS in the registry; the project file is not written. Saying both is the
+        # only way the caller can tell those two apart. Two raises and not one status that
+        # is computed: the sweep on exception text in an answer reads the status off the
+        # call, and only a constant below 500 may carry a refusal's own message.
+        if refusal.error_type.endswith("not_found"):
+            raise HTTPException(
+                status_code=404, detail=f"Het image staat in het register ({image_ref}), maar {refusal}"
+            ) from refusal
+        raise HTTPException(
+            status_code=422, detail=f"Het image staat in het register ({image_ref}), maar {refusal}"
+        ) from refusal
+
+    task_id = await rollout_of(request, project_name, result)
+    return {
+        "deployment_updated": True,
+        "deployment": deployment,
+        "component": component,
+        "task_id": task_id,
+        "poll_url": f"/api/tasks/{task_id}",
+    }
 
 
 @image_router.post("/{project_name}/images/push")
@@ -91,14 +135,7 @@ async def push_image(
         }
 
         if deployment and component:
-            project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")
-            try:
-                await project_manager.update_image_and_regenerate(deployment, component, image_ref)
-            finally:
-                await project_manager.close()
-            response_data["deployment_updated"] = True
-            response_data["deployment"] = deployment
-            response_data["component"] = component
+            response_data.update(await _point_at_the_new_image(request, project_name, deployment, component, image_ref))
 
         return JSONResponse(response_data)
 

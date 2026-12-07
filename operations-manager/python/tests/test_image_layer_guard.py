@@ -535,6 +535,10 @@ ZWEVEND_TOEGESTAAN: dict[str, str] = {
     "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:17.11": (
         "dezelfde image via de rcr-proxy, die de odcn-overlays patchen"
     ),
+    "ghcr.io/cloudnative-pg/postgresql:18.6": "idem voor de PostgreSQL 18-server rig-db18",
+    "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:18.6": (
+        "dezelfde 18-image via de rcr-proxy, die de odcn-overlays patchen"
+    ),
 }
 
 

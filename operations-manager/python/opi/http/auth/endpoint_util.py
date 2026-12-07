@@ -231,7 +231,15 @@ async def image_push_refusal(
     return None
 
 
-def require_api_action(request: Request, project_name: str, action: Action, *, deployment: str | None = None) -> None:
+def require_api_action(
+    request: Request,
+    project_name: str,
+    action: Action,
+    *,
+    deployment: str | None = None,
+    component: str | None = None,
+    project_data: dict[str, Any] | None = None,
+) -> None:
     """Allow a SECOND action on this request, beside the route's own.
 
     For a body that asks more than the path shows: writing a deployment that also sets the
@@ -255,14 +263,18 @@ def require_api_action(request: Request, project_name: str, action: Action, *, d
     project = get_project_store().get(project_name)
     if principal is None or project is None:
         raise RuntimeError(f"'{action.value}' getoetst op een verzoek zonder herkend bewijsmiddel")
+    if project_data is not None:
+        # The marking out of the state the change produces, the roles out of the store.
+        project = project.model_copy(update={"data": project_data})
     target = (
         build_resource(
             project,
             project_name=project_name,
-            path=resource_path(project_name, deployment),
+            path=resource_path(project_name, deployment, component),
             deployment=deployment,
+            component=component,
         )
-        if deployment
+        if deployment or component
         else None
     )
     try:

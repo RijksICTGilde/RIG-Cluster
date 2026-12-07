@@ -427,20 +427,22 @@ class TestElkDatabaseEndpointHeeftEenOpsEgressRegel:
     cluster_config komt, valt deze test om tot er ook een ops_egress-regel voor is.
     """
 
-    #: De sleutels in cluster_config die een database-endpoint benoemen.
-    ENDPOINT_KEYS = ("database_server", "database_pooler")
+    #: Keys in cluster_config naming a database endpoint, beside postgres_servers, which
+    #: names one per major version.
+    ENDPOINT_KEYS = ("database_pooler",)
 
     def test_elk_cluster_dekt_zijn_database_endpoints(self):
-        from opi.core.cluster_config import CLUSTER_CONFIG
+        from opi.core.cluster_config import CLUSTER_CONFIG, get_ops_egress
 
         for cluster_name, config in CLUSTER_CONFIG.items():
-            gedekt = {service["endpoint"] for service in config["ops_egress"]}
-            for key in self.ENDPOINT_KEYS:
-                if key in config:
-                    assert key in gedekt, (
-                        f"cluster '{cluster_name}' heeft '{key}' maar geen ops_egress-regel ervoor: "
-                        "een app die dat endpoint gebruikt komt er niet bij"
-                    )
+            covered = {service["endpoint"] for service in get_ops_egress(cluster_name)}
+            expected = [f"postgres_{version}" for version in config["postgres_servers"]]
+            expected += [key for key in self.ENDPOINT_KEYS if key in config]
+            for endpoint in expected:
+                assert endpoint in covered, (
+                    f"cluster '{cluster_name}' heeft '{endpoint}' maar geen ops_egress-regel ervoor: "
+                    "een app die dat endpoint gebruikt komt er niet bij"
+                )
 
 
 class TestDeInternetregelSluitHetClusterUit:

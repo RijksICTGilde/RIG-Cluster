@@ -152,10 +152,9 @@ liet zien: zijn verwijdering strandde op een MinIO-gebruiker die niet meer besto
 ("Policy detachment failed ... The specified user does not exist"), waarna een tweede gang
 hem wel weghaalde.
 
-Het gaat over de WEBroute `POST /projects/delete/{naam}` en niet over
-`DELETE /api/projects/{naam}`: die laatste wil de EIGEN API-sleutel van het project en die
-staat alleen op de detailpagina, dus zonder browser is er geen sleutel. Wat die webroute
-tegelijk eist (sessiecookie, csrf-header uit de cookie, `Origin` op de host) staat in
+Het gaat over de WEBroute `POST /projects/delete/{naam}`, en die is sinds RC-530 ook de
+enige: de API-weg `DELETE /api/projects/{naam}` is weg. Wat die webroute eist
+(sessiecookie, csrf-header uit de cookie, `Origin` op de host) staat in
 `weesprojecten.py`.
 
 ## Do / Don't

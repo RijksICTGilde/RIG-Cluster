@@ -62,8 +62,8 @@ Een registry die wel een echte naam eist heeft geen poort die hem bij een lege g
 tegenhoudt. De tokentoets (`enforcers.py`) praat echt met de registry, met precies het paar
 dat de backend daarna schrijft, maar alleen in een formulierflow met het registryblok: de
 create- en edit-wizard (bij de stap vooruit en bij de eindinzending), de dienstenmodal en de
-modal van het blok. Niet in de componentmodal en niet via de API (ook niet
-`POST .../registries/by-credentials`), en alleen tegen images die in de data van de flow staan
+modal van het blok. Niet in de componentmodal en niet via de API, en alleen tegen images
+die in de data van de flow staan
 (zie "Validaties" verderop). Een component dat later via de componentmodal of de API
 bijkomt wordt niet getoetst; zo'n entry loopt pas bij de pull vast. Faalt de toets terwijl het
 veld leeg was, dan noemt de melding de gebruikersnaam (`_access_denied_message`).
@@ -635,9 +635,11 @@ Nederlandse uitleg. Er is dus een definitie en geen tweeling die uit elkaar loop
 
 Dat is niet theoretisch: de vorige vorm had de regel als `UpstreamValidator` in de
 formulierlaag, en `POST /projects/{p}/registries/by-credentials` kwam daar niet langs. Die
-twee endpoints (`by-secret` en `by-credentials`) schrijven nu tegen hetzelfde patroon, zodat
-een aanroeper aan de deur wordt afgewezen in plaats van een laag dieper met een melding over
-een schema.
+twee v1-endpoints (`by-secret` en `by-credentials`) zijn met RC-530 verdwenen; de
+configroute die hen vervangt
+(`PUT /api/v2/projects/{p}/services/image-registries/config/{laag}`) schrijft tegen datzelfde
+patroon, zodat een aanroeper aan de deur wordt afgewezen in plaats van een laag dieper met
+een melding over een schema.
 
 ## Wat we niet kunnen verbergen
 

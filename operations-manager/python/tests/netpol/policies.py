@@ -60,6 +60,7 @@ TOP_LEVEL_NETWORK_POLICY_KIND = re.compile(r"^kind: NetworkPolicy\s*$", re.MULTI
 PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     # Via de production-infrastructure Application; de CMP zet de namespace.
     "infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn/network-policies/postgresql-networkpolicy.yaml": OPS_NAMESPACE,
+    "infrastructure/bootstrap/infrastructure/postgresql/database18/overlays/odcn/network-policies/postgresql18-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/minio/config/overlays/odcn/network-policies/minio-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/redis/controller/overlays/odcn/network-policies/redis-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/keycloak/controller/overlays/odcn/network-policies/keycloak-networkpolicy.yaml": OPS_NAMESPACE,
@@ -72,7 +73,12 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/acme-solver-network-policy.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/emergency-restore-allow-all.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/network-policy.yaml": OPS_NAMESPACE,
-    # In clusters/odcn uitgecommentarieerd, dus niet op productie.
+    # In clusters/odcn uitgecommentarieerd, dus niet op productie. The openbao rules are
+    # absent for the same reason: on production the component only goes on once the
+    # secrets are generated and OpenBao has been initialised (RC-528, see
+    # docs/operations/openbao.md).
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn/network-policies/openbao-networkpolicy.yaml": None,
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn-staging/network-policies/openbao-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/vault/config/overlays/odcn/network-policies/vault-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/pgadmin/config/overlays/odcn/network-policies/pgadmin-networkpolicy.yaml": None,
     # Alleen de sandbox-overlay van de mailrelay.
@@ -88,6 +94,7 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     # production matrix hoorden. Zie features/restrictive-network-policies.md voor
     # de volle toelichting.
     "infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn-staging/network-policies/postgresql-networkpolicy.yaml": None,
+    "infrastructure/bootstrap/infrastructure/postgresql/database18/overlays/odcn-staging/network-policies/postgresql18-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/minio/config/overlays/odcn-staging/network-policies/minio-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/redis/controller/overlays/odcn-staging/network-policies/redis-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/mail/controller/overlays/odcn-staging/network-policies/mail-relay-networkpolicy.yaml": None,

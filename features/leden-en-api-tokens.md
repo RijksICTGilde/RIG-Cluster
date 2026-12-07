@@ -227,7 +227,12 @@ en legitimeerde zich daarna als degene op wiens rij zijn hash beland was, met di
 bron van elke formulierweg zodat een derde weg niet zonder deze stappen kan beginnen.
 
 Een service account toevoegen, verwijderen of een token uitgeven gaat dus niet via dit
-formulier maar via de routes hieronder.
+formulier maar via de routes hieronder. Die twaalf routes (zes in de API, zes in het
+portaal) lopen sinds RC-530 door `opi/http/member_edit.py`: de editables-engine met `users`
+als write set, en daarna `update_project`. Dat is ook de ingang die de verborgen velden ZELF
+schrijft, dus zij zet `restore_hidden_members` uit (`EditFlow.writes_hidden_members`):
+terugzetten wat er stond zou precies de wijziging ongedaan maken. Een formulier dat die
+velden niet draagt laat de vlag staan en krijgt de restore wel.
 
 ## De routes
 
