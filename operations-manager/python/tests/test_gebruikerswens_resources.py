@@ -919,14 +919,14 @@ async def test_een_waarde_binnen_de_cap_legt_de_wens_wel_vast() -> None:
     assert wens.fields["limits_memory"] == "512Mi"
 
 
-@pytest.mark.parametrize("module", ["opi/api/router.py", "opi/api/v2/router.py"])
-def test_beide_routers_valideren_de_bijwerkweg(module: str) -> None:
-    """Het profiel beschermt niets zolang een router het niet draait.
+def test_de_router_valideert_de_bijwerkweg() -> None:
+    """Het profiel beschermt niets zolang de route het niet meegeeft.
 
-    Beide routers voeren dezelfde bewerking uit (v1 sync en async, v2 async), dus beide
-    moeten het profiel langs ``validate_api_payload`` halen.
+    v1's PATCH components/{c} is weg sinds de muterende v1-API verdween (RC-530, B12), en
+    sinds de bijwerkweg door de engine loopt draait de route het profiel niet meer zelf: hij
+    geeft het als veldenkaart mee aan de ingang, die het in ``edit_project_file`` valideert.
     """
-    bron = (OPI_DIR.parent / module).read_text(encoding="utf-8")
+    bron = (OPI_DIR.parent / "opi/api/v2/router.py").read_text(encoding="utf-8")
     boom = ast.parse(bron)
 
     functies = {
@@ -935,12 +935,12 @@ def test_beide_routers_valideren_de_bijwerkweg(module: str) -> None:
         if isinstance(knoop, ast.FunctionDef | ast.AsyncFunctionDef)
         for binnen in ast.walk(knoop)
         if isinstance(binnen, ast.Call)
-        and getattr(binnen.func, "id", None) == "validate_api_payload"
-        and any(getattr(arg, "id", None) == "UPDATE_COMPONENT_VALIDATORS" for arg in binnen.args)
+        for sleutelwoord in binnen.keywords
+        if sleutelwoord.arg == "fields" and getattr(sleutelwoord.value, "id", None) == "UPDATE_COMPONENT_VALIDATORS"
     }
 
     assert any(naam.startswith("update_component") for naam in functies), (
-        f"{module} draait UPDATE_COMPONENT_VALIDATORS niet op de bijwerkweg"
+        "opi/api/v2/router.py geeft UPDATE_COMPONENT_VALIDATORS niet mee op de bijwerkweg"
     )
 
 

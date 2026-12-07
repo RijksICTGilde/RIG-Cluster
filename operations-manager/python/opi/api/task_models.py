@@ -352,7 +352,7 @@ class ConfigureServiceResult(BaseModel):
             "moment dat hij ontstaat; daarna is hij op te vragen met een gewone lezing van de "
             "invite-config."
         ),
-        examples=[{"services/invite/config/active[0]/key": "Xk3pQ7rL2mNvB8dTfW1aYz"}],
+        examples=[{"services/invite/config/active[0]/key": "example-key-Xk3pQ7rL2m"}],
     )
     approvals: list[ApprovalNoticeResponse] = Field(default_factory=list, description=APPROVALS_DESCRIPTION)
     warnings: list[str] | None = Field(

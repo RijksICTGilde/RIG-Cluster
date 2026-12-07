@@ -71,7 +71,7 @@ def _simulate_modal_save(
 
     target = get_flow(flow_id).target
     if target is not None:
-        _apply_list_item_merge(result, merged, target.list_key, target.index, target.is_new)
+        _apply_list_item_merge(result, merged, target)
         merged.pop(target.list_key, None)
 
     result.update(merged)

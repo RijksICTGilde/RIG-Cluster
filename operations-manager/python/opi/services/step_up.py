@@ -19,15 +19,17 @@ import logging
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opi.core.config import settings
+from opi.services.component_values import OWNED_PROPERTY_KEYS
 from opi.services.members import member_list_changed
 from opi.services.project_environment import (
     Omgeving,
     effective_environment,
     environment_markings,
 )
+from opi.services.project_lists import entries_by_name
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -307,23 +309,75 @@ def _names(items: Any) -> set[str]:  # noqa: ANN401  # a project-file value
     return {str(i["name"]) for i in items or [] if isinstance(i, dict) and i.get("name")}
 
 
-def save_requires_step_up(before: dict[str, Any], after: dict[str, Any]) -> str | None:
-    """How this save touches production, as a "te"-infinitive for the dialog, or None.
+class StepUpDemand(NamedTuple):
+    """What a save asks a second factor for: the action, its phrase, and what it works on.
 
-    The portal routes that do NOT run through a delete route come together here: the modal
-    wizard takes a deployment or a component out of the list, and the same save can lower
-    the marking.
+    The phrase travels to the portal's dialog, the action and the target to the problem
+    detail of the API, so both entrances say the same thing about the same save.
+    """
+
+    action: StepUpAction
+    phrase: str
+    target: str = ""
+
+
+def save_requires_step_up(before: dict[str, Any], after: dict[str, Any]) -> StepUpDemand | None:
+    """What this save asks a second factor for, or None when it asks none.
+
+    Every entrance comes together here: a modal wizard that takes a deployment or a
+    component out of the list, a save that lowers the marking, and an API call that writes
+    the values of a component standing on production.
     """
     for name in sorted(_names(before.get("deployments")) - _names(after.get("deployments"))):
         if requires_production_step_up(StepUpKind.DEPLOYMENT, before, name):
-            return f"de deployment '{name}' te verwijderen"
+            return StepUpDemand(StepUpAction.DEPLOYMENT_DELETE, f"de deployment '{name}' te verwijderen", name)
     for name in sorted(_names(before.get("components")) - _names(after.get("components"))):
         if requires_production_step_up(StepUpKind.COMPONENT, before, name):
-            return f"het component '{name}' te verwijderen"
+            return StepUpDemand(StepUpAction.COMPONENT_DELETE, f"het component '{name}' te verwijderen", name)
     if requires_production_step_up(
         StepUpKind.ENVIRONMENT, before, change=(environment_markings(before), environment_markings(after))
     ):
-        return StepUpAction.MARKING_SET.phrase
+        return StepUpDemand(StepUpAction.MARKING_SET, StepUpAction.MARKING_SET.phrase)
     if member_list_changed(before, after):
-        return StepUpAction.ROLE_CHANGE.phrase
+        return StepUpDemand(StepUpAction.ROLE_CHANGE, StepUpAction.ROLE_CHANGE.phrase)
+    if _production_values_changed(before, after):
+        return StepUpDemand(StepUpAction.ENV_VARS_MANAGE, StepUpAction.ENV_VARS_MANAGE.phrase)
     return None
+
+
+def _owned_values(component: Any) -> dict[str, Any]:  # noqa: ANN401  # a project-file value
+    """The values a service owns on this component, as they are stored."""
+    if not isinstance(component, dict):
+        return {}
+    return {key: component.get(key) for key in OWNED_PROPERTY_KEYS if key in component}
+
+
+def _production_values_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether this save writes the values of a component that stands on production.
+
+    The values can hold secrets, so writing them asks for a second factor wherever they are
+    written: on the component itself, and on a component inside a deployment. The portal's
+    env-vars window asks for one on its route; this is the same demand on every entrance.
+    """
+    old = {name: _owned_values(block) for name, block in entries_by_name(before.get("components")).items()}
+    new = {name: _owned_values(block) for name, block in entries_by_name(after.get("components")).items()}
+    for name in sorted(old.keys() & new.keys()):
+        if old[name] != new[name] and requires_production_step_up(StepUpKind.COMPONENT, before, name):
+            return True
+
+    stored = entries_by_name(before.get("deployments"))
+    for name, deployment in entries_by_name(after.get("deployments")).items():
+        if name not in stored or effective_environment(stored[name]) is not Omgeving.PRODUCTIE:
+            continue
+        if _deployment_values(stored[name]) != _deployment_values(deployment):
+            return True
+    return False
+
+
+def _deployment_values(deployment: dict[str, Any]) -> dict[str, Any]:
+    """The owned values of every component inside this deployment, by reference."""
+    return {
+        str(entry.get("reference")): _owned_values(entry)
+        for entry in deployment.get("components") or []
+        if isinstance(entry, dict)
+    }

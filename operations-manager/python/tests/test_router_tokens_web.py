@@ -43,6 +43,18 @@ PROJECT = "bouwput"
 EMAIL = "beheerder@rijksoverheid.nl"
 
 
+def _aangeboden(mock: Any, project: str, **fields: Any) -> None:
+    """What the route offered: the asker with its project and caller, and the fields.
+
+    Since RC-530 a member change carries a ``MemberRequest`` as its first argument, holding
+    the authority the one use case weighs the change against.
+    """
+    mock.assert_awaited_once()
+    asker = mock.await_args.args[0]
+    assert (asker.project_name, asker.by) == (project, EMAIL)
+    assert mock.await_args.kwargs == fields
+
+
 def _verzoek(email: str | None, velden: dict[str, str], *, step_up: bool = True, htmx: bool = False) -> Any:
     """Een verzoek zoals de route hem ziet, met een verse step-up tenzij anders gevraagd.
 
@@ -76,7 +88,7 @@ async def test_een_uitgegeven_token_is_precies_een_keer_op_te_halen() -> None:
     assert _take_once(verwijzing) == {"token": "zad_geheim", "eigenaar": EMAIL}
     assert _take_once(verwijzing) is None, "een tweede ophaling hoort niets meer te geven"
     assert TOKEN_ERROR_SESSION_KEY not in verzoek.session
-    mock.assert_awaited_once_with(project_name=PROJECT, name=EMAIL, token_name="cli", days=30, by=EMAIL)
+    _aangeboden(mock, PROJECT, name=EMAIL, token_name="cli", days=30)
 
 
 async def test_roteren_geeft_de_nieuwe_waarde_terug() -> None:
@@ -86,7 +98,7 @@ async def test_roteren_geeft_de_nieuwe_waarde_terug() -> None:
 
     assert antwoord.status_code == 303
     assert _take_once(verzoek.session[NEW_TOKEN_SESSION_KEY]) == {"token": "zad_nieuw", "eigenaar": "bouwstraat"}
-    mock.assert_awaited_once_with(project_name=PROJECT, name="bouwstraat", token_name="pijplijn", days=30, by=EMAIL)
+    _aangeboden(mock, PROJECT, name="bouwstraat", token_name="pijplijn", days=30)
 
 
 async def test_een_niet_numeriek_aantal_dagen_komt_in_de_sessie_en_geeft_geen_500() -> None:
@@ -159,7 +171,7 @@ async def test_intrekken_gaat_langs_de_service() -> None:
         antwoord = await trek_token_in_web(verzoek, PROJECT, "bouwstraat", "pijplijn")
 
     assert antwoord.status_code == 303
-    mock.assert_awaited_once_with(project_name=PROJECT, name="bouwstraat", token_name="pijplijn", by=EMAIL)
+    _aangeboden(mock, PROJECT, name="bouwstraat", token_name="pijplijn")
     assert TOKEN_ERROR_SESSION_KEY not in verzoek.session
 
 
@@ -181,7 +193,7 @@ async def test_een_service_account_toevoegen() -> None:
         antwoord = await voeg_service_account_toe_web(verzoek, PROJECT)
 
     assert antwoord.status_code == 303
-    mock.assert_awaited_once_with(project_name=PROJECT, name="bouwstraat", roles=["developer"], by=EMAIL)
+    _aangeboden(mock, PROJECT, name="bouwstraat", roles=["developer"])
 
 
 async def test_een_service_account_toevoegen_weigering_komt_in_de_sessie_en_geeft_geen_500() -> None:
@@ -202,7 +214,7 @@ async def test_een_service_account_verwijderen() -> None:
         antwoord = await verwijder_service_account_web(verzoek, PROJECT, "bouwstraat")
 
     assert antwoord.status_code == 303
-    mock.assert_awaited_once_with(project_name=PROJECT, name="bouwstraat", by=EMAIL)
+    _aangeboden(mock, PROJECT, name="bouwstraat")
     assert TOKEN_ERROR_SESSION_KEY not in verzoek.session
 
 
@@ -224,7 +236,7 @@ async def test_een_rol_wijzigen() -> None:
         antwoord = await wijzig_rol_web(verzoek, PROJECT, "bouwstraat")
 
     assert antwoord.status_code == 303
-    mock.assert_awaited_once_with(project_name=PROJECT, name="bouwstraat", roles=["admin", "ops"], by=EMAIL)
+    _aangeboden(mock, PROJECT, name="bouwstraat", roles=["admin", "ops"])
 
 
 async def test_een_rol_wijzigen_weigering_komt_in_de_sessie_en_geeft_geen_500() -> None:

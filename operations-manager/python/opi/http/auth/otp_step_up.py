@@ -225,6 +225,19 @@ STEP_UP_403_RESPONSE: dict[str, object] = {
 }
 
 
+class StepUpRequired(Exception):  # noqa: N818  # it is a refusal, not an error in the caller
+    """Raised deep inside a change that needs a fresh second factor.
+
+    The route that started it never sees the demand, so the refusal travels as an exception
+    and is rendered by the handler in ``opi/server.py``, as the same problem detail a route
+    gate gives.
+    """
+
+    def __init__(self, problem: StepUpProblem) -> None:
+        super().__init__(problem.detail)
+        self.problem = problem
+
+
 def step_up_problem_response(problem: StepUpProblem) -> JSONResponse:
     """The problem detail as a 403, with the media type RFC 7807 prescribes."""
     return JSONResponse(

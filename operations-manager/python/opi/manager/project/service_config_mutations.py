@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
+from opi.manager.project.errors import CONFLICT_MESSAGE
 from opi.manager.project.notices import approval_notices, config_advice_warnings
 from opi.services import ServiceAdapter, ServiceValidationError
 from opi.services.approvals import ensure_approval_requests
@@ -27,13 +28,6 @@ if TYPE_CHECKING:
     from opi.manager.project.access import ProjectFileAccess
 
 logger = logging.getLogger(__name__)
-
-#: What a caller is told when someone else's write landed first and the two could not be
-#: merged. The project file is unchanged, so retrying on the fresh state is the way out.
-CONFLICT_MESSAGE = (
-    "Dit project is ondertussen door iemand anders gewijzigd en de wijzigingen konden niet "
-    "automatisch worden samengevoegd. Probeer het opnieuw."
-)
 
 
 class ServiceConfigMutations:

@@ -7,12 +7,12 @@ They receive the full yaml_data and may mutate it in place.
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opi.core import config as opi_config
 from opi.core.cluster_config import get_ingress_postfix
-from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.resolvers import get_effective_value
+from opi.forms.editables.transients import strip_transients
 from opi.services.catalog.publish_on_web.domain_config import (
     DomainSetting,
     domain_setting_path,
@@ -20,6 +20,11 @@ from opi.services.catalog.publish_on_web.domain_config import (
     set_domain_setting,
 )
 from opi.services.catalog.publish_on_web.subdomain import ensure_domain_requests
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from opi.forms.editables.tree import EditableNode
 
 logger = logging.getLogger(__name__)
 
@@ -90,12 +95,11 @@ class StripTransientsHook:
 
     order: int = 999
 
-    def __init__(self, editables: list) -> None:
+    def __init__(self, editables: Sequence[EditableNode]) -> None:
         self._editables = editables
 
     async def execute(self, yaml_data: dict[str, Any], context: dict[str, Any]) -> None:
-        processor = EditableFormProcessor()
-        processor.strip_transients_from(yaml_data, self._editables)
+        strip_transients(yaml_data, self._editables)
 
 
 class ResolveAttachmentsHook:

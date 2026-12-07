@@ -261,7 +261,8 @@ nergens teruggegeven, hij staat als voorbeeldpayload in de endpointbeschrijving 
 de OpenAPI-spec en de API-documentatie terecht.
 
 **Oordeel: blijft staan, hooguit kosmetisch.** Een docstring kan geen `settings.REGISTRY_URL`
-lezen, dus "naar configuratie" is hier niet van toepassing. Wat wel kan: het voorbeeld
+lezen, dus "naar configuratie" is hier niet van toepassing. (Sinds RC-530 is die route weg:
+de v1-API is opgeheven.) Wat wel kan: het voorbeeld
 neutraler schrijven (`registry.example.internal/<org>`), zodat een fundament-lezer de
 ODCN-mirror niet voor de standaardwaarde aanziet. Lage prioriteit — het beïnvloedt geen enkel
 gegenereerd manifest en geen enkel antwoord. *Optioneel, bij het volgende docs-rondje.*

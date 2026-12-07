@@ -49,7 +49,7 @@ from opi.core.logging_redact import redact_invite_key_in_path
 from opi.fundament_registration import register_fundament_registration
 from opi.http.auth.auth_decorators import REQUIRES_STEP_UP, requires_sso
 from opi.http.auth.endpoint_util import check_route_actions
-from opi.http.auth.otp_step_up import STEP_UP_403_RESPONSE, StepUpProblem
+from opi.http.auth.otp_step_up import STEP_UP_403_RESPONSE, StepUpProblem, StepUpRequired, step_up_problem_response
 from opi.http.auth.user_token_auth import REQUIRES_PLATFORM_ADMIN_TOKEN, REQUIRES_USER_TOKEN
 from opi.http.render.lotc_switch import render
 from opi.http.render.static_files import CacheControlledStaticFiles, lotc_cache_control
@@ -693,6 +693,11 @@ def create_app() -> FastAPI:
         """
         logger.exception("Unhandled exception on %s %s", request.method, redact_invite_key_in_path(request.url.path))
         return _error_response(request, 500, None)
+
+    @app.exception_handler(StepUpRequired)
+    async def _step_up_required(request: Request, exc: StepUpRequired) -> Response:
+        """A change refused deep inside, answered as the step-up problem detail."""
+        return step_up_problem_response(exc.problem)
 
     @app.exception_handler(StarletteHTTPException)
     async def _error_page(request: Request, exc: StarletteHTTPException) -> Response:

@@ -11,6 +11,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from opi.forms.editables.fields.config_generated import GENERATED_EDITABLES_PURE
+from opi.forms.editables.flow_target import COMPONENTS_SELECTABLE, FlowTarget, ListSelectable
 from opi.forms.visualizers.wizard_sections import (
     ATTACHMENTS_SECTION,
     AUTH_WALL_CONFIG_SECTION,
@@ -55,42 +56,6 @@ if TYPE_CHECKING:
 class FlowMode(Enum):
     WIZARD = "wizard"
     TABS = "tabs"
-
-
-@dataclass(frozen=True)
-class FlowTarget:
-    """The one list item a flow writes to.
-
-    The index is known the moment the flow is built, which is what makes the flow's sections
-    point at ``components[3]`` rather than ``components[*]``. Declared here it stays a number,
-    instead of being pushed into the ``flow_id`` string and parsed back out of that text.
-    """
-
-    list_key: str
-    """Top-level list this flow writes into, e.g. ``components``."""
-
-    index: int
-    """Position in that list."""
-
-    is_new: bool = False
-    """True when the item does not exist yet and the flow appends it."""
-
-
-@dataclass(frozen=True)
-class ListSelectable:
-    """A list in a flow of which the modal may show only part.
-
-    A list modal normally renders every item. With a selection it renders only the
-    named ones, and the save splices them back into the stored list, so everything
-    outside the selection is neither shown nor submitted and cannot be touched.
-    """
-
-    list_path: str
-    """Where the list sits, e.g. ``components`` or ``deployments[2]/components``."""
-
-    key_field: str
-    """The field that names an item: ``name`` for a component, ``reference`` for its
-    use in a deployment."""
 
 
 @dataclass
@@ -198,9 +163,6 @@ MODAL_EDIT_TEAM_FLOW = FormFlow(
     show_review=False,
     sections=[TEAM_SECTION],
 )
-
-#: The component definitions on the project, the list the components modal works on.
-COMPONENTS_SELECTABLE = ListSelectable("components", "name")
 
 MODAL_EDIT_COMPONENTS_FLOW = FormFlow(
     flow_id="modal-edit-components",

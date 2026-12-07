@@ -28,11 +28,8 @@ ROUTES_MET_STEP_UP = {
     ("POST", "/projects/delete/{project_name}"): StepUpAction.PROJECT_DELETE,
     ("POST", "/projects/{project_name}/delete-deployment/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("POST", "/projects/{project_name}/delete-component/{component_name}"): StepUpAction.COMPONENT_DELETE,
-    ("DELETE", "/api/projects/{project_name}"): StepUpAction.PROJECT_DELETE,
-    ("DELETE", "/api/projects/{project_name}/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/components/{component_name}"): StepUpAction.COMPONENT_DELETE,
-    ("POST", "/api/projects/{project_name}/:upsert-deployment"): StepUpAction.MARKING_SET,
     ("POST", "/api/v2/projects/{project_name}/:upsert-deployment"): StepUpAction.MARKING_SET,
     # Platformbeheer (RC-377): elke beheerroute die iets verandert. De twee leesroutes
     # (GET /marked-for-deletion en GET /orphans/report) staan er met opzet niet bij.

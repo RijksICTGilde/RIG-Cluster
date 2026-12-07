@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import inspect
 import re
+from functools import cache
 from typing import TYPE_CHECKING, Annotated, Any, Final, cast
 
 from pydantic import TypeAdapter, ValidationError
@@ -14,6 +16,16 @@ from opi.utils.url_paths import normalize_logout_path, sanitize_path_value
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
+
+
+@cache
+def validator_accepts_context(validator_type: type) -> bool:
+    """Whether this validator's ``validate`` declares a ``context`` parameter.
+
+    Cached on the validator class: the answer is fixed per class, and validation runs per
+    field on every submission.
+    """
+    return "context" in inspect.signature(validator_type.validate).parameters
 
 
 class ModelFieldValidator:

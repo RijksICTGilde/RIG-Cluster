@@ -807,6 +807,40 @@ model + the layer hooks); the router owns the uniform *exposure*.
 Full reference: `features/service-config-api.md`. So a new service needs to do
 nothing beyond declaring its `config_model` (and layer hooks) to be API-configurable.
 
+### How a service offers a change: declare, never save
+
+A service declares what may be written -- its config model, its `config_editables(layer)`
+and `config_api_fields(layer)` per layer, and the fields of an action
+(`ServiceAction.editables_for(verb)`). It never saves a project file itself. Since RC-530
+every one of those writes goes through one engine:
+
+```
+the generated config route / the action route
+   -> an ApiEntrance: the fields it accepts, and the paths it may write
+   -> edit_project_file (opi/http/project_edit.py)
+   -> apply_edit (the engine) -> update_project (weighing, step-up, save)
+   -> the rollout as a task
+```
+
+What that means for a service package:
+
+- **No `save_and_commit_project` and no `store.mutate` in a service.** A change is a
+  function that mutates the project data it is given; the engine reads, merges, weighs and
+  saves around it. `tests/test_projectbestand_schrijvers.py` is the ratchet on that, and
+  every exception in its baseline names why it is one.
+- **The write set is the declaration.** A config write may touch the services list of its
+  target layer and the project-level one, and nothing else; an action declares its own
+  paths. What no editable names is never written, so a platform-managed field or a hidden
+  member needs no separate protection.
+- **The weighing comes from the difference**, not from what the route says it is doing
+  (`opi/manager/project/weighing.py`): a config change asks `service.configure`, the
+  schema list `database.schema-manage`, the attachment catalog `attachment.manage`. A new
+  area that deserves its own action gets a row there, not a gate on the route.
+- **An action handler that writes** takes the request off its `ActionContext` and hands its
+  entrance to `edit_project_file`; it returns an `ActionResult` for the outcome, as before.
+  That is why `ActionContext` carries a request: so a service can have its change weighed
+  without importing a web framework itself.
+
 ### When editables are not enough: declared actions
 
 Editables stay the starting point, and editables and the API will never coincide exactly

@@ -233,8 +233,8 @@ def test_een_handmatig_gezette_waarde_blijft_geldig() -> None:
 
 
 def test_releasing_a_resource_pin_stays_valid() -> None:
-    """``opi/web/router.py``: the release endpoint calls ``release_user_resource_intent``
-    directly, writing a new ``manual`` entry carrying the remaining fields (RC-518)."""
+    """``release_user_resource_intent`` writes a new ``manual`` entry carrying the remaining
+    fields (RC-518). The portal's release endpoint offers that result to the engine."""
     project = _basis_project()
     handler = ProjectFileHandler()
     handler.apply_user_resource_intent(project, "api", {"requests_cpu": "50m", "limits_cpu": "1"}, origin="portal")
@@ -529,29 +529,6 @@ def _aangeboden(save: AsyncMock) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_een_registry_op_een_bestaand_secret_blijft_geldig() -> None:
-    """De schrijver van het juni-gat: ``secretName`` stond niet in het schema."""
-    manager, save = _bedraad(_basis_project())
-
-    result = await manager.upsert_registry_by_secret("rcr", "rcr.rijksapps.nl/rig", "rig-robot-pull-secret")
-
-    assert result["success"]
-    poorten(_aangeboden(save))
-
-
-@pytest.mark.asyncio
-async def test_een_registry_met_inloggegevens_blijft_geldig() -> None:
-    """Het versleutelde wachtwoord moet ook door de AGE-patroonregel komen."""
-    manager, save = _bedraad(_basis_project())
-
-    with patch("opi.manager.project.registry_mutations.encrypt_age_content", new=AsyncMock(return_value=AGE_BLOCK)):
-        result = await manager.upsert_registry_by_credentials("ghcr", "ghcr.io/rijksictgilde", "robot", "geheim")
-
-    assert result["success"]
-    poorten(_aangeboden(save))
-
-
-@pytest.mark.asyncio
 async def test_een_bijlage_blijft_geldig() -> None:
     """Bijlagen schrijven op twee plekken: de catalogus onder de dienst en het gebruik op de component."""
     manager, save = _bedraad(_basis_project())
@@ -647,17 +624,16 @@ def test_de_migratie_van_een_oud_bestand_levert_iets_geldigs_op() -> None:
 async def test_het_env_vars_venster_schrijft_geldig(met_deployment: bool) -> None:
     """De route uit RC-388 is een schrijver naar het projectbestand.
 
-    De echte route, niet een handgeschreven blok: sinds RC-481 loopt dat schrijven via de
-    values-use case naar ``ServiceConfigMutations.set_component_values``, die zelf
-    ``mutate_and_commit_project`` aanroept -- dus die laag wordt hier nagemaakt, niet
-    ``save_and_commit_project`` zoals de oude route direct deed. De echte encoder
+    De echte route, niet een handgeschreven blok: sinds RC-530 loopt dat schrijven via de
+    editables-engine naar ``update_project``, dus de opslag die hier wordt nagemaakt is
+    ``save_and_commit_project`` op de manager die ``run_entrance`` bouwt. De echte encoder
     versleutelt met de projectsleutel uit het bestand, en juist die blokstring met zijn
     patroonregel is wat het schema kent. Zowel de component- als de
     deployment-override-houder wordt gemeten, want dat zijn twee definities in het schema.
     """
     from types import SimpleNamespace
 
-    from opi.services.project_store import MutationResult
+    from opi.services.project_service import ProjectSummary
     from opi.services.step_up import STEP_UP_SESSION_KEY
     from opi.web.router_env_vars import save_env_vars
 
@@ -679,29 +655,24 @@ async def test_het_env_vars_venster_schrijft_geldig(met_deployment: bool) -> Non
 
     aangeboden: dict[str, Any] = {}
 
-    async def mutate(name: str, mutator: Any, **_kwargs: Any) -> MutationResult:
+    async def save(project_data: dict[str, Any], _message: str, **_kwargs: Any) -> None:
         nonlocal aangeboden
-        result = mutator(copy.deepcopy(project))
-        if result is None:
-            return MutationResult(before=project, after=project, ref="test", committed=False)
-        aangeboden = result
-        return MutationResult(before=project, after=result, ref="test")
+        aangeboden = project_data
 
     manager = _manager()
-    manager.get_contents = AsyncMock(return_value=project)
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(project))
+    manager.save_and_commit_project = AsyncMock(side_effect=save)
     with (
         patch.multiple(
             "opi.http.auth.authz",
+            # A real summary: the weighing in ``update_project`` asks the gate again with the
+            # state the change produces, and that goes through ``model_copy``.
             get_project_store=lambda: SimpleNamespace(
-                get=lambda naam: SimpleNamespace(name=naam, data=project, users=[])
+                get=lambda naam: ProjectSummary(name=naam, filename=f"{naam}.yaml", data=project, users=[])
             ),
             get_user_service=lambda: SimpleNamespace(is_platform_admin=lambda _e: True),
         ),
-        patch(
-            "opi.manager.project_manager.get_project_store",
-            lambda: SimpleNamespace(mutate=mutate),
-        ),
-        patch("opi.web.router_env_vars.ProjectManager", lambda **_: manager),
+        patch("opi.http.project_edit.ProjectManager", lambda **_: manager),
         patch("opi.web.router_env_vars.create_task_and_render_progress", AsyncMock()),
     ):
         await save_env_vars(verzoek, "schrijvers", "api", "productie" if met_deployment else None)

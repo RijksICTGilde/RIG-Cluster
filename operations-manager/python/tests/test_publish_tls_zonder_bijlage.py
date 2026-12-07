@@ -30,7 +30,7 @@ import pytest
 from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.visualizers.flows import get_flow
 from opi.forms.visualizers.providers import PublishTlsModeOptionsProvider, PublishTlsOverrideOptionsProvider
-from opi.forms.wizard.save import guard_target_still_points_at_the_same_item
+from opi.forms.wizard.save import guard_target_still_points_at_the_same_item, section_editables
 from opi.forms.wizard.state import WizardState
 from opi.forms.wizard.write_set import apply_write_paths, flow_write_paths
 from opi.services.project_schema import ProjectIntegrityError
@@ -204,7 +204,9 @@ class _Formulier:
         """Wat er van dit formulier in het projectbestand terechtkomt."""
         merged = self.state.get_merged_data(strip_cleared=False)
         return apply_write_paths(
-            copy.deepcopy(self.project), copy.deepcopy(merged), flow_write_paths(list(self.flow.sections))
+            copy.deepcopy(self.project),
+            copy.deepcopy(merged),
+            flow_write_paths(section_editables(list(self.flow.sections))),
         )
 
 
@@ -315,7 +317,7 @@ def test_een_verschoven_lijst_weigert_de_opslag() -> None:
     ]
 
     with pytest.raises(ProjectIntegrityError) as fout:
-        guard_target_still_points_at_the_same_item(verschoven, sessie, _doel_van_de_webadresflow())
+        guard_target_still_points_at_the_same_item(verschoven, sessie.base_data, _doel_van_de_webadresflow())
 
     melding = str(fout.value)
     assert "pr-19" in melding
@@ -327,7 +329,7 @@ def test_een_ongewijzigde_lijst_laat_de_opslag_door() -> None:
     sessie = WizardState(flow_id=f"modal-edit-domain-{PR_19}", current_step="x")
     sessie.base_data = {"deployments": _project()["deployments"]}
 
-    guard_target_still_points_at_the_same_item(_project(), sessie, _doel_van_de_webadresflow())
+    guard_target_still_points_at_the_same_item(_project(), sessie.base_data, _doel_van_de_webadresflow())
 
 
 def test_zonder_lijst_in_de_sessie_wordt_er_niet_gegokt() -> None:
@@ -336,7 +338,7 @@ def test_zonder_lijst_in_de_sessie_wordt_er_niet_gegokt() -> None:
     sessie = WizardState(flow_id=f"modal-edit-domain-{PR_19}", current_step="x")
     sessie.base_data = {}
 
-    guard_target_still_points_at_the_same_item(_project(), sessie, _doel_van_de_webadresflow())
+    guard_target_still_points_at_the_same_item(_project(), sessie.base_data, _doel_van_de_webadresflow())
 
 
 # --- 5. een webadres wijzigen raakt alleen die deployment ------------------------------

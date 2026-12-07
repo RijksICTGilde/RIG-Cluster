@@ -81,7 +81,7 @@ A standalone OPI (default, e.g., sandbox) has no federation config. Zero overhea
 
 ### Task Creation (POST)
 
-1. Client sends `POST /api/projects/foo/:upsert-deployment` to the master
+1. Client sends `POST /api/v2/projects/foo/:upsert-deployment` to the master
 2. Master reads the project YAML, finds the deployment's `cluster` field
 3. If `cluster == settings.CLUSTER_MANAGER` (local): create task locally (standard async flow)
 4. If `cluster` matches a configured peer: forward the request to that peer's OPI via HTTP

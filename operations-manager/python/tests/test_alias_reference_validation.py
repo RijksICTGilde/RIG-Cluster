@@ -54,8 +54,27 @@ def store():
 
 
 @pytest.fixture(autouse=True)
+def written(store):
+    """The write boundary: since RC-530 a values route writes in the request, not in a task."""
+    import copy
+
+    data = store.get.return_value.data
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(data))
+    save = AsyncMock(return_value=None)
+    manager.save_and_commit_project = save
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.component_values_edit.encode", side_effect=lambda values, _data: dict(values)),
+    ):
+        yield save
+
+
+@pytest.fixture(autouse=True)
 def created_task():
-    with patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
+    with patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
         yield mock
 
 
@@ -106,22 +125,23 @@ class TestThroughTheApi:
         assert response.status_code == 422
         created_task.assert_not_called()
 
-    def test_a_good_alias_still_goes_through(self, client, created_task) -> None:
+    def test_a_good_alias_still_goes_through(self, client, written) -> None:
+        """A 202 with the rollout task, empty though the round is: this project has no deployment."""
         response = client.post(
             ALIAS_COMPONENT, headers=HEADERS, json={"values": {"POSTGRES_HOST": "$DATABASE_SERVER_HOST"}}
         )
 
         assert response.status_code == 202, response.text
-        created_task.assert_called_once()
+        assert written.await_args.args[0]["components"][0]["aliases"] == {"POSTGRES_HOST": "$DATABASE_SERVER_HOST"}
 
-    def test_an_own_env_var_may_contain_any_dollar(self, client, created_task) -> None:
+    def test_an_own_env_var_may_contain_any_dollar(self, client, written) -> None:
         """Deliberately NOT held to the alias rule: a dollar in a password is not a typo."""
         response = client.post(
             ENV_COMPONENT, headers=HEADERS, json={"values": {"PASSWORD": "hunter2$BESTAAT_ECHT_NIET"}}
         )
 
         assert response.status_code == 202, response.text
-        created_task.assert_called_once()
+        assert written.await_args.args[0]["components"][0]["user-env-vars"] == {"PASSWORD": "hunter2$BESTAAT_ECHT_NIET"}
 
     def test_the_promise_is_in_the_service_description(self, client) -> None:
         """The description said it; now the endpoint does it."""

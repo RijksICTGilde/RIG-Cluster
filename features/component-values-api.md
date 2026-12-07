@@ -249,15 +249,24 @@ waarin je ze per ongeluk naar één plek schrijft, dus dat is apart vastgelegd i
 Net als de omliggende endpoints:
 
 - **202** met een taak-id en een `Location`-header; het resultaat via `/api/tasks/{id}`.
+  Sinds RC-530 schrijft de route in het verzoek en is die taak de UITROL
+  (`rollout_project`): een 202 betekent dat de waarden er al staan. Verandert de opgeslagen
+  set niet, of is er niets uit te rollen, dan is het antwoord nog steeds 202, met
+  `changed: false`, en meldt de taak een ronde die hij niet hoefde te maken.
 - **`?rollout=false`** slaat de uitrol over: de wijziging gaat wel het projectbestand in en
   wordt gecommit, maar er worden geen manifesten gegenereerd en er bereikt niets het
   cluster. Uitrollen doe je dan later met
-  `POST /api/v2/projects/{project}/:refresh`. Het taaktype `configure_service_values` staat
-  in `DEFERRABLE_TASK_TYPES`.
+  `POST /api/v2/projects/{project}/:refresh`. De taak komt er wel, en meldt de overgeslagen
+  ronde.
+- **403** als dit component op productie staat en de aanroeper geen verse tweede factor
+  heeft (RC-530, B6): het antwoord is het problemdetail `urn:zad:step-up-required`.
 
-Schrijven gaat altijd via `ProjectStore` (`ProjectManager.mutate_and_commit_project`), nooit
-rechtstreeks YAML. Sinds RC-481 loopt elke ingang, dus ook het env-vars-venster van het
-portaal, door dezelfde use case `opi/manager/service/values.py`; zie
+Schrijven gaat sinds RC-530 via de editables-engine en `update_project`
+(`opi/http/component_values_edit.py`), die de wijziging ook weegt; de ronde decrypt ->
+bewerking -> encrypt zit in de merge, op de staat waarop de opslag landt. De taakhandler
+`handle_configure_service_values` blijft staan voor een taak die al in de rij stond. Het
+env-vars-venster van het portaal loopt door dezelfde entrance, met de authority van de
+sessie; zie
 [env-vars-en-service-values-een-pad.md](env-vars-en-service-values-een-pad.md). Daar staat
 ook de operatie `replace`, die het venster gebruikt en die geen endpoint heeft: de API
 adresseert per sleutel, zodat twee clients niet elkaars sleutels weggooien.
@@ -279,8 +288,8 @@ terug als `error_type: "conflict"` en niet als `internal_error`.
   pas zichtbaar werd als de container opkwam (RC-66). Voor een **eigen** env-var geldt hij
   bewust niet: een dollarteken in een wachtwoord is geen typefout. De regel staat in
   `opi/services/catalog/aliases/references.py` en hangt onder
-  `Service.validate_owned_value`, zodat de route en `set_component_values` dezelfde toets
-  doen.
+  `Service.validate_owned_value`, en de route en het env-vars-venster vragen hem via
+  `check_values_storable` (`opi/http/component_values_edit.py`), zodat ze dezelfde toets doen.
 - Beide leveren een **422** op voordat er iets in de wachtrij komt. Een naam die in het
   *pad* staat (de enkelvoudige delete) wordt op dezelfde manier afgekeurd.
 - Een onbekend project, component of deployment is een **404** op het verzoek zelf, niet een
@@ -355,8 +364,10 @@ curl -X POST "https://.../api/v2/projects/mijnproject/:refresh" -H "X-API-Key: $
 | opslagvormen, versleutelen/ontsleutelen, operaties | `opi/services/component_values.py` |
 | declaratie dat een service een waardenmap bezit | `opi/services/catalog/base.py` (`owned_values_map`) |
 | de routes (registry-gedreven) | `opi/api/v2/router.py` (`_register_service_values_routes`) |
-| de use case | `opi/manager/service/values.py` (`set_component_values`), met de schrijfkern in `ProjectManager.set_component_values` |
-| de taak | `opi/runtime/tasks/task_handlers_components.py` (`handle_configure_service_values`) |
+| de ingang van de API | `opi/http/component_values_edit.py` (`values_entrance`), via `opi/http/project_edit.py` |
+| de ingang van het portaal | `opi/web/router_env_vars.py`, via dezelfde `values_entrance` |
+| de use case (alleen nog de oude taak) | `opi/manager/service/values.py` (`set_component_values`), met de schrijfkern in `ProjectManager.set_component_values` |
+| de taak (alleen nog voor wat al in de rij stond) | `opi/runtime/tasks/task_handlers_components.py` (`handle_configure_service_values`) |
 | lezen (maskering per dienst) | `opi/api/v2/router.py` (`_make_values_read_endpoint`), `Service.owned_value_is_secret` |
 | aliasregel (verwijzing bestaat) | `opi/services/catalog/aliases/references.py` |
 | toetsen | `tests/test_component_values.py`, `tests/test_component_values_api.py`, `tests/test_component_values_manager.py`, `tests/test_component_values_read_api.py`, `tests/test_alias_reference_validation.py` |

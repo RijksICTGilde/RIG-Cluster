@@ -26,6 +26,8 @@ def _manager(*, processed: bool = True, error: str | None = None, deployments: l
     pm.process_project_from_git = AsyncMock(return_value=processed)
     pm.get_processing_error = MagicMock(return_value=error)
     pm.get_deployments = AsyncMock(return_value=[{"name": name} for name in deployments or ["prod"]])
+    # Sync on the real manager, and the handler reads the web addresses off it (RC-530).
+    pm.get_deployment_results = MagicMock(return_value={})
     pm.close = AsyncMock()
     return pm
 
@@ -38,7 +40,7 @@ async def test_a_processed_change_reports_success_and_the_project_name() -> None
     with patch(PM_PATH, return_value=pm):
         result = await handle_rollout_project({"project_name": "demo"}, _progress())
 
-    assert result == {"status": "success", "project_name": "demo", "processing": {"status": "completed"}}
+    assert result == {"status": "success", "project_name": "demo", "processing": {"status": "completed"}, "urls": {}}
     pm.close.assert_awaited_once()
 
 
@@ -76,6 +78,7 @@ async def test_a_failed_processing_reports_failure_and_still_closes() -> None:
         "status": "failed",
         "project_name": "demo",
         "processing": {"status": "failed", "error": "argocd zei nee"},
+        "urls": {},
     }
     pm.close.assert_awaited_once()
 
@@ -157,3 +160,32 @@ async def test_a_failed_rollout_does_not_arm_the_oom_watcher() -> None:
         await handle_rollout_project({"project_name": "demo"}, _progress())
 
     schedule.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_an_empty_scope_reports_a_round_it_did_not_have_to_make() -> None:
+    """A write that leaves the cluster nothing to do still gets a task to poll (RC-530, B7)."""
+    from opi.runtime.tasks.task_handlers_rollout import handle_rollout_project
+
+    pm = _manager(processed=True)
+    with patch(PM_PATH, return_value=pm):
+        result = await handle_rollout_project({"project_name": "demo", "deployment_names": []}, _progress())
+
+    assert result == {"status": "success", "project_name": "demo", "processing": {"status": "skipped"}, "urls": {}}
+    pm.process_project_from_git.assert_not_awaited()
+    pm.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rollout_false_reports_the_deferred_round_and_rolls_nothing_out() -> None:
+    from opi.runtime.tasks.task_handlers_rollout import handle_rollout_project
+    from opi.services.tasks.task_rollout import SKIPPED_REASON
+
+    pm = _manager(processed=True)
+    with patch(PM_PATH, return_value=pm):
+        result = await handle_rollout_project(
+            {"project_name": "demo", "deployment_names": ["prod"], "rollout": False}, _progress()
+        )
+
+    assert result["processing"]["reason"] == SKIPPED_REASON
+    pm.process_project_from_git.assert_not_awaited()

@@ -23,6 +23,7 @@ import pytest
 from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.visualizers.flows import get_flow
 from opi.forms.visualizers.wizard_sections import _CONFIG_SECTIONS_BY_ID
+from opi.forms.wizard.save import section_editables
 from opi.forms.wizard.write_set import apply_write_paths, flow_write_paths
 
 
@@ -154,7 +155,7 @@ def test_modal_edit_keeps_virtualized_service_key() -> None:
         "services": [{"name": "invite", "config": {"active": []}}],
     }
 
-    result = apply_write_paths(existing, merged, flow_write_paths(list(flow.sections)))
+    result = apply_write_paths(existing, merged, flow_write_paths(section_editables(list(flow.sections))))
 
     assert _service_config(result["services"], "invite")["active"] == [{"key": "x"}]
     assert result["config"] == {"age-public-key": "the-real-one"}, "template context was written over"
@@ -166,7 +167,7 @@ def test_write_set_leaves_context_the_flow_does_not_declare() -> None:
     merged = {"users": [{"email": "a@b.nl", "roles": ["admin", "ops"]}], "config": {"k": "from-the-session"}}
     existing = {"users": [{"email": "old@b.nl", "roles": ["admin", "ops"]}], "config": {"k": "on-disk"}}
 
-    result = apply_write_paths(existing, merged, flow_write_paths(list(flow.sections)))
+    result = apply_write_paths(existing, merged, flow_write_paths(section_editables(list(flow.sections))))
 
     assert result["users"] == [{"email": "a@b.nl", "roles": ["admin", "ops"]}]
     assert result["config"] == {"k": "on-disk"}

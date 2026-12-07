@@ -5,7 +5,7 @@ from __future__ import annotations
 from opi.forms.editables.converters import ContainerImageConverter
 from opi.forms.editables.editable import Editable
 from opi.forms.editables.enforcers import ComponentServicesEnforcer
-from opi.forms.editables.pipeline import (
+from opi.forms.editables.engine import (
     convert_fields,
     enforce_rules,
     validate_field,

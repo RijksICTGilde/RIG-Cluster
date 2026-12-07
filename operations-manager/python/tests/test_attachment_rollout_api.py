@@ -49,15 +49,34 @@ def _authorised_project():
         yield store
 
 
+#: The AGE block the encryption is replaced by: the key material belongs to
+#: tests/test_attachment_upsert_manager.py.
+AGE_BLOCK = "-----BEGIN AGE ENCRYPTED FILE-----\nY2lwaGVy\n-----END AGE ENCRYPTED FILE-----"
+
+
+def _project_data() -> dict:
+    """The stored project: the attachment in the catalog and a component to couple it to."""
+    return {
+        "name": "demo",
+        "config": {"age-public-key": "age1publickey"},
+        "services": [{"attachments": {"data": [{"id": "server-cert", "filename": "old.pem", "content": AGE_BLOCK}]}}],
+        "components": [{"name": "backend", "type": "single", "services": ["attachments"]}],
+        "deployments": [{"name": "main", "cluster": "local", "components": [{"reference": "backend"}]}],
+    }
+
+
 @pytest.fixture(autouse=True)
 def manager():
+    """The write boundary: the handler writes in the request since RC-530."""
     instance = MagicMock()
+    instance.get_contents = AsyncMock(side_effect=lambda **_kw: _project_data())
+    instance.save_and_commit_project = AsyncMock(return_value=None)
     instance.close = AsyncMock()
-    instance.upsert_attachment = AsyncMock(
-        return_value={"success": True, "attachment": "server-cert", "replaced": True, "component": None}
-    )
-    instance.remove_attachment = AsyncMock(return_value={"success": True, "changed": True, "uncoupled_from": []})
-    with patch("opi.manager.project_manager.ProjectManager", return_value=instance):
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=instance),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.manager.project.attachment_mutations.encrypt_file_to_age_block_sync", return_value=AGE_BLOCK),
+    ):
         yield instance
 
 
@@ -75,9 +94,9 @@ class TestEveryWriteIsRolledOut:
     """The bug, per route: a saved attachment that nothing ever processed."""
 
     def test_defining_one_enqueues_the_rollout(self, client, created_task) -> None:
-        response = client.post(PROJECT_URL, headers=HEADERS, data={"attachment_id": "server-cert"}, files=_file())
+        response = client.post(PROJECT_URL, headers=HEADERS, data={"attachment_id": "tweede-cert"}, files=_file())
 
-        assert response.status_code == 202
+        assert response.status_code == 202, response.text
         assert created_task.call_args.kwargs["task_type"] == TaskType.CONFIGURE_ATTACHMENT
         assert created_task.call_args.kwargs["project_name"] == "demo"
 
@@ -115,13 +134,8 @@ class TestWhatTheCallerGetsBack:
         assert body["attachment"] == "server-cert"
         assert body["replaced"] is True
 
-    def test_a_refusal_stays_synchronous(self, client, manager, created_task) -> None:
-        manager.upsert_attachment.return_value = {
-            "success": False,
-            "error": "Bijlage 'server-cert' bestaat al",
-            "error_type": "conflict",
-        }
-
+    def test_a_refusal_stays_synchronous(self, client, created_task) -> None:
+        # The catalog already holds this id, and a POST refuses one that exists.
         response = client.post(PROJECT_URL, headers=HEADERS, data={"attachment_id": "server-cert"}, files=_file())
 
         assert response.status_code == 409

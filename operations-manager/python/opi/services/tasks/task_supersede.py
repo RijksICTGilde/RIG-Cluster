@@ -82,7 +82,8 @@ _PROJECT_WIDE_TASK_TYPES = frozenset(
 # Task types whose scope is a LIST in the payload rather than the deployment_name column:
 # the change sits on a component or a service, and the affected deployments are resolved
 # where the task is created (``affected_deployments``). No list in the payload means the
-# change could not be narrowed, and then the scope is project-wide.
+# change could not be narrowed, and then the scope is project-wide; an EMPTY list means the
+# change touched no deployment at all, and such a round covers nothing and supersedes nothing.
 _SCOPE_FROM_PAYLOAD_TASK_TYPES = frozenset(
     {
         "add_component",
@@ -110,8 +111,8 @@ def scope_of(task_type: str, deployment_name: str | None, payload: dict | None) 
     if task_type in _PROJECT_WIDE_TASK_TYPES:
         return None
     if task_type in _SCOPE_FROM_PAYLOAD_TASK_TYPES:
-        names = (payload or {}).get("deployment_names") or []
-        return frozenset(names) if names else None
+        names = (payload or {}).get("deployment_names")
+        return None if names is None else frozenset(names)
     if deployment_name:
         return frozenset({deployment_name})
     return None

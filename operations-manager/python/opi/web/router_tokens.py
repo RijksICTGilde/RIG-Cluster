@@ -28,18 +28,18 @@ from opi.core.authz.engine import ROLE_DESCRIPTIONS, Role, role_label
 from opi.core.config import settings
 from opi.core.request_user import get_current_user
 from opi.http.auth.auth_decorators import requires_sso, requires_step_up
-from opi.http.render.lotc_switch import project_tab_url
-from opi.services.api_token_service import (
-    DEFAULT_ROLES,
-    TokenRequestRefusedError,
+from opi.http.auth.request_authority import RequestAuthority
+from opi.http.member_edit import (
+    MemberRequest,
     add_service_account,
     issue_token,
-    members_overview,
     remove_service_account,
     revoke_token,
     rotate_token,
     set_member_roles,
 )
+from opi.http.render.lotc_switch import project_tab_url
+from opi.services.api_token_service import DEFAULT_ROLES, TokenRequestRefusedError, members_overview
 from opi.services.members import MemberKind
 from opi.services.step_up import StepUpAction
 
@@ -81,6 +81,13 @@ def _take_once(reference: str | None) -> dict[str, str] | None:
         return None
     expires_at, details = held
     return details if expires_at > time.monotonic() else None
+
+
+def _asker(request: Request, project_name: str) -> MemberRequest:
+    """This portal request as the asker of a member change."""
+    return MemberRequest(
+        project_name=project_name, by=_email(request), authority=RequestAuthority(request, project_name)
+    )
 
 
 def _email(request: Request) -> str:
@@ -142,10 +149,9 @@ async def voeg_service_account_toe_web(request: Request, project_name: str) -> R
     fields = await _form_fields(request)
     try:
         await add_service_account(
-            project_name=project_name,
+            _asker(request, project_name),
             name=fields.get("naam", ""),
             roles=_roles_from(fields) or list(DEFAULT_ROLES),
-            by=_email(request),
         )
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
@@ -159,7 +165,7 @@ async def voeg_service_account_toe_web(request: Request, project_name: str) -> R
 async def verwijder_service_account_web(request: Request, project_name: str, naam: str) -> Response:
     """Take a service account out of the members; its tokens go in the same commit."""
     try:
-        await remove_service_account(project_name=project_name, name=naam, by=_email(request))
+        await remove_service_account(_asker(request, project_name), name=naam)
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
     return _back_to_team(request, project_name)
@@ -173,7 +179,7 @@ async def wijzig_rol_web(request: Request, project_name: str, naam: str) -> Resp
     """Give a member other roles; its existing tokens follow those roles at once."""
     fields = await _form_fields(request)
     try:
-        await set_member_roles(project_name=project_name, name=naam, roles=_roles_from(fields), by=_email(request))
+        await set_member_roles(_asker(request, project_name), name=naam, roles=_roles_from(fields))
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
     return _back_to_team(request, project_name)
@@ -188,11 +194,7 @@ async def maak_token_web(request: Request, project_name: str, naam: str) -> Resp
     fields = await _form_fields(request)
     try:
         value = await issue_token(
-            project_name=project_name,
-            name=naam,
-            token_name=fields.get("tokennaam", ""),
-            days=_days(fields),
-            by=_email(request),
+            _asker(request, project_name), name=naam, token_name=fields.get("tokennaam", ""), days=_days(fields)
         )
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
@@ -210,13 +212,7 @@ async def roteer_token_web(request: Request, project_name: str, naam: str, token
     """Revoke this token and issue a new one under the same name."""
     fields = await _form_fields(request)
     try:
-        value = await rotate_token(
-            project_name=project_name,
-            name=naam,
-            token_name=tokennaam,
-            days=_days(fields),
-            by=_email(request),
-        )
+        value = await rotate_token(_asker(request, project_name), name=naam, token_name=tokennaam, days=_days(fields))
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
         return _back_to_team(request, project_name)
@@ -232,7 +228,7 @@ async def roteer_token_web(request: Request, project_name: str, naam: str, token
 async def trek_token_in_web(request: Request, project_name: str, naam: str, tokennaam: str) -> Response:
     """Revoke a token. That is a commit, so it stands in the history of the project."""
     try:
-        await revoke_token(project_name=project_name, name=naam, token_name=tokennaam, by=_email(request))
+        await revoke_token(_asker(request, project_name), name=naam, token_name=tokennaam)
     except TokenRequestRefusedError as exc:
         request.session[TOKEN_ERROR_SESSION_KEY] = str(exc)
     return _back_to_team(request, project_name)

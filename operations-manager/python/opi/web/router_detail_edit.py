@@ -1642,10 +1642,11 @@ async def _authorize_restore(
     if production_marking_change(environment_markings(before), environment_markings(after)):
         authorize(request, action=Action.ENVIRONMENT_SET, project_name=project_name)
 
-    handeling = save_requires_step_up(before, after)
-    if handeling is None or has_fresh_step_up(request):
+    demand = save_requires_step_up(before, after)
+    if demand is None or has_fresh_step_up(request):
         return None
 
+    handeling = demand.phrase
     log_step_up_refusal(
         handeling,
         project_name=project_name,

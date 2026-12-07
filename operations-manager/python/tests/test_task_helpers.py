@@ -289,7 +289,7 @@ class TestQueueRollout:
         call_kwargs = mock_service.create_task.call_args[1]
         assert call_kwargs["task_type"] == "rollout_project"
         assert call_kwargs["deployment_name"] == "live"
-        assert call_kwargs["payload"] == {"project_name": "demo", "deployment_names": ["live"]}
+        assert call_kwargs["payload"] == {"project_name": "demo", "deployment_names": ["live"], "rollout": True}
         assert call_kwargs["max_attempts"] == 1
 
     @pytest.mark.asyncio
@@ -318,6 +318,18 @@ class TestQueueRollout:
         call_kwargs = mock_service.create_task.call_args[1]
         assert call_kwargs["deployment_name"] is None
         assert call_kwargs["payload"]["deployment_names"] is None
+
+    @pytest.mark.asyncio
+    async def test_rollout_false_travels_in_the_payload(self) -> None:
+        """What makes the change count towards ``pending_rollout`` until a refresh reads it."""
+        mock_service = AsyncMock()
+        mock_service.create_task.return_value = {"task_id": SAMPLE_TASK_ID}
+
+        with patch("opi.http.task_helpers.settings") as mock_settings:
+            mock_settings.CLUSTER_MANAGER = "local"
+            await queue_rollout(self._request(mock_service), "demo", ["live"], rollout=False)
+
+        assert mock_service.create_task.call_args[1]["payload"]["rollout"] is False
 
 
 # ---------------------------------------------------------------------------

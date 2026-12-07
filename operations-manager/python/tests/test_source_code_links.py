@@ -316,11 +316,17 @@ LEZERS_VAN_SOURCE_CODE = frozenset(
         "forms/editables/fields/identity.py",
         "forms/models/project_file.py",
         "forms/visualizers/wizard_sections.py",
+        "manager/project/weighing.py",
         "services/schema_migration.py",
         "web/lotc_fixtures.py",
         "web/router.py",
     }
 )
+
+#: The weighing compares the field before and after to read off which action a change asks
+#: for (RC-530): reading to compare, not executing. The only executing-layer module allowed
+#: to name the field.
+COMPARING_READERS = frozenset({"manager/project/weighing.py"})
 
 
 def _modules_die_source_code_noemen() -> set[str]:
@@ -341,4 +347,12 @@ def test_alleen_de_vorm_het_formulier_en_de_weergave_lezen_source_code() -> None
 @pytest.mark.parametrize("laag", ["manager", "generation", "connectors"])
 def test_de_uitvoerende_lagen_raken_het_veld_niet(laag: str) -> None:
     """Geen clone, geen build, geen manifest: het veld hoort de uitvoering nooit te halen."""
-    assert not [module for module in _modules_die_source_code_noemen() if module.startswith(f"{laag}/")]
+    assert not [
+        module for module in _modules_die_source_code_noemen() - COMPARING_READERS if module.startswith(f"{laag}/")
+    ]
+
+
+def test_only_the_weighing_compares_the_field_in_an_executing_layer() -> None:
+    """Adding a comparing reader is a choice, not a given."""
+    assert sorted(COMPARING_READERS) == ["manager/project/weighing.py"]
+    assert COMPARING_READERS <= LEZERS_VAN_SOURCE_CODE

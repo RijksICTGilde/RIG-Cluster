@@ -15,7 +15,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from opi.manager.project.deployment_mutations import DeploymentMutations
 
 
 @pytest.fixture(autouse=True)
@@ -26,8 +25,9 @@ def _accept_component_references():
     DeploymentMutations, one object further, so an instance stub would silently stop
     reaching it.
     """
-    with patch.object(
-        DeploymentMutations, "_validate_component_references", return_value={"success": True, "error": None}
+    with patch(
+        "opi.manager.project.deployment_mutations.validate_component_references",
+        return_value={"success": True, "error": None},
     ):
         yield
 

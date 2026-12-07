@@ -125,7 +125,7 @@ zou openzetten. De uitkomst is dan strenger dan de matrix belooft, nooit ruimer.
 
 Staat de deployment wel in het verzoek maar niet in het pad, dan zegt de route dat met
 `@deployment_from(...)` naast `@action(...)`, met een functie die hem uit de argumenten van
-de route haalt. De twee `:upsert-deployment`-routes doen dat (`deployment_in_body`); zonder
+de route haalt. De `:upsert-deployment`-route doet dat (`deployment_in_body`); zonder
 die verklaring zou een pijplijn met `developer-ci` niets meer kunnen zodra het project
 ergens productie heeft.
 
@@ -142,10 +142,12 @@ productiedeployment zit vraagt dus `ops`, ook op de deployment-variant van die r
 
 ## Rollen schrijven
 
-De Team-kaart en de API-route `PUT /api/projects/{project}/leden/{naam}/rol` (die
+De Team-kaart en de API-route `PUT /api/v2/projects/{project}/leden/{naam}/rol` (die
 `roles: [...]` neemt) wijzigen één lid, en lopen langs `set_member_roles` in
-`opi/services/api_token_service.py`. De team-wizard schrijft de hele ledenlijst in één
-keer, dus hij gaat niet per lid door die functie; `guard_member_list`
+`opi/http/member_edit.py`: die ingang zet de wijziging door de editables-engine en
+`update_project`, met `users` als write set, en gebruikt `set_roles_in_data` uit
+`opi/services/api_token_service.py` voor de data zelf. De team-wizard schrijft de hele
+ledenlijst in één keer, dus hij gaat niet per lid door die functie; `guard_member_list`
 (`opi/forms/wizard/members.py`) roept wel dezelfde guards aan als zij:
 
 - `clean_roles`: weigert een lege lijst en een onbekende rol;
@@ -159,14 +161,21 @@ deze wegen om is aangepast.
 Opslaan vraagt `member.manage` met een verse step-up. Een wizard-flow die `users` niet
 bezit en het toch indient wordt geweigerd.
 
+De weging van een leden- of tokenwijziging komt NIET uit het verschil, anders dan bij elke
+andere ingang: `member.manage` en `token.manage` verlenen beide alleen aan een admin,
+terwijl een lid zijn eigen persoonlijke token uitgeeft en intrekt zonder dat te zijn. Die
+twaalf routes houden dus hun eigen `@action` en hun altijd-step-up, en de drie regels die
+het verschil niet kan uitdrukken (wie mag uitgeven, wie mag intrekken, en het maximum van
+een vervaldatum) staan in `api_token_service`. Rechten op paden zouden dit oplossen.
+
 ## De OTAP-markering
 
 `environment.set` hangt niet aan een route maar aan de schrijfweg: elke weg die de
 markering van een deployment zet of verlaagt toetst hem, los van welk formulier of welke
 route de gebruiker ervoor opende. In het portaal zijn dat de opslag van de modal-wizard
 (`_process_and_save_modal_edit`) en de opslag van de volledige bewerkwizard
-(`_save_existing_project`), op de API de twee `:upsert-deployment`-routes, die de
-markering in hun body krijgen. Ops met step-up, want wie hem mag verlagen omzeilt elke
+(`_save_existing_project`), op de API de `:upsert-deployment`-route, die de
+markering in haar body krijgt. Ops met step-up, want wie hem mag verlagen omzeilt elke
 productieregel met één klik.
 
 ## Wat de body nog meer aanwijst

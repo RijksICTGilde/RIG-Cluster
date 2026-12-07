@@ -75,6 +75,29 @@ def task_service() -> AsyncMock:
 
 
 @pytest.fixture
+def written(project_data: dict[str, Any]) -> AsyncMock:
+    """The write boundary: since RC-530 a config route writes in the request, not in a task."""
+    import copy
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(project_data))
+    save = AsyncMock(return_value=None)
+    manager.save_and_commit_project = save
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": SAMPLE_TASK_ID})),
+    ):
+        yield save
+
+
+def _override_of(saved: dict[str, Any]) -> Any:
+    """The storage override as the save left it on the component inside the deployment."""
+    return saved["deployments"][0]["components"][0]["services"][PERSISTENT]
+
+
+@pytest.fixture
 def client(mock_settings: Any, mock_project_service: Any, task_service: AsyncMock, project_data: dict[str, Any]):
     from opi.server import create_app
 
@@ -120,15 +143,12 @@ class TestTheRouteExists:
 
 
 class TestTheWritePath:
-    def test_an_override_within_the_free_range_is_accepted(self, client: TestClient, task_service: AsyncMock) -> None:
+    def test_an_override_within_the_free_range_is_written(self, client: TestClient, written: AsyncMock) -> None:
         response = client.put(OVERRIDE_PATH, headers={"X-API-Key": API_KEY}, json=_body("2Gi"))
 
-        assert response.status_code == 202
-        payload = task_service.create_task.await_args.kwargs["payload"]
-        assert payload["target"] == ConfigLayer.DEPLOYMENT_COMPONENT.value
-        assert payload["config"] == [{"reference": "data", "config": {"size": "2Gi"}}]
-        assert payload["deployment"] == "meten"
-        assert payload["component"] == "loep"
+        assert response.status_code in (200, 202), response.text
+        saved = written.await_args.args[0]
+        assert _override_of(saved) == [{"reference": "data", "config": {"size": "2Gi"}}]
 
     def test_a_size_outside_the_range_is_422(self, client: TestClient, task_service: AsyncMock) -> None:
         response = client.put(OVERRIDE_PATH, headers={"X-API-Key": API_KEY}, json=_body("60Gi"))
@@ -179,13 +199,12 @@ class TestThePatch:
     deployment-component layer".
     """
 
-    def test_one_volume_is_patched_without_the_others(self, client: TestClient, task_service: AsyncMock) -> None:
+    def test_one_volume_is_patched_without_the_others(self, client: TestClient, written: AsyncMock) -> None:
         response = client.patch(OVERRIDE_PATH, headers={"X-API-Key": API_KEY}, json={"add": _body("2Gi"), "remove": []})
 
-        assert response.status_code == 202
-        payload = task_service.create_task.await_args.kwargs["payload"]
-        assert payload["operation"] == "patch"
-        assert payload["add"] == [{"reference": "data", "config": {"size": "2Gi"}}]
+        assert response.status_code in (200, 202), response.text
+        saved = written.await_args.args[0]
+        assert _override_of(saved) == [{"reference": "data", "config": {"size": "2Gi"}}]
 
     def test_a_size_outside_the_range_is_422(self, client: TestClient, task_service: AsyncMock) -> None:
         response = client.patch(

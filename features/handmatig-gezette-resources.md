@@ -237,7 +237,7 @@ cap werd tot nu toe op twee plaatsen afgedwongen: door de veldregels op het form
 de aanmaakweg van de API, en door de tuner, die een te ruime waarde bij de eerstvolgende
 sweep terugklemde met een deployment-override. Het bijwerkprofiel van de API
 (`UPDATE_COMPONENT_VALIDATORS`) toetste geen van beide limieten, dus
-`PATCH /api/projects/{p}/components/{c}` met `{"memory_limit": "64Gi"}` ging erdoor en werd
+`PATCH /api/v2/projects/{p}/components/{c}` met `{"memory_limit": "64Gi"}` ging erdoor en werd
 's nachts stilletjes rechtgezet.
 
 Dit mechanisme haalt die tweede lijn weg -- en een pin boven de cap loopt ook niet vanzelf

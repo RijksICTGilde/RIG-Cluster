@@ -229,13 +229,16 @@ def clone_route_without_guard_and_encryption() -> Iterator[None]:
 
     De guard doet een naamsopzoeking en de versleuteling vraagt de AGE-sleutel van het
     cluster. Beide hebben hun eigen tests in ``test_external_clone_source.py``.
+
+    v1 heeft geen ``clone_source_refusal`` meer zodra zijn kloonroutes weg zijn (RC-530,
+    B12); ``_encrypt_for_task`` blijft wel, want de v2-kloonroutes hergebruiken v1's
+    requestmodellen (en daarmee die versleuteling).
     """
 
     async def _unencrypted(secret: str) -> str:
         return secret
 
     with (
-        patch("opi.api.router.clone_source_refusal", AsyncMock(return_value=None)),
         patch("opi.api.v2.router.clone_source_refusal", AsyncMock(return_value=None)),
         patch("opi.api.router._encrypt_for_task", _unencrypted),
     ):

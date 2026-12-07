@@ -150,6 +150,12 @@ def validate_value_for_storage(key: str, value: str) -> None:
 #: deployment a component is a reference to one, not a second definition of it.
 VALUES_LAYERS = (ConfigLayer.COMPONENT, ConfigLayer.DEPLOYMENT_COMPONENT)
 
+#: The component properties a service owns instead of a block in a ``services:`` list.
+#: Named here and not read off the registry: whoever asks "did the values of this component
+#: move" sits below the registry. ``test_owned_property_keys_covers_the_registry`` in
+#: tests/test_env_vars_and_aliases_services.py holds the two together.
+OWNED_PROPERTY_KEYS: tuple[str, ...] = ("aliases", "user-env-vars")
+
 
 def locate(
     project_data: dict[str, Any],

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import copy
-import inspect
 import logging
-from functools import cache
 from typing import TYPE_CHECKING, Any, cast
 
 from opi.forms.editables.converters import keep_existing_ciphertext_if_unchanged
 from opi.forms.editables.editable import ContextAwareEditableValidator, WidgetType, apply_virtualize
+from opi.forms.editables.engine import apply_dependent_generators
 from opi.forms.editables.merge import deep_merge_into
 from opi.forms.editables.path import get_value, resolve_path
 from opi.forms.editables.rendered_sequences import sequence_was_not_drawn
@@ -20,6 +19,8 @@ from opi.forms.editables.service_path import (
     smart_get_value,
     smart_set_value,
 )
+from opi.forms.editables.transients import strip_transients
+from opi.forms.editables.validators import validator_accepts_context
 from opi.forms.visualizers.bridge import should_render_editable
 from opi.forms.visualizers.visualizer import is_readonly
 from opi.services.registry import get_service
@@ -27,16 +28,6 @@ from opi.services.services import service_entry_body, service_entry_name
 from opi.services.services_enums import ServiceType
 
 logger = logging.getLogger(__name__)
-
-
-@cache
-def _validator_accepts_context(validator_type: type) -> bool:
-    """Whether this validator's ``validate`` declares a ``context`` parameter.
-
-    Cached on the validator class: the answer is fixed per class, and validation
-    runs per field on every form submission.
-    """
-    return "context" in inspect.signature(validator_type.validate).parameters
 
 
 def _coerce_to_list(value: Any) -> list[Any]:  # noqa: ANN401  # a project-file value
@@ -264,7 +255,7 @@ class EditableFormProcessor:
             # Which call form applies is a property of the validator, not something to
             # discover by catching TypeError: that also caught a TypeError raised inside
             # a context-aware validator and then silently re-ran it without its context.
-            if _validator_accepts_context(type(ed.validator)):
+            if validator_accepts_context(type(ed.validator)):
                 field_errors = cast("ContextAwareEditableValidator", ed.validator).validate(value, context or {})
             else:
                 field_errors = ed.validator.validate(value)
@@ -352,45 +343,9 @@ class EditableFormProcessor:
     ) -> None:
         """Run the generators of editables that have both depends_on and a generator.
 
-        These are computed fields derived from another field (the issuer from the base-domain).
-        Mutates ``yaml_data`` in place; a falsy value with ``remove_when_none`` removes the key.
-
-        Recurses into GROUP widgets and walks the editable children tree directly, so a
-        computed field in an editable group without a visualizer is picked up too.
+        The engine's function, so a form and an API body compute the same fields.
         """
-        for vis in editables:
-            ed = vis.editable
-            if vis.widget == WidgetType.GROUP:
-                self.apply_dependent_generators(vis.children or [], yaml_data)
-                # Editable children without a visualizer counterpart.
-                self._apply_editable_generators(ed.children or [], yaml_data)
-                continue
-            if not ed.generator or not ed.depends_on:
-                continue
-            self._run_generator(ed, yaml_data)
-
-    def _apply_editable_generators(
-        self,
-        editables: list[Editable],
-        yaml_data: dict[str, Any],
-    ) -> None:
-        """Walk raw editable children for dependent generators."""
-        for ed in editables:
-            if ed.children:
-                self._apply_editable_generators(ed.children, yaml_data)
-            if not ed.generator or not ed.depends_on:
-                continue
-            self._run_generator(ed, yaml_data)
-
-    @staticmethod
-    def _run_generator(ed: Editable, yaml_data: dict[str, Any]) -> None:
-        """Execute a single dependent generator and write the result."""
-        assert ed.generator is not None  # noqa: S101 - caller guarantees this
-        value = ed.generator.generate(yaml_data)
-        if not value and ed.remove_when_none:
-            smart_delete_value(yaml_data, ed.yaml_path)
-        elif value is not None:
-            smart_set_value(yaml_data, ed.yaml_path, value)
+        apply_dependent_generators(editables, yaml_data)
 
     @staticmethod
     def _write_field(
@@ -995,30 +950,8 @@ class EditableFormProcessor:
         data: dict[str, Any],
         editables: list[EditableVisualizer],
     ) -> None:
-        """Remove all transient field values from the output data.
-
-        Transient fields participate in form state but must not persist
-        to the final YAML output.
-        """
-        for ed, concrete_path in self._collect_editables_with_paths(editables, data):
-            if ed.transient:
-                self._delete_path(data, concrete_path)
-
-    @staticmethod
-    def _delete_path(data: dict[str, Any], path: str) -> None:
-        """Delete a leaf key from nested data by its path.
-
-        Navigates to the parent container using all segments except the
-        last, then pops the leaf key from the parent dict.
-        """
-        parts = path.split("/")
-        if len(parts) == 1:
-            data.pop(parts[0], None)
-            return
-        parent_path = "/".join(parts[:-1])
-        parent = smart_get_value(data, parent_path)
-        if isinstance(parent, dict):
-            parent.pop(parts[-1], None)
+        """Remove all transient field values from the output data."""
+        strip_transients(data, list(editables))
 
     def propagate_renames(
         self,

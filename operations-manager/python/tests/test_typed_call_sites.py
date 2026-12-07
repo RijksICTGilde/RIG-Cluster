@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from opi.forms.editables.editable import Editable
-from opi.forms.editables.processor import _validator_accepts_context
+from opi.forms.editables.validators import validator_accepts_context
 
 
 class TestBootstrapContextPublicHost:
@@ -125,8 +125,8 @@ class TestValidatorContextDispatch:
         return errors
 
     def test_accepts_context_is_read_from_the_signature(self) -> None:
-        assert _validator_accepts_context(_ContextValidator) is True
-        assert _validator_accepts_context(_PlainValidator) is False
+        assert validator_accepts_context(_ContextValidator) is True
+        assert validator_accepts_context(_PlainValidator) is False
 
     def test_context_aware_validator_receives_the_context(self) -> None:
         assert self._validate(_ContextValidator(), "ja", {"allowed": "ja"}) == {}

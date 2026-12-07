@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, NoReturn
 
+from opi.manager.project.errors import ProjectChangeError, error_from_result, result_from_error
 from opi.services import ServiceAdapter, ServiceValidationError
 from opi.services.approvals import ensure_approval_requests
 from opi.services.catalog.publish_on_web.domain_config import (
@@ -13,7 +14,7 @@ from opi.services.catalog.publish_on_web.domain_config import (
     get_domain_setting,
     set_domain_setting,
 )
-from opi.services.project_file_handler import ComponentInUseError, remove_component
+from opi.services.project_file_handler import ComponentInUseError, ProjectFileHandler, remove_component
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_utils import (
     ComponentValidationError,
@@ -297,6 +298,183 @@ def _refuse_attachment(
     return None
 
 
+@dataclass(frozen=True)
+class ComponentSpec:
+    """The fields a caller gives for a component, on an add or a partial update.
+
+    A field left None is not given: on an add it means "no value", on an update "unchanged".
+    """
+
+    name: str = ""
+    description: str | None = None
+    component_type: str = "single"
+    image: str | None = None
+    deployment_names: list[str] = field(default_factory=list)
+    port: int | None = None
+    ports: list[int] | None = None
+    path: str | None = None
+    rewrite: str | None = None
+    services: list[str] | None = None
+    add_services: list[str] | None = None
+    remove_services: list[str] | None = None
+    cpu_limit: str | None = None
+    memory_limit: str | None = None
+    env_vars: str | None = None
+    aliases: str | None = None
+    root: bool = False
+
+
+@dataclass(frozen=True)
+class ComponentWritten:
+    """What a component change produced, in the fields every entrance reports on."""
+
+    component: dict[str, Any] | None = None
+    deployments_updated: list[str] = field(default_factory=list)
+    uncoupled_from: list[dict[str, Any]] = field(default_factory=list)
+    component_reference: dict[str, Any] | None = None
+    warnings: list[str] = field(default_factory=list)
+
+
+def _refuse(refusal: dict[str, Any]) -> NoReturn:
+    """Turn a helper's refusal dict into the exception the entrances translate."""
+    raise error_from_result(refusal, "Component change refused")
+
+
+async def apply_add_component(project_data: dict[str, Any], project_name: str, spec: ComponentSpec) -> ComponentWritten:
+    """Add a component definition to *project_data* and reference it in the named deployments.
+
+    Pure data: no read and no save, so the one entrance that still writes in a task and the
+    API route that writes in the request apply the same change.
+    """
+    existing_deployments = project_data.get("deployments", [])
+    refusal = _refuse_new_component(project_data, spec.name, project_name, spec.deployment_names, root=spec.root)
+    if refusal:
+        _refuse(refusal)
+
+    # A service the project has not selected is added here when the service allows it
+    # (RC-84), and refused with a message naming it when it needs a project-level decision.
+    if spec.services:
+        try:
+            ServiceAdapter.ensure_project_selection(project_data, *spec.services)
+        except ServiceValidationError as e:
+            raise ProjectChangeError(str(e), "invalid_services") from e
+
+    # The image lives on the deployment reference and nowhere else, so a component that is
+    # not attached anywhere needs no image.
+    warnings: list[str] = []
+    normalized_image = ""
+    if spec.image:
+        normalized_image, warning = _normalized_image_warning(spec.image)
+        if warning:
+            warnings.append(warning)
+
+    try:
+        component_config = await build_component_config(
+            name=spec.name,
+            description=spec.description,
+            component_type=spec.component_type,
+            port=spec.port,
+            ports=spec.ports,
+            path=spec.path if spec.path is not None else "/",
+            rewrite=spec.rewrite,
+            services=spec.services or [],
+            cpu_limit=spec.cpu_limit,
+            memory_limit=spec.memory_limit,
+            env_vars=spec.env_vars,
+            aliases=spec.aliases,
+            public_key=get_project_public_key(project_data),
+        )
+    except (ComponentValidationError, ValueError) as e:
+        raise ProjectChangeError(str(e), "validation_error") from e
+
+    project_data.setdefault("components", []).append(component_config)
+    deployments_updated = _attach_component_to_deployments(
+        existing_deployments,
+        spec.deployment_names,
+        _ComponentAttachment(name=spec.name, image=normalized_image, root=spec.root),
+    )
+    return ComponentWritten(component=component_config, deployments_updated=deployments_updated, warnings=warnings)
+
+
+def apply_update_component(project_data: dict[str, Any], name: str, spec: ComponentSpec) -> ComponentWritten:
+    """Change the given fields of an existing component in *project_data*."""
+    components = project_data.get("components", []) or []
+    component = next((c for c in components if isinstance(c, dict) and c.get("name") == name), None)
+    if component is None:
+        raise ProjectChangeError(f"Component '{name}' niet gevonden", "not_found")
+
+    warnings: list[str] = []
+    _update_description(component, spec.description)
+    image_warning = _update_image(component, spec.image)
+    if image_warning:
+        warnings.append(image_warning)
+    _update_ports(component, spec.port, spec.ports)
+    _update_path(component, spec.path, spec.rewrite)
+
+    service_error = _update_services(
+        project_data,
+        component,
+        _ServiceChanges(replace=spec.services, add=spec.add_services, remove=spec.remove_services),
+    )
+    if service_error:
+        _refuse(service_error)
+
+    return ComponentWritten(component=component, warnings=warnings)
+
+
+def record_component_resource_intent(project_data: dict[str, Any], name: str, spec: ComponentSpec) -> None:
+    """Remember a limit the caller set as the user's own value, and free it from the tuner.
+
+    Runs AFTER the merge, not inside it: clearing the tuner's override touches
+    ``deployments``, a path the component-update write set does not carry, so a value set in
+    the submission would be dropped and the override would keep winning in the manifest.
+    """
+    if spec.cpu_limit is None and spec.memory_limit is None:
+        return
+    ProjectFileHandler().apply_user_resource_intent(
+        project_data,
+        name,
+        {"limits_cpu": spec.cpu_limit, "limits_memory": spec.memory_limit},
+        origin="api",
+    )
+
+
+def apply_delete_component(
+    project_data: dict[str, Any], component_name: str, *, confirm_in_use: bool = False
+) -> ComponentWritten:
+    """Remove a component definition from *project_data*, references included."""
+    components = project_data.get("components", []) or []
+    if not any(isinstance(c, dict) and c.get("name") == component_name for c in components):
+        raise ProjectChangeError(f"Component '{component_name}' niet gevonden", "not_found")
+    try:
+        uncoupled = remove_component(project_data, component_name, confirm_in_use=confirm_in_use)
+    except ComponentInUseError as e:
+        raise ProjectChangeError(str(e), "in_use", {"used_by": [site.as_dict() for site in e.sites]}) from e
+    return ComponentWritten(uncoupled_from=[site.as_dict() for site in uncoupled])
+
+
+def apply_add_component_to_deployment(
+    project_data: dict[str, Any], project_name: str, deployment_name: str, component_name: str, image: str
+) -> ComponentWritten:
+    """Reference an existing component in a deployment that does not include it yet."""
+    target_deployment = _find_by_name(project_data.get("deployments", []), deployment_name)
+    if target_deployment is None:
+        raise ProjectChangeError(
+            f"Deployment '{deployment_name}' not found in project '{project_name}'", "deployment_not_found"
+        )
+    refusal = _refuse_attachment(target_deployment, project_data, component_name, deployment_name, project_name)
+    if refusal:
+        _refuse(refusal)
+
+    warnings: list[str] = []
+    normalized_image, warning = _normalized_image_warning(image)
+    if warning:
+        warnings.append(warning)
+    component_ref: dict[str, Any] = {"reference": component_name, "image": normalized_image}
+    target_deployment.setdefault("components", []).append(component_ref)
+    return ComponentWritten(component_reference=component_ref, warnings=warnings)
+
+
 class ComponentMutations:
     """The component writers of ``ProjectManager``, built per call around its host."""
 
@@ -338,80 +516,45 @@ class ComponentMutations:
         try:
             project_data = await self._host.get_contents()
             project_name = await self._host.get_name()
-
-            existing_deployments = project_data.get("deployments", [])
-            refusal = _refuse_new_component(project_data, name, project_name, deployment_names, root=root)
-            if refusal:
-                return refusal
-
-            # A service the project has not selected is added here when the service allows
-            # it (RC-84), and refused with a message naming it when it needs a project-level
-            # decision first.
-            if services:
-                try:
-                    ServiceAdapter.ensure_project_selection(project_data, *services)
-                except ServiceValidationError as e:
-                    return {"success": False, "error": str(e), "error_type": "invalid_services"}
-
-            # The image lives on the deployment reference and nowhere else, so a component
-            # that is not attached anywhere needs no image.
-            warnings: list[str] = []
-            normalized_image = ""
-            if image:
-                normalized_image, warning = _normalized_image_warning(image)
-                if warning:
-                    warnings.append(warning)
-
-            public_key = get_project_public_key(project_data)
-            try:
-                component_config = await build_component_config(
-                    name=name,
-                    description=description,
-                    component_type=component_type,
-                    port=port,
-                    ports=ports,
-                    path=path,
-                    rewrite=rewrite,
-                    services=services or [],
-                    cpu_limit=cpu_limit,
-                    memory_limit=memory_limit,
-                    env_vars=env_vars,
-                    aliases=aliases,
-                    public_key=public_key,
-                )
-            except (ComponentValidationError, ValueError) as e:
-                return {
-                    "success": False,
-                    "error": str(e),
-                    "error_type": "validation_error",
-                }
-
-            project_data.setdefault("components", []).append(component_config)
-
-            deployments_updated = _attach_component_to_deployments(
-                existing_deployments,
-                deployment_names,
-                _ComponentAttachment(name=name, image=normalized_image, root=root),
+            spec = ComponentSpec(
+                name=name,
+                description=description,
+                component_type=component_type,
+                image=image,
+                deployment_names=deployment_names,
+                port=port,
+                ports=ports,
+                path=path,
+                rewrite=rewrite,
+                services=services,
+                cpu_limit=cpu_limit,
+                memory_limit=memory_limit,
+                env_vars=env_vars,
+                aliases=aliases,
+                root=root,
             )
+            written = await apply_add_component(project_data, project_name, spec)
 
             # Binding a service to the new component can ask for something an administrator
             # has to grant, the same way configuring that service does.
             ensure_approval_requests(project_data)
 
             await self._host.save_and_commit_project(
-                project_data, _add_commit_message(name, project_name, deployments_updated)
+                project_data, _add_commit_message(name, project_name, written.deployments_updated)
             )
 
             logger.info(f"Successfully added component '{name}' to project '{project_name}'")
             result: dict[str, Any] = {
                 "success": True,
-                "component": component_config,
-                "deployments_updated": deployments_updated,
+                "component": written.component,
+                "deployments_updated": written.deployments_updated,
             }
-            if warnings:
-                result["warnings"] = warnings
+            if written.warnings:
+                result["warnings"] = written.warnings
             return result
 
+        except ProjectChangeError as refusal:
+            return result_from_error(refusal)
         except (ProjectSchemaError, ProjectIntegrityError) as e:
             # Expected user-input failure, surfaced to the caller. At WARNING and not
             # ERROR, so a bad component request does not page ops.
@@ -439,33 +582,19 @@ class ComponentMutations:
         try:
             project_data = await self._host.get_contents()
             project_name = await self._host.get_name()
+            written = apply_delete_component(project_data, component_name, confirm_in_use=confirm_in_use)
 
-            components = project_data.get("components", []) or []
-            if not any(isinstance(c, dict) and c.get("name") == component_name for c in components):
-                return {
-                    "success": False,
-                    "error": f"Component '{component_name}' niet gevonden",
-                    "error_type": "not_found",
-                }
-
-            try:
-                uncoupled = remove_component(project_data, component_name, confirm_in_use=confirm_in_use)
-            except ComponentInUseError as e:
-                return {
-                    "success": False,
-                    "error": str(e),
-                    "error_type": "in_use",
-                    "used_by": [site.as_dict() for site in e.sites],
-                }
-
-            where = f" and removed from {', '.join(site.label for site in uncoupled)}" if uncoupled else ""
+            uncoupled = written.uncoupled_from
+            where = f" and removed from {', '.join(str(site['label']) for site in uncoupled)}" if uncoupled else ""
             await self._host.save_and_commit_project(
                 project_data, f"Remove component '{component_name}' from project '{project_name}'{where}"
             )
 
             logger.info(f"Successfully removed component '{component_name}' from project '{project_name}'{where}")
-            return {"success": True, "uncoupled_from": [site.as_dict() for site in uncoupled]}
+            return {"success": True, "uncoupled_from": uncoupled}
 
+        except ProjectChangeError as refusal:
+            return result_from_error(refusal)
         except (ProjectSchemaError, ProjectIntegrityError) as e:
             # The save is the check that a cleanup left no reference behind: a dangling
             # reference is exactly what validate_component_references rejects here.
@@ -498,43 +627,27 @@ class ComponentMutations:
         try:
             project_data = await self._host.get_contents()
             project_name = await self._host.get_name()
-
-            components = project_data.get("components", []) or []
-            component = next((c for c in components if isinstance(c, dict) and c.get("name") == name), None)
-            if component is None:
-                return {
-                    "success": False,
-                    "error": f"Component '{name}' niet gevonden",
-                    "error_type": "not_found",
-                }
-
-            warnings: list[str] = []
-
-            _update_description(component, description)
-            image_warning = _update_image(component, image)
-            if image_warning:
-                warnings.append(image_warning)
-            _update_ports(component, port, ports)
-            _update_path(component, path, rewrite)
-
-            service_error = _update_services(
+            written = apply_update_component(
                 project_data,
-                component,
-                _ServiceChanges(replace=services, add=add_services, remove=remove_services),
+                name,
+                ComponentSpec(
+                    name=name,
+                    description=description,
+                    image=image,
+                    port=port,
+                    ports=ports,
+                    path=path,
+                    rewrite=rewrite,
+                    services=services,
+                    add_services=add_services,
+                    remove_services=remove_services,
+                    cpu_limit=cpu_limit,
+                    memory_limit=memory_limit,
+                ),
             )
-            if service_error:
-                return service_error
-
-            if cpu_limit is not None or memory_limit is not None:
-                # A limit set here beats any override the tuner wrote for this component,
-                # and is remembered as the user's own value (RC-141). The API knows limits
-                # only, never requests.
-                self._host._project_file_handler.apply_user_resource_intent(
-                    project_data,
-                    name,
-                    {"limits_cpu": cpu_limit, "limits_memory": memory_limit},
-                    origin="api",
-                )
+            record_component_resource_intent(
+                project_data, name, ComponentSpec(name=name, cpu_limit=cpu_limit, memory_limit=memory_limit)
+            )
 
             ensure_approval_requests(project_data)
 
@@ -543,11 +656,13 @@ class ComponentMutations:
             )
 
             logger.info(f"Successfully updated component '{name}' in project '{project_name}'")
-            result: dict[str, Any] = {"success": True, "component": component}
-            if warnings:
-                result["warnings"] = warnings
+            result: dict[str, Any] = {"success": True, "component": written.component}
+            if written.warnings:
+                result["warnings"] = written.warnings
             return result
 
+        except ProjectChangeError as refusal:
+            return result_from_error(refusal)
         except (ProjectSchemaError, ProjectIntegrityError) as e:
             logger.warning("Component '%s' update rejected by project validation: %s", name, e)
             return {"success": False, "error": str(e), "error_type": "validation_error"}
@@ -571,26 +686,9 @@ class ComponentMutations:
         try:
             project_data = await self._host.get_contents()
             project_name = await self._host.get_name()
-
-            target_deployment = _find_by_name(project_data.get("deployments", []), deployment_name)
-            if target_deployment is None:
-                return {
-                    "success": False,
-                    "error": f"Deployment '{deployment_name}' not found in project '{project_name}'",
-                    "error_type": "deployment_not_found",
-                }
-
-            refusal = _refuse_attachment(target_deployment, project_data, component_name, deployment_name, project_name)
-            if refusal:
-                return refusal
-
-            warnings: list[str] = []
-            normalized_image, warning = _normalized_image_warning(image)
-            if warning:
-                warnings.append(warning)
-
-            component_ref: dict[str, Any] = {"reference": component_name, "image": normalized_image}
-            target_deployment.setdefault("components", []).append(component_ref)
+            written = apply_add_component_to_deployment(
+                project_data, project_name, deployment_name, component_name, image
+            )
 
             commit_message = (
                 f"Add component '{component_name}' to deployment '{deployment_name}' in project '{project_name}'"
@@ -601,14 +699,13 @@ class ComponentMutations:
                 f"Successfully added component '{component_name}' to deployment '{deployment_name}' "
                 f"in project '{project_name}'"
             )
-            result: dict[str, Any] = {
-                "success": True,
-                "component_reference": component_ref,
-            }
-            if warnings:
-                result["warnings"] = warnings
+            result: dict[str, Any] = {"success": True, "component_reference": written.component_reference}
+            if written.warnings:
+                result["warnings"] = written.warnings
             return result
 
+        except ProjectChangeError as refusal:
+            return result_from_error(refusal)
         except Exception as e:
             error_msg = f"Error adding component '{component_name}' to deployment '{deployment_name}': {e}"
             logger.exception(error_msg)

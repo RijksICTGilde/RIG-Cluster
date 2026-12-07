@@ -17,8 +17,18 @@ from opi.core.config import settings
 from opi.core.dns_config import ROUTER_HOSTNAMES, router_addresses_for, router_hostname_for
 from opi.core.errors import current_reference, log_render_failure, reference_for, with_reference
 from opi.core.request_user import get_current_user
+from opi.forms.editables.editable import Editable
+from opi.forms.editables.engine import EditContext, EditFlow, apply_edit
 from opi.http.auth.auth_decorators import requires_sso, requires_step_up
 from opi.http.auth.authz import enforce_route_action, may
+from opi.http.auth.request_authority import RequestAuthority
+from opi.http.component_edit import (
+    ComponentChange,
+    ComponentOutcome,
+    component_refusal,
+    delete_component_entrance,
+)
+from opi.http.project_edit import portal_save_refusal, run_entrance
 from opi.http.render.lotc_switch import (
     COMPONENT_RESOURCE_FIELDS,
     CONDITIONAL_TABS,
@@ -43,6 +53,8 @@ from opi.http.render.navigation_lotc import get_navigation
 from opi.http.render.templates_lotc import templates_lotc
 from opi.http.task_helpers import require_removable_deployment
 from opi.http.task_progress import create_task_and_render_progress, on_complete_for, render_progress_fragment
+from opi.manager.project.errors import ProjectChangeError
+from opi.manager.project.update import ProjectChange, update_project
 from opi.services.api_token_service import is_project_admin
 from opi.services.argocd_operation import (
     STUCK_OPERATION_THRESHOLD_SECONDS,
@@ -64,7 +76,8 @@ from opi.services.project_authorization import (
     is_user_authorized_for_project,
 )
 from opi.services.project_members import human_members
-from opi.services.project_store import get_project_store
+from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
+from opi.services.project_store import ConflictError, get_project_store
 from opi.services.registry import collect_service_routers, find_deployment_action
 from opi.services.step_up import StepUpAction, is_elevated_admin
 from opi.services.user_otp_service import UserOtpService
@@ -485,10 +498,12 @@ async def delete_deployment_web(request: Request, project_name: str, deployment_
 @requires_sso
 @requires_step_up(action=StepUpAction.COMPONENT_DELETE)
 async def delete_component_web(request: Request, project_name: str, component_name: str) -> HTMLResponse:
-    """Delete a component from the UI, as a task you can follow.
+    """Delete a component from the UI, and roll the removal out as a task you can follow.
 
-    Removing the component from the project file and the reprocessing that applies it are one
-    task, so the dialog follows the whole thing instead of reporting success halfway.
+    The removal itself happens in this request, through the same entrance as the v2 DELETE
+    of the same component, so a refusal is the status code that fits it instead of a task
+    that fails a moment later. What stays a task is the round that takes the component out
+    of the cluster, and that is what the dialog follows.
     """
     user = get_current_user(request)
     user_email = user.get("email", "").lower()
@@ -500,15 +515,29 @@ async def delete_component_web(request: Request, project_name: str, component_na
         raise HTTPException(status_code=404, detail="Project niet gevonden")
     _require_component(project.data or {}, project_name, component_name)
 
+    outcome = ComponentOutcome()
+    # The confirmation dialog names every deployment and component that references this one
+    # and says those references go with it, so the user has confirmed confirm_in_use.
+    change = ComponentChange(project_name=project_name, component_name=component_name, confirm_in_use=True)
+    try:
+        result = await run_entrance(
+            project_name,
+            delete_component_entrance(change, outcome=outcome),
+            {},
+            RequestAuthority(request, project_name),
+        )
+    except ProjectChangeError as refusal:
+        raise component_refusal(refusal) from refusal
+    except (ProjectSchemaError, ProjectIntegrityError, ConflictError) as refusal:
+        raise portal_save_refusal(refusal) from refusal
+
+    logger.info(f"Component '{component_name}' removed from '{project_name}' by {user_email}")
     return await create_task_and_render_progress(
         request=request,
         project_name=project_name,
-        task_type="delete_component",
-        # The confirmation dialog names every deployment and component that references this
-        # one and says those references go with it, so the user has confirmed exactly what
-        # confirm_in_use states.
-        payload={"project_name": project_name, "component_name": component_name, "confirm_in_use": True},
-        current_step=f"Component '{component_name}' verwijderen gestart...",
+        task_type="rollout_project",
+        payload={"project_name": project_name, "deployment_names": result.rollout_deployments},
+        current_step=f"Component '{component_name}' verwijderd; project wordt verwerkt...",
         success_message=f"Component '{component_name}' succesvol verwijderd",
     )
 
@@ -535,18 +564,28 @@ async def release_component_resource_pin(
     from opi.manager.project_manager import ProjectManager
     from opi.services.project_file_handler import ProjectFileHandler
 
-    # Fresh from git and not from the cache, so a lagging cache is never committed back.
+    released: list[str] = []
+
+    async def apply(stored: dict[str, Any]) -> dict[str, Any]:
+        submitted = copy.deepcopy(stored)
+        released.extend(
+            ProjectFileHandler().release_user_resource_intent(submitted, component_name, [field], origin="portal")
+        )
+        return await apply_edit(
+            stored,
+            submitted,
+            flow=EditFlow(editables=[Editable(yaml_path=f"components{{name={component_name}}}/resources")]),
+            context=EditContext(project_name=project_name),
+        )
+
+    change = ProjectChange(
+        project_name=project_name,
+        apply=apply,
+        commit_message=f"Resource {field} of component '{component_name}' in '{project_name}' released to the tuner",
+    )
     project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")
     try:
-        project_data = await project_manager.get_contents()
-        released = ProjectFileHandler().release_user_resource_intent(
-            project_data, component_name, [field], origin="portal"
-        )
-        if released:
-            await project_manager.save_and_commit_project(
-                project_data,
-                f"Resource {field} of component '{component_name}' in '{project_name}' released to the tuner",
-            )
+        await update_project(change, RequestAuthority(request, project_name), project_manager)
     finally:
         await project_manager.close()
 

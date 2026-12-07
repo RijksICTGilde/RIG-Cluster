@@ -233,3 +233,27 @@ async def test_dezelfde_taak_die_het_bestand_wel_herschrijft_strandt_op_zijn_eig
     assert result["status"] == "failed"
     assert result["error_type"] == "conflict"
     progress.fail_project.assert_called_once_with(result["error"])
+
+
+async def test_the_api_create_task_reports_on_a_file_that_is_already_there(
+    store_and_remote: Any,
+) -> None:
+    """Exactly the payload POST /api/v2/projects queues: no yaml_content at all.
+
+    The route writes the file itself and leaves the task to report on it, so the handler
+    must read the flag BEFORE it builds the YAML.
+    """
+    _store, remote = store_and_remote
+    before = _committed(remote)
+
+    result, progress = await _run_task(
+        {
+            "project_name": PROJECT_NAME,
+            "project_file_already_saved": True,
+            "rollout": False,
+        }
+    )
+
+    assert result["status"] == "success", result.get("error")
+    progress.fail_project.assert_not_called()
+    assert _committed(remote) == before, "de taak schreef het bestand opnieuw"

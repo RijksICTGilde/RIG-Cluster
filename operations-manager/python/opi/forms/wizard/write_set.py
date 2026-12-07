@@ -23,10 +23,13 @@ from opi.forms.editables.service_path import (
     smart_get_value,
     smart_set_value,
 )
+from opi.forms.editables.tree import walk_editables
 from opi.forms.wizard.state import CLEARED_FIELD
 
 if TYPE_CHECKING:
-    from opi.forms.visualizers.sections import FormSection
+    from collections.abc import Sequence
+
+    from opi.forms.editables.tree import EditableNode
 
 _WILDCARD_SEGMENT = re.compile(r"\[\*\]")
 
@@ -47,25 +50,14 @@ def _writable_path(yaml_path: str) -> str:
     return yaml_path
 
 
-def _collect(vis_list: list[Any], found: list[str]) -> None:
-    for vis in vis_list:
-        path = _writable_path(vis.editable.yaml_path)
-        if path:
-            found.append(path)
-        if vis.children:
-            _collect(vis.children, found)
-
-
-def flow_write_paths(sections: list[FormSection]) -> list[str]:
-    """The paths the given sections may write, shallowest first.
+def flow_write_paths(editables: Sequence[EditableNode]) -> list[str]:
+    """The paths the given editables may write, shallowest first.
 
     A path nested inside another declared path is dropped: writing the outer
     one already carries it, and writing twice would only add a chance to
     disagree with itself.
     """
-    collected: list[str] = []
-    for section in sections:
-        _collect(list(section.editables), collected)
+    collected = [path for editable in walk_editables(editables) if (path := _writable_path(editable.yaml_path))]
 
     ordered = sorted(dict.fromkeys(collected), key=lambda p: (p.count("/"), p))
     kept: list[str] = []

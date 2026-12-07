@@ -50,8 +50,16 @@ def mock_project_service_with_projects() -> Any:
 
 @pytest.fixture
 def mock_project_manager_success() -> Any:
-    """Mock ProjectManager for successful operations."""
-    with patch("opi.api.router.ProjectManager") as mock_class:
+    """Mock ProjectManager for successful operations.
+
+    Also at ``opi.http.project_edit``: since RC-530 the upsert writes in the request through
+    the one use case, so that is where the manager is built.
+    """
+    with (
+        patch("opi.api.router.ProjectManager") as mock_class,
+        patch("opi.http.project_edit.ProjectManager") as edit_class,
+        patch("opi.http.project_edit.require_api_action"),
+    ):
         mock_instance = MagicMock()
 
         # Mock successful upsert
@@ -75,6 +83,22 @@ def mock_project_manager_success() -> Any:
 
         mock_instance.close = mock_close
 
+        async def mock_contents(**_kwargs: Any) -> dict[str, Any]:
+            return {
+                "name": "project-a",
+                "clusters": ["local"],
+                "repositories": [{"name": "main-repo"}],
+                "components": [{"name": "web", "type": "single"}],
+                "deployments": [{"name": "main", "cluster": "local", "components": [{"reference": "web"}]}],
+            }
+
+        async def mock_save(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        mock_instance.get_contents = mock_contents
+        mock_instance.save_and_commit_project = mock_save
+        edit_class.return_value = mock_instance
+
         mock_class.return_value = mock_instance
         yield mock_instance
 
@@ -89,7 +113,7 @@ class TestMissingAuthentication:
     ) -> None:
         """Test that upsert deployment without API key returns 401."""
         response = test_client.post(
-            "/api/projects/test-project/:upsert-deployment",
+            "/api/v2/projects/test-project/:upsert-deployment",
             json={
                 "deploymentName": "main",
                 "components": [{"reference": "web", "image": "nginx:latest"}],
@@ -103,20 +127,7 @@ class TestMissingAuthentication:
         test_client: TestClient,
     ) -> None:
         """Test that refresh project without API key returns 401."""
-        response = test_client.get("/api/projects/test-project/:refresh")
-        assert response.status_code == 401
-        assert "Authentication required" in response.json()["detail"]
-
-    def test_delete_project_no_api_key(
-        self,
-        test_client: TestClient,
-    ) -> None:
-        """Test that delete project without API key returns 401."""
-        response = test_client.request(
-            method="DELETE",
-            url="/api/projects/test-project",
-            json={"confirmDeletion": True},
-        )
+        response = test_client.post("/api/v2/projects/test-project/:refresh")
         assert response.status_code == 401
         assert "Authentication required" in response.json()["detail"]
 
@@ -126,7 +137,7 @@ class TestMissingAuthentication:
     ) -> None:
         """Test that update image without API key returns 401."""
         response = test_client.put(
-            "/api/projects/test-project/deployments/main/image",
+            "/api/v2/projects/test-project/deployments/main/image",
             json={"componentName": "web", "newImageUrl": "nginx:1.21"},
         )
         assert response.status_code == 401
@@ -137,7 +148,7 @@ class TestMissingAuthentication:
         test_client: TestClient,
     ) -> None:
         """Test that delete deployment without API key returns 401."""
-        response = test_client.delete("/api/projects/test-project/main")
+        response = test_client.delete("/api/v2/projects/test-project/main")
         assert response.status_code == 401
         assert "Authentication required" in response.json()["detail"]
 
@@ -153,7 +164,7 @@ class TestInvalidApiKey:
     ) -> None:
         """Test that upsert deployment with invalid API key returns 401."""
         response = test_client.post(
-            "/api/projects/project-a/:upsert-deployment",
+            "/api/v2/projects/project-a/:upsert-deployment",
             headers={"X-API-Key": "invalid-api-key"},
             json={
                 "deploymentName": "main",
@@ -169,24 +180,9 @@ class TestInvalidApiKey:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that refresh project with invalid API key returns 401."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": "invalid-api-key"},
-        )
-        assert response.status_code == 401
-        assert "Invalid API key" in response.json()["detail"]
-
-    def test_delete_project_invalid_api_key(
-        self,
-        test_client: TestClient,
-        mock_project_service_with_projects: Any,
-    ) -> None:
-        """Test that delete project with invalid API key returns 401."""
-        response = test_client.request(
-            method="DELETE",
-            url="/api/projects/project-a",
-            headers={"X-API-Key": "invalid-api-key"},
-            json={"confirmDeletion": True},
         )
         assert response.status_code == 401
         assert "Invalid API key" in response.json()["detail"]
@@ -202,8 +198,8 @@ class TestCrossProjectAccess:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that project B's API key cannot access project A."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": "valid-api-key-b"},  # Project B's key
         )
         assert response.status_code == 401
@@ -215,24 +211,9 @@ class TestCrossProjectAccess:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that project A's API key cannot access project B."""
-        response = test_client.get(
-            "/api/projects/project-b/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-b/:refresh",
             headers={"X-API-Key": "valid-api-key-a"},  # Project A's key
-        )
-        assert response.status_code == 401
-        assert "Invalid API key" in response.json()["detail"]
-
-    def test_cannot_delete_project_a_with_project_b_key(
-        self,
-        test_client: TestClient,
-        mock_project_service_with_projects: Any,
-    ) -> None:
-        """Test that project B's API key cannot delete project A."""
-        response = test_client.request(
-            method="DELETE",
-            url="/api/projects/project-a",
-            headers={"X-API-Key": "valid-api-key-b"},
-            json={"confirmDeletion": True},
         )
         assert response.status_code == 401
         assert "Invalid API key" in response.json()["detail"]
@@ -244,7 +225,7 @@ class TestCrossProjectAccess:
     ) -> None:
         """Test that project B's key cannot upsert to project A."""
         response = test_client.post(
-            "/api/projects/project-a/:upsert-deployment",
+            "/api/v2/projects/project-a/:upsert-deployment",
             headers={"X-API-Key": "valid-api-key-b"},
             json={
                 "deploymentName": "malicious",
@@ -265,25 +246,11 @@ class TestNonexistentProject:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that accessing nonexistent project returns 401."""
-        response = test_client.get(
-            "/api/projects/nonexistent-project/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/nonexistent-project/:refresh",
             headers={"X-API-Key": "valid-api-key-a"},
         )
         # Should return 401 because project doesn't exist (can't validate key)
-        assert response.status_code == 401
-
-    def test_delete_nonexistent_project(
-        self,
-        test_client: TestClient,
-        mock_project_service_with_projects: Any,
-    ) -> None:
-        """Test that deleting nonexistent project returns 401."""
-        response = test_client.request(
-            method="DELETE",
-            url="/api/projects/nonexistent-project",
-            headers={"X-API-Key": "valid-api-key-a"},
-            json={"confirmDeletion": True},
-        )
         assert response.status_code == 401
 
 
@@ -308,7 +275,7 @@ class TestValidAuthentication:
         test_client.app.state.task_service = mock_task_service  # type: ignore[union-attr]
 
         response = test_client.post(
-            "/api/projects/project-a/:upsert-deployment",
+            "/api/v2/projects/project-a/:upsert-deployment",
             headers={"X-API-Key": "valid-api-key-a"},
             json={
                 "deploymentName": "main",
@@ -359,8 +326,8 @@ class TestApiKeyHeaderVariations:
         test_client: TestClient,
     ) -> None:
         """Test that empty API key header returns 401."""
-        response = test_client.get(
-            "/api/projects/test-project/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/test-project/:refresh",
             headers={"X-API-Key": ""},
         )
         # Empty string should be treated as no key
@@ -372,8 +339,8 @@ class TestApiKeyHeaderVariations:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that whitespace-only API key returns 401."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": "   "},
         )
         assert response.status_code == 401
@@ -384,8 +351,8 @@ class TestApiKeyHeaderVariations:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that API keys are case-sensitive."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": "VALID-API-KEY-A"},  # Wrong case
         )
         assert response.status_code == 401
@@ -396,8 +363,8 @@ class TestApiKeyHeaderVariations:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that API keys with extra spaces don't match."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": " valid-api-key-a "},  # Extra spaces
         )
         assert response.status_code == 401
@@ -413,8 +380,8 @@ class TestAuthenticationLogging:
         mock_project_service_with_projects: Any,
     ) -> None:
         """Test that auth failure messages don't leak sensitive info."""
-        response = test_client.get(
-            "/api/projects/project-a/:refresh",
+        response = test_client.post(
+            "/api/v2/projects/project-a/:refresh",
             headers={"X-API-Key": "wrong-key"},
         )
         assert response.status_code == 401

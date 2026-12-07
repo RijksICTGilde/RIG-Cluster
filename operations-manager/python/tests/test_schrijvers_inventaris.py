@@ -78,9 +78,9 @@ INVENTARIS: dict[str, Schrijver] = {
     ),
     # ---- door de gebruiker gestuurde schrijvers: enforce_validation=True ----
     "opi/manager/project_manager.py": Schrijver(
-        "vrijwel elk deel: componenten, deployments, diensten en hun config, registries, bijlagen",
-        "test_een_registry_op_een_bestaand_secret_blijft_geldig",
-        "Deels: registries en bijlagen worden gedraaid; de andere methoden hebben elk hun eigen test "
+        "vrijwel elk deel: componenten, deployments, diensten en hun config, bijlagen",
+        "test_een_bijlage_blijft_geldig",
+        "Deels: bijlagen worden gedraaid; de andere methoden hebben elk hun eigen test "
         "in tests/test_component_*.py en tests/test_*_api.py, die het resultaat nog niet langs de poorten leggen.",
     ),
     "opi/manager/project/attachment_mutations.py": Schrijver(
@@ -107,17 +107,12 @@ INVENTARIS: dict[str, Schrijver] = {
         "Uit project_manager.py gehaald in RC-443. tests/test_database_schemas_api.py draait de "
         "methode, maar legt het resultaat nog niet langs de poorten van een save.",
     ),
-    "opi/manager/project/registry_mutations.py": Schrijver(
-        "de registries in de config van de dienst image-registries",
-        "test_een_registry_op_een_bestaand_secret_blijft_geldig",
-        "Uit project_manager.py gehaald in RC-443; de schrijfweg is dezelfde save_and_commit_project, nu via de host.",
-    ),
     "opi/manager/project/service_config_mutations.py": Schrijver(
         "de config van elke dienst op alle vier de lagen, en de waarden die een dienst op een component bezit",
-        "test_een_registry_met_inloggegevens_blijft_geldig",
-        "Uit project_manager.py gehaald in RC-443. Deels: de registry-toets draait langs "
-        "configure_service; de andere methoden hebben elk hun eigen test die het resultaat nog "
-        "niet langs de poorten legt.",
+        None,
+        "Uit project_manager.py gehaald in RC-443. Alleen nog voor een configure_service- of "
+        "configure_service_values-taak die al in de rij stond; de ingangen lopen sinds RC-530 door "
+        "de engine en update.py.",
     ),
     "opi/manager/keycloak_manager.py": Schrijver(
         "services/keycloak/config/realms: host, realm, gebruikersnaam, versleuteld wachtwoord en totp_secret",
@@ -143,18 +138,6 @@ INVENTARIS: dict[str, Schrijver] = {
     "opi/api/router.py": Schrijver(
         "het projectbestand zoals een zelfbedieningsaanvraag het aanlevert",
         "test_the_generated_file_passes_the_save_gates (tests/test_create_project_api.py)",
-    ),
-    "opi/web/router.py": Schrijver(
-        "haalt een veld uit een manual-item (release_component_resource_pin, RC-518)",
-        "test_releasing_a_resource_pin_stays_valid",
-    ),
-    "opi/services/api_token_service.py": Schrijver(
-        "leden onder users: een service account toevoegen of verwijderen, een rol wijzigen, "
-        "en per lid een token uitgeven of intrekken",
-        None,
-        "De schrijfweg is enforce=True, dus een lid of token dat niet aan het schema voldoet blokkeert de "
-        "wijziging in plaats van stil te landen; de vorm zelf staat in tests/test_leden_en_tokens_projectbestand.py "
-        "en de regels eromheen in tests/test_api_token_service.py.",
     ),
 }
 

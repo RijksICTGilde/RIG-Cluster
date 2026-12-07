@@ -20,6 +20,7 @@ from opi.services.catalog.publish_on_web.domain_config import (
     set_domain_setting,
 )
 from opi.services.component_values import encode_with_key, to_block, validate_value_for_storage
+from opi.services.project_lists import entries_by_name
 from opi.services.project_members import expiry_date, hash_of, new_token
 from opi.services.project_roles import CREATOR_ROLES, roles_from_value
 from opi.services.project_service import get_project_service
@@ -389,8 +390,8 @@ def deployments_touched(before: dict[str, Any], after: dict[str, Any]) -> list[s
     }:
         return None
 
-    names_before = _by_name(before.get("deployments"))
-    names_after = _by_name(after.get("deployments"))
+    names_before = entries_by_name(before.get("deployments"))
+    names_after = entries_by_name(after.get("deployments"))
     if set(names_before) - set(names_after):
         return None
 
@@ -401,15 +402,10 @@ def deployments_touched(before: dict[str, Any], after: dict[str, Any]) -> list[s
     return sorted(touched & set(names_after))
 
 
-def _by_name(items: Any) -> dict[str, Any]:  # noqa: ANN401  # a project-file value
-    """The named entries of a project list, keyed by name. An unnamed entry is skipped."""
-    return {str(item["name"]): item for item in items or [] if isinstance(item, dict) and item.get("name")}
-
-
 def _changed_names(before: Any, after: Any) -> set[str]:  # noqa: ANN401  # a project-file value
     """The names whose entry appeared, disappeared or changed between the two lists."""
-    old = _by_name(before)
-    new = _by_name(after)
+    old = entries_by_name(before)
+    new = entries_by_name(after)
     return {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
 
 

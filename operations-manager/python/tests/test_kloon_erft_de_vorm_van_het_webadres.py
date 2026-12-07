@@ -16,7 +16,6 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from opi.manager.project.deployment_mutations import DeploymentMutations
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
 from opi.services.project_file_handler import ProjectFileHandler
@@ -30,8 +29,9 @@ def _accept_component_references():
     DeploymentMutations, one object further, so an instance stub would silently stop
     reaching it.
     """
-    with patch.object(
-        DeploymentMutations, "_validate_component_references", return_value={"success": True, "error": None}
+    with patch(
+        "opi.manager.project.deployment_mutations.validate_component_references",
+        return_value={"success": True, "error": None},
     ):
         yield
 

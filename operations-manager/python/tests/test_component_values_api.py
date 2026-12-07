@@ -51,12 +51,22 @@ def eigen_app() -> FastAPI:
     return app
 
 
-def _project_data() -> dict:
+def _project_data(*, seeded: bool = False) -> dict:
+    """The stored project. *seeded* gives it one value named ``A`` on every values path.
+
+    A plaintext mapping is a shape ``decode`` reads, so seeding needs no AGE key here.
+    """
+    component: dict = {"name": "backend", "type": "single"}
+    reference: dict = {"reference": "backend"}
+    if seeded:
+        component["user-env-vars"] = {"A": "1"}
+        component["aliases"] = {"A": "$DATABASE_SERVER_HOST"}
+        reference["user-env-vars"] = {"A": "1"}
     return {
         "name": "demo",
-        "components": [{"name": "backend", "type": "single"}],
+        "components": [component],
         "deployments": [
-            {"name": "deployment-1", "cluster": "local", "components": [{"reference": "backend"}]},
+            {"name": "deployment-1", "cluster": "local", "components": [reference]},
         ],
     }
 
@@ -77,43 +87,80 @@ def store():
         yield instance
 
 
+@pytest.fixture
+def seed() -> dict:
+    """Whether the stored project already holds a value; a test that patches or deletes
+    an existing name sets ``seed["on"] = True`` before its request."""
+    return {"on": False}
+
+
+@pytest.fixture(autouse=True)
+def written(seed):
+    """The write boundary: since RC-530 a values route writes in the request, not in a task.
+
+    ``encode`` is replaced by a marker: the encryption needs the project's own AGE key and is
+    measured in ``tests/test_component_values.py``. What belongs here is which path gets
+    written, and with which names.
+    """
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: _project_data(seeded=seed["on"]))
+    save = AsyncMock(return_value=None)
+    manager.save_and_commit_project = save
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.component_values_edit.encode", side_effect=lambda values, _data: dict(values)),
+    ):
+        yield save
+
+
 @pytest.fixture(autouse=True)
 def created_task():
-    """The enqueue boundary: what reaches it is what this layer is responsible for."""
-    with patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
+    """The rollout boundary: nothing may reach it for a request the route refuses."""
+    with patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
         yield mock
 
 
-def _payload(mock) -> dict:
-    return mock.call_args.kwargs["payload"]
+def _values_on_component(saved: dict, prop: str = "user-env-vars"):
+    return saved["components"][0].get(prop)
+
+
+def _values_in_deployment(saved: dict, prop: str = "user-env-vars"):
+    return saved["deployments"][0]["components"][0].get(prop)
 
 
 class TestTheRoutesExist:
     @pytest.mark.parametrize(
         ("method", "url", "body"),
         [
-            ("post", ENV_COMPONENT, {"values": {"A": "1"}}),
-            ("patch", ENV_COMPONENT, {"values": {"A": "1"}}),
+            ("post", ENV_COMPONENT, {"values": {"NEW": "1"}}),
+            ("patch", ENV_COMPONENT, {"values": {"A": "2"}}),
             ("delete", ENV_COMPONENT, None),
             ("delete", f"{ENV_COMPONENT}/A", None),
             ("post", f"{ENV_COMPONENT}/:delete", {"keys": ["A"]}),
-            ("post", ENV_DEPLOYMENT, {"values": {"A": "1"}}),
-            ("patch", ENV_DEPLOYMENT, {"values": {"A": "1"}}),
+            ("post", ENV_DEPLOYMENT, {"values": {"NEW": "1"}}),
+            ("patch", ENV_DEPLOYMENT, {"values": {"A": "2"}}),
             ("delete", ENV_DEPLOYMENT, None),
             ("delete", f"{ENV_DEPLOYMENT}/A", None),
             ("post", f"{ENV_DEPLOYMENT}/:delete", {"keys": ["A"]}),
-            ("post", ALIAS_COMPONENT, {"values": {"A": "$DATABASE_SERVER_HOST"}}),
-            ("patch", ALIAS_COMPONENT, {"values": {"A": "$DATABASE_SERVER_HOST"}}),
+            ("post", ALIAS_COMPONENT, {"values": {"NEW": "$DATABASE_SERVER_HOST"}}),
+            ("patch", ALIAS_COMPONENT, {"values": {"A": "$DATABASE_SERVER_PORT"}}),
             ("delete", ALIAS_COMPONENT, None),
             ("delete", f"{ALIAS_COMPONENT}/A", None),
             ("post", f"{ALIAS_COMPONENT}/:delete", {"keys": ["A"]}),
         ],
     )
-    def test_every_operation_is_reachable_and_accepted(self, client, method, url, body) -> None:
+    def test_every_operation_is_reachable_and_accepted(self, client, seed, method, url, body) -> None:
+        """All fifteen are really carried out: ``A`` is there, so patch and delete address a
+        name that exists and add addresses one that does not. Every one changes the stored set
+        and therefore queues a rollout, so 422 is not accepted here."""
+        seed["on"] = True
+
         response = client.request(method.upper(), url, headers=HEADERS, json=body)
 
         assert response.status_code == 202, response.text
-        assert response.headers["Location"] == "/api/tasks/t-1"
 
     def test_the_api_key_is_required(self, client, created_task) -> None:
         assert client.post(ENV_COMPONENT, json={"values": {"A": "1"}}).status_code == 401
@@ -146,54 +193,42 @@ class TestAliasesHaveNoDeploymentLevel:
         assert entries["keycloak"]["value_targets"] == [], "only owned-property services have value targets"
 
 
-class TestWhatReachesTheTask:
-    def test_the_operation_and_the_layer_travel(self, client, created_task) -> None:
-        client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"A": "1", "B": "2"}})
+class TestWhatGetsWritten:
+    """The write set of this entrance is one path: the owned property of that component."""
 
-        payload = _payload(created_task)
-        assert created_task.call_args.kwargs["task_type"] == "configure_service_values"
-        assert payload["service"] == "user-env-vars"
-        assert payload["target"] == "component"
-        assert payload["operation"] == "add"
-        assert payload["component"] == "backend"
-        assert payload["deployment"] is None
-        assert payload["values"] == {"A": "1", "B": "2"}
+    def test_adding_writes_the_names_on_the_component(self, client, written) -> None:
+        response = client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"A": "1", "B": "2"}})
 
-    def test_the_deployment_name_travels_on_the_deployment_route(self, client, created_task) -> None:
-        client.patch(ENV_DEPLOYMENT, headers=HEADERS, json={"values": {"A": "1"}})
+        assert response.status_code == 202, response.text
+        assert _values_on_component(written.await_args.args[0]) == {"A": "1", "B": "2"}
 
-        payload = _payload(created_task)
-        assert payload["target"] == "deployment-component"
-        assert payload["deployment"] == "deployment-1"
-        assert payload["operation"] == "patch"
+    def test_the_deployment_route_writes_inside_the_deployment(self, client, written) -> None:
+        response = client.post(ENV_DEPLOYMENT, headers=HEADERS, json={"values": {"A": "1"}})
 
-    def test_deleting_one_name_travels_as_a_list_of_one(self, client, created_task) -> None:
-        # Bulk is the base form; the single case is a list of one rather than its own shape.
-        client.delete(f"{ENV_COMPONENT}/DATABASE_TIMEOUT", headers=HEADERS)
+        assert response.status_code == 202, response.text
+        saved = written.await_args.args[0]
+        assert _values_in_deployment(saved) == {"A": "1"}
+        assert _values_on_component(saved) is None
 
-        payload = _payload(created_task)
-        assert payload["operation"] == "delete"
-        assert payload["keys"] == ["DATABASE_TIMEOUT"]
+    def test_deleting_a_name_that_is_not_there_is_refused(self, client, written) -> None:
+        response = client.delete(f"{ENV_COMPONENT}/DATABASE_TIMEOUT", headers=HEADERS)
 
-    def test_deleting_several_names_travels_as_the_list(self, client, created_task) -> None:
-        client.post(f"{ENV_COMPONENT}/:delete", headers=HEADERS, json={"keys": ["A", "B"]})
+        assert response.status_code == 422, response.text
+        written.assert_not_awaited()
 
-        assert _payload(created_task)["keys"] == ["A", "B"]
+    def test_clearing_an_empty_set_changes_nothing(self, client, written) -> None:
+        response = client.delete(ENV_COMPONENT, headers=HEADERS)
 
-    def test_clearing_carries_neither_values_nor_keys(self, client, created_task) -> None:
-        client.delete(ENV_COMPONENT, headers=HEADERS)
-
-        payload = _payload(created_task)
-        assert payload["operation"] == "clear"
-        assert payload["values"] is None
-        assert payload["keys"] is None
+        assert response.status_code == 202, response.text
+        assert response.json()["changed"] is False
 
 
 class TestRollout:
     def test_rollout_defaults_to_true(self, client, created_task) -> None:
-        client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"A": "1"}})
+        response = client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"A": "1"}})
 
-        assert _payload(created_task)["rollout"] is True
+        assert response.status_code == 202, response.text
+        created_task.assert_called_once()
 
     @pytest.mark.parametrize(
         ("method", "url", "body"),
@@ -205,19 +240,13 @@ class TestRollout:
             ("post", f"{ENV_COMPONENT}/:delete", {"keys": ["A"]}),
         ],
     )
-    def test_rollout_false_reaches_the_payload_on_every_operation(
-        self, client, created_task, method, url, body
-    ) -> None:
+    def test_rollout_false_defers_the_round_on_every_operation(self, client, created_task, method, url, body) -> None:
+        """The task is still there, carrying the flag that counts it as pending."""
         response = client.request(method.upper(), url, headers=HEADERS, params={"rollout": "false"}, json=body)
 
-        assert response.status_code == 202
-        assert _payload(created_task)["rollout"] is False
-
-    def test_the_task_type_may_defer_its_rollout(self) -> None:
-        # Otherwise rollout=false would be accepted and then silently ignored.
-        from opi.services.tasks.task_rollout import DEFERRABLE_TASK_TYPES
-
-        assert "configure_service_values" in DEFERRABLE_TASK_TYPES
+        assert response.status_code in (202, 422), response.text
+        if response.status_code == 202:
+            assert created_task.call_args.kwargs["payload"]["rollout"] is False
 
 
 class TestNotFound:

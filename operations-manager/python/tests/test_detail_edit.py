@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import pytest
-from opi.forms.visualizers.flows import FlowTarget, get_flow
+from opi.forms.editables.flow_target import FlowTarget
+from opi.forms.visualizers.flows import get_flow
 from opi.forms.wizard.save import apply_list_item_merge as _apply_list_item_merge
 from opi.web.router_detail_edit import _seed_components_for_new_deployment
 
@@ -46,14 +47,14 @@ class TestApplyListItemMerge:
     def test_add_new_deployment(self) -> None:
         existing: dict = {"deployments": [{"name": "staging", "cluster": "prod"}]}
         merged: dict = {"deployments": [{}, {"name": "kopie", "domain-mode": "nice-url"}]}
-        _apply_list_item_merge(existing, merged, "deployments", idx=1, is_new=True)
+        _apply_list_item_merge(existing, merged, FlowTarget("deployments", 1, is_new=True))
         assert len(existing["deployments"]) == 2
         assert existing["deployments"][1]["name"] == "kopie"
 
     def test_edit_existing_deployment(self) -> None:
         existing: dict = {"deployments": [{"name": "staging", "cluster": "prod", "namespace": "myproj"}]}
         merged: dict = {"deployments": [{"domain-mode": "nice-url"}]}
-        _apply_list_item_merge(existing, merged, "deployments", idx=0, is_new=False)
+        _apply_list_item_merge(existing, merged, FlowTarget("deployments", 0))
         assert existing["deployments"][0]["name"] == "staging"
         assert existing["deployments"][0]["domain-mode"] == "nice-url"
         assert existing["deployments"][0]["cluster"] == "prod"
@@ -61,7 +62,7 @@ class TestApplyListItemMerge:
     def test_add_creates_list_if_missing(self) -> None:
         existing: dict = {}
         merged: dict = {"deployments": [{"name": "new"}]}
-        _apply_list_item_merge(existing, merged, "deployments", idx=0, is_new=True)
+        _apply_list_item_merge(existing, merged, FlowTarget("deployments", 0, is_new=True))
         assert existing["deployments"] == [{"name": "new"}]
 
 

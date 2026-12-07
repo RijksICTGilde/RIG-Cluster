@@ -10,7 +10,7 @@
 
 [lint.per-file-ignores]
 "opi/api/backup_router.py" = ["C901"]
-"opi/api/image_router.py" = ["C901", "PLR0912"]
+"opi/api/image_router.py" = ["C901"]
 "opi/api/invite_routes.py" = ["C901", "PLR0912", "PLR0915"]
 "opi/api/logs_router.py" = ["C901"]
 "opi/api/logs_websocket_router.py" = ["C901", "PLR0912", "PLR0915"]
