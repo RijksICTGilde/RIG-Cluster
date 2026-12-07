@@ -221,8 +221,8 @@
      "title": "External Keycloak Provider"
     },
     {
-     "file": "features/keycloak-local-only.md",
-     "title": "Keycloak: alleen lokale accounts (local-only)"
+     "file": "features/keycloak-foutmeldingen.md",
+     "title": "Foutmeldingen van Keycloak"
     }
    ]
   },
