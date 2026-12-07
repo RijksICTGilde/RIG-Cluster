@@ -213,20 +213,14 @@ def test_de_renovate_regel_vindt_elke_scannerversie_in_de_workflows() -> None:
         for match in regex.finditer(workflow.read_text(encoding="utf-8")):
             gevonden[match.group("depName")] = match.group("currentValue")
 
-    aanwezig = set(
-        re.findall(
-            r"depName=(\S+)",
-            "\n".join([WORKFLOW.read_text(encoding="utf-8"), SECURITY_WORKFLOW.read_text(encoding="utf-8")]),
-        )
-    )
+    text = "\n".join([WORKFLOW.read_text(encoding="utf-8"), SECURITY_WORKFLOW.read_text(encoding="utf-8")])
+    aanwezig = set(re.findall(r"depName=(\S+)", text))
     assert gevonden.keys() >= aanwezig, (
         f"renovate-regex matcht niet elke geannoteerde pin: gemist {aanwezig - gevonden.keys()}"
     )
     assert all(waarde[0].isdigit() for waarde in gevonden.values()), gevonden
-    assert gevonden["projectdiscovery/nuclei"] == "3.11.1"
-    assert gevonden["kyverno/kyverno"] == "1.19.2"
-    assert gevonden["gitleaks/gitleaks"] == "8.30.1"
-    assert gevonden["checkov"] == "3.3.30"
+    pins = dict(re.findall(r"depName=(\S+)\n\s+\w+: (\S+)", text))
+    assert gevonden == pins
 
 
 def test_de_drempel_laat_lagere_ernst_liggen_en_onbekende_ernst_niet() -> None:
