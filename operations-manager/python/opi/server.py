@@ -921,7 +921,7 @@ if __name__ == "__main__":
         logger.info("🐛 Debug mode: Waiting for debugger to attach on port 5678...")
         debugpy.wait_for_client()
         logger.info("🐛 Debugger attached! Starting server...")
-        uvicorn.run("opi.server:app", host="0.0.0.0", port=8000, reload=False)
+        uvicorn.run("opi.server:app", host="0.0.0.0", port=8000, reload=False, server_header=False)
     elif settings.DEBUG_MODE == "reload":
         # Reload mode: Fast iteration, no debugging
         logger.info("🔥 Hot-reload mode: File changes will auto-reload (debounce: 2.5s)")
@@ -932,10 +932,11 @@ if __name__ == "__main__":
             reload=True,
             reload_delay=2.5,  # Wait 2.5s for file changes to settle before reloading
             reload_dirs=["/app/opi", "/app/templates", "/app/manifests"],
+            server_header=False,
         )
     else:
         # Production mode: No reload, no debugging
         # Use asyncio event loop instead of uvloop to avoid zombie process accumulation
         # when running as PID 1 in a container (uvloop's libuv-based child reaping is
         # unreliable without a proper init process)
-        uvicorn.run(app, host="0.0.0.0", port=8000, loop="asyncio")
+        uvicorn.run(app, host="0.0.0.0", port=8000, loop="asyncio", server_header=False)
