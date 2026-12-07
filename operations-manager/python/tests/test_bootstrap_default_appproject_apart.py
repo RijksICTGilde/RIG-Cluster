@@ -69,6 +69,7 @@ def taakshell() -> str:
 def _render(shell: str, keep_default: str, pause_prune: str = "false") -> str:
     return (
         shell.replace("{{.CLUSTER}}", "odcn-staging")
+        .replace("{{.KUBECTL}}", "kubectl")
         .replace("{{.DRY_RUN}}", "false")
         .replace("{{.KEY_FILE}}", "security/key.txt")
         .replace("{{.RIG_NAMESPACE}}", "rig-staging-operations")

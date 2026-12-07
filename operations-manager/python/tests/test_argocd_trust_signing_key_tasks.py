@@ -31,16 +31,21 @@ NAMESPACE = "rig-system"
 
 
 def _taakshell(taak: str) -> str:
-    """De eerste (bash-)stap van een taak, met zijn template-variabelen ingevuld."""
+    """De eerste bash-stap van een taak, met zijn template-variabelen ingevuld.
+
+    cmds[0] is sinds RC-547 de aanroep van de guard kube:check-context, geen bash: pak de
+    eerste echte bash-stap.
+    """
     taskfile = yaml.safe_load(TASKFILE.read_text())
-    cmd = taskfile["tasks"][taak]["cmds"][0]
-    return cmd.replace("{{.RIG_NAMESPACE}}", NAMESPACE)
+    cmd = next(c for c in taskfile["tasks"][taak]["cmds"] if isinstance(c, str))
+    return cmd.replace("{{.RIG_NAMESPACE}}", NAMESPACE).replace("{{.KUBECTL}}", "kubectl")
 
 
 def _statusshell(taak: str) -> str:
     """Het ``status``-script van een taak: slaagt het, dan slaat Task de taak over."""
     taskfile = yaml.safe_load(TASKFILE.read_text())
-    return taskfile["tasks"][taak]["status"][0].replace("{{.RIG_NAMESPACE}}", NAMESPACE)
+    status = taskfile["tasks"][taak]["status"][0]
+    return status.replace("{{.RIG_NAMESPACE}}", NAMESPACE).replace("{{.KUBECTL}}", "kubectl")
 
 
 @pytest.fixture(autouse=True)

@@ -69,8 +69,10 @@ mappenlijst.
 ### Laag 3 — de taakketen (`Taskfile.yaml` en `.env-taskfile-*`)
 
 - `.env-taskfile-odcn-production` en `.env-taskfile-sandboxed-local`.
-  Elk zet `CLUSTER_TYPE`, `KIND_CLUSTER_NAME`, `RIG_NAMESPACE`,
-  `INFRASTRUCTURE_CLUSTER_FOLDER` en `BOOTSTRAP_CLUSTER_FOLDER`.
+  Elk zet `CLUSTER_TYPE`, `KIND_CLUSTER_NAME`, `KUBE_CONTEXT`, `RIG_NAMESPACE`,
+  `INFRASTRUCTURE_CLUSTER_FOLDER` en `BOOTSTRAP_CLUSTER_FOLDER`. Zonder `KUBE_CONTEXT` weet
+  geen enkele clustertaak met welk cluster hij praat; een toets in
+  `test_taskfile_clusterconfiguratie.py` eist hem per clusterbestand.
   **Valkuil:** ODCN gebruikt twee verschillende mapnamen — `INFRASTRUCTURE_CLUSTER_FOLDER=odcn`
   maar `BOOTSTRAP_CLUSTER_FOLDER=odcn-production`. Wie voor fundament één naam aanneemt, krijgt
   een kustomize-build die naar een niet-bestaande map wijst.

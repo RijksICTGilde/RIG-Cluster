@@ -79,11 +79,13 @@ def _corefile_with_rule(target: str) -> str:
 
 KUBECTL_STUB = """#!/usr/bin/env bash
 echo "kubectl $*" >> "$STUB_LOG"
-case "$1 $2" in
-  "get configmap")
+# SANDBOX_KUBECTL draagt --context vóór de verb, dus matchen gaat op de verb en het
+# object, niet op de eerste twee argumenten.
+case "$*" in
+  *"get configmap"*)
     echo "$STUB_COREFILE"
     ;;
-  "patch configmap")
+  *"patch configmap"*)
     previous=""
     for arg in "$@"; do
       if [ "$previous" = "--patch-file" ]; then

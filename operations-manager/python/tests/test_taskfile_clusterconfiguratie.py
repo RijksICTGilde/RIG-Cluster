@@ -59,6 +59,20 @@ def test_zonder_cluster_type_geldt_de_selectie(tmp_path: Path) -> None:
     assert _laad(tmp_path, None) == "rig-staging:../zad-staging-secrets"
 
 
+@pytest.mark.parametrize(
+    "cluster_file",
+    [*sorted(p.name for p in REPO_ROOT.glob(".env-taskfile-odcn-*")), ".env-taskfile-sandboxed-local"],
+)
+def test_every_cluster_file_sets_the_kubectl_context(cluster_file: str) -> None:
+    """Without KUBE_CONTEXT a cluster task does not know which cluster it talks to."""
+    settings = dict(
+        line.split("=", 1)
+        for line in (REPO_ROOT / cluster_file).read_text().split("\n")
+        if "=" in line and not line.startswith("#")
+    )
+    assert settings.get("KUBE_CONTEXT"), f"{cluster_file} sets no KUBE_CONTEXT"
+
+
 @pytest.fixture(autouse=True)
 def _task_aanwezig() -> None:
     echt_programma("task")

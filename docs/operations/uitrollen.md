@@ -10,21 +10,14 @@ Hoe een nieuwe versie van de operations-manager (OPI) of van de CMP-sidecar van 
 | Staging | `odcn-staging` | `odcn-rig-production` | `rig-staging-operations` | `staging` |
 | Productie | `odcn-production` | `odcn-rig-production` | `rig-prd-operations` | `main` |
 
-Staging en productie draaien op hetzelfde fysieke ODCN-cluster, in een andere tenant, met dezelfde context. Het verschil zit in `CLUSTER_TYPE`: dat kiest `.env-taskfile-<cluster>`, en daarmee de namespace, de AGE-sleutel en de secrets-repo.
+Staging en productie draaien op hetzelfde fysieke ODCN-cluster, in een andere tenant, met dezelfde context. Het verschil zit in `CLUSTER_TYPE`: dat kiest `.env-taskfile-<cluster>`, en daarmee de namespace, de AGE-sleutel, de secrets-repo en de context die de taken meegeven (`KUBE_CONTEXT`).
 
 ## Spelregels
 
 - **Bouw en deploy vanuit `main` in de gewone checkout** (`~/IdeaProjects/RIG-Cluster`), schoon en gepusht. Geen worktree of clone voor een OPI-release: dan klopt het branchlabel in de voettekst niet en moet je sleutels kopiëren. Loopt de checkout achter of is hij dirty, zoek dan eerst uit waarom.
 - **Geef altijd `CLUSTER_TYPE=<cluster>` mee.** De taken weigeren als de geladen configuratie bij een ander cluster hoort.
-- **Zet de kubectl-context vast.** `deploy-operations-manager` en `bootstrap-argo-system` gebruiken de huidige context, en de gedeelde `~/.kube/config` kan door een andere sessie van context wisselen. Werk met een eigen kopie, en maak die aan het begin van elke reeks opnieuw, want het token in de kubeconfig roteert:
-
-  ```bash
-  install -m 600 ~/.kube/config /tmp/kubeconfig-odcn
-  KUBECONFIG=/tmp/kubeconfig-odcn kubectl config use-context odcn-rig-production
-  export KUBECONFIG=/tmp/kubeconfig-odcn
-  ```
-
-  Doe `use-context` nooit op de gedeelde `~/.kube/config`.
+- **De context hoef je niet meer vast te zetten.** Elke taak geeft zijn context mee (`kubectl --context <context>`), uit `KUBE_CONTEXT` in `.env-taskfile-<cluster>`. Je huidige context mag dus van een andere sessie wisselen, en `kubectl config use-context` op de gedeelde `~/.kube/config` hoort nergens meer bij een uitrol. Staat de context niet in je kubeconfig, dan stopt de taak daarop.
+- **Een taak die naar productie of staging schrijft, vraagt een bevestiging.** De grendel toetst eerst dat je account in de doelnamespace mag (`kubectl auth can-i`, en op staging de groep `rig-staging-admin-group`), toont context en namespace, en vraagt dan om het woord `productie` of `staging`. Onbeheerd draaien gaat met `PRODUCTION_CONFIRM=productie` of `STAGING_CONFIRM=staging` in de omgeving. Binnen een reeks wordt er eenmaal gevraagd; de publicatietaken (`publish-*`) schrijven niet naar een cluster en vallen erbuiten.
 - **Productie gaat altijd eerst langs staging**, en een uitrol naar productie is een besluit van een mens.
 - **De publicatietaken vragen interactief om bevestiging** (`Continue with publishing? [y/N]`). Een agent beantwoordt die alleen als er om de uitrol gevraagd is, met `printf 'y\n' | task ...`.
 

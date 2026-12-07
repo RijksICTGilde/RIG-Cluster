@@ -28,7 +28,8 @@ TAAK = "sandbox:create-sops-age-secret"
 @pytest.fixture(scope="module")
 def taakshell() -> str:
     taskfile = yaml.safe_load(TASKFILE.read_text())
-    return "\n".join(str(cmd) for cmd in taskfile["tasks"][TAAK]["cmds"])
+    shell = "\n".join(str(cmd) for cmd in taskfile["tasks"][TAAK]["cmds"])
+    return shell.replace("{{.SANDBOX_KUBECTL}}", "kubectl")
 
 
 def _omgeving(tmp_path: Path, *, met_sleutel: bool = True) -> Path:

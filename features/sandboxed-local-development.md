@@ -143,6 +143,7 @@ The environment is configured via `.env-taskfile-sandboxed-local`:
 ```env
 CLUSTER_TYPE=sandboxed-local
 KIND_CLUSTER_NAME=rig-sandbox
+KUBE_CONTEXT=kind-rig-sandbox
 RIG_NAMESPACE=rig-system
 INFRASTRUCTURE_CLUSTER_FOLDER=sandboxed-local
 BOOTSTRAP_CLUSTER_FOLDER=sandboxed-local
