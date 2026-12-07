@@ -39,7 +39,7 @@
     "POST /forms/wizard/{flow_id}/preset/{section_id}/{preset_id}": "raakt het projectbestand niet: een preset vult de wizardsessie, en de submit schrijft",
     "POST /projects/delete/{project_name}": "systeemschrijver: de teardown markeert het project tijdens het opruimen, en dat hangt aan de voortgang van het opruimen zelf (plan RC-530, B10)",
     "POST /projects/{project_name}/db-console/{deployment_name}": "raakt het projectbestand niet: hij start of stopt een sessie in het cluster",
-    "POST /projects/{project_name}/db-console/{deployment_name}/write": "raakt het projectbestand niet: hij voert een statement uit in een lopende sessie",
+    "POST /projects/{project_name}/db-console/{deployment_name}/write": "raakt het projectbestand niet: hij start een sessie die in de database van de deployment schrijft",
     "POST /projects/{project_name}/db-console/{deployment_name}/{session_id}/stop": "raakt het projectbestand niet: hij start of stopt een sessie in het cluster",
     "POST /projects/{project_name}/delete-deployment/{deployment_name}": "systeemschrijver: het bestandsdeel is de afsluiting van de teardown en hangt aan de bevestiging dat de manifests en de ArgoCD-app weg zijn (plan RC-530, B10)",
     "POST /projects/{project_name}/deployments/{deployment_name}/shutdown": "systeemschrijver: slaapstand en stilzetten leggen vast wat de dienst zelf schakelt (plan RC-530, B10)",

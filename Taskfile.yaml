@@ -2877,11 +2877,16 @@ tasks:
       pin van de OPI-image erbij: de backup- en restore-scenario's draaien de kopia die in
       productie draait.
 
+      Daarnaast draait test_ingangen_live.py in dezelfde groep: de ingangen die het
+      projectbestand in het verzoek schrijven en geen eigen taak hebben (leden en tokens,
+      het goedkeuringsbesluit, de portaalverwijderingen, de bewerkmodal, de config-PATCH en
+      -DELETE, de portaalwizard, en een taak van een oud type die nog in de rij staat).
+
       Deze groep is de zwaarste van allemaal: hij wacht op echte ArgoCD-syncs.
     cmds:
       - task: _live-opstelling
         vars:
-          PYTEST_DOEL: tests/integration/test_tasks_live.py
+          PYTEST_DOEL: tests/integration/test_tasks_live.py tests/integration/test_ingangen_live.py
           MARKER: tasks_live
           KOPIA: ja
 
