@@ -167,18 +167,53 @@ def test_sleep_then_wake_via_waker_page(
 
         # The waker pod then needs a moment to become Ready before the ingress routes to it;
         # until then the URL has no endpoint (empty/502). Retry until the confirm page shows.
+        console_errors: list[str] = []
+        asset_responses: list[tuple[str, int]] = []
+        sandbox_page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+        sandbox_page.on("pageerror", lambda e: console_errors.append(str(e)))
+        sandbox_page.on(
+            "response",
+            lambda r: asset_responses.append((r.url, r.status)) if "/__zad/assets/" in r.url else None,
+        )
+
         assert _wait_for_confirm_page(sandbox_page, preview, 180), "waker confirm page never served"
         capture(sandbox_page, "sleep-confirm-page")
+
+        # One clean load to measure: the retries above hit the ingress while the waker pod
+        # was not Ready yet, and those 503s are not the page's doing.
+        console_errors.clear()
+        asset_responses.clear()
+        sandbox_page.reload(wait_until="networkidle")
+        sandbox_page.wait_for_timeout(1000)
+
+        # The page is built with NLDD components served from the waker image itself, so a
+        # blocked CDN or a missing asset shows up as a page of bare text.
+        assert sandbox_page.evaluate("!!customElements.get('nldd-button')"), "NLDD bundle did not load"
+        assert asset_responses, "the page loaded no asset from the waker at all"
+        failed = [(url, status) for url, status in asset_responses if status != 200]
+        assert not failed, (asset_responses, failed)
+        assert not console_errors, console_errors
+
         wake_button = sandbox_page.locator("#wake-btn")
         assert wake_button.count() > 0, "'Applicatie starten' button missing"
         assert wake_button.is_visible(), "'Applicatie starten' button not visible"
 
-        # Click it: the waker POSTs /__zad/wake, OPI moves the deployment to waking and
-        # scales the app back up; the page polls status and reloads when the app is ready.
-        wake_button.click()
+        # Keyboard only: the button is the one tab stop, and Enter starts the app.
+        sandbox_page.keyboard.press("Tab")
+        assert sandbox_page.evaluate("document.activeElement && document.activeElement.id") == "wake-btn", (
+            "the start button is not reachable with Tab"
+        )
+
+        # Enter on the button: the waker POSTs /__zad/wake, OPI moves the deployment to
+        # waking and scales the app back up; the page polls status and reloads when ready.
+        sandbox_page.keyboard.press("Enter")
         sandbox_page.wait_for_timeout(1500)
         capture(sandbox_page, "sleep-loading-page")
         assert sandbox_page.locator("#loading").is_visible(), "loading panel not shown after clicking wake"
+        # The swap happens inside the live region, so a screen reader hears the new state.
+        live_region = sandbox_page.locator("#toestand[role=status]")
+        assert live_region.count() == 1, "the state panels are not in a live region"
+        assert "wordt gestart" in (live_region.inner_text() or ""), live_region.inner_text()
 
         assert _wait_for_app_back(sandbox_page, _WAKE_WAIT_S), "app did not come back / page did not reload"
         capture(sandbox_page, "app-back")

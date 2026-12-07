@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    <title>{{ .Title }} is uitgeschakeld</title>
+    <link rel="icon" href="{{ .Assets }}/favicon.svg">
+    <link rel="stylesheet" href="{{ .Assets }}/css/global.css">
+    <script src="{{ .Assets }}/nldd.min.js" defer></script>
+    <style>
+        nldd-title h1 { margin: 0; font: inherit; color: inherit; }
+        .reden { white-space: pre-line; }
+    </style>
+</head>
+<body>
+<nldd-shell background="tinted">
+  <nldd-page landmarks="page">
+    <nldd-simple-section horizontal-alignment="center" vertical-alignment="center" grow>
+      <nldd-container max-width="480px" gap="16">
+        <nldd-title size="2" heading-level="1"><h1>Deze applicatie is uitgeschakeld</h1></nldd-title>
+        {{- if .Reason }}
+        <nldd-text size="md"><span class="reden">{{ .Reason }}</span></nldd-text>
+        {{- end }}
+      </nldd-container>
+    </nldd-simple-section>
+  </nldd-page>
+</nldd-shell>
+</body>
+</html>

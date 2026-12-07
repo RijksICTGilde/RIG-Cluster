@@ -158,7 +158,7 @@ Er staan twee velden in, want één woord kan geen twee dingen betekenen:
 |---|---|---|
 | `state` (op `/status`) | `starting` \| `ready` | Het pollcontract van de wekker en verder niets: `ready` betekent dat de app achter de wekker een ready pod heeft. **Bevroren** — de wekker-image komt los uit de registry en kan ouder zijn dan deze code. |
 | `state` (op `/wake`) | `awake` \| `sleeping` \| `waking` \| `disabled` | De slaaptoestand na de aanroep, dezelfde waarde als `sleep_state`. Blijft bestaan voor bestaande aanroepers; nieuwe code leest `sleep_state`. |
-| `sleep_state` (op allebei) | `awake` \| `sleeping` \| `waking` \| `disabled` | De echte slaaptoestand, hetzelfde woord op beide endpoints. `disabled` = slaapstand geldt niet voor deze deployment. |
+| `sleep_state` (op allebei) | `awake` \| `sleeping` \| `waking` \| `disabled` | De echte slaaptoestand, hetzelfde woord op beide endpoints. `disabled` = slaapstand geldt niet voor deze deployment. De wekker leest dit veld sinds RC-549 ook, maar **optioneel**: ontbreekt het, dan gedraagt hij zich als voorheen. |
 
 `disabled` is het antwoord dat er niet was. Stond slaapstand uit, dan gaf `/status` een
 hardgecodeerde `starting` terug zonder naar een pod of naar de opgeslagen toestand te
@@ -219,8 +219,17 @@ de twee `zadctl service sleep-mode`-commando's waren onbruikbaar.
   JupyterHub niet meer startte. De tuner meet de deployment niet zolang sleep-mode
   `expects_no_application_pods` meldt, en meet buiten de slaapstand alleen pods van het
   component zelf, nooit `{naam}-waker-...`. Zie `features/auto-resource-tuning.md`.
-- **Commit-storm voorkomen.** De wekker doet single-flight (één wek-call per pod-leven), het
-  wek-endpoint is idempotent, en de sweeper paced tussen projecten.
+- **Commit-storm voorkomen.** De wekker doet single-flight (één wek-call per slaapronde),
+  het wek-endpoint is idempotent, en de sweeper paced tussen projecten.
+- **De single-flight gaat weer los zodra die wek voorbij is** (RC-549, kaartje #494). Tot
+  dan bleef hij staan tot de app terug was *en* weer sliep; werd de app in die ronde nooit
+  ready, dan stuurde de pod nooit meer een wek-call. Op productie duurde dat drie dagen.
+  Nu laat de wekker los als OPI na zijn geslaagde wek-call `sleep_state: sleeping` meldt
+  (de sweeper heeft de `waking` opgegeven), en een *mislukte* wek-call na 60 seconden
+  (`errorRetryAfter`), bij het eerstvolgende bezoek of de eerstvolgende klik, zodat een
+  even onbereikbare OPI geen wekker blijvend uitschakelt.
+  Alleen een status die ná de wek-call is opgehaald telt mee, anders zou een poll die al
+  onderweg was elke bezoeker opnieuw laten wekken.
 - **De wekker vraagt alleen door als er iemand wacht.** Zie de volgende sectie; dat is de
   reden dat een slapende deployment niet 28.800 statusverzoeken per dag kost.
 
@@ -295,8 +304,17 @@ Hetzelfde image draagt sinds RC-524 de uitgezet-pagina: `ZAD_WAKE_MODE=disabled`
 elk pad een vaste pagina met HTTP 503, belt OPI niet en heeft geen token nodig. Een
 publicatie van dit image raakt dus beide pagina's.
 
-De pagina hergebruikt bewust de vormgeving van de authorization sign-in card, zodat de twee
-pagina's consistent zijn.
+Beide pagina's zijn sinds RC-549 opgebouwd met het NLDD Designsysteem, met de echte
+`<nldd-*>`-componenten. De bundel, de stylesheets en de fonts zitten in de binary
+(`go:embed`) en worden geserveerd onder `/__zad/assets/<inhoudshash>/`, met een
+`immutable`-cacheheader. De pagina haalt dus niets van een CDN en niets bij OPI: dat moet
+ook niet kunnen, want ze staat vóór de applicatie van iemand anders. Om diezelfde reden
+draagt ze geen `nldd-top-navigation-bar` met het Rijkslogo.
+
+De NLDD-versie is dezelfde als die van `images/keycloak-zad/theme`; dat bewaakt
+`operations-manager/python/tests/test_zad_waker_nldd_pin.py`. De kaart van de
+authorization wall (`manifests/sidecar-authorization-wall.yaml.jinja`) volgt nog de oude,
+met de hand nagebouwde stijl.
 
 **Een wijziging in `images/zad-waker/` is een eigen uitrolstap.** Het image komt los uit de
 registry, dus een nieuwe OPI-versie brengt geen nieuwe wekker mee en omgekeerd:
@@ -309,7 +327,9 @@ registry, dus een nieuwe OPI-versie brengt geen nieuwe wekker mee en omgekeerd:
 
 Er is geen speciale zorg voor "oud en nieuw naast elkaar": beide versies lezen hetzelfde,
 bevroren `state`-contract (`starting | ready`), dus een oude wekker blijft correct werken —
-hij pollt alleen nog op de vaste 3 seconden tot hij vervangen is.
+hij pollt alleen nog op de vaste 3 seconden tot hij vervangen is. Andersom geldt hetzelfde:
+een nieuwe wekker voor een oude OPI die nog geen `sleep_state` stuurt, blijft zich gedragen
+zoals de wekker van voor RC-549.
 
 ## Configuratie (settings)
 

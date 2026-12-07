@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex">
+    {{- /* The tab title tracks the state via the script. */ -}}
+    <title>{{ if eq .State "error" }}Opstarten mislukt{{ else if eq .State "loading" }}{{ .Title }} wordt gestart{{ else }}{{ .Title }} staat in slaapstand{{ end }}</title>
+    <link rel="icon" href="{{ .Assets }}/favicon.svg">
+    <link rel="stylesheet" href="{{ .Assets }}/css/global.css">
+    {{- /* defer, so every component has its children before it upgrades; see the Keycloak theme. */}}
+    <script src="{{ .Assets }}/nldd.min.js" defer></script>
+    {{- if eq .Mode "auto" }}
+    <noscript><meta http-equiv="refresh" content="10"></noscript>
+    {{- end }}
+    <style>
+        nldd-title h1 { margin: 0; font: inherit; color: inherit; }
+        .reden { white-space: pre-line; }
+        nldd-activity-indicator { justify-content: start; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+<nldd-shell background="tinted">
+  <nldd-page landmarks="page">
+    <nldd-simple-section horizontal-alignment="center" vertical-alignment="center" grow>
+      <nldd-container max-width="480px" gap="24">
+        {{- /* Live region for state changes (announcements without focus-move); server renders open panel. */ -}}
+        <nldd-container id="toestand" role="status" gap="24">
+          <nldd-container id="loading" data-titel="{{ .Title }} wordt gestart" gap="16"
+                          {{ if ne .State "loading" }}hidden{{ end }}>
+            <nldd-activity-indicator size="32" timing="instant" text="De applicatie wordt gestart"
+                                     aria-hidden="true"></nldd-activity-indicator>
+            <nldd-title size="2" heading-level="1"><h1>{{ .Title }} wordt gestart</h1></nldd-title>
+            {{- if .Description }}
+            <nldd-text size="md"><span class="reden">{{ .Description }}</span></nldd-text>
+            {{- end }}
+            <nldd-text size="md">De applicatie staat in slaapstand en wordt nu opgestart. Dit kan ongeveer een minuut duren; de pagina laadt vanzelf zodra de applicatie klaar is.</nldd-text>
+            {{- if eq .Mode "auto" }}
+            <noscript><nldd-text size="sm" color="secondary">JavaScript staat uit, dus deze pagina ververst zichzelf elke tien seconden.</nldd-text></noscript>
+            {{- end }}
+          </nldd-container>
+
+          <nldd-container id="confirm" data-titel="{{ .Title }} staat in slaapstand" gap="16"
+                          {{ if ne .State "confirm" }}hidden{{ end }}>
+            <nldd-title size="2" heading-level="1"><h1>{{ .Title }} staat in slaapstand</h1></nldd-title>
+            {{- if .Description }}
+            <nldd-text size="md"><span class="reden">{{ .Description }}</span></nldd-text>
+            {{- end }}
+            <nldd-text size="md">Deze applicatie is in slaapstand gezet om resources te sparen. Start hem op om verder te gaan; opstarten duurt ongeveer een minuut.</nldd-text>
+            <nldd-button id="wake-btn" appearance="primary" type="button" text="Applicatie starten"></nldd-button>
+            <noscript><nldd-text size="sm" color="secondary">JavaScript staat uit, dus de startknop werkt niet. Zet JavaScript aan, of vraag een beheerder om de applicatie te starten.</nldd-text></noscript>
+          </nldd-container>
+
+          <nldd-container id="manual" data-titel="{{ .Title }} staat in slaapstand" gap="16"
+                          {{ if ne .State "manual" }}hidden{{ end }}>
+            <nldd-title size="2" heading-level="1"><h1>{{ .Title }} staat in slaapstand</h1></nldd-title>
+            {{- if .Description }}
+            <nldd-text size="md"><span class="reden">{{ .Description }}</span></nldd-text>
+            {{- end }}
+            <nldd-text size="md">Deze applicatie staat in slaapstand en moet door een beheerder worden gestart.</nldd-text>
+          </nldd-container>
+
+          <nldd-container id="error" data-titel="Opstarten mislukt" gap="16"
+                          {{ if ne .State "error" }}hidden{{ end }}>
+            <nldd-title size="2" heading-level="1"><h1>Opstarten mislukt</h1></nldd-title>
+            <nldd-banner variant="critical" text="Het is niet gelukt om de applicatie te starten. Probeer het later opnieuw of neem contact op met een beheerder."></nldd-banner>
+          </nldd-container>
+        </nldd-container>
+
+        <nldd-text size="sm" color="secondary">Slaapstand &middot; de applicatie start koud op, sessies blijven niet bewaard.</nldd-text>
+      </nldd-container>
+    </nldd-simple-section>
+  </nldd-page>
+</nldd-shell>
+<script>
+(function () {
+    var MODE = {{ .Mode }};
+    var panels = document.querySelectorAll('#toestand [data-titel]');
+
+    function show(state) {
+        for (var i = 0; i < panels.length; i++) {
+            var hide = panels[i].id !== state;
+            if (panels[i].hidden !== hide) { panels[i].hidden = hide; }
+            if (!hide) { document.title = panels[i].dataset.titel; }
+        }
+    }
+
+    var button = document.getElementById('wake-btn');
+    if (button) {
+        button.addEventListener('click', function () {
+            show('loading');
+            fetch('/__zad/wake', { method: 'POST' }).catch(function () {});
+        });
+    }
+
+    setInterval(function () {
+        fetch('/__zad/status', { headers: { 'Accept': 'application/json' } })
+            .then(function (r) { return r.json(); })
+            .then(function (s) {
+                if (s.state === 'ready') { location.reload(); }
+                else if (s.state === 'error' && MODE !== 'manual') { show('error'); }
+            })
+            .catch(function () { location.reload(); });
+    }, 2000);
+})();
+</script>
+</body>
+</html>

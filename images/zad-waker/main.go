@@ -55,6 +55,9 @@ const defaultPort = 8080
 // door that ZAD refuses to open.
 const modeDisabled = "disabled"
 
+// How long a failed wake waits before retry (60s, since ZAD repairs itself).
+const errorRetryAfter = 60 * time.Second
+
 // config is the waker's runtime configuration, all from the ConfigMap/Secret env.
 type config struct {
 	apiURL       string
@@ -101,6 +104,12 @@ func loadConfig() config {
 	}
 }
 
+// The two pages, with their NLDD assets embedded.
+var (
+	pageTemplate         = template.Must(template.ParseFS(templateFS, "templates/page.html"))
+	disabledPageTemplate = template.Must(template.ParseFS(templateFS, "templates/disabled.html"))
+)
+
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if v != "" {
@@ -112,16 +121,15 @@ func firstNonEmpty(values ...string) string {
 
 // waker holds the mutable state shared across handlers.
 type waker struct {
-	cfg         config
-	client      *http.Client
-	appReady    atomic.Bool  // true while the app is back; /__zad/ready answers 503, and flips back when the app sleeps again
-	state       atomic.Value // "idle" | "waking" | "ready" | "error"
-	started     time.Time
-	lastVisitor atomic.Int64 // UnixNano of the last request from someone who is waiting
-	// wakeRequested is also the wake's single-flight guard (see wake): it latches true for
-	// as long as this wake cycle runs, and is cleared only when the app has been back AND
-	// has gone to sleep again, so the next visitor of the next sleep cycle wakes afresh.
-	wakeRequested atomic.Bool
+	cfg           config
+	client        *http.Client
+	appReady      atomic.Bool  // true while the app is back; /__zad/ready answers 503, and flips back when the app sleeps again
+	state         atomic.Value // "idle" | "waking" | "ready" | "error"
+	started       time.Time
+	lastVisitor   atomic.Int64  // UnixNano of the last request from someone who is waiting
+	wakeRequested atomic.Bool   // Single-flight guard: true while this wake cycle runs
+	wakeDoneAt    atomic.Int64  // UnixNano of a successful wake call; 0 if none yet
+	wakeFailedAt  atomic.Int64  // UnixNano of a failed wake call
 	nudge         chan struct{} // wakes the poller from its slow cadence at once
 }
 
@@ -202,16 +210,12 @@ func (w *waker) kick() {
 	}
 }
 
-// wake asks ZAD to wake the deployment. The CompareAndSwap is the single-flight: a
-// hundred simultaneous visitors cause exactly one wake call per sleep cycle. The guard
-// is released when the app has gone back to sleep (checkStatus), so a pod that survives
-// its own sleep cycle can wake the next one; a failed wake stays latched, as before.
-// In manual mode it never runs (an admin wakes via the UI/API); the poller still
-// detects that and takes the waker out of traffic.
+// wake asks ZAD to wake the deployment (single-flight: one call per wake cycle).
 func (w *waker) wake() {
 	if w.cfg.mode == "manual" {
 		return
 	}
+	w.releaseFailedWake()
 	if !w.wakeRequested.CompareAndSwap(false, true) {
 		return
 	}
@@ -232,6 +236,7 @@ func (w *waker) wake() {
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode < 300 {
+				w.wakeDoneAt.Store(time.Now().UnixNano())
 				log.Printf("wake requested for %s/%s (status %d)", w.cfg.project, w.cfg.deployment, resp.StatusCode)
 				return
 			}
@@ -242,7 +247,32 @@ func (w *waker) wake() {
 		time.Sleep(time.Duration(attempt) * 2 * time.Second)
 	}
 	log.Printf("wake failed for %s/%s: %v", w.cfg.project, w.cfg.deployment, lastErr)
+	w.wakeFailedAt.Store(time.Now().UnixNano())
 	w.state.Store("error")
+}
+
+// releaseWake clears the single-flight so the next visitor triggers a fresh wake call.
+func (w *waker) releaseWake() {
+	w.wakeDoneAt.Store(0)
+	w.wakeFailedAt.Store(0)
+	w.state.Store("idle")
+	w.wakeRequested.Store(false)
+}
+
+// releaseFailedWake re-arms a wake that failed, once errorRetryAfter has passed. It runs
+// on every page visit and at the start of wake, so the retry is driven by a visit or a
+// click rather than a timer. The swap keeps two simultaneous visitors from both
+// releasing, which would hand the single-flight back after one of them already took it.
+func (w *waker) releaseFailedWake() {
+	failed := w.wakeFailedAt.Load()
+	if failed == 0 || time.Since(time.Unix(0, failed)) < errorRetryAfter {
+		return
+	}
+	if !w.wakeFailedAt.CompareAndSwap(failed, 0) {
+		return
+	}
+	log.Printf("retrying the failed wake for %s/%s", w.cfg.project, w.cfg.deployment)
+	w.releaseWake()
 }
 
 // poll runs for the pod's lifetime, checking ZAD's status endpoint. As soon as the app
@@ -287,14 +317,10 @@ func (w *waker) poll(ctx context.Context) {
 	}
 }
 
-// checkStatus asks ZAD once whether the app behind the waker is back.
-//
-// It reads the "state" field and only that: starting | ready is the poll contract and it
-// is the same in every version of ZAD (see the sleep-mode API models). Anything else --
-// a non-200 response, a half-written body, a state this image does not know -- changes
-// nothing: the cost of staying in an old state one cadence longer beats flipping on a
-// word that was not the contract. Transitions are logged once, on the flip itself.
+// checkStatus asks ZAD whether the app is back. Only a status fetched after a successful
+// wake call matters: an earlier poll may carry stale data.
 func (w *waker) checkStatus(ctx context.Context, url string) {
+	askedAt := time.Now().UnixNano()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return
@@ -309,7 +335,8 @@ func (w *waker) checkStatus(ctx context.Context, url string) {
 		return
 	}
 	var body struct {
-		State string `json:"state"`
+		State      string `json:"state"`
+		SleepState string `json:"sleep_state"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&body)
 	switch body.State {
@@ -322,11 +349,24 @@ func (w *waker) checkStatus(ctx context.Context, url string) {
 		// The app went back to sleep. Step in again: serve traffic, and release the
 		// wake's single-flight so this sleep cycle's first visitor triggers a fresh call.
 		if w.appReady.Swap(false) {
-			w.wakeRequested.Store(false)
-			w.state.Store("idle")
+			w.releaseWake()
 			log.Printf("app %s/%s went back to sleep; waker stepping into traffic", w.cfg.project, w.cfg.deployment)
+			return
 		}
+		w.releaseExpiredWake(askedAt, body.SleepState)
 	}
+}
+
+// releaseExpiredWake releases the wake when ZAD reports the deployment back to sleep,
+// even though the app never became ready. Only a status asked after the wake succeeded matters.
+func (w *waker) releaseExpiredWake(askedAt int64, sleepState string) {
+	done := w.wakeDoneAt.Load()
+	if sleepState != "sleeping" || done == 0 || askedAt <= done || !w.wakeRequested.Load() {
+		return
+	}
+	log.Printf("wake for %s/%s is over without the app becoming ready; the next visitor wakes again",
+		w.cfg.project, w.cfg.deployment)
+	w.releaseWake()
 }
 
 func (w *waker) handleHealthz(rw http.ResponseWriter, _ *http.Request) {
@@ -382,6 +422,9 @@ func (w *waker) handlePage(rw http.ResponseWriter, r *http.Request) {
 		// themselves: in confirm mode they are about to press the button, in manual mode
 		// an admin may be waking it elsewhere right now.
 		w.noteVisitor()
+		// A visit is also what retries a wake that failed: in confirm mode the click
+		// never comes while the error panel is the open one.
+		w.releaseFailedWake()
 		if w.cfg.mode == "auto" && r.Method == http.MethodGet {
 			w.wake()
 		}
@@ -393,7 +436,23 @@ func (w *waker) handlePage(rw http.ResponseWriter, r *http.Request) {
 		"Title":       w.cfg.title,
 		"Description": w.cfg.description,
 		"Mode":        w.cfg.mode,
+		"Assets":      assetURL(),
+		"State":       w.initialState(),
 	})
+}
+
+// initialState is the panel the server renders open, so the page also reads without
+// JavaScript: in auto mode the GET has just asked for the wake, so it is starting.
+func (w *waker) initialState() string {
+	if w.currentState() == "error" {
+		return "error"
+	}
+	switch w.cfg.mode {
+	case "confirm", "manual":
+		return w.cfg.mode
+	default:
+		return "loading"
+	}
 }
 
 // handleDisabledPage answers every path with the switched-off page and HTTP 503, so a
@@ -402,13 +461,19 @@ func (w *waker) handleDisabledPage(rw http.ResponseWriter, _ *http.Request) {
 	rw.Header().Set("X-Robots-Tag", "noindex")
 	rw.Header().Set("Content-Type", "text/html; charset=utf-8")
 	rw.WriteHeader(http.StatusServiceUnavailable)
-	_ = disabledPageTemplate.Execute(rw, map[string]any{"Title": w.cfg.title, "Reason": w.cfg.description})
+	_ = disabledPageTemplate.Execute(rw, map[string]any{
+		"Title":  w.cfg.title,
+		"Reason": w.cfg.description,
+		"Assets": assetURL(),
+	})
 }
 
 func (w *waker) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/__zad/healthz", w.handleHealthz)
 	mux.HandleFunc("/__zad/ready", w.handleReady)
+	// In every mode, the switched-off page carries the same stylesheet and script.
+	mux.HandleFunc(assetPrefix, handleAsset)
 	if w.cfg.mode == modeDisabled {
 		// No status, no wake: the routes that talk to ZAD do not exist in this mode.
 		mux.HandleFunc("/robots.txt", w.handleRobots)
@@ -444,180 +509,3 @@ func main() {
 		log.Fatalf("server error: %v", err)
 	}
 }
-
-// pageTemplate reuses the authorization sign-in card's visual language (see
-// manifests/sidecar-authorization-wall.yaml.jinja) so the two pages read as one system.
-var pageTemplate = template.Must(template.New("page").Parse(`<!DOCTYPE html>
-<html lang="nl">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex">
-    <title>{{ .Title }}</title>
-    <style>
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'RijksoverheidSansWebText', Verdana, Arial, sans-serif;
-            background-color: #F1F5F9;
-            color: #1E293B;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            padding: 1rem;
-        }
-        .card {
-            background: #FFFFFF;
-            border-radius: 4px;
-            border: 1px solid #CBD5E1;
-            padding: 2.5rem 2rem;
-            max-width: 440px;
-            width: 100%;
-            text-align: center;
-        }
-        .card h1 {
-            font-size: 1.25rem;
-            font-weight: 700;
-            color: #1E293B;
-            margin-bottom: 0.75rem;
-        }
-        .card p {
-            font-size: 0.95rem;
-            color: #475569;
-            line-height: 1.5;
-            margin-bottom: 1.5rem;
-        }
-        .btn {
-            display: inline-block;
-            background-color: #007BC7;
-            color: #FFFFFF;
-            font-family: inherit;
-            font-size: 1.125rem;
-            font-weight: 700;
-            border: 1px solid #007BC7;
-            border-radius: 4px;
-            padding: 0.625rem 1.5rem;
-            cursor: pointer;
-            text-decoration: none;
-            transition: background-color 0.15s, border-color 0.15s;
-        }
-        .btn:hover, .btn:focus {
-            background-color: #01689B;
-            border-color: #01689B;
-            outline: 2px solid #007BC7;
-            outline-offset: 2px;
-        }
-        .btn[disabled] { opacity: 0.6; cursor: default; }
-        .spinner {
-            width: 2rem; height: 2rem; margin: 0 auto 1.25rem;
-            border: 3px solid #CBD5E1; border-top-color: #007BC7; border-radius: 50%;
-            animation: spin 0.9s linear infinite;
-        }
-        @keyframes spin { to { transform: rotate(360deg); } }
-        .subtitle { font-size: 0.875rem; color: #64748B; margin-top: 1.5rem; }
-        [hidden] { display: none !important; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <div id="loading" hidden>
-            <div class="spinner"></div>
-            <h1>{{ .Title }} wordt gestart</h1>
-            {{ if .Description }}<p>{{ .Description }}</p>{{ end }}
-            <p>De applicatie staat in slaapstand en wordt nu opgestart. Dit kan ongeveer een minuut duren; de pagina laadt vanzelf zodra de applicatie klaar is.</p>
-        </div>
-        <div id="confirm" hidden>
-            <h1>{{ .Title }} staat in slaapstand</h1>
-            {{ if .Description }}<p>{{ .Description }}</p>{{ end }}
-            <p>Deze applicatie is in slaapstand gezet om resources te sparen. Start hem op om verder te gaan; opstarten duurt ongeveer een minuut.</p>
-            <button type="button" id="wake-btn" class="btn">Applicatie starten</button>
-        </div>
-        <div id="manual" hidden>
-            <h1>{{ .Title }} staat in slaapstand</h1>
-            {{ if .Description }}<p>{{ .Description }}</p>{{ end }}
-            <p>Deze applicatie staat in slaapstand en moet door een beheerder worden gestart.</p>
-        </div>
-        <div id="error" hidden>
-            <h1>Opstarten mislukt</h1>
-            <p>Het is niet gelukt om de applicatie te starten. Probeer het later opnieuw of neem contact op met een beheerder.</p>
-        </div>
-        <p class="subtitle">Slaapstand &middot; de applicatie start koud op, sessies blijven niet bewaard.</p>
-    </div>
-    <script>
-        var MODE = {{ .Mode }};
-        function show(id) {
-            ['loading', 'confirm', 'manual', 'error'].forEach(function (s) {
-                document.getElementById(s).hidden = (s !== id);
-            });
-        }
-        function startWake() {
-            show('loading');
-            fetch('/__zad/wake', { method: 'POST' }).catch(function () {});
-        }
-        if (MODE === 'manual') {
-            show('manual');
-        } else if (MODE === 'confirm') {
-            show('confirm');
-            document.getElementById('wake-btn').addEventListener('click', startWake);
-        } else {
-            startWake();
-        }
-        // Poll status; reload as soon as the app is ready, or as soon as the response is
-        // no longer our JSON (which means the request already hit the real app).
-        setInterval(function () {
-            fetch('/__zad/status', { headers: { 'Accept': 'application/json' } })
-                .then(function (r) { return r.json(); })
-                .then(function (s) {
-                    if (s.state === 'ready') { location.reload(); }
-                    else if (s.state === 'error' && MODE !== 'manual') { show('error'); }
-                })
-                .catch(function () { location.reload(); });
-        }, 2000);
-    </script>
-</body>
-</html>`))
-
-// disabledPageTemplate is the page in front of a deployment that was switched off on
-// purpose: one sentence, plus the reason the user gave (ZAD_APP_DESCRIPTION) when there is
-// one. No spinner, no button and no script: there is nothing a visitor can do here.
-var disabledPageTemplate = template.Must(template.New("disabled").Parse(`<!DOCTYPE html>
-<html lang="nl">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="robots" content="noindex">
-    <title>{{ .Title }}</title>
-    <style>
-        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
-        body {
-            font-family: 'RijksoverheidSansWebText', Verdana, Arial, sans-serif;
-            background-color: #F1F5F9;
-            color: #1E293B;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            min-height: 100vh;
-            padding: 1rem;
-        }
-        .card {
-            background: #FFFFFF;
-            border-radius: 4px;
-            border: 1px solid #CBD5E1;
-            padding: 2.5rem 2rem;
-            max-width: 440px;
-            width: 100%;
-            text-align: center;
-        }
-        .card h1 { font-size: 1.25rem; font-weight: 700; margin-bottom: 0.75rem; }
-        .card p { font-size: 0.95rem; color: #475569; line-height: 1.5; white-space: pre-line; }
-    </style>
-</head>
-<body>
-    <div class="card">
-        <h1>Deze applicatie is uitgeschakeld</h1>
-        {{- if .Reason }}
-        <p>{{ .Reason }}</p>
-        {{- end }}
-    </div>
-</body>
-</html>`))
