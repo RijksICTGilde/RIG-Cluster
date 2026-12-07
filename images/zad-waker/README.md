@@ -46,6 +46,7 @@ Supplied by the waker ConfigMap (`<unique_name>-waker-config`) and Secret
 | `GET /__zad/ready` | `200` while the app is not back, `503` once it is (so the waker leaves the EndpointSlice). Returns to `200` when the app sleeps again |
 | `GET /__zad/status` | JSON `{state, title, description, mode, elapsed}` |
 | `POST /__zad/wake` | Start the wake (idempotent, single-flight). `403` in `manual` mode |
+| `GET /__zad/assets/<hash>/...` | The embedded NLDD files, cached forever. Served in every mode, counts as no visit and wakes nothing |
 | `GET /robots.txt` | `User-agent: * / Disallow: /` |
 | everything else | The `200` "starting" page; in `auto` a browser GET also triggers the wake |
 
@@ -56,14 +57,32 @@ Supplied by the waker ConfigMap (`<unique_name>-waker-config`) and Secret
 - **manual** — the page only informs the visitor that an admin must start the app; `POST /__zad/wake` is `403`. The waker still polls and steps out of traffic when an admin wakes the app via the UI/API.
 
 Single-flight: a hundred simultaneous visitors cause exactly one wake call to ZAD per
-sleep cycle, so one commit. On failure the wake is retried up to three times with
-backoff, then the page shows an error; a failed wake does not re-arm by itself.
+sleep cycle, so one commit. On failure the wake is retried up to three times with backoff,
+then the page shows an error.
 
-## Design
+The single-flight is released as soon as that wake is over: when the app has been back and
+sleeps again, when ZAD reports `sleep_state: sleeping` after the wake call (the sweeper
+gave up on a `waking` whose app never got ready), and 60 seconds after a failed wake, on
+the first visit or click after that pause (a visit too, because in confirm mode the error
+panel carries no button). An OPI that does not send `sleep_state` yet keeps the behaviour
+from before.
 
-The page reuses the visual language of the authorization sign-in card
-(`operations-manager/python/manifests/sidecar-authorization-wall.yaml.jinja`) so the
-two pages read as one system.
+## The pages
+
+Both pages are built with the NLDD design system (`<nldd-*>`). The bundle, the stylesheets
+and the fonts are embedded with `go:embed` and served under `/__zad/assets/<hash>/`, so the
+image needs neither a CDN nor OPI to render them: it stands in front of someone else's
+application, and for the same reason it carries no ZAD navigation bar.
+
+The Node stage of the Dockerfile fills `web/assets` from `web/package.json`, which pins
+`@nldd/design-system` on the same version as `images/keycloak-zad/theme`. A test guards
+that the two pins stay equal
+(`operations-manager/python/tests/test_zad_waker_nldd_pin.py`). Only the placeholder in
+`web/assets` is committed, so `go build` and `go test` work without Node; the tests that
+read a real asset skip when it is not there.
+
+Add an asset and the path changes by itself: the segment is a content hash over everything
+embedded, which is what makes `Cache-Control: immutable` safe.
 
 ## Registry
 
@@ -73,6 +92,9 @@ pull on ODCN.
 ## Building and publishing
 
 ```bash
+# Go tests and vet need no Node and no Docker
+cd images/zad-waker && go vet ./... && go test ./...
+
 # Local build + smoke test
 docker build -t zad-waker:test images/zad-waker/
 docker run --rm -e ZAD_WAKE_MODE=confirm -e ZAD_APP_TITLE="My app" -p 8080:8080 zad-waker:test

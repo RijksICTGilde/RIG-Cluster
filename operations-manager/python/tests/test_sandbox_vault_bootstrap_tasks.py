@@ -87,7 +87,7 @@ def sync_cmd() -> str:
     taskfile = yaml.safe_load(TASKFILE.read_text())
     cmds = taskfile["tasks"]["sandbox:sync"]["cmds"]
     assert len(cmds) == 1, "sandbox:sync verwacht nog maar 1 cmd-blok"
-    return cmds[0].replace("{{.RIG_NAMESPACE}}", "rig-system")
+    return cmds[0].replace("{{.RIG_NAMESPACE}}", "rig-system").replace("{{.SANDBOX_KUBECTL}}", "kubectl")
 
 
 def _write_executable(path: Path, content: str) -> None:
@@ -157,7 +157,7 @@ def generation_fragment() -> str:
     marker = "# Copy to final location and encrypt with SOPS using AGE key"
     before, found, _ = cmd.partition(marker)
     assert found, "de markeerregel is verdwenen uit de Taskfile-taak"
-    return before.replace("{{.RIG_NAMESPACE}}", "rig-system")
+    return before.replace("{{.RIG_NAMESPACE}}", "rig-system").replace("{{.SANDBOX_KUBECTL}}", "kubectl")
 
 
 def _run_generation(fragment: str, tmp_path: Path, *, fixed_password: str) -> str:

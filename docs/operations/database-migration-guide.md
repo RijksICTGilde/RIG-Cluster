@@ -213,8 +213,7 @@ itself is fine: that is the API you call, not the clone source.
 
 ```bash
 # Access the ODCN operations-manager
-kubectl config use-context odcn-production
-kubectl port-forward -n rig-prd-operations svc/operations-manager 9595:9595
+kubectl --context odcn-rig-production port-forward -n rig-prd-operations svc/operations-manager 9595:9595
 ```
 
 ```bash

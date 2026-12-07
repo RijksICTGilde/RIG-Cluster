@@ -23,15 +23,46 @@ import (
 // statusServer stands in for ZAD: it counts the status calls and answers whatever the
 // test currently wants the deployment's state to be. POSTs to the wake endpoint are
 // counted apart, so a test can see whether a wake call actually left the pod.
+//
+// It models sleep_state the way OPI does: a wake it accepted puts the deployment in
+// "waking", and only the sweeper (here: the test) puts it back to "sleeping". A stub that
+// kept answering "sleeping" right after accepting a wake would be the one situation that
+// cannot happen, and the one the waker reacts to.
 type statusServer struct {
 	*httptest.Server
-	calls atomic.Int64
-	wakes atomic.Int64
-	ready atomic.Bool
+	calls      atomic.Int64
+	wakes      atomic.Int64
+	ready      atomic.Bool
+	sleepState atomic.Value // awake | sleeping | waking
 }
 
 func newStatusServer() *statusServer {
 	s := &statusServer{}
+	s.sleepState.Store("sleeping")
+	s.Server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/wake") {
+			s.wakes.Add(1)
+			s.sleepState.Store("waking")
+			rw.WriteHeader(http.StatusAccepted)
+			return
+		}
+		s.calls.Add(1)
+		state := "starting"
+		sleepState, _ := s.sleepState.Load().(string)
+		if s.ready.Load() {
+			state, sleepState = "ready", "awake"
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(rw, `{"state": %q, "sleep_state": %q}`, state, sleepState)
+	}))
+	return s
+}
+
+// statusServerWithoutSleepState stands in for an OPI from before RC-119: a status answer
+// with the frozen "state" field and nothing else.
+func statusServerWithoutSleepState() *statusServer {
+	s := &statusServer{}
+	s.sleepState.Store("sleeping")
 	s.Server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/wake") {
 			s.wakes.Add(1)
@@ -39,12 +70,8 @@ func newStatusServer() *statusServer {
 			return
 		}
 		s.calls.Add(1)
-		state := "starting"
-		if s.ready.Load() {
-			state = "ready"
-		}
 		rw.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(rw, `{"state": %q, "sleep_state": "sleeping"}`, state)
+		_, _ = fmt.Fprint(rw, `{"state": "starting"}`)
 	}))
 	return s
 }
@@ -53,11 +80,16 @@ func newStatusServer() *statusServer {
 // takes milliseconds. mode is "confirm" so nothing wakes unless the test asks for it.
 func testWaker(t *testing.T, srv *statusServer, poll, idle time.Duration) *waker {
 	t.Helper()
+	return testWakerInMode(t, srv, "confirm", poll, idle)
+}
+
+func testWakerInMode(t *testing.T, srv *statusServer, mode string, poll, idle time.Duration) *waker {
+	t.Helper()
 	w := newWaker(config{
 		apiURL:       srv.URL,
 		project:      "demo",
 		deployment:   "web",
-		mode:         "confirm",
+		mode:         mode,
 		pollInterval: poll,
 		idleInterval: idle,
 	})
@@ -158,9 +190,8 @@ func TestBackToSleepStepsBackIn(t *testing.T) {
 }
 
 // TestFailedWakeStaysLatched: a wake that never reached 2xx is not re-armed by a
-// re-sleep signal -- only a completed wake cycle releases the single-flight. (The app
-// never came back, so there is no re-sleep to observe anyway; this pins that a bare
-// "starting" answer does not open the floodgates.)
+// re-sleep signal -- a status poll says nothing about a wake call that never landed.
+// What does re-arm it is errorRetryAfter; see TestFailedWakeRetriesAfterThePause.
 func TestFailedWakeStaysLatched(t *testing.T) {
 	srv := newStatusServer()
 	defer srv.Close()
@@ -461,7 +492,137 @@ func TestDisabledPageWithoutReasonHasNoEmptyParagraph(t *testing.T) {
 	w := newWaker(config{title: "web", mode: modeDisabled})
 	rec := httptest.NewRecorder()
 	w.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
-	if strings.Contains(rec.Body.String(), "<p>") {
-		t.Fatalf("without a reason the page should hold no paragraph, got %q", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `class="reden"`) {
+		t.Fatalf("without a reason the page should hold no reason element, got %q", rec.Body.String())
+	}
+}
+
+// TestExpiredWakeRearms is RC-494: the waker asked for a wake, the app never became
+// ready (a readiness probe that always fails, say), the sweeper put the deployment back
+// to sleep -- and the waker stayed latched. On production that lasted three days: every
+// visitor got the page, nobody got a wake call. ZAD reporting the deployment asleep
+// again after the wake call means that wake is over, so the next visit wakes afresh.
+func TestExpiredWakeRearms(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := testWakerInMode(t, srv, "auto", 20*time.Millisecond, 20*time.Millisecond)
+
+	// The first visitor's wake. The deployment goes to "waking" and never gets ready.
+	w.handlePage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	waitFor(t, 2*time.Second, "the first wake to reach ZAD", func() bool { return srv.wakes.Load() == 1 })
+	waitFor(t, 2*time.Second, "a status poll after that wake", func() bool { return srv.calls.Load() >= 1 })
+	if !w.wakeRequested.Load() {
+		t.Fatal("a wake in progress must stay latched while ZAD reports waking")
+	}
+
+	// The sweeper gives up on the wake and puts the deployment back to sleep.
+	srv.sleepState.Store("sleeping")
+	waitFor(t, 2*time.Second, "the waker to release the expired wake", func() bool {
+		return !w.wakeRequested.Load()
+	})
+
+	// The proof: the next visitor's wake reaches ZAD a second time.
+	w.handlePage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	waitFor(t, 2*time.Second, "the second wake to reach ZAD", func() bool { return srv.wakes.Load() == 2 })
+}
+
+// TestSleepingFromBeforeTheWakeDoesNotRearm is the race that makes the release above
+// dangerous: a status poll that left before the wake call returned is still carrying
+// "sleeping" from before the wake. Acting on it would release the single-flight on the
+// first poll after every wake, so every single visitor would wake the deployment again.
+func TestSleepingFromBeforeTheWakeDoesNotRearm(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("the wake should have reached ZAD once, got %d", got)
+	}
+	departed := w.wakeDoneAt.Load() - int64(time.Millisecond)
+
+	w.releaseExpiredWake(departed, "sleeping")
+
+	if !w.wakeRequested.Load() {
+		t.Fatal("a status fetched before the wake call returned must not release the single-flight")
+	}
+	w.wake()
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("a stale sleeping answer must not cause a second wake, got %d calls", got)
+	}
+}
+
+// TestOldOpiWithoutSleepStateStaysLatched: sleep_state arrived in RC-119, so an older OPI
+// does not send it. Without that field the waker behaves exactly as it did, and only the
+// ready-to-sleeping transition releases the wake.
+func TestOldOpiWithoutSleepStateStaysLatched(t *testing.T) {
+	srv := statusServerWithoutSleepState()
+	defer srv.Close()
+	w := testWakerInMode(t, srv, "auto", 20*time.Millisecond, 20*time.Millisecond)
+
+	w.handlePage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	waitFor(t, 2*time.Second, "the wake to reach ZAD", func() bool { return srv.wakes.Load() == 1 })
+	waitFor(t, 2*time.Second, "several status polls after the wake", func() bool { return srv.calls.Load() >= 3 })
+
+	if !w.wakeRequested.Load() {
+		t.Fatal("an answer without sleep_state must not release the single-flight")
+	}
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("exactly one wake per sleep cycle, got %d", got)
+	}
+}
+
+// TestFailedWakeRetriesAfterThePause: an OPI that was briefly unreachable used to disable
+// a waker for the rest of its pod life. ZAD repairs itself, so after errorRetryAfter the
+// next visit tries again -- and not before, or a down OPI gets a wake call per visitor.
+func TestFailedWakeRetriesAfterThePause(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	// The state a wake leaves behind when OPI did not answer three times over.
+	w.wakeRequested.Store(true)
+	w.state.Store("error")
+	w.wakeFailedAt.Store(time.Now().UnixNano())
+
+	w.wake()
+	if got := srv.wakes.Load(); got != 0 {
+		t.Fatalf("a wake that just failed must not be retried at once, got %d calls", got)
+	}
+
+	w.wakeFailedAt.Store(time.Now().Add(-errorRetryAfter - time.Second).UnixNano())
+	w.wake()
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("after the pause the next visit should wake again, got %d calls", got)
+	}
+	if w.currentState() != "waking" {
+		t.Fatalf("state should be waking after the retry, got %q", w.currentState())
+	}
+}
+
+// TestConfirmModeRetriesTheFailedWakeOnTheNextVisit: in confirm mode nothing calls wake
+// until the button is pressed, and that button is not on the page while the error panel
+// is the open one. The visit itself therefore has to re-arm, or a briefly unreachable OPI
+// switches that waker off for the rest of the pod's life -- confirm is the default mode.
+func TestConfirmModeRetriesTheFailedWakeOnTheNextVisit(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", title: "web", mode: "confirm"})
+	handler := w.routes()
+
+	// What a wake leaves behind when OPI did not answer, longer ago than the pause.
+	w.wakeRequested.Store(true)
+	w.state.Store("error")
+	w.wakeFailedAt.Store(time.Now().Add(-errorRetryAfter - time.Second).UnixNano())
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if open := openPanel(t, rec.Body.String()); open != "confirm" {
+		t.Fatalf("after the pause the visitor should get the button back, got the %s panel", open)
+	}
+
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/__zad/wake", nil))
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("the click after the pause should reach ZAD, got %d wake calls", got)
 	}
 }

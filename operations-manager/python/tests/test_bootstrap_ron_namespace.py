@@ -42,6 +42,7 @@ def _render(shell: str, cluster: str, dry_run: str = "false") -> str:
     """De taak met zijn template-variabelen ingevuld, zoals task ze zou invullen."""
     return (
         shell.replace("{{.CLUSTER}}", cluster)
+        .replace("{{.KUBECTL}}", "kubectl")
         .replace("{{.DRY_RUN}}", dry_run)
         .replace("{{.KEY_FILE}}", "security/key.txt")
         .replace("{{.RIG_NAMESPACE}}", "rig-prd-operations")

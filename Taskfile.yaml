@@ -14,6 +14,11 @@ vars:
   # Cluster configuration - can be overridden by .env-taskfile-current or environment variables
   KIND_CLUSTER_NAME: '{{default "rig-sandbox" .KIND_CLUSTER_NAME}}'
   RIG_NAMESPACE: '{{default "rig-system" .RIG_NAMESPACE}}'
+  # Clustertaken geven hun context expliciet mee; sandbox krijgt zijn eigen context
+  KUBE_CONTEXT: '{{default "geen-cluster-geselecteerd-kies-met-task-select-cluster" .KUBE_CONTEXT}}'
+  KUBECTL: 'kubectl --context {{.KUBE_CONTEXT}}'
+  SANDBOX_CONTEXT: 'kind-{{.KIND_CLUSTER_NAME}}'
+  SANDBOX_KUBECTL: 'kubectl --context {{.SANDBOX_CONTEXT}}'
   # Sandbox-builds draaien vaak op een gedeelde server naast andere sessies en het
   # kind-cluster. Een aparte builder met een geheugengrens houdt de build binnen zijn
   # eigen ruimte en houdt tegelijk de buildcache vast. Zie sandbox:build-builder.
@@ -149,6 +154,55 @@ tasks:
       - echo -e "\n✅  All preconditions have been met.\n"
     silent: true
 
+  kube:check-context:
+    internal: true
+    silent: true
+    interactive: true
+    summary: |
+      De grendel voor een taak die naar een echt cluster schrijft: hij toetst dat het
+      account in de context van dit cluster er iets mag, en vraagt om een bevestiging.
+      Sandbox en wegwerpclusters komen er zonder vraag door.
+
+      STAGING_CONFIRM=staging en PRODUCTION_CONFIRM=productie slaan de vraag over.
+    cmds:
+      - |
+        # CONTEXT_CHECKED=true: de aanroepende taak heeft de grendel al gehad, dus geen
+        # tweede vraag. Alleen als taakvariabele, want Task leest een env-var met dezelfde
+        # naam ook als variabele: dan zet een export de grendel uit.
+        if [ "{{.CONTEXT_CHECKED}}" = "true" ] && [ -z "${CONTEXT_CHECKED:-}" ]; then exit 0; fi
+        case "{{.CLUSTER_TYPE}}" in
+          odcn-staging)
+            WOORD=staging
+            BEVESTIGING="${STAGING_CONFIRM:-}"
+            # Staging en productie zitten op dezelfde cluster en dus achter dezelfde
+            # context; de groepen zeggen of dit account in de tenant rig-staging mag.
+            GROEPEN="$({{.KUBECTL}} auth whoami -o jsonpath='{.status.userInfo.groups}' 2>/dev/null || true)"
+            if ! echo "$GROEPEN" | grep -q 'rig-staging-admin-group'; then
+              echo "❌ Dit account zit niet in rig-staging-admin-group. Verkeerde context {{.KUBE_CONTEXT}}?"
+              exit 1
+            fi
+            ;;
+          odcn-production)
+            WOORD=productie
+            BEVESTIGING="${PRODUCTION_CONFIRM:-}"
+            if [ "$({{.KUBECTL}} auth can-i create secrets -n {{.RIG_NAMESPACE}} 2>/dev/null)" != "yes" ]; then
+              echo "❌ Dit account mag niets in {{.RIG_NAMESPACE}} via context {{.KUBE_CONTEXT}}."
+              echo "   Log opnieuw in op productie, of kies een ander cluster."
+              exit 1
+            fi
+            ;;
+          *)
+            exit 0
+            ;;
+        esac
+        echo "Context: {{.KUBE_CONTEXT}}"
+        echo "Doel:    {{.CLUSTER_TYPE}}, namespace {{.RIG_NAMESPACE}}"
+        if [ "$BEVESTIGING" != "$WOORD" ]; then
+          printf "Typ '%s' om door te gaan: " "$WOORD"
+          read -r ANTWOORD
+          [ "$ANTWOORD" = "$WOORD" ] || { echo "Afgebroken."; exit 1; }
+        fi
+
   prepare-argocd-operator:
     desc: "Download and prepare a customized ArgoCD operator"
     vars:
@@ -161,6 +215,8 @@ tasks:
       - sh: '[ "{{.APPLY}}" != "true" ] || case "{{.CLUSTER_TYPE}}" in odcn-*) false ;; *) true ;; esac'
         msg: "Niet op ODCN ({{.CLUSTER_TYPE}}): de ArgoCD-operator is daar van het platform. Gebruik APPLY=false om alleen het manifest te maken."
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         echo "Preparing ArgoCD Operator version {{.VERSION}}..."
 
@@ -173,13 +229,13 @@ tasks:
         mkdir -p $TEMP_DIR
 
         # Check if Prometheus CRD exists
-        if ! kubectl get crd prometheuses.monitoring.coreos.com &>/dev/null; then
+        if ! {{.KUBECTL}} get crd prometheuses.monitoring.coreos.com &>/dev/null; then
           echo "⚠️  WARNING: Prometheus CRD not found in the cluster."
           echo "⚠️  This is required by the ArgoCD operator. Applying fake Prometheus CRD as a workaround."
           echo "⚠️  Note: This is only a temporary solution. For production, install Prometheus Operator properly."
 
           # Apply the fake Prometheus CRD
-          kubectl apply -f bootstrap/crd/prometheus/fake-prometheus.yaml
+          {{.KUBECTL}} apply -f bootstrap/crd/prometheus/fake-prometheus.yaml
 
           echo "✅ Fake Prometheus CRD applied successfully."
         else
@@ -187,11 +243,11 @@ tasks:
         fi
 
         # Check if cert-manager Issuer CRD exists
-        if ! kubectl get crd issuers.cert-manager.io &>/dev/null; then
+        if ! {{.KUBECTL}} get crd issuers.cert-manager.io &>/dev/null; then
           echo "⚠️  WARNING: cert-manager Issuer CRD not found in the cluster."
           echo "⚠️  Applying fake cert-manager CRD so Issuer resources can be created."
 
-          kubectl apply -f bootstrap/crd/cert-manager/fake-cert-manager.yaml
+          {{.KUBECTL}} apply -f bootstrap/crd/cert-manager/fake-cert-manager.yaml
 
           echo "✅ Fake cert-manager CRD applied successfully."
         else
@@ -241,11 +297,11 @@ tasks:
         # Apply to cluster if requested
         if [[ "{{.APPLY}}" == "true" ]]; then
           echo "Applying ArgoCD operator to cluster..."
-          kubectl replace --force -f "$OUTPUT_FILE"
+          {{.KUBECTL}} replace --force -f "$OUTPUT_FILE"
           echo "✅ ArgoCD operator applied to cluster"
         else
           echo "To apply this to your cluster, run:"
-          echo "kubectl replace --force -f {{.OUTPUT_DIR}}/argocd-operator-install.yaml"
+          echo "{{.KUBECTL}} replace --force -f {{.OUTPUT_DIR}}/argocd-operator-install.yaml"
         fi
 
         # Clean up
@@ -523,7 +579,7 @@ tasks:
     desc: "Eén veld in een secret vervangen (genereren of zelf opgeven), zonder de rest te roteren"
     interactive: true
     cmds:
-      - uv run --project operations-manager/python python scripts/edit-secret.py {{.CLI_ARGS}}
+      - uv run --project operations-manager/python python scripts/edit-secret.py --context {{.KUBE_CONTEXT}} {{.CLI_ARGS}}
 
   cmp-sops-role-backfill:
     desc: "Eenmalig: zet de Role die de CMP het sleutel-secret laat lezen in elke bestaande namespace die er een heeft"
@@ -546,9 +602,11 @@ tasks:
       # uit zijn mount. De tenant-sidecar hoort daar niets te mogen.
       SKIP_NAMESPACES: '{{default "rig-prd-operations rig-prd-ron rig-system rig-ron" .SKIP_NAMESPACES}}'
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         # Op naam zoeken gaat met een field-selector: 'get secret <naam> --all-namespaces' weigert kubectl.
-        NAMESPACES=$(kubectl get secret --all-namespaces --field-selector metadata.name=sops-age-key -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}')
+        NAMESPACES=$({{.KUBECTL}} get secret --all-namespaces --field-selector metadata.name=sops-age-key -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}')
         if [ -z "$NAMESPACES" ]; then
           echo "geen namespace met een sops-age-key gevonden"
           exit 0
@@ -572,7 +630,7 @@ tasks:
         fi
 
         for NS in $NAMESPACES; do
-          kubectl apply -f - <<EOF
+          {{.KUBECTL}} apply -f - <<EOF
         apiVersion: rbac.authorization.k8s.io/v1
         kind: Role
         metadata:
@@ -642,6 +700,8 @@ tasks:
       - task: _check-key-file
         vars: {KEY_FILE: '{{.KEY_FILE}}'}
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
 
         echo "🚀 Bootstrapping minimal RIG Cluster with source type: {{.CLUSTER}}"
@@ -661,29 +721,29 @@ tasks:
         if [[ "{{.PAUSE_PRUNE}}" == "true" ]]; then
           RENDERED="$(printf '%s\n' "$RENDERED" | yq '(select(.kind == "Application" and .spec.syncPolicy.automated != null) | .spec.syncPolicy.automated.prune) = false')"
         fi
-        printf '%s\n' "$RENDERED" | kubectl apply $KUBECTL_FLAGS -f -
+        printf '%s\n' "$RENDERED" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
 
         # De repo-credentials van ArgoCD uit de secrets-repo, na de overlay omdat die de
         # namespace aanmaakt. ArgoCD pakt een repository-secret op zodra het er staat.
         # De overlay bevat ook de OPI, dus diens env-secret hoort er meteen bij.
         if [ -n "{{.SECRETS_DIR}}" ]; then
-          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec "{{.SECRETS_DIR}}/bootstrap" | kubectl apply $KUBECTL_FLAGS -f -
-          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" sops --decrypt "{{.SECRETS_DIR}}/operations-manager/operations-manager-env-secrets.yaml" | kubectl apply $KUBECTL_FLAGS -f -
+          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec "{{.SECRETS_DIR}}/bootstrap" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
+          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" sops --decrypt "{{.SECRETS_DIR}}/operations-manager/operations-manager-env-secrets.yaml" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
         fi
 
         # De sleutel voor de CMP in de platformnamespace. Alleen aanmaken als hij er nog
         # niet is, om dezelfde reden als bij de ron-namespace hieronder. Het managed-by-label
         # gaat er net als daar pas na het aanmaken op (Kyverno); op productie staat het al.
         if [[ "{{.DRY_RUN}}" != "true" ]]; then
-          kubectl label namespace {{.RIG_NAMESPACE}} argocd.argoproj.io/managed-by={{.RIG_NAMESPACE}} --overwrite
+          {{.KUBECTL}} label namespace {{.RIG_NAMESPACE}} argocd.argoproj.io/managed-by={{.RIG_NAMESPACE}} --overwrite
           task wait-namespace-rights NAMESPACE={{.RIG_NAMESPACE}}
-          if kubectl get secret sops-age-key -n {{.RIG_NAMESPACE}} >/dev/null 2>&1; then
+          if {{.KUBECTL}} get secret sops-age-key -n {{.RIG_NAMESPACE}} >/dev/null 2>&1; then
             echo "secret sops-age-key staat al in {{.RIG_NAMESPACE}}, ongemoeid gelaten"
           else
-            kubectl create secret generic sops-age-key \
+            {{.KUBECTL}} create secret generic sops-age-key \
               --from-file=key={{.KEY_FILE}} \
               -n {{.RIG_NAMESPACE}} \
-              --dry-run=client -o yaml | kubectl apply -f -
+              --dry-run=client -o yaml | {{.KUBECTL}} apply -f -
             echo "secret sops-age-key aangemaakt in {{.RIG_NAMESPACE}}"
           fi
         fi
@@ -697,38 +757,38 @@ tasks:
         # elke create die het label al draagt - zelfde omweg als OPI bij
         # tenant-namespaces (project_manager, "apply the label after creating").
         if [ -f "bootstrap/rig-system/kustomize/overlays/{{.CLUSTER}}/namespace-ron.yaml" ]; then
-          kubectl apply $KUBECTL_FLAGS -f "bootstrap/rig-system/kustomize/overlays/{{.CLUSTER}}/namespace-ron.yaml"
+          {{.KUBECTL}} apply $KUBECTL_FLAGS -f "bootstrap/rig-system/kustomize/overlays/{{.CLUSTER}}/namespace-ron.yaml"
           RON_NAMESPACE="$(yq '.metadata.name' "bootstrap/rig-system/kustomize/overlays/{{.CLUSTER}}/namespace-ron.yaml")"
           # Geen sleutelsecret: ron-infrastructure rendert op de platform-plugin sinds RC-351.
           if [[ "{{.DRY_RUN}}" != "true" ]]; then
-            kubectl label namespace "$RON_NAMESPACE" argocd.argoproj.io/managed-by={{.RIG_NAMESPACE}} --overwrite
+            {{.KUBECTL}} label namespace "$RON_NAMESPACE" argocd.argoproj.io/managed-by={{.RIG_NAMESPACE}} --overwrite
           fi
         fi
 
         # Wait for ArgoCD operator to create deployments, then restart to pick up config
         if [[ "{{.DRY_RUN}}" != "true" ]]; then
           echo "Waiting for ArgoCD deployments to be created by the operator..."
-          until kubectl get deployment argocd-repo-server -n {{.RIG_NAMESPACE}} &>/dev/null; do
+          until {{.KUBECTL}} get deployment argocd-repo-server -n {{.RIG_NAMESPACE}} &>/dev/null; do
             sleep 5
           done
-          until kubectl get deployment argocd-server -n {{.RIG_NAMESPACE}} &>/dev/null; do
+          until {{.KUBECTL}} get deployment argocd-server -n {{.RIG_NAMESPACE}} &>/dev/null; do
             sleep 5
           done
           echo "Restarting ArgoCD deployments to apply configuration changes..."
-          kubectl rollout restart deployment/argocd-repo-server -n {{.RIG_NAMESPACE}}
-          kubectl rollout restart deployment/argocd-server -n {{.RIG_NAMESPACE}}
+          {{.KUBECTL}} rollout restart deployment/argocd-repo-server -n {{.RIG_NAMESPACE}}
+          {{.KUBECTL}} rollout restart deployment/argocd-server -n {{.RIG_NAMESPACE}}
 
           # 300s, niet 120s: op een verse cluster moeten de argocd-image en de cmp-sidecar
           # nog gepulld worden. Gemeten op de dev-server duurde alleen dat al ~2,5 minuut,
           # waardoor sandbox:setup afbrak op een rollout die daarna gewoon slaagde.
           echo "Waiting for ArgoCD repo server (incl. CMP sidecar) to be ready..."
-          kubectl rollout status deployment/argocd-repo-server -n {{.RIG_NAMESPACE}} --timeout=300s
+          {{.KUBECTL}} rollout status deployment/argocd-repo-server -n {{.RIG_NAMESPACE}} --timeout=300s
 
           echo "Waiting for ArgoCD server to be ready..."
-          kubectl rollout status deployment/argocd-server -n {{.RIG_NAMESPACE}} --timeout=300s
+          {{.KUBECTL}} rollout status deployment/argocd-server -n {{.RIG_NAMESPACE}} --timeout=300s
 
           echo "Waiting for ArgoCD application controller to be ready..."
-          kubectl rollout status statefulset/argocd-application-controller -n {{.RIG_NAMESPACE}} --timeout=120s
+          {{.KUBECTL}} rollout status statefulset/argocd-application-controller -n {{.RIG_NAMESPACE}} --timeout=120s
         fi
 
         echo "✅ Bootstrap applied successfully!"
@@ -736,6 +796,7 @@ tasks:
       - task: argocd:trust-git-signing-key
         vars:
           DRY_RUN: '{{.DRY_RUN}}'
+          CONTEXT_CHECKED: "true"
     silent: true
 
   bootstrap-backup-destination:
@@ -754,9 +815,11 @@ tasks:
       - task: _check-key-file
         vars: {KEY_FILE: '{{.KEY_FILE}}'}
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
 
-        echo "📦 Applying backup-destination overlay '{{.CLUSTER}}' to context: $(kubectl config current-context)"
+        echo "📦 Applying backup-destination overlay '{{.CLUSTER}}' to context: {{.KUBE_CONTEXT}}"
 
         # Set flags for kubectl apply
         KUBECTL_FLAGS=""
@@ -769,16 +832,16 @@ tasks:
         MANIFEST="$(SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec infrastructure/bootstrap/infrastructure/backup-destination/controller/overlays/{{.CLUSTER}} --load-restrictor LoadRestrictionsNone)"
         # Eerst de namespace en dan de rest: in een tenant komen de rechten erin pas een
         # paar seconden na het aanmaken (zie wait-namespace-rights).
-        echo "$MANIFEST" | yq 'select(.kind == "Namespace")' | kubectl apply $KUBECTL_FLAGS -f -
+        echo "$MANIFEST" | yq 'select(.kind == "Namespace")' | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
         if [[ "{{.DRY_RUN}}" != "true" ]]; then
           task wait-namespace-rights NAMESPACE="$(echo "$MANIFEST" | yq 'select(.kind == "Namespace") | .metadata.name')"
         fi
-        echo "$MANIFEST" | kubectl apply $KUBECTL_FLAGS -f -
+        echo "$MANIFEST" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
 
         # Met SECRETS_DIR staat het root-secret in de secrets-repo (task
         # generate-backup-destination-secret), na de overlay omdat die de namespace aanmaakt.
         if [ -n "{{.SECRETS_DIR}}" ]; then
-          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec "{{.SECRETS_DIR}}/backup-destination" | kubectl apply $KUBECTL_FLAGS -f -
+          SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec "{{.SECRETS_DIR}}/backup-destination" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f -
         fi
 
         echo "✅ backup-destination ({{.CLUSTER}}) applied successfully!"
@@ -790,13 +853,15 @@ tasks:
     requires:
       vars: [ZONE, NAME, TYPE, CONTENT]
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         # De scripts zitten niet in de image (.dockerignore), dus ze gaan naar /tmp in de
         # pod, zoals in docs/sandbox/sandbox-wildcard-cert-renewal.md. De TransIP-gegevens komen
         # uit de omgeving van die pod.
-        POD="$(kubectl -n {{.RIG_NAMESPACE}} get pod -l app=operations-manager -o jsonpath='{.items[0].metadata.name}')"
-        kubectl -n {{.RIG_NAMESPACE}} cp operations-manager/python/scripts/transip_set_dns.py "$POD:/tmp/transip_set_dns.py"
-        kubectl -n {{.RIG_NAMESPACE}} exec "$POD" -- python /tmp/transip_set_dns.py --zone "{{.ZONE}}" --name "{{.NAME}}" --type "{{.TYPE}}" --content "{{.CONTENT}}" --expire {{default "60" .EXPIRE}} {{.CLI_ARGS}}
+        POD="$({{.KUBECTL}} -n {{.RIG_NAMESPACE}} get pod -l app=operations-manager -o jsonpath='{.items[0].metadata.name}')"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} cp operations-manager/python/scripts/transip_set_dns.py "$POD:/tmp/transip_set_dns.py"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} exec "$POD" -- python /tmp/transip_set_dns.py --zone "{{.ZONE}}" --name "{{.NAME}}" --type "{{.TYPE}}" --content "{{.CONTENT}}" --expire {{default "60" .EXPIRE}} {{.CLI_ARGS}}
 
   dns:delete:
     desc: "Verwijder een DNS-record bij TransIP vanuit de OPI-pod van het geselecteerde cluster (eerst met -- --dry-run kijken)"
@@ -804,10 +869,12 @@ tasks:
     requires:
       vars: [ZONE, NAME, TYPE]
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
-        POD="$(kubectl -n {{.RIG_NAMESPACE}} get pod -l app=operations-manager -o jsonpath='{.items[0].metadata.name}')"
-        kubectl -n {{.RIG_NAMESPACE}} cp operations-manager/python/scripts/transip_delete_dns.py "$POD:/tmp/transip_delete_dns.py"
-        kubectl -n {{.RIG_NAMESPACE}} exec "$POD" -- python /tmp/transip_delete_dns.py --zone "{{.ZONE}}" --name "{{.NAME}}" --type "{{.TYPE}}" {{.CLI_ARGS}}
+        POD="$({{.KUBECTL}} -n {{.RIG_NAMESPACE}} get pod -l app=operations-manager -o jsonpath='{.items[0].metadata.name}')"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} cp operations-manager/python/scripts/transip_delete_dns.py "$POD:/tmp/transip_delete_dns.py"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} exec "$POD" -- python /tmp/transip_delete_dns.py --zone "{{.ZONE}}" --name "{{.NAME}}" --type "{{.TYPE}}" {{.CLI_ARGS}}
 
   secrets-overview:
     desc: "Schrijf de geheimen van het geselecteerde cluster leesbaar naar secrets-overview-<cluster>.yaml (gitignored); ruim het daarna op"
@@ -850,7 +917,7 @@ tasks:
         # aanmaken van een namespace (gemeten 19 oktober 2026: 2 s). Wie meteen iets in
         # die namespace zet, krijgt Forbidden.
         for i in $(seq 1 30); do
-          [ "$(kubectl auth can-i create secrets -n {{.NAMESPACE}} 2>/dev/null)" = "yes" ] && exit 0
+          [ "$({{.KUBECTL}} auth can-i create secrets -n {{.NAMESPACE}} 2>/dev/null)" = "yes" ] && exit 0
           sleep 2
         done
         echo "❌ na 60 s nog geen rechten in {{.NAMESPACE}}"
@@ -871,6 +938,8 @@ tasks:
   install-cnpg-operator:
     desc: "Install CloudNativePG operator for PostgreSQL"
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         echo "========================================="
         echo "Installing CloudNativePG operator"
@@ -878,23 +947,23 @@ tasks:
         echo ""
 
         # Check if operator is already installed
-        if kubectl get deployment -n cnpg-system cnpg-controller-manager 2>/dev/null; then
+        if {{.KUBECTL}} get deployment -n cnpg-system cnpg-controller-manager 2>/dev/null; then
           echo "✅ CloudNativePG operator already installed"
           exit 0
         fi
 
         echo "📦 Installing CloudNativePG operator v1.30.2..."
-        kubectl apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
+        {{.KUBECTL}} apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
         echo ""
         echo "⏳ Waiting for operator to be ready..."
-        kubectl wait --for=condition=Available --timeout=300s \
+        {{.KUBECTL}} wait --for=condition=Available --timeout=300s \
           deployment/cnpg-controller-manager -n cnpg-system
 
         echo ""
         echo "✅ CloudNativePG operator installed successfully!"
         echo ""
-        echo "Verify with: kubectl get pods -n cnpg-system"
+        echo "Verify with: {{.KUBECTL}} get pods -n cnpg-system"
     silent: true
 
   sandbox:routing-bootstrap:
@@ -913,17 +982,17 @@ tasks:
         # GatewayClass kan pas als zijn CRD uit datzelfde manifest Established is.
         RENDER=$(mktemp)
         kustomize build "$ROUTING/platform/sandboxed-local/envoy-gateway" > "$RENDER"
-        kubectl apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
-        kubectl wait --for=condition=Established --timeout=120s \
+        {{.SANDBOX_KUBECTL}} apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
+        {{.SANDBOX_KUBECTL}} wait --for=condition=Established --timeout=120s \
           crd/gatewayclasses.gateway.networking.k8s.io crd/gateways.gateway.networking.k8s.io \
           crd/httproutes.gateway.networking.k8s.io crd/listenersets.gateway.networking.k8s.io
-        kubectl apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
+        {{.SANDBOX_KUBECTL}} apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
         rm -f "$RENDER"
-        kubectl wait --for=condition=Available --timeout=300s deployment/envoy-gateway -n envoy-gateway-system
+        {{.SANDBOX_KUBECTL}} wait --for=condition=Available --timeout=300s deployment/envoy-gateway -n envoy-gateway-system
 
         # ingress-nginx gaat er op termijn uit. Dat is deze regel, plus de drie mappen
         # platform/sandboxed-local/ingress-nginx, sandboxed-local/ingress en base/ingress.
-        kustomize build "$ROUTING/platform/sandboxed-local/ingress-nginx" | kubectl apply -f -
+        kustomize build "$ROUTING/platform/sandboxed-local/ingress-nginx" | {{.SANDBOX_KUBECTL}} apply -f -
       - |
         # DE STAND UIT GIT, eenmalig op een vers cluster. Geen wisselstap: de Application
         # routing-infrastructure neemt deze resources over zodra ArgoCD er is en is vanaf dan
@@ -939,7 +1008,7 @@ tasks:
         # wait hieronder is de echte poort.
         RENDER=$(mktemp)
         kustomize build infrastructure/bootstrap/routing/sandboxed-local > "$RENDER"
-        kubectl apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
+        {{.SANDBOX_KUBECTL}} apply --server-side -f "$RENDER" 2>&1 | grep -v "^serverside-applied" || true
         rm -f "$RENDER"
 
         echo "Wachten tot de ingang verkeer aanneemt..."
@@ -947,12 +1016,12 @@ tasks:
         # een lege waarde zou de wait op de verkeerde ingang laten wachten.
         STAND=$(yq '.components[0]' infrastructure/bootstrap/routing/sandboxed-local/kustomization.yaml | sed 's|.*/||')
         if [ "$STAND" = "gateway" ]; then
-          kubectl wait --for=condition=Programmed --timeout=300s gateway/rig-gateway -n rig-gateway
+          {{.SANDBOX_KUBECTL}} wait --for=condition=Programmed --timeout=300s gateway/rig-gateway -n rig-gateway
         else
-          until kubectl get pods -n ingress-nginx --selector=app.kubernetes.io/component=controller -o name 2>/dev/null | grep -q .; do
+          until {{.SANDBOX_KUBECTL}} get pods -n ingress-nginx --selector=app.kubernetes.io/component=controller -o name 2>/dev/null | grep -q .; do
             sleep 5
           done
-          kubectl wait --namespace ingress-nginx --for=condition=ready pod \
+          {{.SANDBOX_KUBECTL}} wait --namespace ingress-nginx --for=condition=ready pod \
             --selector=app.kubernetes.io/component=controller --timeout=300s
         fi
 
@@ -1132,17 +1201,19 @@ tasks:
       - *selected_cluster_guard
       - *age_key_file_guard
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         set -o pipefail
         echo "Updating operations-manager deployment..."
-        TEMPLATE="kubectl get deployment operations-manager -n {{.RIG_NAMESPACE}} -o jsonpath={.spec.template}"
+        TEMPLATE="{{.KUBECTL}} get deployment operations-manager -n {{.RIG_NAMESPACE}} -o jsonpath={.spec.template}"
         VOOR=$($TEMPLATE 2>/dev/null | shasum)
         UIT=""
         # Met SECRETS_DIR draagt de overlay het env-secret niet zelf.
         if [ -n "{{.SECRETS_DIR}}" ]; then
-          UIT=$(SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" sops --decrypt "{{.SECRETS_DIR}}/operations-manager/operations-manager-env-secrets.yaml" | kubectl apply $KUBECTL_FLAGS -f - 2>&1) || { echo "$UIT"; exit 1; }
+          UIT=$(SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" sops --decrypt "{{.SECRETS_DIR}}/operations-manager/operations-manager-env-secrets.yaml" | {{.KUBECTL}} apply $KUBECTL_FLAGS -f - 2>&1) || { echo "$UIT"; exit 1; }
         fi
-        UIT2=$(SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec bootstrap/rig-system/kustomize/operations-manager/overlays/{{.CLUSTER}} --load-restrictor LoadRestrictionsNone | kubectl apply $KUBECTL_FLAGS -f - 2>&1) || { echo "$UIT"; echo "$UIT2"; exit 1; }
+        UIT2=$(SOPS_AGE_KEY="$(sed -n '3p' {{.KEY_FILE}})" kustomize build --enable-alpha-plugins --enable-exec bootstrap/rig-system/kustomize/operations-manager/overlays/{{.CLUSTER}} --load-restrictor LoadRestrictionsNone | {{.KUBECTL}} apply $KUBECTL_FLAGS -f - 2>&1) || { echo "$UIT"; echo "$UIT2"; exit 1; }
         UIT=$(printf '%s\n%s\n' "$UIT" "$UIT2" | sed '/^$/d')
         echo "$UIT"
         NA=$($TEMPLATE 2>/dev/null | shasum)
@@ -1153,14 +1224,14 @@ tasks:
         # 3 november met SECRET_KEY op staging.
         if [ "{{.CLUSTER}}" = "sandboxed-local" ]; then
           # De sandbox-overlay houdt de tag van zijn laatste configure: apply ziet vaak niets.
-          kubectl rollout restart deployment operations-manager -n {{.RIG_NAMESPACE}}
+          {{.KUBECTL}} rollout restart deployment operations-manager -n {{.RIG_NAMESPACE}}
         elif [ "$VOOR" != "$NA" ]; then
           echo "De pod-template is gewijzigd; Kubernetes rolt zelf uit (geen restart nodig)."
         # Geen grep -q: die stopt bij de eerste match, en met pipefail maakt de SIGPIPE van
         # echo de hele pipeline non-zero. Dan wordt deze tak soms overgeslagen (1 op 300).
         elif echo "$UIT" | grep -E '^(secret/operations-manager-(env-secrets|access)|configmap/operations-manager-config) configured' >/dev/null; then
           echo "Alleen een secret of de configmap is gewijzigd; herstart zodat de pod de nieuwe waarden laadt."
-          kubectl rollout restart deployment operations-manager -n {{.RIG_NAMESPACE}}
+          {{.KUBECTL}} rollout restart deployment operations-manager -n {{.RIG_NAMESPACE}}
         else
           echo "Niets gewijzigd voor de pod; geen herstart."
         fi
@@ -1658,21 +1729,25 @@ tasks:
   schotten:kyverno:
     desc: "Install Kyverno en zet de ZAD-policies in waarschuwmodus op het huidige cluster"
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         # De versie staat alleen in .github/workflows/aanvalsproef.yml, zodat de CI-toets en
         # een handmatige uitrol dezelfde Kyverno draaien.
         KYVERNO_VERSION=$(yq '.env.KYVERNO_VERSION' .github/workflows/aanvalsproef.yml)
-        kubectl apply -f "https://github.com/kyverno/kyverno/releases/download/v${KYVERNO_VERSION}/install.yaml"
-        kubectl -n kyverno rollout status deployment/kyverno-admission-controller --timeout=300s
-        kubectl apply -k infrastructure/bootstrap/infrastructure/kyverno/policies/base
-        kubectl get clusterpolicy
+        {{.KUBECTL}} apply -f "https://github.com/kyverno/kyverno/releases/download/v${KYVERNO_VERSION}/install.yaml"
+        {{.KUBECTL}} -n kyverno rollout status deployment/kyverno-admission-controller --timeout=300s
+        {{.KUBECTL}} apply -k infrastructure/bootstrap/infrastructure/kyverno/policies/base
+        {{.KUBECTL}} get clusterpolicy
     silent: true
 
   schotten:falco:
     desc: "Zet Falco met de ZAD-regels op het huidige cluster (runtime-detectie)"
     cmds:
-      - kubectl apply -n rig-system -k infrastructure/bootstrap/infrastructure/falco/controller/base
-      - kubectl -n rig-system rollout status daemonset/falco --timeout=300s
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
+      - "{{.KUBECTL}} apply -n rig-system -k infrastructure/bootstrap/infrastructure/falco/controller/base"
+      - "{{.KUBECTL}} -n rig-system rollout status daemonset/falco --timeout=300s"
     silent: true
 
   publish-e2e-allservices:
@@ -1804,7 +1879,7 @@ tasks:
     dir: operations-manager/python
     vars:
       DOELURL: '{{default "https://zad.sandbox.rijksapp.dev" .DOELURL}}'
-      KUBECTL: kubectl --context kind-rig-sandbox -n rig-system --request-timeout=60s
+      KUBECTL: kubectl --context {{.SANDBOX_CONTEXT}} -n rig-system --request-timeout=60s
     cmds:
       # Het token gaat in het env-secret van OPI en niet in git: dat secret heeft geen
       # ArgoCD-eigenaar, dus een patch blijft staan tot security-proof:sandbox-af hem leegt.
@@ -1835,7 +1910,7 @@ tasks:
     desc: "Haal het proeftoken uit de sandbox en gooi het runbestand weg"
     dir: operations-manager/python
     vars:
-      KUBECTL: kubectl --context kind-rig-sandbox -n rig-system --request-timeout=60s
+      KUBECTL: kubectl --context {{.SANDBOX_CONTEXT}} -n rig-system --request-timeout=60s
     cmds:
       - |
         uv run python -m security_tests.proefprojecten ruim-op || echo "LET OP: niet alle proefprojecten zijn opgeruimd"
@@ -3853,15 +3928,20 @@ tasks:
     requires:
       vars: [CLUSTER_TYPE]
     dir: operations-manager/python
-    # Vergelijkt op de waarde, anders dan de buren hier: een kale if-test is waar voor elke
-    # niet-lege waarde, dus DELETE=0 zou ook verwijderen. Bij een destructieve vlag hoort
-    # een typefout niets te doen.
-    #
-    # Cluster en ArgoCD-namespace gaan expliciet mee: het script leest anders de .env van
-    # operations-manager/python, en die wijst naar de sandbox (rig-system) ook als
-    # select-cluster op productie staat.
+    # DELETE vergelijkt op waarde (DELETE=0 mag niet verwijderen); CLUSTER_MANAGER en
+    # ARGOCD_MANAGER gaan expliciet mee want script leest anders .env uit operations-manager/python
     cmds:
-      - echo "kube-context $(kubectl config current-context)" >&2
+      # Het script praat met het cluster via KubectlConnector, en die kent geen context:
+      # dus toetsen we dat de huidige context het geselecteerde cluster is in plaats van
+      # hem mee te geven.
+      - |
+        HUIDIG="$(kubectl config current-context 2>/dev/null || true)"
+        if [ "$HUIDIG" != "{{.KUBE_CONTEXT}}" ]; then
+          echo "❌ Huidige kubectl-context is '$HUIDIG', deze taak hoort bij {{.KUBE_CONTEXT}}." >&2
+          echo "   Zet je context om naar {{.KUBE_CONTEXT}}, of kies een ander cluster." >&2
+          exit 1
+        fi
+        echo "kube-context $HUIDIG" >&2
       - >-
         ARGOCD_MANAGER={{.RIG_NAMESPACE}} CLUSTER_MANAGER={{.CLUSTER_TYPE}}
         uv run python scripts/argocd_orphan_sweep.py
@@ -4146,15 +4226,17 @@ tasks:
       die het platform uitrolt, en een Forgejo om manifesten in te zetten. Niet-interactief,
       zonder de ontwikkelaarssleutel en zonder het wildcard-certificaat.
 
-      Eigen naam en eigen poorten, dus hij draait naast rig-sandbox. kind zet je
-      kubectl-context op dit cluster, zoals sandbox:setup dat doet; task test-cluster-down
-      zet hem terug en verwijdert het cluster.
+      Eigen naam en eigen poorten, dus hij draait naast rig-sandbox. Elke stap noemt de
+      context kind-<cluster> zelf, dus geen stap hangt aan je huidige context; kind create
+      cluster zet die bij een verse create wel om, en task test-cluster-down verwijdert het
+      cluster en die context zonder een andere terug te zetten.
 
       De node-image hoort de Kubernetes-versie van ODCN te volgen; die stond bij het
       schrijven niet vast, dus hij volgt de sandbox. Dat is een regel in
       bootstrap/sandbox/kind-config.yaml, niet hier.
     vars:
       TESTCLUSTER: '{{.TESTCLUSTER | default "rig-testcluster"}}'
+      TESTCLUSTER_KUBECTL: 'kubectl --context kind-{{.TESTCLUSTER}}'
       FORGEJO_PORT: '{{.FORGEJO_PORT | default "38300"}}'
       NODE_IMAGE:
         sh: yq '.nodes[0].image' bootstrap/sandbox/kind-config.yaml
@@ -4184,33 +4266,32 @@ tasks:
             envsubst < operations-manager/python/tests/cluster/kind-config.yaml \
             | kind create cluster --name "{{.TESTCLUSTER}}" --config - --wait 180s
         fi
-      # kind zet de context alleen bij een verse create. Bij een herhaalde run zouden de
-      # stappen hieronder op de context van een ander cluster landen, en de ArgoCD-CR
-      # hieronder heet net als die van de sandbox `argocd` in `rig-system`.
-      - kubectl config use-context "kind-{{.TESTCLUSTER}}"
       - |
         echo "Forgejo neerzetten ({{.FORGEJO_IMAGE}})..."
         TESTCLUSTER_FORGEJO_IMAGE="{{.FORGEJO_IMAGE}}" \
         TESTCLUSTER_FORGEJO_PORT="{{.FORGEJO_PORT}}" \
-          envsubst < operations-manager/python/tests/cluster/forgejo.yaml | kubectl apply -f -
+          envsubst < operations-manager/python/tests/cluster/forgejo.yaml | {{.TESTCLUSTER_KUBECTL}} apply -f -
       - task: sandbox:wait-forgejo
+        vars: {SANDBOX_KUBECTL: '{{.TESTCLUSTER_KUBECTL}}'}
       - task: sandbox:init-forgejo
+        vars: {SANDBOX_KUBECTL: '{{.TESTCLUSTER_KUBECTL}}'}
       # De operator en zijn nep-CRD's komen van de sandbox-route; CLUSTER_TYPE hier is
-      # sandboxed-local omdat de context nu een lokaal kind-cluster is, wat de precondition
-      # van die taak toetst.
+      # sandboxed-local omdat het doelcluster een lokaal kind-cluster is, wat de
+      # precondition van die taak toetst.
       - task: prepare-argocd-operator
         vars:
           CLUSTER_TYPE: sandboxed-local
+          KUBECTL: '{{.TESTCLUSTER_KUBECTL}}'
       - |
-        kubectl -n argocd-operator-system rollout status deployment/argocd-operator-controller-manager --timeout=300s
+        {{.TESTCLUSTER_KUBECTL}} -n argocd-operator-system rollout status deployment/argocd-operator-controller-manager --timeout=300s
       - |
         echo "ArgoCD neerzetten ({{.ARGOCD_IMAGE}}:{{.ARGOCD_VERSION}})..."
         # De CMP-sidecar hoort erbij: het Application-sjabloon van OPI noemt de plugin
         # kustomize-sops, dus zonder hem rendert ArgoCD geen enkele tenant-app. De
         # ConfigMap, de ServiceAccount en het hele spec.repo-blok komen uit de component
         # die de clusters ook gebruiken, zodat de sidecar hier niet van productie afdrijft.
-        kubectl apply -f bootstrap/rig-system/kustomize/configmap-sops-plugin.yaml
-        kubectl apply -f bootstrap/rig-system/kustomize/components/sops-plugin/serviceaccount-cmp.yaml
+        {{.TESTCLUSTER_KUBECTL}} apply -f bootstrap/rig-system/kustomize/configmap-sops-plugin.yaml
+        {{.TESTCLUSTER_KUBECTL}} apply -f bootstrap/rig-system/kustomize/components/sops-plugin/serviceaccount-cmp.yaml
 
         RENDER=$(mktemp -d)
         yq '.patches[] | select(.target.kind == "ArgoCD") | .patch' \
@@ -4220,13 +4301,13 @@ tasks:
         TESTCLUSTER_ARGOCD_VERSION="{{.ARGOCD_VERSION}}" \
           envsubst < operations-manager/python/tests/cluster/argocd.yaml > "$RENDER/argocd.yaml"
         REPO="$RENDER/repo.yaml" yq -i '.spec.repo = load(strenv(REPO))' "$RENDER/argocd.yaml"
-        kubectl apply -f "$RENDER/argocd.yaml"
+        {{.TESTCLUSTER_KUBECTL}} apply -f "$RENDER/argocd.yaml"
         rm -rf "${RENDER:?}"
         # De operator maakt de Deployments pas na zijn eerste reconcile; wachten op de
         # toestand zelf, niet op de klok.
-        until kubectl -n rig-system get deployment argocd-server >/dev/null 2>&1; do sleep 2; done
-        kubectl -n rig-system rollout status deployment/argocd-server --timeout=300s
-        kubectl -n rig-system rollout status statefulset/argocd-application-controller --timeout=300s
+        until {{.TESTCLUSTER_KUBECTL}} -n rig-system get deployment argocd-server >/dev/null 2>&1; do sleep 2; done
+        {{.TESTCLUSTER_KUBECTL}} -n rig-system rollout status deployment/argocd-server --timeout=300s
+        {{.TESTCLUSTER_KUBECTL}} -n rig-system rollout status statefulset/argocd-application-controller --timeout=300s
       - |
         # Wat het app-of-apps van de sandbox nodig heeft: zijn AppProject en de credentials
         # voor de interne Forgejo (de repo's zijn prive). Dezelfde bestanden als de sandbox.
@@ -4234,12 +4315,13 @@ tasks:
         # groep tasks_live neer: die hoort bij een verse argo-repo, en de sleutel is nieuw
         # per run.
         OVERLAY=bootstrap/rig-system/kustomize/overlays/sandboxed-local
-        yq 'select(.metadata.name == "forgejo-repo-secret")' "$OVERLAY/argocd-repo-forgejo-secret.yaml" | kubectl apply -f -
-        kubectl apply -f "$OVERLAY/argocd-appproject-zad-app-of-apps.yaml"
+        yq 'select(.metadata.name == "forgejo-repo-secret")' "$OVERLAY/argocd-repo-forgejo-secret.yaml" | {{.TESTCLUSTER_KUBECTL}} apply -f -
+        {{.TESTCLUSTER_KUBECTL}} apply -f "$OVERLAY/argocd-appproject-zad-app-of-apps.yaml"
       # De platformlaag van de routing (beide controllers) en de ingang van de stand in git:
       # zonder die ingang krijgt geen Ingress of HTTPRoute een adres, en houdt ArgoCD elke
       # app die op het web publiceert op Progressing.
       - task: sandbox:routing-bootstrap
+        vars: {SANDBOX_KUBECTL: '{{.TESTCLUSTER_KUBECTL}}'}
       - |
         # De CSI-hostpath-driver met csi-hostpath-sc en csi-hostpath-snapclass, de base die
         # de sandbox-overlay ook neemt: de clusterconfiguratie van sandboxed-local vraagt die
@@ -4248,11 +4330,11 @@ tasks:
         # VolumeSnapshotClass langskomt.
         RENDER=$(mktemp)
         kustomize build bootstrap/rig-system/kustomize/csi-snapshot/base > "$RENDER"
-        kubectl apply -f "$RENDER" >/dev/null 2>&1 || true
-        kubectl wait --for=condition=Established crd/volumesnapshotclasses.snapshot.storage.k8s.io --timeout=120s
-        kubectl apply -f "$RENDER"
+        {{.TESTCLUSTER_KUBECTL}} apply -f "$RENDER" >/dev/null 2>&1 || true
+        {{.TESTCLUSTER_KUBECTL}} wait --for=condition=Established crd/volumesnapshotclasses.snapshot.storage.k8s.io --timeout=120s
+        {{.TESTCLUSTER_KUBECTL}} apply -f "$RENDER"
         rm -f "$RENDER"
-        kubectl rollout status statefulset/csi-hostpathplugin --timeout=300s
+        {{.TESTCLUSTER_KUBECTL}} rollout status statefulset/csi-hostpathplugin --timeout=300s
       - |
         echo ""
         echo "Cluster {{.TESTCLUSTER}} staat. Forgejo: http://localhost:{{.FORGEJO_PORT}} (rig-admin/admin1234)"
@@ -4260,7 +4342,7 @@ tasks:
     silent: true
 
   test-cluster-down:
-    desc: "Verwijder het wegwerpcluster van test-cluster-up en zet je kubectl-context terug"
+    desc: "Verwijder het wegwerpcluster van test-cluster-up"
     vars:
       TESTCLUSTER: '{{.TESTCLUSTER | default "rig-testcluster"}}'
     preconditions:
@@ -4270,16 +4352,7 @@ tasks:
       - sh: '[ "{{.TESTCLUSTER}}" != "rig-sandbox" ] && [ "{{.TESTCLUSTER}}" != "rig-integration-test" ]'
         msg: "TESTCLUSTER={{.TESTCLUSTER}} is de naam van een ander cluster. Kies een eigen naam."
     cmds:
-      - |
-        kind delete cluster --name "{{.TESTCLUSTER}}"
-        # kind verwijdert de context mee; stond je erop, val dan terug op een ander cluster.
-        if ! kubectl config current-context >/dev/null 2>&1; then
-          FALLBACK=$(kubectl config get-contexts -o name 2>/dev/null | grep -m1 "sandbox\|kind-rig" || true)
-          if [ -n "$FALLBACK" ]; then
-            kubectl config use-context "$FALLBACK"
-            echo "kubectl-context terug op: $FALLBACK"
-          fi
-        fi
+      - kind delete cluster --name "{{.TESTCLUSTER}}"
     silent: true
 
   # ==========================================================================
@@ -4335,6 +4408,7 @@ tasks:
       # No-op in demo-mode.
       - task: sandbox:build-local-images-if-dev
       - task: install-cnpg-operator
+        vars: {CLUSTER_TYPE: sandboxed-local, KUBECTL: '{{.SANDBOX_KUBECTL}}'}
       - task: sandbox:install-csi-snapshot
       - task: sandbox:configure-coredns
       - task: sandbox:create-namespace
@@ -4356,6 +4430,7 @@ tasks:
       - task: sandbox:sync
       # Phase 4: Bootstrap ArgoCD + Operations Manager (images pulled from GHCR)
       - task: prepare-argocd-operator
+        vars: {CLUSTER_TYPE: sandboxed-local, KUBECTL: '{{.SANDBOX_KUBECTL}}'}
       # Een eigen run en geen `task:`: deze run las bij het starten de configuratie van de
       # vorige selectie, en de cp hierboven verandert dat niet meer.
       - CLUSTER_TYPE=sandboxed-local task bootstrap-argo-system KEY_FILE=security/sandbox-key.txt
@@ -4367,7 +4442,8 @@ tasks:
       # eerste uitrol.
       - task: sandbox:issue-argocd-opi-token
       - |
-        kubectl config set-context --current --namespace=rig-system
+        # Bij naam en niet --current: de huidige context kan een ander cluster zijn.
+        kubectl config set-context "{{.SANDBOX_CONTEXT}}" --namespace=rig-system
       - |
         echo ""
         echo "========================================="
@@ -4384,7 +4460,7 @@ tasks:
     cmds:
       - |
         uv run --project operations-manager/python python scripts/edit-secret.py \
-          --component argocd-opi-token --cluster sandboxed-local --context kind-rig-sandbox --apply --yes
+          --component argocd-opi-token --cluster sandboxed-local --context {{.SANDBOX_CONTEXT}} --apply --yes
     silent: true
 
   sandbox:create-cluster:
@@ -4434,13 +4510,13 @@ tasks:
     cmds:
       - |
         echo "Installing CSI VolumeSnapshot CRDs..."
-        if kubectl get crd volumesnapshots.snapshot.storage.k8s.io 2>/dev/null; then
+        if {{.SANDBOX_KUBECTL}} get crd volumesnapshots.snapshot.storage.k8s.io 2>/dev/null; then
           echo "CSI VolumeSnapshot CRDs already installed"
           exit 0
         fi
-        kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml
-        kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml
-        kubectl apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
         echo "CSI VolumeSnapshot CRDs installed"
     silent: true
 
@@ -4456,7 +4532,7 @@ tasks:
         echo "Configuring CoreDNS to resolve *.sandbox.rijksapp.dev to {{.ROUTING_TARGET}}..."
 
         # Get current CoreDNS Corefile
-        CURRENT_COREFILE=$(kubectl get configmap coredns -n kube-system -o jsonpath='{.data.Corefile}')
+        CURRENT_COREFILE=$({{.SANDBOX_KUBECTL}} get configmap coredns -n kube-system -o jsonpath='{.data.Corefile}')
 
         # De regex in de Corefile draagt zelf backslashes ((.+)\.sandbox\.rijksapp\.dev),
         # dus matchen gaat op "name regex ... dev <doel>" en niet op die regex.
@@ -4497,13 +4573,13 @@ tasks:
         EOF
 
         # Apply the patch
-        kubectl patch configmap coredns -n kube-system --type merge --patch-file "$TEMP_FILE"
+        {{.SANDBOX_KUBECTL}} patch configmap coredns -n kube-system --type merge --patch-file "$TEMP_FILE"
 
         # Clean up temp file
         rm "$TEMP_FILE"
 
         # Restart CoreDNS to apply changes
-        kubectl rollout restart deployment coredns -n kube-system
+        {{.SANDBOX_KUBECTL}} rollout restart deployment coredns -n kube-system
 
         echo "CoreDNS configured for *.sandbox.rijksapp.dev"
     silent: true
@@ -4512,11 +4588,11 @@ tasks:
     desc: "Create rig-system namespace for sandboxed-local cluster"
     cmds:
       - |
-        if kubectl get namespace rig-system 2>/dev/null; then
+        if {{.SANDBOX_KUBECTL}} get namespace rig-system 2>/dev/null; then
           echo "Namespace rig-system already exists"
           exit 0
         fi
-        kubectl create namespace rig-system
+        {{.SANDBOX_KUBECTL}} create namespace rig-system
         echo "Namespace rig-system created"
     silent: true
 
@@ -4704,11 +4780,11 @@ tasks:
           exit 1
         fi
 
-        kubectl create secret tls sandbox-wildcard-tls \
+        {{.SANDBOX_KUBECTL}} create secret tls sandbox-wildcard-tls \
           --cert="$CERT_DIR/fullchain.pem" \
           --key="$CERT_DIR/privkey.pem" \
           -n rig-system \
-          --dry-run=client -o yaml | kubectl apply -f -
+          --dry-run=client -o yaml | {{.SANDBOX_KUBECTL}} apply -f -
 
         echo "Wildcard TLS certificate imported as sandbox-wildcard-tls"
 
@@ -4749,14 +4825,14 @@ tasks:
 
         # argocd-server leest zijn servercertificaat uit dit secret; zonder secret maakt
         # hij er zelf een die niemand kan toetsen.
-        kubectl create secret tls argocd-server-tls \
+        {{.SANDBOX_KUBECTL}} create secret tls argocd-server-tls \
           --cert="$CERT_DIR/tls.crt" --key="$CERT_DIR/tls.key" \
-          -n rig-system --dry-run=client -o yaml | kubectl apply -f -
+          -n rig-system --dry-run=client -o yaml | {{.SANDBOX_KUBECTL}} apply -f -
 
         # De bundel die de operations-manager mount (ARGOCD_CA_BUNDLE).
-        kubectl create configmap argocd-ca-bundle \
+        {{.SANDBOX_KUBECTL}} create configmap argocd-ca-bundle \
           --from-file=ca.crt="$CERT_DIR/ca.crt" \
-          -n rig-system --dry-run=client -o yaml | kubectl apply -f -
+          -n rig-system --dry-run=client -o yaml | {{.SANDBOX_KUBECTL}} apply -f -
 
         echo "ArgoCD TLS material applied (argocd-server-tls, argocd-ca-bundle)"
     silent: true
@@ -4997,15 +5073,15 @@ tasks:
 
         # Force ArgoCD to refresh applications (clears any cached comparison errors)
         for APP in sandbox-infrastructure user-applications; do
-          kubectl annotate application -n {{.RIG_NAMESPACE}} "$APP" \
+          {{.SANDBOX_KUBECTL}} annotate application -n {{.RIG_NAMESPACE}} "$APP" \
             argocd.argoproj.io/refresh=normal --overwrite 2>/dev/null || true
         done
 
         # Wait for sandbox-infrastructure to sync (up to 5 minutes)
         MAX_ATTEMPTS=60
         for i in $(seq 1 $MAX_ATTEMPTS); do
-          SYNC_STATUS=$(kubectl get application -n {{.RIG_NAMESPACE}} sandbox-infrastructure -o jsonpath='{.status.sync.status}' 2>/dev/null)
-          HEALTH_STATUS=$(kubectl get application -n {{.RIG_NAMESPACE}} sandbox-infrastructure -o jsonpath='{.status.health.status}' 2>/dev/null)
+          SYNC_STATUS=$({{.SANDBOX_KUBECTL}} get application -n {{.RIG_NAMESPACE}} sandbox-infrastructure -o jsonpath='{.status.sync.status}' 2>/dev/null)
+          HEALTH_STATUS=$({{.SANDBOX_KUBECTL}} get application -n {{.RIG_NAMESPACE}} sandbox-infrastructure -o jsonpath='{.status.health.status}' 2>/dev/null)
 
           if [ "$SYNC_STATUS" = "Synced" ] && [ "$HEALTH_STATUS" = "Healthy" ]; then
             echo "Infrastructure application: Synced + Healthy"
@@ -5015,7 +5091,7 @@ tasks:
           # If stuck with comparison error, force another refresh
           if [ "$SYNC_STATUS" = "Unknown" ] && [ $((i % 10)) -eq 0 ]; then
             echo "  Forcing ArgoCD refresh (sync status still Unknown)..."
-            kubectl annotate application -n {{.RIG_NAMESPACE}} sandbox-infrastructure \
+            {{.SANDBOX_KUBECTL}} annotate application -n {{.RIG_NAMESPACE}} sandbox-infrastructure \
               argocd.argoproj.io/refresh=normal --overwrite 2>/dev/null || true
           fi
 
@@ -5031,12 +5107,12 @@ tasks:
 
         echo ""
         echo "Waiting for Keycloak to be ready..."
-        kubectl wait --for=condition=available deployment/keycloak -n {{.RIG_NAMESPACE}} --timeout=300s 2>/dev/null || {
+        {{.SANDBOX_KUBECTL}} wait --for=condition=available deployment/keycloak -n {{.RIG_NAMESPACE}} --timeout=300s 2>/dev/null || {
           echo "WARNING: Keycloak deployment not available within timeout"
         }
 
         echo "Waiting for operations manager to be ready..."
-        kubectl wait --for=condition=available deployment/operations-manager -n {{.RIG_NAMESPACE}} --timeout=300s 2>/dev/null || {
+        {{.SANDBOX_KUBECTL}} wait --for=condition=available deployment/operations-manager -n {{.RIG_NAMESPACE}} --timeout=300s 2>/dev/null || {
           echo "WARNING: Operations manager deployment not available within timeout"
         }
 
@@ -5056,16 +5132,16 @@ tasks:
           exit 1
         fi
 
-        kubectl create secret generic sops-age-key \
+        {{.SANDBOX_KUBECTL}} create secret generic sops-age-key \
           --from-file=key=security/sandbox-key.txt \
           -n rig-system \
-          --dry-run=client -o yaml | kubectl apply -f -
+          --dry-run=client -o yaml | {{.SANDBOX_KUBECTL}} apply -f -
 
         echo "sops-age-key secret created in rig-system"
 
         # RON-namespace kan niet via GitOps (namespaced ArgoCD), handmatig aangemaakt.
         # Geen sops-age-key: ron-infrastructure rendert op de platform-plugin.
-        kubectl apply -f - <<'EOF'
+        {{.SANDBOX_KUBECTL}} apply -f - <<'EOF'
         apiVersion: v1
         kind: Namespace
         metadata:
@@ -5104,10 +5180,10 @@ tasks:
           echo "Sandbox GPG signing key already exists: $KEY_FILE"
         fi
 
-        kubectl create secret generic operations-manager-git-signing-key \
+        {{.SANDBOX_KUBECTL}} create secret generic operations-manager-git-signing-key \
           --from-file=signing-key.asc="$KEY_FILE" \
           -n {{.RIG_NAMESPACE}} \
-          --dry-run=client -o yaml | kubectl apply -f -
+          --dry-run=client -o yaml | {{.SANDBOX_KUBECTL}} apply -f -
 
         echo "operations-manager-git-signing-key secret created in {{.RIG_NAMESPACE}}"
     silent: true
@@ -5116,7 +5192,7 @@ tasks:
     desc: "Print the public key and fingerprint of OPI's git signing key (for ArgoCD signatureKeys)"
     cmds:
       - |
-        SECRET=$(kubectl get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
+        SECRET=$({{.KUBECTL}} get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
           --ignore-not-found -o jsonpath='{.data.signing-key\.asc}')
         if [ -z "$SECRET" ]; then
           echo "No operations-manager-git-signing-key secret in {{.RIG_NAMESPACE}}: this cluster signs nothing."
@@ -5144,13 +5220,15 @@ tasks:
     vars:
       DRY_RUN: '{{default "false" .DRY_RUN}}'
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         if [[ "{{.DRY_RUN}}" == "true" ]]; then
           echo "🔍 Dry run: zou {{.KEY_FILE}} vertrouwen in argocd-gpg-keys-cm en in signatureKeys zetten"
           exit 0
         fi
 
-        if ! kubectl get appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} >/dev/null 2>&1; then
+        if ! {{.KUBECTL}} get appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} >/dev/null 2>&1; then
           echo "Geen AppProject zad-app-of-apps in {{.RIG_NAMESPACE}}: draai eerst 'task bootstrap-argo-system'."
           exit 1
         fi
@@ -5176,14 +5254,14 @@ tasks:
         ARMORED=$(gpg --batch --armor --export "$FINGERPRINT" | awk '{printf "%s\\n", $0}')
 
         # ArgoCD leest vertrouwde sleutels uit deze ConfigMap; de operator laat hem staan.
-        kubectl get configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}} >/dev/null 2>&1 ||
-          kubectl create configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}}
-        kubectl patch configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}} --type merge \
+        {{.KUBECTL}} get configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}} >/dev/null 2>&1 ||
+          {{.KUBECTL}} create configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}}
+        {{.KUBECTL}} patch configmap argocd-gpg-keys-cm -n {{.RIG_NAMESPACE}} --type merge \
           -p "{\"data\":{\"$KEY_ID\":\"$ARMORED\"}}"
 
         # Voeg toe zonder anderen weg te gooien (beheerderssleutel en OPI-sleutel samen).
         # Lege CURRENT -> destructieve patch; stoppen in plaats van patchen.
-        if ! CURRENT=$(kubectl get appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} \
+        if ! CURRENT=$({{.KUBECTL}} get appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} \
           -o jsonpath='{.spec.signatureKeys[*].keyID}'); then
           echo "Kan de huidige signatureKeys van zad-app-of-apps niet lezen: niets gepatcht."
           exit 1
@@ -5194,7 +5272,7 @@ tasks:
           IDS="${IDS:+$IDS }$ID"
         done
         ENTRIES=$(echo "$IDS" | tr ' ' '\n' | awk 'NF {printf "%s{\"keyID\":\"%s\"}", (n++ ? "," : ""), $0}')
-        kubectl patch appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} --type merge \
+        {{.KUBECTL}} patch appproject zad-app-of-apps -n {{.RIG_NAMESPACE}} --type merge \
           -p "{\"spec\":{\"signatureKeys\":[$ENTRIES]}}"
 
         echo "ArgoCD vertrouwt $KEY_ID en eist hem op AppProject zad-app-of-apps"
@@ -5209,10 +5287,12 @@ tasks:
     status:
       - |
         [ "{{.DRY_RUN}}" = "true" ] && exit 1
-        SECRET=$(kubectl get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
+        SECRET=$({{.KUBECTL}} get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
           --ignore-not-found -o jsonpath='{.data.signing-key\.asc}')
         [ -z "$SECRET" ]
     cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
         if [[ "{{.DRY_RUN}}" == "true" ]]; then
           echo "🔍 Dry run: zou de sleutel uit secret operations-manager-git-signing-key vertrouwen"
@@ -5221,7 +5301,7 @@ tasks:
 
         # Het ontbrekende secret is de status hierboven; komt de taak toch hier (task --force),
         # dan blijft FINGERPRINT leeg en kapt de guard daarop het af.
-        SECRET=$(kubectl get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
+        SECRET=$({{.KUBECTL}} get secret operations-manager-git-signing-key -n {{.RIG_NAMESPACE}} \
           --ignore-not-found -o jsonpath='{.data.signing-key\.asc}')
 
         # security/ staat niet in git en bepaalt welke sleutel het cluster vertrouwt.
@@ -5245,6 +5325,7 @@ tasks:
         vars:
           KEY_FILE: security/opi-git-signing-public.asc
           DRY_RUN: '{{.DRY_RUN}}'
+          CONTEXT_CHECKED: "true"
     silent: true
 
   sandbox:deploy-postgresql-direct:
@@ -5258,7 +5339,7 @@ tasks:
 
         # Wait for CNPG webhook to be ready
         echo "Waiting for CNPG operator webhook to be ready..."
-        kubectl wait --for=condition=Available --timeout=120s \
+        {{.SANDBOX_KUBECTL}} wait --for=condition=Available --timeout=120s \
           deployment/cnpg-controller-manager -n cnpg-system
         sleep 5
 
@@ -5267,23 +5348,23 @@ tasks:
         # Decrypt and apply the SOPS-encrypted secrets (same passwords ArgoCD will use later)
         echo "Applying SOPS-decrypted database credential secrets..."
         for SECRET in postgres-admin-secret forgejo-db-credentials-secret keycloak-db-credentials-secret; do
-          SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" sops --decrypt "$SECRETS_DIR/${SECRET}.yaml.sops.yaml" | kubectl apply -f -
+          SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" sops --decrypt "$SECRETS_DIR/${SECRET}.yaml.sops.yaml" | {{.SANDBOX_KUBECTL}} apply -f -
         done
 
         # Apply just the Cluster resource - ArgoCD will manage the full overlay later
         echo "Applying PostgreSQL Cluster resource..."
-        kubectl apply -f infrastructure/bootstrap/infrastructure/postgresql/database/base/cluster.yaml
+        {{.SANDBOX_KUBECTL}} apply -f infrastructure/bootstrap/infrastructure/postgresql/database/base/cluster.yaml
 
         echo "Waiting for PostgreSQL cluster to be ready..."
-        until kubectl get cluster rig-db -n rig-system 2>/dev/null; do
+        until {{.SANDBOX_KUBECTL}} get cluster rig-db -n rig-system 2>/dev/null; do
           echo "  Waiting for Cluster resource to appear..."
           sleep 5
         done
-        kubectl wait --for=condition=Ready cluster/rig-db -n rig-system --timeout=300s
+        {{.SANDBOX_KUBECTL}} wait --for=condition=Ready cluster/rig-db -n rig-system --timeout=300s
 
         # Create individual databases (forgejo, keycloak) via CNPG Database CRD
         echo "Creating databases..."
-        kubectl apply -f infrastructure/bootstrap/infrastructure/postgresql/database/base/databases.yaml
+        {{.SANDBOX_KUBECTL}} apply -f infrastructure/bootstrap/infrastructure/postgresql/database/base/databases.yaml
 
         echo "PostgreSQL cluster is ready with databases"
     silent: true
@@ -5293,7 +5374,7 @@ tasks:
     cmds:
       - |
         echo "Deploying Forgejo..."
-        kustomize build infrastructure/bootstrap/infrastructure/forgejo/controller/overlays/sandboxed-local | kubectl apply -f -
+        kustomize build infrastructure/bootstrap/infrastructure/forgejo/controller/overlays/sandboxed-local | {{.SANDBOX_KUBECTL}} apply -f -
         echo "Forgejo StatefulSet, Service, and Ingress applied"
     silent: true
 
@@ -5302,10 +5383,10 @@ tasks:
     cmds:
       - |
         echo "Waiting for Forgejo pod to be ready..."
-        kubectl wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=300s 2>/dev/null || {
+        {{.SANDBOX_KUBECTL}} wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=300s 2>/dev/null || {
           echo "Pod not found yet, waiting..."
           sleep 15
-          kubectl wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=300s
+          {{.SANDBOX_KUBECTL}} wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=300s
         }
         echo "Forgejo is ready"
     silent: true
@@ -5322,7 +5403,7 @@ tasks:
         # Create admin user via kubectl exec (username "admin" is reserved in Forgejo)
         echo "Creating rig-admin user..."
         for ATTEMPT in $(seq 1 60); do
-          if OUT=$(kubectl exec -n rig-system forgejo-0 -- forgejo admin user create \
+          if OUT=$({{.SANDBOX_KUBECTL}} exec -n rig-system forgejo-0 -- forgejo admin user create \
             --admin --username rig-admin --password admin1234 \
             --email admin@example.com --must-change-password=false 2>&1); then
             break
@@ -5342,14 +5423,14 @@ tasks:
         echo "Creating repositories..."
         for REPO in zad-projects zad-argo-user-applications zad-argo-infrastructure zad-deployments; do
           echo "  Creating: $REPO"
-          kubectl exec -n rig-system forgejo-0 -- wget -q -O- \
+          {{.SANDBOX_KUBECTL}} exec -n rig-system forgejo-0 -- wget -q -O- \
             --header="Content-Type: application/json" \
             --post-data="{\"name\":\"$REPO\",\"private\":true,\"auto_init\":true,\"default_branch\":\"main\"}" \
             "http://rig-admin:admin1234@localhost:3000/api/v1/user/repos" 2>/dev/null || echo "  $REPO may already exist"
 
           # Bestaande repositories omzetten naar privé (busybox-wget kan geen PATCH doen)
           echo "  Marking private: $REPO"
-          kubectl exec -n rig-system forgejo-0 -- curl -sf -X PATCH \
+          {{.SANDBOX_KUBECTL}} exec -n rig-system forgejo-0 -- curl -sf -X PATCH \
             -H "Content-Type: application/json" \
             -d '{"private":true}' \
             "http://rig-admin:admin1234@localhost:3000/api/v1/repos/rig-admin/$REPO" \
@@ -5359,7 +5440,7 @@ tasks:
         # Verify git repos exist on disk, manually init if auto_init failed
         # (The rootless image may fail to init bare repos if the repository root didn't exist yet)
         echo "Verifying git repositories on disk..."
-        kubectl exec -n rig-system forgejo-0 -- sh -c '
+        {{.SANDBOX_KUBECTL}} exec -n rig-system forgejo-0 -- sh -c '
           REPO_ROOT="/var/lib/gitea/git/repositories/rig-admin"
           mkdir -p "$REPO_ROOT"
           # Ensure /tmp/gitea exists (rootless image sets TMPDIR=/tmp/gitea)
@@ -5398,7 +5479,7 @@ tasks:
         for f in "$SEED"/*.yaml; do
           FILES="$FILES{\"operation\":\"create\",\"path\":\"sandboxed-local/_bootstrap/$(basename "$f")\",\"content\":\"$(base64 < "$f" | tr -d '\n')\"},"
         done
-        kubectl exec -n rig-system forgejo-0 -- curl -sf -X POST \
+        {{.SANDBOX_KUBECTL}} exec -n rig-system forgejo-0 -- curl -sf -X POST \
           -H "Content-Type: application/json" \
           -d "{\"message\":\"Bootstrap folder that keeps user-applications from rendering empty\",\"branch\":\"main\",\"files\":[${FILES%,}]}" \
           "http://rig-admin:admin1234@localhost:3000/api/v1/repos/rig-admin/zad-argo-user-applications/contents" \
@@ -5428,11 +5509,11 @@ tasks:
           # Forgejo pod may have restarted after init-forgejo (OOM, liveness probe),
           # so wait for it to be Ready before attempting port-forward
           echo "Waiting for Forgejo pod to be ready..."
-          kubectl wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=120s
+          {{.SANDBOX_KUBECTL}} wait --for=condition=Ready pod/forgejo-0 -n rig-system --timeout=120s
           # Een vrije poort door kubectl laten kiezen: op een gedeelde machine is 3000 vaak
           # bezet, en dan kloonde deze terugvalweg van iets anders dan Forgejo.
           PF_LOG=$(mktemp)
-          kubectl port-forward -n rig-system svc/forgejo :3000 > "$PF_LOG" 2>&1 &
+          {{.SANDBOX_KUBECTL}} port-forward -n rig-system svc/forgejo :3000 > "$PF_LOG" 2>&1 &
           PF_PID=$!
           PF_PORT=""
           i=0
@@ -5470,7 +5551,7 @@ tasks:
 
         # Trigger ArgoCD to refresh the infrastructure application
         echo "Triggering ArgoCD refresh for sandbox-infrastructure..."
-        kubectl annotate application -n {{.RIG_NAMESPACE}} sandbox-infrastructure \
+        {{.SANDBOX_KUBECTL}} annotate application -n {{.RIG_NAMESPACE}} sandbox-infrastructure \
           argocd.argoproj.io/refresh=normal --overwrite 2>/dev/null || true
 
         echo "Infrastructure sync complete"
@@ -5745,11 +5826,11 @@ tasks:
       - task: sandbox:configure-operations-manager-image
       - |
         echo "Updating operations-manager deployment..."
-        SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" kustomize build --enable-alpha-plugins --enable-exec bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local --load-restrictor LoadRestrictionsNone | kubectl apply -f -
-        kubectl set env deployment/operations-manager -n {{.RIG_NAMESPACE}} \
+        SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" kustomize build --enable-alpha-plugins --enable-exec bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local --load-restrictor LoadRestrictionsNone | {{.SANDBOX_KUBECTL}} apply -f -
+        {{.SANDBOX_KUBECTL}} set env deployment/operations-manager -n {{.RIG_NAMESPACE}} \
           ZAD_VERSION="$(git describe --tags --always)" \
           ZAD_BUILD_DATE="$(date +%Y-%m-%d)"
-        kubectl rollout status deployment/operations-manager -n {{.RIG_NAMESPACE}} --timeout=300s
+        {{.SANDBOX_KUBECTL}} rollout status deployment/operations-manager -n {{.RIG_NAMESPACE}} --timeout=300s
       - echo "Operations manager updated successfully"
       # Waarom hier en niet in een cron: docs/sandbox/sandbox-kind-registry.md.
       - task: sandbox:prune-registry
@@ -5797,7 +5878,7 @@ tasks:
       # Vastgepind, niet afgeleid van de huidige context: skaffold rolt anders uit naar
       # waar kubectl toevallig staat. Dat is een keer op het integratietest-cluster
       # geland en levert een muur van "namespaces rig-system not found" op.
-      - SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" skaffold dev --kube-context kind-rig-sandbox --port-forward -f operations-manager/skaffold-sandboxed-local.yaml
+      - SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" skaffold dev --kube-context {{.SANDBOX_CONTEXT}} --port-forward -f operations-manager/skaffold-sandboxed-local.yaml
 
   sandbox:skaffold-debug:
     desc: "Start Skaffold in debug mode for sandbox development (debugpy on port 5678)"
@@ -5808,7 +5889,7 @@ tasks:
       - task: sandbox:setup-registry
       - echo "Starting Skaffold in debug mode (sandboxed-local)..."
       - 'echo "Attach IntelliJ debugger: Run → Debug Remote Debug - Operations Manager (localhost:5678)"'
-      - SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" skaffold dev --kube-context kind-rig-sandbox --port-forward -f operations-manager/skaffold-sandboxed-local-debug.yaml
+      - SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" skaffold dev --kube-context {{.SANDBOX_CONTEXT}} --port-forward -f operations-manager/skaffold-sandboxed-local-debug.yaml
 
   sandbox:build-cmp-image:
     desc: "Build CMP kustomize-sops image and load into Kind (no ArgoCD restart)"
@@ -5864,7 +5945,7 @@ tasks:
       - sh: '[ "{{.CLUSTER_TYPE}}" = "odcn-staging" ]'
         msg: "Kies eerst odcn-staging met 'task select-cluster' (nu: '{{.CLUSTER_TYPE}}'). Deze taak draait nooit op productie."
     cmds:
-      - task: staging:check-context
+      - task: kube:check-context
       - task: generate-age-key
       - task: staging:clone-secrets
       - task: generate-infrastructure-secrets-for-cluster
@@ -5877,30 +5958,10 @@ tasks:
       - task: staging:push-secrets
       - task: staging:check-image
       - task: bootstrap-argo-system
+        vars: {CONTEXT_CHECKED: "true"}
       - task: bootstrap-backup-destination
+        vars: {CONTEXT_CHECKED: "true"}
       - task: staging:wait-ready
-
-  staging:check-context:
-    internal: true
-    silent: true
-    interactive: true
-    cmds:
-      - |
-        # Staging en productie zitten op dezelfde cluster en dus achter dezelfde context;
-        # de groepen zeggen of dit account in de tenant rig-staging mag.
-        CONTEXT="$(kubectl config current-context)"
-        KUBE_GROUPS="$(kubectl auth whoami -o jsonpath='{.status.userInfo.groups}' 2>/dev/null || true)"
-        echo "Context: $CONTEXT"
-        echo "Doel:    tenant rig-staging, namespace {{.RIG_NAMESPACE}}"
-        if ! echo "$KUBE_GROUPS" | grep -q 'rig-staging-admin-group'; then
-          echo "❌ Dit account zit niet in rig-staging-admin-group. Verkeerde context?"
-          exit 1
-        fi
-        if [ "${STAGING_CONFIRM:-}" != "staging" ]; then
-          printf "Typ 'staging' om door te gaan: "
-          read -r ANTWOORD
-          [ "$ANTWOORD" = "staging" ] || { echo "Afgebroken."; exit 1; }
-        fi
 
   staging:clone-secrets:
     internal: true
@@ -5974,7 +6035,7 @@ tasks:
           case "$TRANSIP_KEY_FILE" in "~"/*) TRANSIP_KEY_FILE="$HOME/${TRANSIP_KEY_FILE#??}" ;; esac
           [ -f "$TRANSIP_KEY_FILE" ] || { echo "❌ $TRANSIP_KEY_FILE bestaat niet"; exit 1; }
           AGE_PUBLIC_KEY="$(sed -n '2p' {{.KEY_FILE}} | sed 's/# public key: //')"
-          kubectl create secret generic transip-credentials -n {{.RIG_NAMESPACE}} \
+          {{.KUBECTL}} create secret generic transip-credentials -n {{.RIG_NAMESPACE}} \
             --from-literal=TRANSIP_ACCOUNT_NAME="$TRANSIP_ACCOUNT" \
             --from-file=TRANSIP_PRIVATE_KEY="$TRANSIP_KEY_FILE" \
             --dry-run=client -o yaml \
@@ -6072,10 +6133,10 @@ tasks:
       - |
         EINDE=$(( $(date +%s) + {{.TIMEOUT}} ))
         while :; do
-          STAAT="$(kubectl -n {{.RIG_NAMESPACE}} get applications.argoproj.io -o custom-columns='NAAM:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status' --no-headers 2>/dev/null)"
+          STAAT="$({{.KUBECTL}} -n {{.RIG_NAMESPACE}} get applications.argoproj.io -o custom-columns='NAAM:.metadata.name,SYNC:.status.sync.status,HEALTH:.status.health.status' --no-headers 2>/dev/null)"
           # user-applications vindt zijn map pas als de OPI het eerste project aanmaakt;
           # tot dan is "app path does not exist" geen fout maar een lege omgeving.
-          if kubectl -n {{.RIG_NAMESPACE}} get applications.argoproj.io user-applications -o jsonpath='{.status.conditions[*].message}' 2>/dev/null | grep -q 'app path does not exist'; then
+          if {{.KUBECTL}} -n {{.RIG_NAMESPACE}} get applications.argoproj.io user-applications -o jsonpath='{.status.conditions[*].message}' 2>/dev/null | grep -q 'app path does not exist'; then
             STAAT="$(echo "$STAAT" | grep -v '^user-applications ')"
             GEEN_PROJECTEN=1
           fi
@@ -6087,4 +6148,4 @@ tasks:
         if [ -n "${GEEN_PROJECTEN:-}" ]; then echo "user-applications: nog geen projecten (de OPI maakt de map bij het eerste project)"; fi
         echo ""
         echo "Tenant-eigenaren van rig-staging:"
-        kubectl get tenants.capsule.clastix.io rig-staging -o jsonpath='{range .status.owners[*]}{.kind}{"  "}{.name}{"\n"}{end}'
+        {{.KUBECTL}} get tenants.capsule.clastix.io rig-staging -o jsonpath='{range .status.owners[*]}{.kind}{"  "}{.name}{"\n"}{end}'

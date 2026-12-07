@@ -31,6 +31,7 @@ def taakshell() -> str:
 def _render(shell: str, cluster: str) -> str:
     return (
         shell.replace("{{.CLUSTER}}", cluster)
+        .replace("{{.KUBECTL}}", "kubectl")
         .replace("{{.RIG_NAMESPACE}}", "rig-staging-operations")
         .replace("{{.KEY_FILE}}", "security/key.txt")
         .replace("{{.SECRETS_DIR}}", "")
