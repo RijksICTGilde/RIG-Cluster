@@ -140,8 +140,7 @@ async def _register_connection(user_email: str, websocket: WebSocket) -> bool:
         _global_connections.add(websocket)
         _active_connections[user_email].add(websocket)
         logger.info(
-            f"Registered connection for {user_email}. "
-            f"User: {len(_active_connections[user_email])}, Global: {len(_global_connections)}"
+            f"Registered connection. User: {len(_active_connections[user_email])}, Global: {len(_global_connections)}"
         )
         return True
 
@@ -153,7 +152,6 @@ async def _unregister_connection(user_email: str, websocket: WebSocket) -> None:
         _active_connections[user_email].discard(websocket)
         if user_email in _active_connections and not _active_connections[user_email]:
             del _active_connections[user_email]
-        logger.debug(f"Unregistered connection for {user_email}")
 
 
 class RateLimiter:
@@ -290,7 +288,7 @@ async def stream_logs(
             await websocket.close(code=4001, reason="Authentication required")
             return
 
-        logger.info(f"WebSocket auth: user {user_email} requesting logs for {project_name}/{deployment}/{component}")
+        logger.info(f"WebSocket auth: requesting logs for {project_name}/{deployment}/{component}")
 
         user_service = get_user_service()
         if not user_service.is_email_allowed(user_email):
@@ -316,7 +314,7 @@ async def stream_logs(
 
         # Only once every check above passed.
         await websocket.accept()
-        logger.info(f"WebSocket accepted for {user_email}: {project_name}/{deployment}/{component}")
+        logger.info(f"WebSocket accepted: {project_name}/{deployment}/{component}")
 
         kubectl = KubectlConnector()
         current_cluster = settings.CLUSTER_MANAGER
@@ -886,7 +884,7 @@ async def stream_logs(
                 task.cancel()
 
     except WebSocketDisconnect:
-        logger.info(f"WebSocket disconnected for {user_email}: {project_name}/{deployment}/{component}")
+        logger.info(f"WebSocket disconnected: {project_name}/{deployment}/{component}")
 
     except Exception as e:
         logger.exception(f"Error in WebSocket handler: {e}")
@@ -918,7 +916,7 @@ async def stream_logs(
             if websocket.client_state == WebSocketState.CONNECTED:
                 await websocket.close()
 
-        logger.info(f"WebSocket closed for {user_email}: {project_name}/{deployment}/{component}")
+        logger.info(f"WebSocket closed: {project_name}/{deployment}/{component}")
 
 
 def websocket_metrics() -> list[Metric]:

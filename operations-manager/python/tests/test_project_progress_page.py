@@ -230,6 +230,16 @@ class TestProgressPage:
         assert response.status_code == 200
         assert "Taak niet beschikbaar" in response.text
 
+    def test_only_the_page_asks_for_the_audit_line(self, client: TestClient, mock_task_service: AsyncMock) -> None:
+        """Following someone else's task leaves one line per open, not one per poll."""
+        mock_task_service.get_task = AsyncMock(return_value=_make_v2_task(created_by="someone-else@example.com"))
+
+        with patch("opi.web.router.is_user_authorized_for_project", return_value=True) as authorized:
+            assert client.get(f"/projects/progress/{SAMPLE_TASK_ID}").status_code == 200
+            assert client.get(f"/projects/progress/{SAMPLE_TASK_ID}/fragment").status_code == 200
+
+        assert [call.kwargs.get("audit", True) for call in authorized.call_args_list] == [True, False]
+
 
 def test_json_status_endpoint_is_gone() -> None:
     """The JSON poller the page used had no other consumer, and no project scoping."""

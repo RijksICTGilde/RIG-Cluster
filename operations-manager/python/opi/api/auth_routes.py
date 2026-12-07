@@ -189,5 +189,4 @@ async def get_current_user_info(request: Request) -> dict:
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    logger.debug(f"Retrieved user info for: {user.get('email', 'unknown')}")
     return user

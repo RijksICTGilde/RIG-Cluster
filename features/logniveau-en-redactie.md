@@ -57,15 +57,29 @@ pseudonieme sleutel naar een persoon, en de regels hebben het adres niet nodig.
 `tests/test_user_service.py` bewaakt dit met een `caplog`-test die elke publieke methode
 een adres meegeeft en controleert dat geen logregel een `@` bevat.
 
-Buiten deze twee modules staan nog INFO- en WARNING-regels met een adres, onder andere in
-`opi/api/auth_routes.py`, `opi/http/auth/session_guard.py`,
-`opi/api/logs_websocket_router.py`, `opi/manager/invite_manager.py`,
-`opi/services/project_authorization.py`, `opi/middleware/authorization.py`,
-`opi/services/session_revocation_service.py`, `opi/api/step_up_router.py` en
-`opi/services/otp_herlogin_service.py`. Dat is geen volledige opsomming: de actuele set
-vind je met een grep op `logger\.` in `opi/` naar regels die een adres interpoleren.
-Daar zit ook de intrekking zelf bij, want `session_revocation_service` logt het adres van
-de gebruiker wiens sessies vervallen.
+De rest van de code volgt dezelfde lijn (RC-539). Een regel die bij gewoon gebruik op elk
+verzoek of elke verbinding langskomt, logt geen adres: het ophalen van de huidige
+gebruiker, een geslaagde bearer-authenticatie, een lid dat zijn eigen project opent, en
+het aanvragen, accepteren, sluiten en afmelden van een log-WebSocket. Lijsten van adressen
+staan er als aantal.
+
+Een uitzondering is de INFO-regel waarmee een platformbeheerder een project opent waar hij
+geen lid van is (`is_user_authorized_for_project` in
+`opi/services/project_authorization.py`). Die noemt het volledige adres, want het is het
+enige spoor van zo'n bevoorrechte leesactie over de tenantgrens: een toegestane leesactie
+krijgt geen auditrij, en de projectpagina loopt niet via de authz-engine. De parameter
+`audit=False` dempt de herhaling waar dezelfde vraag per project of per poll langskomt, dus
+wat overblijft is per constructie een geopend project.
+
+Bij een security-gebeurtenis (een sessie geweigerd, niet in de allowlist, niet
+geautoriseerd, inloggen, uitloggen, een geweigerde registratie) en bij een actie
+(verwijderen, refresh, slapen, wekken, een gebruiker aangemaakt via een uitnodiging) staat
+het volledige adres er wel, want dan wil je weten welk account het was, en wie de log
+leest kan die adressen ook al in OPI zelf zien.
+
+Een masker of een hash komt er niet: een gedeeltelijk adres is niet goed vindbaar en
+blijft een persoonsgegeven. Wordt de log breder leesbaar dan OPI zelf (een SIEM of een
+externe partij), dan is een gesleutelde hash op die plekken de volgende stap.
 
 ## Het redactiefilter
 

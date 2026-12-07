@@ -268,6 +268,22 @@ class TestValidateUserTokenDecorator:
         assert seen["user"]["email"] == "user@example.test"
         assert seen["actor"] == user_actor("user@example.test")
 
+    async def test_success_logs_no_email(self, realm: Any, signing_key: Any, caplog: pytest.LogCaptureFixture) -> None:
+        @validate_user_token
+        async def route(request: Any) -> str:
+            return "ok"
+
+        request = _FakeRequest({"Authorization": f"Bearer {_make_token(signing_key)}"})
+        with (
+            patch("opi.http.auth.user_token_auth.get_user_service") as get_service,
+            caplog.at_level("DEBUG", logger="opi.http.auth.user_token_auth"),
+        ):
+            get_service.return_value.is_email_allowed.return_value = True
+            assert await route(request=request) == "ok"
+
+        assert caplog.records
+        assert all("@" not in record.getMessage() for record in caplog.records)
+
     async def test_missing_token_gives_401_with_a_challenge(self, realm: Any) -> None:
         @validate_user_token
         async def route(request: Any) -> str:  # pragma: no cover - must not be reached

@@ -101,6 +101,16 @@ class TestAdminAccessIsLogged:
             assert is_user_authorized_for_project("proj", "admin@example.com") is True
         assert self._info_lines(caplog) == ["User admin@example.com authorized for project proj (admin)"]
 
+    def test_a_member_on_their_own_project_is_logged_without_an_address(self, service, caplog):
+        # A member on their own project is no privileged read, so no address in the line;
+        # the admin line above is the exception.
+        users = [ProjectUser(email="member@example.com", roles=["developer"])]
+        service.register("proj", "k", "f.yaml", users=users)
+        with caplog.at_level(logging.DEBUG, logger="opi.services.project_authorization"):
+            assert is_user_authorized_for_project("proj", "member@example.com") is True
+        assert caplog.records
+        assert all("@" not in record.getMessage() for record in caplog.records)
+
     def test_a_listing_logs_nothing_per_project(self, service, caplog):
         # Anders levert een platformbeheerder die het overzicht opent een regel per project
         # op het hele platform, zonder dat er een project geopend is.

@@ -427,7 +427,7 @@ async def project_progress_page_fragment(request: Request, task_id: str) -> HTML
     if task is None:
         return HTMLResponse(content="<p>Taak niet gevonden</p>", status_code=404)
 
-    _require_task_access(request, task, task.get("project_name", ""))
+    _require_task_access(request, task, task.get("project_name", ""), audit=False)
 
     # Rendered once on purpose; see render_progress_fragment for why a second pass over the
     # rendered HTML would execute task text as Jinja.
@@ -3113,16 +3113,19 @@ def _build_task_hierarchy(subtasks: list[dict], task_status: str = "running") ->
     return main_tasks
 
 
-def _require_task_access(request: Request, task: dict, project_name: str) -> None:
+def _require_task_access(request: Request, task: dict, project_name: str, *, audit: bool = True) -> None:
     """Raise 403 unless this user may follow this task.
 
     Either the user is authorized for the project, or they started the task themselves, which
     is what keeps a delete followable, the project being gone from the store before the task
     ends, and a creation too, it not being in the store yet.
+
+    Pass ``audit=False`` from a POLLED fragment: the line would repeat per poll. The page
+    that opens keeps it, because following someone else's task is the privileged read here.
     """
     user_email = (get_current_user(request) or {}).get("email", "").lower()
     if (task.get("created_by") or "").lower() != user_email and not is_user_authorized_for_project(
-        project_name, user_email
+        project_name, user_email, audit=audit
     ):
         raise HTTPException(status_code=403, detail="Geen toegang tot dit project")
 
@@ -3141,7 +3144,7 @@ async def _require_task_of_project(
     if task is None or task.get("project_name") != project_name:
         return None
 
-    _require_task_access(request, task, project_name)
+    _require_task_access(request, task, project_name, audit=False)
     return task
 
 

@@ -210,6 +210,21 @@ class TestConnectionLimits(unittest.IsolatedAsyncioTestCase):
 
         self.assertFalse(result)
 
+    async def test_registration_logs_no_email(self):
+        """Registering and unregistering log no email address."""
+        from opi.api.logs_websocket_router import (
+            _register_connection,
+            _unregister_connection,
+        )
+
+        mock_websocket = MagicMock()
+        with self.assertLogs("opi.api.logs_websocket_router", level="DEBUG") as logs:
+            await _register_connection("user@example.com", mock_websocket)
+            await _unregister_connection("user@example.com", mock_websocket)
+
+        for line in logs.output:
+            self.assertNotIn("@", line)
+
     async def test_unregister_connection(self):
         """Test connection unregistration."""
         from opi.api.logs_websocket_router import (

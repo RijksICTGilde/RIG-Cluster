@@ -3580,10 +3580,10 @@ class KeycloakConnector:
             self.admin.change_current_realm("master")
 
             if users and len(users) > 0:
-                logger.debug(f"Found user with email '{email}' in realm '{realm_name}'")
+                logger.debug(f"Found user in realm '{realm_name}'")
                 return users[0]
 
-            logger.debug(f"User with email '{email}' not found in realm '{realm_name}'")
+            logger.debug(f"User not found in realm '{realm_name}'")
             return None
 
         except KeycloakError as e:
