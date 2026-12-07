@@ -320,7 +320,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Eigendom in de gedeelde container-registry](registry-image-ownership.md)
 - [Image-versionering met CalVer](image-versioning-calver.md)
 - [Lagen van de operations-manager image](image-lagen.md)
-- [Renovate: wekelijkse afhankelijkheidsupdates](renovate.md)
+- [Renovate: dagelijkse afhankelijkheidsupdates](renovate.md)
 
 ## Testen
 

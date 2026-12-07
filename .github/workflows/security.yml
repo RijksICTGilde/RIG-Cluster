@@ -70,7 +70,7 @@ env:
   # renovate: datasource=github-releases depName=stackrox/kube-linter
   KUBE_LINTER_VERSION: 0.7.1
   # renovate: datasource=pypi depName=checkov
-  CHECKOV_VERSION: 3.3.30
+  CHECKOV_VERSION: 3.4.7
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}

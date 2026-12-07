@@ -376,7 +376,7 @@ van die modules, dan is dat een bevinding en geen reden om het getal aan te pass
 ## Dependency Management
 
 **Renovate** draait als GitHub Action (`.github/workflows/renovate.yml`) met de
-configuratie in `renovate.json`, en vervangt Dependabot. Elke maandagochtend maakt het
+configuratie in `renovate.json`, en vervangt Dependabot. Elke ochtend maakt het
 PR's per ecosysteem voor Python, Go, Maven, npm, Dockerfiles, Kubernetes-manifesten,
 remote kustomize-resources, de Taskfile, `.tool-versions` en de GitHub Actions zelf.
 Majors komen alleen op het Dependency Dashboard en worden pas een PR na goedkeuring.
