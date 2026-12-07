@@ -1,7 +1,7 @@
-# Renovate: wekelijkse afhankelijkheidsupdates
+# Renovate: dagelijkse afhankelijkheidsupdates
 
 Renovate draait als GitHub Action in `RijksICTGilde/RIG-Cluster` en maakt elke
-maandagochtend PR's voor nieuwe versies van alles wat deze repo vastpint: Python, Go,
+ochtend PR's voor nieuwe versies van alles wat deze repo vastpint: Python, Go,
 Maven, npm, Dockerfiles, Kubernetes-manifesten, remote kustomize-resources, de Taskfile
 en `.tool-versions`.
 
@@ -11,7 +11,7 @@ en `.tool-versions`.
 |---|---|
 | Configuratie | `renovate.json` op de root |
 | Workflow | `.github/workflows/renovate.yml` |
-| Schema | maandag 6:00 UTC, plus `workflow_dispatch`. Alleen de cron: GitHub start hem soms uren later, en een `schedule` in `renovate.json` zou dan elke branch tegenhouden |
+| Schema | dagelijks 6:00 UTC (per run maximaal 3 nieuwe PR's door `prHourlyLimit`), plus `workflow_dispatch`. Alleen de cron: GitHub start hem soms uren later, en een `schedule` in `renovate.json` zou dan elke branch tegenhouden |
 | Token | repository secret `RENOVATE_TOKEN` |
 | Dashboard | GitHub-issue "Dependency Dashboard" in `RijksICTGilde/RIG-Cluster` |
 
@@ -68,7 +68,8 @@ PR. Dat is de goedkeuringsstap: een major vraagt om een migratie, en die hoort e
 te plannen.
 
 Auto-merge geldt sinds RC-369 alleen voor het bouwgereedschap: patch en minor op de GitHub
-Actions en op `.tool-versions`, en pas nadat de required checks groen zijn. Dat is laag B van
+Actions, op `.tool-versions` en op de tools die een Dockerfile via een ARG pint, en pas nadat de
+required checks groen zijn. Dat is laag B van
 de patchstrategie in `features/security-scanning-pipeline.md`. Een digest-update is een verplaatste tag en gaat niet
 mee. Al het andere, en elke major, blijft een merge die een mens doet.
 

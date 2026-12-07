@@ -268,7 +268,8 @@ afspraken:
   niet meteen een PR, zodat een gecompromitteerde of ingetrokken release de kans krijgt om
   op te vallen voordat wij hem binnenhalen;
 - **selectieve auto-merge**: alleen patch en minor, en alleen voor het bouwgereedschap (de
-  GitHub Actions en `.tool-versions`). De manifesten, de base-images en de
+  GitHub Actions, `.tool-versions` en de tools in een Dockerfile-ARG). De manifesten, de
+  base-images in `FROM` en de
   app-afhankelijkheden blijven een merge die iemand doet. Een major komt alleen op het
   Dependency Dashboard, en een digest-update gaat ook niet mee: bij een action die op een
   SHA staat met een major-only versiecommentaar komt een verplaatste tag binnen als
@@ -373,7 +374,7 @@ van die modules, dan is dat een bevinding en geen reden om het getal aan te pass
 ## Dependency Management
 
 **Renovate** draait als GitHub Action (`.github/workflows/renovate.yml`) met de
-configuratie in `renovate.json`, en vervangt Dependabot. Elke maandagochtend maakt het
+configuratie in `renovate.json`, en vervangt Dependabot. Elke ochtend maakt het
 PR's per ecosysteem voor Python, Go, Maven, npm, Dockerfiles, Kubernetes-manifesten,
 remote kustomize-resources, de Taskfile, `.tool-versions` en de GitHub Actions zelf.
 Majors komen alleen op het Dependency Dashboard en worden pas een PR na goedkeuring.
