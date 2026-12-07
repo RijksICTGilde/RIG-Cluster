@@ -176,6 +176,29 @@ het token een client noemt, en dat doet een client-credentials-token altijd; de 
 token zijn daar alleen de terugvalweg voor. Het `_refresh_admin_token()` na `create_realm`
 blijft om zijn eigen reden staan, zie het commentaar in `keycloak.py`.
 
+## De scope kc-admin-api (Keycloak 26.8.2)
+
+Sinds 26.8.2 weigert de admin-API een token zonder de audience van de client scope
+`kc-admin-api` (`Expected audience not available in the token`, een 401). Keycloak geeft die
+scope alleen aan `admin-cli`; een client die OPI aanmaakt krijgt hem niet, en een upgrade van
+26.8.1 zet hem ook niet op een bestaande client. Gemeten op kale images van quay.io: een
+audience-mapper voor `master-realm` helpt niet, de scope wel.
+
+`ensure_master_service_account_client()` zet de scope daarom als default client scope op de
+client, als de realm hem kent. Op 26.8.1 bestaat hij niet en verandert er niets.
+
+**Volgorde bij de upgrade naar 26.8.2.** De reparatie loopt alleen bij het starten van OPI,
+over de admin-wachtwoordweg hierboven:
+
+1. Rol eerst een OPI uit die deze stap kent.
+2. Rol daarna de Keycloak-image op 26.8.2 uit. Vanaf dat moment krijgt de draaiende OPI een
+   401 op elke admin-actie.
+3. Herstart OPI. `connection_works()` faalt, de bootstrap repareert de client met het
+   admin-wachtwoord, en client-credentials werken weer.
+
+Werkt het admin-wachtwoord niet, dan zet een beheerder `kc-admin-api` in de beheerconsole met
+de hand op `opi-admin-service` (Clients, Client scopes, Add client scope, Default).
+
 ## Files
 
 - `opi/core/config.py` - `KEYCLOAK_ADMIN_CLIENT_ID/SECRET`, `KEYCLOAK_MASTER_EVENTS_EXPIRATION_DAYS`.

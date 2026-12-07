@@ -320,4 +320,5 @@ bestond.
 - **Een Keycloak-upgrade is nu ook een imagebouw.** De basisversie staat in de Dockerfile en
   moet gelijk blijven aan `keycloak.version` in allebei de poms; een toets pint dat. Wat er
   bij zo'n upgrade gemeten moet worden staat in `features/keycloak-26-upgrade.md`. De
-  basisversie is sinds RC-412 `26.8.1`.
+  basisversie is `26.8.2`; die sprong vraagt eerst een OPI die het service-account de scope
+  `kc-admin-api` geeft, zie `features/opi-keycloak-service-account.md`.
