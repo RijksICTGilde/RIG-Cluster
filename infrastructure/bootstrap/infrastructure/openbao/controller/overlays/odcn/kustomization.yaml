@@ -13,11 +13,14 @@ patches:
       - op: replace
         path: /spec/rules/0/host
         value: vault.rijksapps.nl
+      # Per sleutel, niet als hele map: een add op /metadata/annotations overschrijft die
+      # map en gooit de annotaties van de base weg, onzichtbaar in de render.
       - op: add
-        path: /metadata/annotations
-        value:
-          haproxy.router.openshift.io/ip_whitelist: "0.0.0.0/0,::/0"
-          external-dns.alpha.kubernetes.io/target: router.rijksapp.nl
+        path: /metadata/annotations/haproxy.router.openshift.io~1ip_whitelist
+        value: "0.0.0.0/0,::/0"
+      - op: add
+        path: /metadata/annotations/external-dns.alpha.kubernetes.io~1target
+        value: router.rijksapp.nl
       - op: remove
         path: /spec/ingressClassName
       - op: replace
@@ -30,9 +33,6 @@ patches:
       kind: Deployment
       name: openbao-wall
     patch: |-
-      - op: replace
-        path: /spec/template/spec/containers/0/env/4/value
-        value: https://keycloak.rijksapp.nl/realms/rig-platform
       - op: replace
         path: /spec/template/spec/containers/0/env/5/value
         value: https://vault.rijksapps.nl

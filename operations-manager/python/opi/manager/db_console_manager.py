@@ -43,6 +43,7 @@ from opi.core.cluster_config import (
 )
 from opi.core.config import settings
 from opi.generation.manifests import render_template
+from opi.manager.bootstrap.keycloak_setup import extract_realm_from_discovery_url
 from opi.manager.project.manifests.routing import shared_https_parent
 from opi.manager.run_support import (
     ANNOT_EXPIRES,
@@ -173,13 +174,12 @@ class DbConsoleManager:
 
     @staticmethod
     def _zad_realm() -> str:
-        """Derive the ZAD realm from the platform OIDC discovery URL."""
-        discovery_url = settings.OIDC_DISCOVERY_URL
-        if not discovery_url or "/realms/" not in discovery_url:
+        realm = extract_realm_from_discovery_url(settings.OIDC_DISCOVERY_URL)
+        if not realm:
             raise DbConsoleError(
                 "Platform OIDC is not configured (OIDC_DISCOVERY_URL missing); cannot start a database console."
             )
-        return discovery_url.split("/realms/", 1)[1].split("/", 1)[0]
+        return realm
 
     @staticmethod
     def _issuer_url() -> str:

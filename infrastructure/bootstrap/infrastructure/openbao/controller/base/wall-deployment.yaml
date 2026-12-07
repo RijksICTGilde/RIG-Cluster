@@ -4,7 +4,7 @@
 # die Service is precies wat elke pod-start nodig heeft. Image en Keycloak-koppeling zijn
 # van die dienst overgenomen.
 #
-# Elke gebruiker van het platformrealm mag hier langs. Wat iemand in OpenBao ziet,
+# Elke gebruiker van het realm waar ZAD op inlogt mag hier langs. Wat iemand in OpenBao ziet,
 # bepalen de policies; de wall is er om het internet buiten te houden, niet om te
 # autoriseren.
 apiVersion: apps/v1
@@ -57,8 +57,8 @@ spec:
             - --insecure-oidc-allow-unverified-email=false
             - --scope=openid profile email
           env:
-            # OPI maakt deze client in het platformrealm aan en schrijft dit Secret; zie
-            # VaultManager._ensure_platform_setup.
+            # OPI maakt deze client aan in het realm waar ZAD op inlogt en schrijft dit
+            # Secret; zie VaultManager._ensure_platform_setup.
             - name: OIDC_CLIENT_ID
               valueFrom:
                 secretKeyRef:
@@ -79,10 +79,14 @@ spec:
                 secretKeyRef:
                   name: openbao-wall-cookie
                   key: cookie-secret
-            # Het issuer-adres en de eigen URL staan per cluster in de overlay: het zijn
-            # de twee waarden die per cluster verschillen.
+            # Het realm waar ZAD zelf op inlogt, dus geen naam in dit manifest: OPI leidt
+            # de issuer af uit zijn eigen OIDC-discovery en schrijft hem in dit Secret.
             - name: OIDC_ISSUER_URL
-              value: https://keycloak.sandbox.rijksapp.dev/realms/rig-platform
+              valueFrom:
+                secretKeyRef:
+                  name: openbao-wall-oidc
+                  key: OIDC_ISSUER_URL
+            # De eigen URL staat per cluster in de overlay.
             - name: WALL_URL
               value: https://vault.sandbox.rijksapp.dev
           ports:

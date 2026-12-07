@@ -21,6 +21,12 @@ kind: Ingress
 metadata:
   name: openbao
   namespace: rig-system
+  annotations:
+    # Het sessiekoekje van de wall draagt het id-token, en dat past niet in de
+    # standaardbuffer van nginx: de callback gaf een 502 en de inlog kwam nooit rond.
+    # Dezelfde twee waarden als op de ingress van een project (manifests/ingress.yaml.jinja).
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
+    nginx.ingress.kubernetes.io/proxy-buffers-number: "4"
 spec:
   ingressClassName: nginx
   rules:

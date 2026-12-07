@@ -39,12 +39,18 @@ per cluster, en worden per cluster aangezet in
   administratieve paden van OpenBao zelf (`/v1/sys/policies/`, `/v1/sys/mounts/`,
   `/v1/sys/auth/`, seal, raft) en de andere auth-mounts staan er dus niet op.
 
-  **De INGELOGDE UI is nog niet doorgemeten.** Gemeten (01-12-2026, sandbox):
+  Gemeten (01-12-2026, sandbox):
   - Administratieve paden geven allemaal een 404.
   - Leespaden van de UI krijgen een 401.
-  - De wall dient aanmelding met doorstuur naar het platformrealm.
+  - De wall dient aanmelding met doorstuur naar het realm van ZAD.
 
-  Het inloggen zelf is niet gemeten: de browserflow vraagt een SSO-Rijk-account.
+  Gemeten (03-12-2026, sandbox, met het realm van ZAD): inloggen in de browser als de
+  lokale portaal-admin komt langs de wall, daarna met OIDC in OpenBao zelf, en de UI
+  laadt het pad van het project met zijn sleutels erin.
+
+  De ingress draagt daarvoor `proxy-buffer-size: 16k` en `proxy-buffers-number: 4`: het
+  sessiekoekje van de wall draagt het id-token, en zonder die twee geeft nginx een 502 op
+  `/oauth2/callback` en komt de inlog nooit rond.
 
   Mist de UI daarna een pad, dan laadt het scherm half met een 404 in de browserconsole.
   Welk pad vraagt de browser op? Zet dat op de lijst: het gaat om een leespad dat de UI
@@ -91,6 +97,13 @@ draait er een StatefulSet die niet opengaat.
    Dezelfde issuer staat als `TOKEN_ISSUER` in de env van de OpenBao-container, en de
    overlays van de ODCN-clusters patchen hem. Die twee horen gelijk te zijn: de JWT-mount
    weigert op een string die niet exact klopt.
+
+4. **De buffer voor het sessiekoekje regelen op de router van dit cluster.** De ingress
+   draagt de twee `nginx.ingress.*`-annotaties uit "Wat er draait", maar op ODCN staat
+   HAProxy achter de ingress-to-route-controller en daar zijn die annotaties inert. Of
+   HAProxy een eigen instelling nodig heeft voor het koekje met het id-token (3676 bytes
+   gemeten op de sandbox) is niet gemeten; zonder genoeg buffer geeft `/oauth2/callback`
+   een 502 en komt de inlog nooit rond.
 
 ## Zichzelf initialiseren
 

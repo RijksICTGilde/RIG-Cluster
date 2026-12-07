@@ -8,6 +8,7 @@ own service accounts, and an export that precedes a wipe and stops it on failure
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -15,7 +16,14 @@ import pytest
 from opi.connectors.openbao import OpenBaoNotConfiguredError
 from opi.core.config import settings
 from opi.manager.backup.base import get_backup_bucket_name
-from opi.manager.vault_manager import VaultManager, _entity_name, _members_by_role, _pod_subjects
+from opi.manager.vault_manager import (
+    OIDC_CLIENT_ID,
+    WALL_CLIENT_ID,
+    VaultManager,
+    _entity_name,
+    _members_by_role,
+    _pod_subjects,
+)
 from opi.services.catalog.vault.policies import (
     JWT_MOUNT,
     OIDC_MOUNT,
@@ -28,6 +36,7 @@ from opi.services.catalog.vault.policies import (
 from opi.services.services_enums import ServiceType
 
 CLUSTER = "sandboxed-local"  # the only test cluster with an openbao block configured
+DISCOVERY_URL = "https://keycloak.test/realms/operations-manager/.well-known/openid-configuration"
 
 
 def _project(**overrides: Any) -> dict[str, Any]:
@@ -159,6 +168,7 @@ class TestEnsurePlatformSetup:
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         ):
             await manager._ensure_platform_setup(connector)
@@ -175,12 +185,116 @@ class TestEnsurePlatformSetup:
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         ):
             await manager._ensure_platform_setup(connector)
             await manager._ensure_platform_setup(connector)
 
         assert connector.auth_mounts_enabled == [OIDC_MOUNT]
+
+    async def test_without_a_discovery_url_it_refuses_and_sets_up_nothing(self, connector: FakeConnector) -> None:
+        """RC-545: a missing OIDC_DISCOVERY_URL used to fall back to KEYCLOAK_DEFAULT_REALM
+        silently. It must now refuse, because that realm is no longer where ZAD logs in."""
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", None),
+            patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            pytest.raises(OpenBaoNotConfiguredError),
+        ):
+            await manager._ensure_platform_setup(connector)
+
+        keycloak.create_oidc_client.assert_not_awaited()
+        assert connector.auth_mounts_enabled == []
+        assert manager._platform_ready is False
+
+    async def test_the_clients_land_in_the_realm_from_the_discovery_url(self, connector: FakeConnector) -> None:
+        """Not the platform realm: the realm ZAD itself logs in on, picked up from
+        OIDC_DISCOVERY_URL rather than from KEYCLOAK_DEFAULT_REALM."""
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+        keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
+        manager._write_wall_secret = AsyncMock()  # type: ignore[method-assign]
+        manager._remove_clients_from_platform_realm = AsyncMock()  # type: ignore[method-assign]
+        other_discovery_url = "https://keycloak.test/realms/custom-realm/.well-known/openid-configuration"
+
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", other_discovery_url),
+            patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+        ):
+            await manager._ensure_platform_setup(connector)
+
+        realms_used = {call.kwargs["realm_name"] for call in keycloak.create_oidc_client.await_args_list}
+        assert realms_used == {"custom-realm"}
+        assert (
+            connector.auth_configs[OIDC_MOUNT]["oidc_discovery_url"] == f"{settings.KEYCLOAK_URL}/realms/custom-realm"
+        )
+
+    async def test_the_wall_secret_carries_the_issuer_url(self, connector: FakeConnector) -> None:
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+        keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
+        manager._remove_clients_from_platform_realm = AsyncMock()  # type: ignore[method-assign]
+        write_wall_secret = AsyncMock()
+        manager._write_wall_secret = write_wall_secret  # type: ignore[method-assign]
+
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
+            patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+        ):
+            await manager._ensure_platform_setup(connector)
+
+        args = write_wall_secret.await_args.args
+        assert args[0] == "c"
+        assert args[1] == "s"
+        assert args[2] == f"{settings.KEYCLOAK_URL}/realms/operations-manager"
+
+
+class TestWriteWallSecret:
+    async def test_the_rendered_secret_contains_the_issuer_url(self) -> None:
+        manager = VaultManager(project_manager=None)
+        captured: dict[str, str] = {}
+
+        async def _capture(file_path: str, **_: Any) -> None:
+            captured["content"] = Path(file_path).read_text()
+
+        with patch("opi.manager.vault_manager.KubectlConnector") as kubectl_cls:
+            kubectl_cls.return_value.apply_manifest = AsyncMock(side_effect=_capture)
+            await manager._write_wall_secret(
+                "wall-client", "wall-secret", "https://keycloak.test/realms/operations-manager", "rig-system"
+            )
+
+        assert "OIDC_ISSUER_URL" in captured["content"]
+        assert "https://keycloak.test/realms/operations-manager" in captured["content"]
+
+
+class TestRemoveClientsFromPlatformRealm:
+    async def test_it_removes_both_clients_from_the_platform_realm(self) -> None:
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+
+        with patch("opi.manager.vault_manager.settings.KEYCLOAK_DEFAULT_REALM", "rig-platform"):
+            await manager._remove_clients_from_platform_realm(keycloak, "operations-manager")
+
+        removed = {call.args[1] for call in keycloak.delete_client_by_client_id.await_args_list}
+        assert removed == {OIDC_CLIENT_ID, WALL_CLIENT_ID}
+        for call in keycloak.delete_client_by_client_id.await_args_list:
+            assert call.args[0] == "rig-platform"
+
+    async def test_it_does_nothing_when_zad_itself_logs_in_on_the_platform_realm(self) -> None:
+        """The platform realm would otherwise delete the very clients it just created."""
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+
+        with patch("opi.manager.vault_manager.settings.KEYCLOAK_DEFAULT_REALM", "rig-platform"):
+            await manager._remove_clients_from_platform_realm(keycloak, "rig-platform")
+
+        keycloak.delete_client_by_client_id.assert_not_awaited()
 
 
 class TestMembersByRole:

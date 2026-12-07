@@ -23,10 +23,15 @@ Op de projectpagina staat een knop naar de vault van het project. Die gaat recht
 naar het pad van dat project: niemand mag de namen van andere projecten zien, dus van boven
 af navigeren levert niets op.
 
-Inloggen gaat met OIDC tegen het platformrealm (`rig-platform`), hetzelfde account als
-waarmee iemand in ZAD zit. Daarvoor staat een wall (oauth2-proxy) als eigen Deployment voor
-OpenBao. Elke gebruiker van het platformrealm mag langs die wall; wat iemand ziet, bepalen
-de policies.
+Inloggen gaat met OIDC tegen **het realm waar ZAD zelf op inlogt**, hetzelfde account als
+waarmee iemand in ZAD zit. Dat realm staat nergens als naam in de code of in een manifest:
+OPI leidt het af uit zijn eigen `OIDC_DISCOVERY_URL` (vandaag het realm
+`operations-manager`), maakt daar de twee clients aan, en schrijft de issuer in het Secret
+`openbao-wall-oidc`. Ontbreekt die instelling, of noemt hij geen realm, dan weigert de
+verwerking van een vault-project met die reden.
+
+Voor OpenBao staat een wall (oauth2-proxy) als eigen Deployment. Elke gebruiker van dat
+realm mag langs die wall; wat iemand ziet, bepalen de policies.
 
 Een API of CLI van buiten het cluster is er niet. De ingress laat alleen de paden door die
 de UI nodig heeft.
@@ -137,9 +142,24 @@ dezelfde naam, gevuld met de entities van de mensen uit `users`. Een lid dat weg
 andere rol krijgt, wordt bij de volgende verwerking bijgewerkt: de groepen worden VERVANGEN
 door wat het projectbestand zegt, dus er blijft niets van een vorige ronde staan.
 
-De koppeling tussen een mens en zijn entity loopt over het **e-mailadres**. In het
-platformrealm is dat adres de gebruikersnaam (de blauwdruk zet `${CLAIM.email}` als
-username), dus het is uniek, en het is ook wat de wall gebruikt.
+**Een teamwijziging komt niet meteen in de vault.** Het Team-modaal slaat alleen het
+projectbestand op; de groepen volgen bij de eerstvolgende verwerking van het project, zoals
+een verwerking die iemand zelf start met "Project verwerken" of een volgende wijziging die
+wel verwerkt. Tot die ronde staat het nieuwe lid in `users` maar nog niet in zijn
+identity group, en ziet het in de vault niets.
+
+Dat is een bewuste grens en geen omissie. Verwerken is in de rollenmatrix
+`project.refresh`: developer op een project zonder productie, ops met productie. Leden
+beheren is `member.manage`, en dat is admin, een rol die het project leest en de toegang
+regelt maar er niet op bouwt. Het teamformulier laten verwerken zou een admin een
+projectbrede uitrol van productie geven die de matrix voor hem dichthoudt, en daarmee ook
+het vrijgeven van een met `rollout=false` opgespaarde wijziging van iemand anders. Een op
+leden begrensde verwerking onder `member.manage` zou dat oplossen, maar dat is een
+ontwerpbesluit over de matrix en een tweede schrijfweg naast de verwerking.
+
+De koppeling tussen een mens en zijn entity loopt over het **e-mailadres**. In het realm van
+ZAD is dat adres de gebruikersnaam (de blauwdruk zet `${CLAIM.email}` als username), dus het
+is uniek, en het is ook wat de wall gebruikt.
 
 Een entity hoort bij een **persoon**, niet bij een project: `zad-<e-mailadres>`, en zit in
 de groep van elk project waar dat lid in zit. Dat moet ook zo: een alias-naam is uniek per
