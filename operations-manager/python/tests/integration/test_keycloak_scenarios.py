@@ -42,7 +42,7 @@ from opi.services.catalog.keycloak.templates import (
 from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
 from opi.services.services import service_entry_name
-from opi.services.services_enums import ServiceType
+from opi.services.services_enums import ManagerKey, ServiceType
 from opi.utils.naming import generate_project_admin_username, generate_project_realm_name
 from opi.utils.totp import totp_now
 from tests.integration.keycloak_image import (
@@ -138,6 +138,10 @@ class FakeProjectManager:
 
     def get_progress_manager(self) -> None:
         return None
+
+    async def get_manager(self, manager_key: ManagerKey) -> KeycloakManager:
+        assert manager_key is ManagerKey.KEYCLOAK, manager_key
+        return self._keycloak_manager
 
 
 def build_project_file(
