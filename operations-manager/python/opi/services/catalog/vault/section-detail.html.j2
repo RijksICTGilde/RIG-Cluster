@@ -19,13 +19,9 @@
     <nldd-container padding="16" layout="column" gap="12">
         <nldd-rich-text>
             <p>
-                De secrets van dit project beheer je in de vault. Je rol in het project bepaalt
+                Je kunt secrets van dit project beheren in deze vault. Je rol in het project bepaalt
                 wat je daar mag: viewers zien alleen de namen, developers en ops lezen en
                 wijzigen ook de waarden.
-            </p>
-            <p>
-                Een sessie in de vault blijft {{ ctx.token_ttl }} geldig. Wie het project
-                verlaat, houdt dus hooguit zo lang nog toegang.
             </p>
         </nldd-rich-text>
         {# nldd-button renders its label from `text`; it does not render children. #}

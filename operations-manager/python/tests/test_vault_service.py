@@ -54,16 +54,6 @@ class TestProjectLink:
         (section,) = self._sections(monkeypatch)
         assert section.context["url"].endswith("/ui/vault/secrets/kv/list/projects/demo/")
 
-    def test_the_session_lifetime_reads_as_dutch(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(settings, "OPENBAO_TOKEN_TTL", "1h")
-        (section,) = self._sections(monkeypatch)
-        assert section.context["token_ttl"] == "1 uur"
-
-    def test_a_lifetime_the_parser_does_not_know_is_shown_as_configured(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(settings, "OPENBAO_TOKEN_TTL", "1h30m")
-        (section,) = self._sections(monkeypatch)
-        assert section.context["token_ttl"] == "1h30m"
-
     def test_without_the_list_right_there_is_no_link(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITH_OPENBAO)
         ctx = ProjectPageContext(project_data={"name": "demo", "services": ["vault"]}, can=lambda _action: False)

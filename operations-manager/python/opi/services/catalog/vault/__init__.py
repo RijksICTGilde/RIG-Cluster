@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, ClassVar
 from opi.connectors.openbao import KV_MOUNT
 from opi.core.authz.actions import Action
 from opi.core.config import settings
-from opi.services.argocd_operation import format_duration
 from opi.services.catalog.base import (
     ConfigLayer,
     DeploymentManifestContext,
@@ -28,7 +27,6 @@ from opi.services.catalog.base import (
     config_path,
 )
 from opi.services.catalog.events import on
-from opi.services.catalog.sleep_mode.config_model import parse_duration
 from opi.services.catalog.vault.actions import vault_actions
 from opi.services.catalog.vault.config_model import VaultDeploymentConfig
 from opi.services.catalog.vault.endpoint import vault_endpoint
@@ -78,15 +76,6 @@ def deployment_keys(deployment: dict[str, Any]) -> list[str]:
         keys = config.get("keys") if isinstance(config, dict) else None
         return [str(key) for key in keys] if isinstance(keys, list) else []
     return []
-
-
-def _readable_ttl(ttl: str) -> str:
-    """The token lifetime in Dutch ('1 uur'); a value the compact parser does not know
-    (OpenBao also takes '1h30m') is shown as configured."""
-    try:
-        return format_duration(int(parse_duration(ttl).total_seconds()))
-    except ValueError:
-        return ttl
 
 
 class VaultService(Service):
@@ -289,7 +278,6 @@ class VaultService(Service):
                 template="vault/section-detail.html.j2",
                 context={
                     "url": f"{endpoint.ui_url}/ui/vault/secrets/{KV_MOUNT}/list/projects/{project}/",
-                    "token_ttl": _readable_ttl(settings.OPENBAO_TOKEN_TTL),
                 },
             )
         ]
