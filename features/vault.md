@@ -15,6 +15,15 @@ precies zoals ze waren; de vault staat ernaast.
 Het beheer van het component zelf (zelf-initialisatie, seal, snapshots, de login van OPI)
 staat in `docs/operations/openbao.md`.
 
+**Waarom OpenBao en niet HashiCorp Vault.** HashiCorp heeft Vault in augustus 2023 van de
+MPL 2.0 naar de Business Source License (BSL 1.1) gezet. Die is geen open source meer, en
+verbiedt een product dat concurreert met de betaalde diensten van HashiCorp; elk project
+een eigen vault als dienst aanbieden zit daar op zijn minst dichtbij. Dat past niet bij
+"open, tenzij". OpenBao is de fork van Vault 1.14 onder de Linux Foundation, onder MPL 2.0,
+met dezelfde API, dezelfde UI en een CLI die `bao` heet in plaats van `vault`. Clients en
+SDK's voor Vault werken ertegen, dus een app die Vault verwacht merkt het verschil niet.
+Daarom heet de dienst in ZAD gewoon "Vault".
+
 ## Twee wegen naar binnen, en ze zijn met opzet verschillend
 
 ### Mensen: de OpenBao-UI achter een Authorization Wall
