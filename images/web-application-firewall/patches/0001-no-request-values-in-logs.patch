@@ -1,0 +1,57 @@
+diff --git a/src/operators/operator.cc b/src/operators/operator.cc
+index 935add6..b788544 100644
+--- a/src/operators/operator.cc
++++ b/src/operators/operator.cc
+@@ -112,18 +112,12 @@ std::string Operator::resolveMatchMessage(Transaction *t,
+         if (m_couldContainsMacro == false) {
+             ret = "Matched \"Operator `" + m_op + "' with parameter `" +
+                 utils::string::limitTo(200, m_param) +
+-                "' against variable `" + utils::string::toHexIfNeeded(key) + "' (Value: `" +
+-                utils::string::limitTo(100,
+-                    utils::string::toHexIfNeeded(value)) + \
+-                "' )";
++                "' against variable `" + utils::string::toHexIfNeeded(key) + "'";
+         } else {
+             std::string p(m_string->evaluate(t));
+             ret = "Matched \"Operator `" + m_op + "' with parameter `" +
+                 utils::string::limitTo(200, p) +
+-                "' against variable `" + utils::string::toHexIfNeeded(key) + "' (Value: `" +
+-                utils::string::limitTo(100,
+-                    utils::string::toHexIfNeeded(value)) +
+-                "' )";
++                "' against variable `" + utils::string::toHexIfNeeded(key) + "'";
+         }
+     }
+ 
+diff --git a/src/transaction.cc b/src/transaction.cc
+index 792ac0b..66a5e5e 100644
+--- a/src/transaction.cc
++++ b/src/transaction.cc
+@@ -1425,7 +1425,7 @@ std::string Transaction::toOldAuditLogFormatIndex(const std::string &filename,
+     ss << "\"";
+     ss << utils::string::dash_if_empty(m_variableRequestMethod.evaluate());
+     ss << " ";
+-    ss << this->m_uri.c_str() << " ";
++    ss << m_uri.substr(0, m_uri.find('?')) << " ";
+     ss << "HTTP/" << m_httpVersion.c_str();
+     ss << "\" ";
+ 
+@@ -1478,7 +1478,7 @@ std::string Transaction::toOldAuditLogFormat(int parts,
+         audit_log << prefix;
+         audit_log << utils::string::dash_if_empty(
+             m_variableRequestMethod.evaluate());
+-        audit_log << " " << this->m_uri.c_str() << " " << "HTTP/";
++        audit_log << " " << m_uri.substr(0, m_uri.find('?')) << " " << "HTTP/";
+         audit_log << this->m_httpVersion.c_str() << std::endl;
+ 
+         m_variableRequestHeaders.resolve(&l);
+@@ -1611,7 +1611,8 @@ std::string Transaction::toJSON(int parts) {
+ 
+     LOGFY_ADD("http_version", m_httpVersion);
+     LOGFY_ADD("hostname", m_requestHostName);
+-    LOGFY_ADD("uri", this->m_uri);
++    const std::string uri_without_query = m_uri.substr(0, m_uri.find('?'));
++    LOGFY_ADD("uri", uri_without_query);
+ 
+     if (parts & audit_log::AuditLog::CAuditLogPart) {
+         // FIXME: check for the binary content size.

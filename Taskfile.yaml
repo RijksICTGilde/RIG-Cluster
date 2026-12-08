@@ -1690,20 +1690,62 @@ tasks:
           IMAGE_TAG: '{{.MC_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
+  test-web-application-firewall:
+    desc: "Toets dat ons WAF-image geen waarde uit een verzoek logt, in detect en in block"
+    summary: |
+      Bouwt het image voor het eigen platform, start het in beide modi met de env van de
+      sidecar, en stuurt verzoeken die CRS-regels raken met een marker in elk veld waar een
+      verzoek een waarde meedraagt (zie images/web-application-firewall/smoke-requests.sh).
+      Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en
+      veldnaam meer in de log komt.
+    vars:
+      IMAGE: zad-web-application-firewall:smoke
+      CONTAINER: zad-waf-smoke
+    cmds:
+      - defer: |
+          docker rm -f {{.CONTAINER}} >/dev/null 2>&1
+          exit 0
+      - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
+      - |
+        set -eu
+        for engine in DetectionOnly On; do
+          marker="ZADMARK$(date +%s)$$"
+          docker rm -f {{.CONTAINER}} >/dev/null 2>&1 || true
+          docker run -d --name {{.CONTAINER}} -e BACKEND=http://127.0.0.1:9 \
+            -e MODSEC_RULE_ENGINE="$engine" -e MODSEC_AUDIT_LOG_PARTS=AHZ \
+            -e MODSEC_AUDIT_LOG_RELEVANT_STATUS='^5' {{.IMAGE}} >/dev/null
+          sleep 4
+          docker cp images/web-application-firewall/smoke-requests.sh {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
+          echo "$engine: $(docker exec {{.CONTAINER}} sh /tmp/smoke-requests.sh "$marker")"
+          sleep 1
+          logs="$(docker logs {{.CONTAINER}} 2>&1)"
+          if echo "$logs" | grep -qi "$marker"; then
+            echo "$engine: een verzoekwaarde staat in de log:" >&2
+            echo "$logs" | grep -i "$marker" | cut -c1-300 >&2
+            exit 1
+          fi
+          echo "$logs" | grep -q '"ruleId":"942' || { echo "$engine: geen SQLi-treffer met regelnummer in de log" >&2; exit 1; }
+          echo "$logs" | grep -q '"data":"ARGS:password"' || { echo "$engine: de veldnaam staat niet meer in de log" >&2; exit 1; }
+          echo "$engine: geen verzoekwaarde in $(echo "$logs" | wc -l | tr -d ' ') logregels"
+        done
+
   publish-web-application-firewall:
-    desc: "Vul de spiegel van het OWASP CRS-image in GHCR (zie images/web-application-firewall/README.md)"
+    desc: "Bouw en publiceer ons OWASP CRS-image (zonder verzoekwaarden in de log) naar GHCR (zie images/web-application-firewall/README.md)"
     deps: [requirements-check]
     vars:
       WAF_VERSION:
         sh: sed -n 's/^ARG WAF_VERSION=//p' images/web-application-firewall/Dockerfile | head -1
+      ZAD_REVISION:
+        sh: sed -n 's/^ARG ZAD_REVISION=//p' images/web-application-firewall/Dockerfile | head -1
     cmds:
+      - task: test-web-application-firewall
       - task: docker-build-and-push
         vars:
           BUILD_CONTEXT: images/web-application-firewall
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: web-application-firewall
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
-          IMAGE_TAG: '{{.WAF_VERSION}}'
+          IMAGE_TAG: '{{.WAF_VERSION}}-zad{{.ZAD_REVISION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-haproxy-redirect:

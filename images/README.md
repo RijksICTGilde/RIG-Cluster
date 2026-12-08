@@ -5,9 +5,11 @@ mc zelf niet meer op een adres dat een build kan gebruiken (401 op docker.io en 
 dl.min.io), dus halen operations-manager/Dockerfile en de backup-image hem hier vandaan in plaats van
 uit de GitHub-release. Zie images/mc/README.md. Build+publish: `task publish-mc`.
 
-web-application-firewall: onze spiegel van owasp/modsecurity-crs (nginx-alpine), ongewijzigd en op digest
-vastgepind, zodat de WAF-sidecar uit ons eigen register komt en door de Trivy-scan gaat. Zie
-images/web-application-firewall/README.md. Build+publish: `task publish-web-application-firewall`.
+web-application-firewall: owasp/modsecurity-crs (nginx-alpine), op digest vastgepind, met een patch op
+libmodsecurity en herschreven CRS-regels zodat geen waarde uit een verzoek in een log komt. De
+WAF-sidecar komt zo uit ons eigen register en gaat door de Trivy-scan. Zie
+images/web-application-firewall/README.md. Toets: `task test-web-application-firewall`.
+Build+publish: `task publish-web-application-firewall`.
 
 e2e-allservices: minimal, fast-booting test workload that round-trips every platform service it is
 bound to (PostgreSQL incl. extra schemas + RO role, Redis, MinIO/S3, Keycloak/OIDC, PVCs) and reports
