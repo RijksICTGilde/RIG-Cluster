@@ -46,7 +46,7 @@ For more control, use the config block:
 services:
   - namespace-postgresql-database:
       config:
-        instances: 2
+        instances: 1
         storage: 20Gi
         privileges:
           - SUPERUSER
@@ -61,7 +61,7 @@ services:
 |--------|------|---------|-------------|
 | `image` | string | `ghcr.io/cloudnative-pg/postgresql:17` | CNPG-compatible PostgreSQL image. Letters, digits and `. _ : / @ -` only |
 | `registry` | string | none | Registry from `image-registries` to pull the image from; empty means no registry of your own. Also a field in the database form, see `image-registries.md` |
-| `instances` | int | `1` | Number of PostgreSQL replicas |
+| `instances` | int | `1` | Number of PostgreSQL replicas. At most `1`: Kyverno on ODCN demands a PodDisruptionBudget from two instances on, and the platform clusters set `enablePDB: false` (`platformdatabase-een-instance.md`) |
 | `storage` | string | `1Gi` | Storage size for each instance. Between `50Mi` and `20Gi`, and it can only ever go UP: a PVC cannot shrink |
 | `privileges` | list | `[]` | PostgreSQL privileges for the app user |
 | `postInitSQL` | list | `[]` | PostgreSQL extensions to create: each as `CREATE EXTENSION IF NOT EXISTS <name> [SCHEMA <schema>];` |

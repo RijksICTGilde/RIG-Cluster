@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Final
 
 from opi.services.catalog.base import ConfigLayer
-from opi.services.catalog.config_settings import ConfigSetting, QuantityKind, QuantitySetting
+from opi.services.catalog.config_settings import ConfigSetting, IntegerSetting, QuantityKind, QuantitySetting
 from opi.services.catalog.shared.postgres import DatabaseResources
 from opi.services.catalog.shared.storage import MIN_STORAGE_SIZE
 
@@ -31,6 +31,20 @@ POSTGRES_STORAGE: Final = QuantitySetting(
     kind=QuantityKind.MEMORY,
     grow_only=True,
     label="Opslag",
+)
+
+#: One instance and no more. Kyverno on ODCN demands a PodDisruptionBudget as soon as a
+#: cluster has two or more instances, and the platform clusters switch ``enablePDB`` off (the
+#: feature doc on a single platform-database instance), so a project that fills in 2 only hits
+#: the wall at rollout time. Every project on the platform stands on 1.
+POSTGRES_INSTANCES: Final = IntegerSetting(
+    path="instances",
+    layers=(ConfigLayer.PROJECT,),
+    default=1,
+    minimum=1,
+    maximum=1,
+    label="Aantal instanties",
+    reason="Een eigen databasecluster draait op dit platform met een instance.",
 )
 
 #: The upper bounds are those of an ordinary pod on this platform: ``max_memory_request_mi``,
@@ -84,4 +98,8 @@ POSTGRES_RESOURCES: Final[tuple[ConfigSetting, ...]] = (
 #: derived from what is written (production runs its own CNPG image with its own tag, and
 #: features/namespace-postgresql-database.md allows private images). The shape of that field is
 #: checked on the model itself.
-DEDICATED_POSTGRES_SETTINGS: Final[tuple[ConfigSetting, ...]] = (POSTGRES_STORAGE, *POSTGRES_RESOURCES)
+DEDICATED_POSTGRES_SETTINGS: Final[tuple[ConfigSetting, ...]] = (
+    POSTGRES_STORAGE,
+    POSTGRES_INSTANCES,
+    *POSTGRES_RESOURCES,
+)

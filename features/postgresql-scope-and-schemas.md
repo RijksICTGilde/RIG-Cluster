@@ -5,7 +5,8 @@ een **plaatsingskeuze** (`scope`) en **extra schema's** binnen dezelfde database
 
 ## Scope: gedeeld of eigen cluster
 
-De service heeft een veld `scope` in zijn projectconfig:
+De service heeft een veld `scope` in zijn projectconfig. Sinds RC-550 kies je het in de
+wizard bij het toevoegen van de database, onder "Soort database", en ligt het daarna vast:
 
 | Waarde | Betekenis |
 |---|---|
@@ -22,9 +23,17 @@ services:
   - postgresql-database:
       config:
         scope: project        # eigen CNPG-cluster
+        version: '18'         # bepaalt het image van dat cluster
         storage: 20Gi
-        instances: 2
+        instances: 1
 ```
+
+### De keuze ligt vast
+
+`scope` is `locked`: zodra de database in het projectbestand staat, wordt een wisseling
+tussen gedeeld en eigen cluster geweigerd, op elke schrijfweg (wizard, modal, API,
+handgeschreven bestand). Overstappen is een migratie, niet een bewerking. Hetzelfde geldt
+voor `version`.
 
 `namespace-postgresql-database` blijft voorlopig bestaan en werken; `scope: project`
 levert hetzelfde resultaat. De plaatsingskeuze wordt centraal bepaald in
@@ -36,9 +45,10 @@ superuser-credentials, backup-brontype, delete-opruiming) routeren daardoorheen.
 > toegewijde database naar de projectnamespace zijn bewust **niet** in deze ronde
 > gebouwd.
 
-Bij `scope: shared` kiest het project ook een **versie** (17 of 18), elk op zijn eigen
-gedeelde cluster. Zie `features/postgresql-versie-kiezen.md`. Bij `scope: project` volgt de
-versie uit `image` en wordt het veld `version` geweigerd.
+Het project kiest ook een **versie** (17 of 18), bij beide soorten. Bij `scope: shared`
+wijst die de gedeelde cluster aan; bij `scope: project` bepaalt hij het image van het eigen
+cluster (`ghcr.io/cloudnative-pg/postgresql:<versie>`). Zie
+`features/postgresql-versie-kiezen.md`.
 
 ## Meerdere schema's
 

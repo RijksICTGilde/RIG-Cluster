@@ -21,11 +21,11 @@ from opi.services.catalog.postgresql_database.connection_limit import (
     CONNECTION_LIMIT_STEPS,
     project_connection_limit,
 )
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE, postgres_database_stands
 from opi.services.catalog.postgresql_database.version import (
     POSTGRES_VERSION,
     POSTGRES_VERSIONS,
     project_clusters,
-    shared_database_stands,
 )
 from opi.services.catalog.shared.noncurrent_versions import (
     MAX_NONCURRENT_VERSIONS,
@@ -470,10 +470,12 @@ class PostgresStorageSizeOptionsProvider(StorageSizeOptionsProvider):
 
     ``POSTGRES_STORAGE`` runs to 20Gi while the storage services now run to 50Gi, so the
     series is a subclass rather than the shared one: a select must not offer a size the
-    declaration refuses.
+    declaration refuses, and it must not stop below what the declaration allows either --
+    the series ended at 1Gi, so a project could not pick the 2Gi its own cluster needed
+    while the API accepted it and existing projects stand on 20Gi.
     """
 
-    SIZES: ClassVar[tuple[str, ...]] = ("50Mi", "100Mi", "250Mi", "500Mi", "1Gi")
+    SIZES: ClassVar[tuple[str, ...]] = ("50Mi", "100Mi", "250Mi", "500Mi", "1Gi", "2Gi", "5Gi", "10Gi", "20Gi")
 
 
 class StorageSizeOverrideOptionsProvider(StorageSizeOptionsProvider):
@@ -536,20 +538,9 @@ class DeploymentConnectionLimitOptionsProvider(ConnectionLimitOptionsProvider):
 
 
 class PostgresVersionOptionsProvider:
-    """The PostgreSQL versions this project may pick, newest first so the newest is preselected.
+    """PostgreSQL versions available to the project: all versions for dedicated, cluster-specific for shared.
 
-    Once the database STANDS it offers only the version that stands: the choice is fixed as
-    soon as the service is in the project file (``POSTGRES_VERSION.locked``), so a second
-    option there would be a refusal waiting to happen. A project file without the field
-    stands on the default, and that is what the one option then shows.
-
-    "Stands" is not ``edit_mode``: an existing project adds the database through a modal,
-    which renders with ``edit_mode=True``, and that choice is open. ``shared_database_stands``
-    reads the services as they were when the flow opened.
-
-    A cluster that runs no PostgreSQL 18 does not offer it, which is a convenience: the
-    refusal that counts is ``validate_postgres_version``, since the API and a hand-written
-    project file never pass a form field.
+    Read-only once the database stands (``postgres_database_stands``), so the saved version stays.
     """
 
     options_source: ClassVar[OptionsSource | None] = OptionsSource(
@@ -577,15 +568,47 @@ class PostgresVersionOptionsProvider:
         return tuple(v for v in POSTGRES_VERSIONS if all(v in versions for versions in offered))
 
     def get_options(self) -> list[dict[str, Any]]:
-        if postgres_scope(self.yaml_data) == "project":
-            # A dedicated cluster carries its version in its image, and the config model
-            # forbids the field there. Nothing to offer, so the field is not rendered
-            # (``hidden_without_options``).
-            return []
-        if shared_database_stands(self.yaml_data):
+        if postgres_database_stands(self.yaml_data):
             standing = self.current_value or POSTGRES_VERSION.default
             return [{"value": standing, "label": f"PostgreSQL {standing}"}]
-        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(self._available())]
+        offered = POSTGRES_VERSIONS if postgres_scope(self.yaml_data) == "project" else self._available()
+        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(offered)]
+
+
+class PostgresScopeOptionsProvider:
+    """Shared or dedicated: both options available, or only the standing one if the database exists."""
+
+    options_source: ClassVar[OptionsSource | None] = OptionsSource(
+        description=(
+            "De twee soorten database; staat de database er al, dan alleen de soort die er staat, want die ligt vast."
+        ),
+    )
+
+    _LABELS: ClassVar[dict[str, tuple[str, str]]] = {
+        "shared": (
+            "Gedeelde database",
+            "Een database op de gedeelde server van het platform: zuinig, meteen klaar en door het platform beheerd.",
+        ),
+        "project": (
+            "Eigen databasecluster",
+            "Een eigen PostgreSQL-cluster in de namespace van je project: eigen resources en opslag, "
+            "en het kost quotum van je tenant.",
+        ),
+    }
+
+    def __init__(self, current_value: str | None = None, yaml_data: dict[str, Any] | None = None) -> None:
+        self.current_value = current_value
+        self.yaml_data = yaml_data or {}
+
+    def _option(self, value: str) -> dict[str, Any]:
+        label, description = self._LABELS[value]
+        return {"value": value, "label": label, "description": description}
+
+    def get_options(self) -> list[dict[str, Any]]:
+        if postgres_database_stands(self.yaml_data):
+            standing = self.current_value or POSTGRES_SCOPE.default
+            return [self._option(standing)] if standing in self._LABELS else []
+        return [self._option(value) for value in POSTGRES_SCOPE.allowed]
 
 
 class MaxNoncurrentVersionsOptionsProvider(IntegerStepOptionsProvider):
@@ -2316,6 +2339,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "StorageSizeOverrideOptionsProvider": StorageSizeOverrideOptionsProvider,
     "ConnectionLimitOptionsProvider": ConnectionLimitOptionsProvider,
     "PostgresVersionOptionsProvider": PostgresVersionOptionsProvider,
+    "PostgresScopeOptionsProvider": PostgresScopeOptionsProvider,
     "DeploymentConnectionLimitOptionsProvider": DeploymentConnectionLimitOptionsProvider,
     "MaxNoncurrentVersionsOptionsProvider": MaxNoncurrentVersionsOptionsProvider,
     "NoncurrentExpireDaysOptionsProvider": NoncurrentExpireDaysOptionsProvider,

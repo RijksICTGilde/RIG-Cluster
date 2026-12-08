@@ -82,7 +82,7 @@
         },
         "image": {
           "default": "ghcr.io/cloudnative-pg/postgresql:17",
-          "description": "PostgreSQL image for the cluster. Must be CNPG-compatible (a postgres user with UID 26). Letters, digits and . _ : / @ - only, starting with a letter or digit.",
+          "description": "PostgreSQL image for the cluster. Must be CNPG-compatible (a postgres user with UID 26). Letters, digits and . _ : / @ - only, starting with a letter or digit. Left out, the image follows the chosen version; named explicitly, it wins and its major version must match.",
           "minLength": 1,
           "title": "Image",
           "type": "string"
@@ -156,6 +156,16 @@
           "default": "1Gi",
           "description": "Size of the database volume as a Kubernetes quantity, e.g. 1Gi.",
           "title": "Storage",
+          "type": "string"
+        },
+        "version": {
+          "default": "17",
+          "description": "The PostgreSQL major version the dedicated cluster runs, which decides its image. Absent means 17, which is what every project with its own cluster had before the choice existed. An explicit 'image' wins over it. Fixed once the service is in the project file: a major upgrade is a dump and a restore, not a change of this field.",
+          "enum": [
+            "17",
+            "18"
+          ],
+          "title": "Version",
           "type": "string"
         }
       },

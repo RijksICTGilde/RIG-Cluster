@@ -1394,7 +1394,7 @@ class DatabaseManager:
           - namespace-postgresql-database:
               config:
                 image: ghcr.io/cloudnative-pg/postgresql:17
-                instances: 2
+                instances: 1
                 storage: 20Gi
                 privileges:
                   - SUPERUSER

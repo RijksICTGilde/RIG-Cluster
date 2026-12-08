@@ -19,8 +19,13 @@ from opi.services.catalog.postgresql_database.config_model import (
     PostgresqlDatabaseProjectConfig,
 )
 from opi.services.catalog.postgresql_database.connection_limit import CONNECTION_LIMIT
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE
 from opi.services.catalog.postgresql_database.variables import DatabaseVariables
-from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION, validate_postgres_version
+from opi.services.catalog.postgresql_database.version import (
+    POSTGRES_VERSION,
+    validate_dedicated_postgres_image,
+    validate_postgres_version,
+)
 from opi.services.catalog.shared.backups import BackupsPageMixin
 from opi.services.catalog.shared.postgres_pages import DatabasePagesMixin
 from opi.services.catalog.shared.postgres_settings import DEDICATED_POSTGRES_SETTINGS
@@ -85,8 +90,8 @@ class PostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, Service):
         return None
 
     def config_settings(self) -> tuple[ConfigSetting, ...]:
-        # The CNPG fields apply only to scope: project, the version only to scope: shared.
-        return (CONNECTION_LIMIT, POSTGRES_VERSION, *DEDICATED_POSTGRES_SETTINGS)
+        # The CNPG fields apply only to scope: project; scope and version to both.
+        return (CONNECTION_LIMIT, POSTGRES_SCOPE, POSTGRES_VERSION, *DEDICATED_POSTGRES_SETTINGS)
 
     def _config_selected(self, project_data: dict) -> bool:
         """Section visibility: shown when the project uses this service."""
@@ -101,10 +106,18 @@ class PostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, Service):
             from opi.services.catalog.postgresql_database.editables import POSTGRESQL_SCHEMAS_EDITABLES
             from opi.services.catalog.postgresql_database.visualizers import (
                 CONNECTION_LIMIT_FIELD,
+                POSTGRES_SCOPE_FIELD,
+                POSTGRES_STORAGE_FIELD,
                 POSTGRES_VERSION_FIELD,
             )
 
-            return [*POSTGRESQL_SCHEMAS_EDITABLES, POSTGRES_VERSION_FIELD.editable, CONNECTION_LIMIT_FIELD.editable]
+            return [
+                *POSTGRESQL_SCHEMAS_EDITABLES,
+                POSTGRES_SCOPE_FIELD.editable,
+                POSTGRES_VERSION_FIELD.editable,
+                POSTGRES_STORAGE_FIELD.editable,
+                CONNECTION_LIMIT_FIELD.editable,
+            ]
         if layer is ConfigLayer.DEPLOYMENT:
             from opi.services.catalog.postgresql_database.visualizers import DEPLOYMENT_CONNECTION_LIMIT_FIELD
 
@@ -123,6 +136,8 @@ class PostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, Service):
             from opi.forms.visualizers.sections import FormSection
             from opi.services.catalog.postgresql_database.visualizers import (
                 CONNECTION_LIMIT_FIELD,
+                POSTGRES_SCOPE_FIELD,
+                POSTGRES_STORAGE_FIELD,
                 POSTGRES_VERSION_FIELD,
                 POSTGRESQL_SCHEMAS_VISUALIZERS,
             )
@@ -134,17 +149,35 @@ class PostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, Service):
                 section_id="postgresql-schemas-config",
                 title="Database",
                 icon="database",
-                description=("Versie, connectielimiet en extra schema's van de projectdatabase, voor elke deployment"),
+                description=(
+                    "Soort database, versie, connectielimiet en extra schema's van de projectdatabase, "
+                    "voor elke deployment"
+                ),
                 visible=self._config_selected,
                 # Schemas are provisioned (created, granted, exposed as variables), so a
                 # change must trigger a reconcile.
                 post_save_action="process_project",
                 enforcer=UniqueSchemaEnforcer(),
-                editables=[POSTGRES_VERSION_FIELD, CONNECTION_LIMIT_FIELD, *POSTGRESQL_SCHEMAS_VISUALIZERS],
+                editables=[
+                    POSTGRES_SCOPE_FIELD,
+                    POSTGRES_VERSION_FIELD,
+                    POSTGRES_STORAGE_FIELD,
+                    CONNECTION_LIMIT_FIELD,
+                    *POSTGRESQL_SCHEMAS_VISUALIZERS,
+                ],
                 layout=[
                     Fieldset(
-                        legend="Versie",
-                        children=[POSTGRES_VERSION_FIELD.editable.yaml_path],
+                        legend="Soort database en versie",
+                        children=[
+                            POSTGRES_SCOPE_FIELD.editable.yaml_path,
+                            POSTGRES_VERSION_FIELD.editable.yaml_path,
+                        ],
+                    ),
+                    # No ``instances``: with an upper bound of one there is nothing to choose.
+                    Fieldset(
+                        legend="Eigen databasecluster",
+                        description="De opslag van je eigen cluster. Je kunt dit later alleen verhogen.",
+                        children=[POSTGRES_STORAGE_FIELD.editable.yaml_path],
                     ),
                     Fieldset(
                         legend="Verbindingen",
@@ -184,15 +217,19 @@ class PostgresqlDatabaseService(BackupsPageMixin, DatabasePagesMixin, Service):
         )
 
     def validate_project(self, project_data: dict[str, Any]) -> list[str]:
-        """Whether the extra schemas fit for EVERY deployment, and whether the clusters run
-        the version the database asks for.
+        """Whether the extra schemas fit for EVERY deployment, whether the clusters run the
+        version a shared database asks for, and whether an explicit image agrees with it.
 
         Empty for a project without this service: it then has neither schemas nor a version.
         """
         # Lazy: ``postgres_scope`` reads this package through the services list.
         from opi.services.catalog.postgresql_database.schema_names import validate_database_schema_names
 
-        return [*validate_database_schema_names(project_data), *validate_postgres_version(project_data)]
+        return [
+            *validate_database_schema_names(project_data),
+            *validate_postgres_version(project_data),
+            *validate_dedicated_postgres_image(project_data),
+        ]
 
     async def provision(self, ctx: ProvisionContext) -> None:
         # database_manager handles both the shared and namespace postgres variants in

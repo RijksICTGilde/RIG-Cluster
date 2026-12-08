@@ -1,8 +1,9 @@
 # PostgreSQL-versie kiezen: 17 of 18
 
 Een project kiest bij het toevoegen van de `postgresql-database`-service op welke
-PostgreSQL-versie zijn gedeelde database komt. Elke versie heeft zijn eigen gedeelde
-CNPG-cluster:
+PostgreSQL-versie zijn database komt. Dat geldt voor beide soorten database: bij een
+gedeelde database wijst de versie de gedeelde server aan, bij een eigen cluster het image
+van dat cluster. Elke versie heeft zijn eigen gedeelde CNPG-cluster:
 
 | Versie | Gedeelde cluster | Host (sandbox) |
 |---|---|---|
@@ -18,7 +19,8 @@ De keuze bepaalt waar OPI de database, de rol en de grants aanmaakt, en welke ho
 
 ## Kiezen
 
-In het portaal staat het veld **PostgreSQL-versie** in de sectie *Database*. Een nieuwe
+In het portaal staat het veld **PostgreSQL-versie** in de sectie *Database*, onder
+**Soort database**. Een nieuwe
 database krijgt standaard de nieuwste versie die alle clusters van het project aanbieden.
 Dat geldt voor beide manieren om de database toe te voegen: de aanmaakwizard en *Services beheren*
 op een bestaand project. In YAML of via de API:
@@ -73,9 +75,22 @@ gelabelde podset, en de database weigert een rol die niet van het project zelf i
 
 ## Een eigen cluster (`scope: project`)
 
-Bij een toegewijde cluster volgt de versie uit het `image`-veld, en is er geen
-versiekeuze: het veld `version` wordt daar geweigerd. Zie
-`features/postgresql-scope-and-schemas.md`.
+Bij een eigen cluster bepaalt de versie het image van dat cluster:
+`ghcr.io/cloudnative-pg/postgresql:<versie>`. Een ontbrekende versie is ook daar 17, dus
+bestaande projecten blijven op hetzelfde image.
+
+De keuzelijst biedt er elke platformversie aan en niet alleen de versies uit
+`postgres_servers`: een eigen cluster heeft geen gedeelde server nodig en draait overal waar
+de CNPG-operator die versie kent.
+
+Noemt het projectbestand zelf een `image` (een bestaand project, of een eigen registry), dan
+wint dat image. Staat er dan ook een `version` met een andere major in, dan wordt het opslaan
+geweigerd:
+
+> image '...' is PostgreSQL 17, en version staat op 18: laat image weg, of noem dezelfde versie
+
+Zegt de tag niets over de major (een eigen naam, of een digest), dan is er niets te
+vergelijken en blijft het image staan. Zie `features/postgresql-scope-and-schemas.md`.
 
 ## Wat er niet mee verandert
 
