@@ -88,6 +88,18 @@ def test_test_files_for_a_changed_test_file_selects_itself(monkeypatch: pytest.M
     assert result == [Path("tests/test_changed_itself.py")]
 
 
+def test_test_files_for_a_changed_test_file_outside_tests_is_not_selected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    python_root = _make_tree(tmp_path)
+    vendored = python_root / "vendor" / "pyrage" / "test" / "test_pyrage.py"
+    vendored.parent.mkdir(parents=True)
+    vendored.write_text("from parameterized import parameterized\n")
+    monkeypatch.setattr(tfc, "PYTHON_ROOT", python_root)
+
+    assert select_test_files([vendored]) == []
+
+
 def test_test_files_for_no_matching_change_is_empty(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     python_root = _make_tree(tmp_path)
     monkeypatch.setattr(tfc, "PYTHON_ROOT", python_root)

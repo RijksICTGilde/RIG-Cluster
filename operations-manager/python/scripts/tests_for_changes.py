@@ -46,7 +46,10 @@ def needles(path: Path) -> list[str]:
 
 def test_files_for(changes: list[Path]) -> list[Path]:
     tests_root = PYTHON_ROOT / "tests"
-    selected = {path for path in changes if path.name.startswith("test_") and path.is_file()}
+    # Only under tests/: a vendored package brings its own tests, with dependencies we do not install.
+    selected = {
+        path for path in changes if path.name.startswith("test_") and path.is_file() and path.is_relative_to(tests_root)
+    }
     wanted = {needle for path in changes for needle in needles(path)}
     if wanted:
         for candidate in tests_root.rglob("test_*.py"):
