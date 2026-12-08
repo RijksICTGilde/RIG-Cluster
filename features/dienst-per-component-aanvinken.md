@@ -88,6 +88,29 @@ De dode vinkjes van `sleep-mode`, `invite` en `cross-domain-access` blijven in b
 projectbestanden staan. Ze deden niets en blijven niets doen; ze verdwijnen zodra iemand
 dat component opnieuw opslaat.
 
+## Aanvinken bij het toevoegen
+
+Wie op een bestaand project een service toevoegt via "Services beheren", krijgt direct na
+de servicekeuze de stap "Componenten": per component de naam, dezelfde keuzelijst als in
+het componentformulier, en de velden die de aangevinkte services in dat formulier hangen.
+Vink je persistent-storage aan, dan stel je in dezelfde stap het volume in. Een net
+toegevoegde service staat op geen enkel component aangevinkt, zodat je bewust kiest welk
+component hem krijgt. De stap verschijnt alleen als het project componenten heeft en er een
+service is gekozen die per component aangevinkt wordt.
+
+De velden komen uit dezelfde hooks als in het componentformulier
+(`config_component_visualizers()`, `config_component_layout()`, `component_form_notices()`),
+beperkt tot services met een vinkje per component en zonder systeemservices als aliases.
+De stap bewerkt alleen `components[N]/...`, per component apart. Een editable op de kale
+`components`-lijst zou de hele lijst bezitten, en dan moet de stap ook images, poorten en
+resources meedragen.
+
+De stap bezit de SELECTIE van elk component, en schrijft die lijst in zijn geheel. Een
+service zonder vinkje per component staat er dus wel in zonder dat de stap een veld voor
+hem toont, en die vermelding houdt zijn config: het registerkeuzeveld van
+`image-registries` zit niet in deze stap, en zonder dat behoud zou de registerkeuze van een
+component bij elke servicewijziging verdwijnen.
+
 ## In de API
 
 `GET /api/v2/services` en `GET /api/v2/services/{name}` droegen `binding` met de waarden
@@ -102,6 +125,8 @@ deed.
   `ServiceDefinition.shared_per_deployment`
 - `opi/services/catalog/base.py` -- `offers_component_checkbox`, `components_using_service`
 - `opi/forms/visualizers/providers.py` -- `FilteredServiceOptionsProvider`, de componentkeuze
+- `opi/forms/visualizers/wizard_sections.py` -- `build_component_services_section`, de stap
+  in "Services beheren"
 - `opi/manager/project/manifests/contributions.py` -- `collect_manifest_contributions`,
   waar de selectie wordt gelezen
 - `opi/services/config_location.py` -- `selection_labels`, de chips op de dienstkaart

@@ -1613,18 +1613,14 @@ def _extract_section_data(
                         # UNLESS the section renders the whole selection, as the component
                         # form's services checklist does: then the submitted list IS the user's
                         # decision and every ticked name has to survive, because a newly ticked
-                        # service exists in no other copy. A foreign config dict is still
-                        # demoted to its bare name: the selection is this section's, another
-                        # service's config is not.
+                        # service exists in no other copy. An entry of a service the section
+                        # does not configure keeps its config, because this list is written
+                        # whole: reducing it to the bare name drops config that no field in
+                        # the flow shows (a component's image-registries choice).
                         entries = pruned_item.get(field_name)
                         if isinstance(entries, list):
                             if field_name in selection_fields.get(key, set()):
-                                kept = [
-                                    copy.deepcopy(entry)
-                                    if not isinstance(entry, dict) or service_entry_name(entry) in services
-                                    else (service_entry_name(entry) or copy.deepcopy(entry))
-                                    for entry in entries
-                                ]
+                                kept = [copy.deepcopy(entry) for entry in entries]
                             else:
                                 kept = [entry for entry in entries if service_entry_name(entry) in services]
                             pruned_item[field_name] = kept
