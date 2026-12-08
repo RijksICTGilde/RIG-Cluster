@@ -32,6 +32,10 @@ OPENBAO_REQUEST_TIMEOUT_SECONDS = 30.0
 #: Mount path of the kv v2 engine that holds every project's keys.
 KV_MOUNT = "kv"
 
+#: What kv v2 answers a check-and-set write whose version does not match, which for
+#: ``cas=0`` means the key is already there.
+CAS_MISMATCH = "check-and-set parameter did not match the current version"
+
 #: Margin on a token's lifetime: a token is renewed this many seconds before it expires,
 #: so a call cannot start on a token that dies while it is in flight.
 TOKEN_RENEWAL_MARGIN_SECONDS = 60.0
@@ -255,6 +259,14 @@ class OpenBaoConnector:
         """Write the configuration of an auth mount. Replaces what is there."""
         await self._request("POST", f"auth/{mount}/config", config)
 
+    async def tune_auth_mount(self, mount: str, tuning: dict[str, Any]) -> None:
+        """Change the tunable settings of an auth mount, such as its listing visibility.
+
+        A separate call and not a field of ``ensure_auth_mount``: a mount that is already
+        there is never re-created, so its tuning would then never be applied.
+        """
+        await self._request("POST", f"sys/auth/{mount}/tune", tuning)
+
     async def read_auth_config(self, mount: str) -> dict[str, Any] | None:
         """The configuration of an auth mount, or None when the mount has none."""
         found = await self._request("GET", f"auth/{mount}/config", allow_missing=True)
@@ -390,6 +402,31 @@ class OpenBaoConnector:
             else:
                 keys.append(f"{prefix}{name}")
         return keys
+
+    async def create_key_if_absent(self, project: str, key: str, data: dict[str, str]) -> bool:
+        """Write *key* only when the project has nothing there yet; says whether it wrote.
+
+        Two guards, and the ACL is the stronger one. A write to a path that already holds
+        something is an UPDATE to OpenBao, and OPI's policy grants only ``create`` on the key
+        paths, so OpenBao refuses it with a 403 (measured on 2.7.2, 08-12-2026). The
+        check-and-set on version 0 says the same thing engine-side and keeps holding if a
+        later policy ever adds ``update``. Either way nothing can replace a value a team put
+        there, and OPI needs no ``read`` for it.
+
+        So a refusal here means "already there" and not "something is wrong". A cluster whose
+        policy has no ``create`` at all answers the same way and lays nothing down; the sign
+        of that is a project whose empty path still gives a 404, and the step for it is in
+        ``docs/operations/openbao.md``.
+        """
+        try:
+            await self._request("POST", f"{data_path(project)}/{key}", {"options": {"cas": 0}, "data": data})
+        except OpenBaoPermissionDeniedError:
+            return False
+        except OpenBaoError as error:
+            if CAS_MISMATCH in str(error):
+                return False
+            raise
+        return True
 
     async def read_key(self, project: str, key: str) -> dict[str, Any] | None:
         """The values of one key, or None when it does not exist.

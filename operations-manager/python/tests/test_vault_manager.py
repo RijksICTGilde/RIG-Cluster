@@ -9,7 +9,7 @@ own service accounts, and an export that precedes a wipe and stops it on failure
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -18,6 +18,7 @@ from opi.core.config import settings
 from opi.manager.backup.base import get_backup_bucket_name
 from opi.manager.vault_manager import (
     OIDC_CLIENT_ID,
+    PLACEHOLDER_FIELD,
     WALL_CLIENT_ID,
     VaultManager,
     _entity_name,
@@ -36,6 +37,9 @@ from opi.services.catalog.vault.policies import (
     policy_name,
 )
 from opi.services.services_enums import ServiceType
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 CLUSTER = "sandboxed-local"  # the only test cluster with an openbao block configured
 DISCOVERY_URL = "https://keycloak.test/realms/operations-manager/.well-known/openid-configuration"
@@ -69,6 +73,9 @@ class FakeConnector:
         self.calls: list[str] = []
         self.auth_mounts_enabled: list[str] = []
         self.auth_configs: dict[str, dict[str, Any]] = {}
+        self.auth_tunings: dict[str, dict[str, Any]] = {}
+        #: Keys a cas=0 write laid down, plus the ones it found already there.
+        self.created_keys: dict[str, dict[str, str]] = {}
 
     async def mount_accessor(self, mount: str) -> str:
         return f"accessor-{mount}"
@@ -76,6 +83,18 @@ class FakeConnector:
     async def ensure_auth_mount(self, mount: str, method: str) -> None:
         self.calls.append("ensure_auth_mount")
         self.auth_mounts_enabled.append(mount)
+
+    async def tune_auth_mount(self, mount: str, tuning: dict[str, Any]) -> None:
+        self.calls.append("tune_auth_mount")
+        self.auth_tunings[mount] = tuning
+
+    async def create_key_if_absent(self, project: str, key: str, data: dict[str, str]) -> bool:
+        self.calls.append("create_key_if_absent")
+        if key in self.keys:
+            return False
+        self.keys[key] = dict(data)
+        self.created_keys[key] = dict(data)
+        return True
 
     async def write_auth_config(self, mount: str, config: dict[str, Any]) -> None:
         self.calls.append("write_auth_config")
@@ -359,6 +378,115 @@ class TestPodSubjects:
             "system:serviceaccount:rig-one:sample-sa",
             "system:serviceaccount:rig-two:sample-sa",
         }
+
+
+class TestTheLoginScreenOffersOneMethod:
+    """RC-557: the UI of OpenBao 2.7.2 cannot start an OIDC login by itself (its
+    ``startOIDCAuth`` hangs off the form's submit, nothing else calls it), so the least a
+    member should get is a screen without a choice to make: OIDC as the only visible
+    method, which is then also the preselected one."""
+
+    async def test_the_oidc_mount_is_the_only_one_the_login_screen_lists(self, connector: FakeConnector) -> None:
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+        keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
+
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
+            patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+        ):
+            await manager._ensure_platform_setup(connector)
+
+        assert connector.auth_tunings == {OIDC_MOUNT: {"listing_visibility": "unauth"}}
+
+
+class TestTheKeysOfAProjectAreLaidDown:
+    """RC-557: OpenBao knows no prefix that holds nothing, so a project whose keys have no
+    value yet would land on a 404 and a member would have to type a path. Each key is laid
+    down with a placeholder, and a value that is already there is never touched.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _this_cluster(self) -> Iterator[None]:
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            yield
+
+    def _with_keys(self, *keys: str) -> dict[str, Any]:
+        return _project(
+            deployments=[
+                {
+                    "name": "dep",
+                    "cluster": CLUSTER,
+                    "namespace": "sample",
+                    "services": [{"name": ServiceType.VAULT.value, "config": {"keys": list(keys)}}],
+                }
+            ]
+        )
+
+    async def test_every_key_of_the_project_is_laid_down(self, manager: VaultManager, connector: FakeConnector) -> None:
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY", "TLS_CERT"), "sample", results)
+
+        assert sorted(connector.created_keys) == ["STRIPE_KEY", "TLS_CERT"]
+
+    async def test_the_placeholder_carries_no_value_field(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """``value`` is the field the init container reads, so a placeholder must not have
+        one: the pod then reports the key as not yet filled instead of starting on a value
+        that means nothing."""
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY"), "sample", results)
+
+        assert "value" not in connector.created_keys["STRIPE_KEY"]
+        assert PLACEHOLDER_FIELD in connector.created_keys["STRIPE_KEY"]
+
+    async def test_a_deployment_on_another_cluster_is_not_laid_down_here(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Every cluster has its own OpenBao, so its keys are laid down by its own OPI."""
+        project = self._with_keys("STRIPE_KEY")
+        project["deployments"][0]["cluster"] = "odcn-production"
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, project, "sample", results)
+
+        assert connector.created_keys == {}
+
+    async def test_a_key_that_already_has_a_value_is_left_alone(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        connector.keys["STRIPE_KEY"] = {"value": "the-team-put-this-here"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY"), "sample", results)
+
+        assert connector.created_keys == {}
+        assert connector.keys["STRIPE_KEY"] == {"value": "the-team-put-this-here"}
+
+    async def test_a_project_without_keys_writes_nothing(self, manager: VaultManager, connector: FakeConnector) -> None:
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, _project(), "sample", results)
+
+        assert connector.calls == []
+
+    async def test_a_key_that_is_already_there_is_not_written_at_all(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """The names that are there are read first, so an existing key costs no write: with a
+        ``create``-only policy that write would be refused anyway."""
+        connector.keys["STRIPE_KEY"] = {"value": "the-team-put-this-here"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY", "TLS_CERT"), "sample", results)
+
+        assert connector.calls.count("create_key_if_absent") == 1
+        assert sorted(connector.created_keys) == ["TLS_CERT"]
 
 
 class TestEntityName:

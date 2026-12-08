@@ -106,8 +106,12 @@ data:
             path "sys/health"                    { capabilities = ["read"] }
             # De uitzondering op "OPI leest geen waarden": bij het VERWIJDEREN van een project
             # wordt de inhoud geexporteerd naar de back-upbestemming en daarna gewist.
+            #
+            # create en geen update: OPI zet elke sleutel uit het projectbestand klaar met een
+            # placeholder, zodat het pad van een project bestaat. Het schrijft met
+            # check-and-set op versie 0, dus een waarde die er al staat blijft staan.
             path "kv/metadata/projects/*"        { capabilities = ["list", "read", "delete"] }
-            path "kv/data/projects/*"            { capabilities = ["read", "delete"] }
+            path "kv/data/projects/*"            { capabilities = ["create", "read", "delete"] }
           HCL
         }
       }

@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 import yaml
+from tests.test_vault_policies import _capabilities
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _BASE = _REPO_ROOT / "infrastructure/bootstrap/infrastructure/openbao/controller/base"
@@ -112,3 +113,23 @@ class TestPlaceholderSubstitution:
         config = _substituted_config(container, namespace="rig-prd-operations", service_account="namespace-manager")
 
         assert 'bound_subject           = "system:serviceaccount:rig-prd-operations:namespace-manager"' in config
+
+
+class TestOpiMayLayDownAKeyButNeverOverwriteOne:
+    """RC-557: ``create_key_if_absent`` leans on the ACL being the stronger of its two
+    guards (``tests/test_openbao_connector.py``). That only holds if this self-init policy,
+    which is the ACL OPI actually logs in with, keeps ``create`` and never gains ``update``
+    on a project's key paths."""
+
+    def _policy(self) -> str:
+        config_hcl = yaml.safe_load((_BASE / "configmap.yaml").read_text())["data"]["config.hcl"]
+        return config_hcl.split('acl/zad-operations-manager"', 1)[1]
+
+    def test_opi_may_create_a_key_but_never_update_one(self) -> None:
+        capabilities = _capabilities(self._policy(), "kv/data/projects/*")
+        assert "create" in capabilities
+        assert "update" not in capabilities
+
+    def test_opi_still_reads_and_deletes_for_the_export_on_delete(self) -> None:
+        capabilities = _capabilities(self._policy(), "kv/data/projects/*")
+        assert {"read", "delete"} <= set(capabilities)

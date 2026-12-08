@@ -9,7 +9,8 @@
             {# Wachten en niet falen zolang de vault er niet is: de pod staat dan op
                Init:0/1 en niet in CrashLoopBackOff, en de draaiende versie van de
                applicatie merkt er niets van. Falen doet deze stap alleen op een definitief
-               antwoord: geen recht, of een sleutel die er niet is. Zie features/vault.md. #}
+               antwoord: geen recht, geen sleutel, of een sleutel zonder waarde.
+               Zie features/vault.md. #}
             - |
               umask 077
               until token=$(bao write -field=token "auth/$JWT_MOUNT/login" role="$ROLE" jwt=@"$TOKEN_FILE" 2>&1); do
@@ -23,10 +24,14 @@
                   case "$output" in
                     *"permission denied"*|*"preflight capability check"*)
                       echo "vault-init: geen recht op sleutel '$key'" >&2; exit 1 ;;
-                    *"No value found"*|*"Not Found"*)
+                    *"No value found"*|*"No data found"*|*"Not Found"*)
                       echo "vault-init: sleutel '$key' staat niet in de vault" >&2; exit 1 ;;
-                    *"field 'value'"*)
-                      echo "vault-init: sleutel '$key' heeft geen veld 'value'" >&2; exit 1 ;;
+                    {# Letterlijk de melding van bao 2.7.2 bij een ontbrekend veld
+                       (Field %q not present in %s). Dit is het geval van de placeholder:
+                       de sleutel staat klaar, de waarde nog niet. #}
+                    *"not present in"*)
+                      echo "vault-init: sleutel '$key' heeft nog geen waarde: zet die in een veld 'value'" >&2
+                      exit 1 ;;
                   esac
                   echo "vault-init: sleutel '$key' nog niet te lezen, over 5s opnieuw"
                   sleep 5

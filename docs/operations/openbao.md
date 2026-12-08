@@ -153,6 +153,40 @@ Gemeten met 2.7.2 (03-12-2026):
 - Er komen GEEN recovery keys uit. `bao status` meldt `Total Recovery Shares 0`, en het blok
   kent geen optie om er wel om te vragen (`recovery_shares` wordt gemeld als onbekend veld).
 
+### Een bestaand cluster bijwerken
+
+Het blok draait EEN keer, dus een wijziging erin bereikt een cluster dat al
+geinitialiseerd is niet. Komt er een recht bij in de policy `zad-operations-manager`, dan
+is dat per bestaand cluster een stap met de hand. Sinds RC-557 hoort `create` op
+`kv/data/projects/*` erbij: daarmee zet OPI elke sleutel uit een projectbestand klaar, zodat
+het pad van een project bestaat en de UI er geen 404 geeft.
+
+In de OpenBao-pod zelf kan dat niet: het root-token van de initialisatie bestaat niet meer.
+De enige weg is het token van OPI, dat `zad-*`-policies mag schrijven. Lees de policy dus uit
+de OPI-pod, met zijn eigen connector:
+
+```bash
+kubectl --context <context> -n <operations-namespace> exec deploy/operations-manager -- \
+  sh -c 'cd /app && PYTHONPATH=/app python -c "
+import asyncio
+from opi.manager.vault_manager import VaultManager
+async def main():
+    c = VaultManager(project_manager=None)._connector()
+    print(await c.read_policy(\"zad-operations-manager\"))
+asyncio.run(main())
+"'
+```
+
+Staat `create` er niet bij op de regel `kv/data/projects/*`, voeg het dan toe en schrijf de
+policy op dezelfde manier terug met `write_policy`, met de HCL uit de ConfigMap als bron. Het
+teken dat de stap nog niet gezet is: een project waarin nog geen sleutel een waarde heeft,
+geeft in de UI nog steeds een 404 op zijn eigen pad. Verder blijft de vault werken zoals hij
+werkte.
+
+Gemeten (08-12-2026, sandbox): met alleen `create` weigert OpenBao een schrijfactie op een
+sleutel die al bestaat met een 403, want dat is voor hem een UPDATE. Die grens is dus door de
+ACL afgedwongen en niet alleen door de check-and-set die OPI meestuurt.
+
 Het audit device hoeft niet aangezet te worden: het staat declaratief in dezelfde
 configuratie (`audit "file" "to-stdout"`), en OpenBao 2.7.2 weigert `bao audit enable` juist
 met de melding dat het declaratief moet. De auditregels komen dus in de gewone log van de pod.

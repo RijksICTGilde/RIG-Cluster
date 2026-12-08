@@ -79,6 +79,7 @@ class FakeOpenBao:
         self.mounts: set[str] = set()
         self.auth_mounts: dict[str, str] = {}  # mount -> accessor
         self.auth_configs: dict[str, dict[str, Any]] = {}
+        self.auth_tunings: dict[str, dict[str, Any]] = {}
         self.policies: dict[str, str] = {}
         self.entities: dict[str, dict[str, Any]] = {}  # name -> {id, aliases}
         self.groups: dict[str, dict[str, Any]] = {}
@@ -134,6 +135,9 @@ class FakeOpenBao:
             return _FakeResponse(204, None)
         if path == "sys/auth" and method == "GET":
             return _FakeResponse(200, {"data": {f"{m}/": {"accessor": acc} for m, acc in self.auth_mounts.items()}})
+        if parts[:2] == ["sys", "auth"] and parts[3:4] == ["tune"] and method == "POST":
+            self.auth_tunings[parts[2]] = payload or {}
+            return _FakeResponse(204, None)
         if parts[:2] == ["sys", "auth"] and method == "POST":
             self.auth_mounts[parts[2]] = f"accessor-{parts[2]}"
             return _FakeResponse(204, None)
@@ -229,6 +233,12 @@ class FakeOpenBao:
         if parts[:3] == ["kv", "metadata", "projects"] and method == "DELETE" and len(parts) >= 5:
             self.kv.pop("/".join(parts[3:]), None)
             return _FakeResponse(204, None)
+        if parts[:3] == ["kv", "data", "projects"] and method == "POST" and len(parts) >= 5:
+            key = "/".join(parts[3:])
+            if ((payload or {}).get("options") or {}).get("cas") == 0 and key in self.kv:
+                return _FakeResponse(400, {"errors": [openbao_module.CAS_MISMATCH]})
+            self.kv[key] = (payload or {}).get("data") or {}
+            return _FakeResponse(200, {"data": {"version": 1}})
         if parts[:3] == ["kv", "data", "projects"] and method == "GET" and len(parts) >= 5:
             value = self.kv.get("/".join(parts[3:]))
             return _FakeResponse(404, None) if value is None else _FakeResponse(200, {"data": {"data": value}})
@@ -520,6 +530,70 @@ class TestKeys:
         """What list_keys returns has to be readable as-is, or the export writes nothing."""
         fake.kv[f"{PROJECT}/sub/other-key"] = {"value": "secret"}
         assert await connector.read_key(PROJECT, "sub/other-key") == {"value": "secret"}
+
+
+class TestCreateKeyIfAbsent:
+    """RC-557: the key paths of a project are laid down so its vault prefix exists, and a
+    value a team put there must survive every later processing round."""
+
+    async def test_a_key_that_is_not_there_is_written(self, connector: OpenBaoConnector, fake: FakeOpenBao) -> None:
+        assert await connector.create_key_if_absent(PROJECT, "STRIPE_KEY", {"marker": "x"}) is True
+        assert fake.kv[f"{PROJECT}/STRIPE_KEY"] == {"marker": "x"}
+
+    async def test_a_key_that_is_already_there_is_left_alone(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        """Check-and-set on version 0 is what makes that an engine-side guarantee: OPI needs
+        no read to know it must not write."""
+        fake.kv[f"{PROJECT}/STRIPE_KEY"] = {"value": "the-team-put-this-here"}
+
+        assert await connector.create_key_if_absent(PROJECT, "STRIPE_KEY", {"marker": "x"}) is False
+        assert fake.kv[f"{PROJECT}/STRIPE_KEY"] == {"value": "the-team-put-this-here"}
+
+    async def test_the_write_carries_check_and_set_on_version_zero(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        payloads: list[dict[str, Any] | None] = []
+        original = fake.handle
+
+        def record(method: str, path: str, payload: dict[str, Any] | None) -> Any:
+            if path.startswith("kv/data/"):
+                payloads.append(payload)
+            return original(method, path, payload)
+
+        fake.handle = record  # type: ignore[method-assign]
+        await connector.create_key_if_absent(PROJECT, "STRIPE_KEY", {"marker": "x"})
+
+        assert payloads == [{"options": {"cas": 0}, "data": {"marker": "x"}}]
+
+    async def test_a_refused_write_also_means_already_there(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        """A write to a path that holds something is an UPDATE to OpenBao, and OPI's policy
+        grants only ``create`` on the key paths, so OpenBao answers 403 before the engine ever
+        looks at the check-and-set (measured on 2.7.2, 08-12-2026)."""
+        fake.handle = lambda *args: _FakeResponse(403, {"errors": ["permission denied"]})  # type: ignore[method-assign]
+
+        assert await connector.create_key_if_absent(PROJECT, "STRIPE_KEY", {"marker": "x"}) is False
+
+    async def test_another_refusal_is_not_swallowed(self, connector: OpenBaoConnector, fake: FakeOpenBao) -> None:
+        """Only the version mismatch means "already there"; any other 4xx is a real failure."""
+        fake.handle = lambda *args: _FakeResponse(400, {"errors": ["something else"]})  # type: ignore[method-assign]
+
+        with pytest.raises(OpenBaoError):
+            await connector.create_key_if_absent(PROJECT, "STRIPE_KEY", {"marker": "x"})
+
+
+class TestAuthMountTuning:
+    async def test_tuning_an_existing_mount_does_not_re_create_it(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        fake.auth_mounts["oidc"] = "accessor-oidc"
+
+        await connector.tune_auth_mount("oidc", {"listing_visibility": "unauth"})
+
+        assert fake.auth_tunings == {"oidc": {"listing_visibility": "unauth"}}
+        assert fake.auth_mounts == {"oidc": "accessor-oidc"}
 
 
 class TestIsReady:

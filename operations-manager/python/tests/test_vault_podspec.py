@@ -240,11 +240,49 @@ case "$1" in
     exit 0
     ;;
   kv)
+    if [ -n "${FAKE_KV_ERROR:-}" ]; then
+      echo "$FAKE_KV_ERROR" >&2
+      exit "${FAKE_KV_EXIT:-1}"
+    fi
     printf '%s' "$FAKE_VALUE"
     exit 0
     ;;
 esac
 """
+
+
+def _run_init_script(
+    script: str, tmp_path: Path, timeout: float = 10, **extra_env: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the init container's script against a fake ``bao`` on PATH.
+
+    Returns the finished process and leaves the secrets directory at ``tmp_path / "secrets"``.
+    """
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    bao_path = bin_dir / "bao"
+    bao_path.write_text(FAKE_BAO)
+    bao_path.chmod(bao_path.stat().st_mode | stat.S_IEXEC)
+
+    secrets_dir = tmp_path / "secrets"
+    secrets_dir.mkdir()
+    token_dir = tmp_path / "token"
+    token_dir.mkdir()
+    (token_dir / "token").write_text("sa-token")
+
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}:{env['PATH']}"
+    env["JWT_MOUNT"] = "jwt"
+    env["ROLE"] = "zad-project-sample"
+    env["KV_MOUNT"] = "kv"
+    env["KV_PATH"] = "projects/sample"
+    env["KEYS"] = "TLS_CERT"
+    env["SECRETS_PATH"] = str(secrets_dir)
+    env["TOKEN_FILE"] = str(token_dir / "token")
+    env["FAKE_VALUE"] = ""
+    env.update(extra_env)
+
+    return subprocess.run(["/bin/sh", "-eu", "-c", script], capture_output=True, text=True, env=env, timeout=timeout)
 
 
 class TestTheInitScriptWritesTheValueDirectly:
@@ -255,33 +293,48 @@ class TestTheInitScriptWritesTheValueDirectly:
     def test_a_multiline_value_keeps_its_trailing_newline(self, vault_podspec: dict[str, Any], tmp_path: Path) -> None:
         script = vault_podspec["initContainers"][0]["args"][0]
 
-        bin_dir = tmp_path / "bin"
-        bin_dir.mkdir()
-        bao_path = bin_dir / "bao"
-        bao_path.write_text(FAKE_BAO)
-        bao_path.chmod(bao_path.stat().st_mode | stat.S_IEXEC)
-
-        secrets_dir = tmp_path / "secrets"
-        secrets_dir.mkdir()
-        token_dir = tmp_path / "token"
-        token_dir.mkdir()
-        (token_dir / "token").write_text("sa-token")
-
-        env = dict(os.environ)
-        env["PATH"] = f"{bin_dir}:{env['PATH']}"
-        env["JWT_MOUNT"] = "jwt"
-        env["ROLE"] = "zad-project-sample"
-        env["KV_MOUNT"] = "kv"
-        env["KV_PATH"] = "projects/sample"
-        env["KEYS"] = "TLS_CERT"
-        env["SECRETS_PATH"] = str(secrets_dir)
-        env["TOKEN_FILE"] = str(token_dir / "token")
-        env["FAKE_VALUE"] = "line-one\nline-two\n"
-
-        result = subprocess.run(["/bin/sh", "-eu", "-c", script], capture_output=True, text=True, env=env, timeout=10)
+        result = _run_init_script(script, tmp_path, FAKE_VALUE="line-one\nline-two\n")
 
         assert result.returncode == 0, result.stdout + result.stderr
-        assert (secrets_dir / "TLS_CERT").read_bytes() == b"line-one\nline-two\n"
+        assert (tmp_path / "secrets" / "TLS_CERT").read_bytes() == b"line-one\nline-two\n"
+
+
+class TestAKeyWithoutAValueStopsTheInitContainer:
+    """RC-557: a key that ZAD named but nobody filled in yet carries the placeholder, which
+    has no field ``value``. The messages are the ones bao 2.7.2 prints itself
+    (``internal/command/util.go:132`` and ``kv_get.go:198``), because the script decides on
+    the text: anything it does not recognise is a temporary failure it keeps retrying.
+    """
+
+    @pytest.mark.parametrize(
+        ("message", "exit_code", "expected"),
+        [
+            ('Field "value" not present in map', "1", "heeft nog geen waarde"),
+            ("No data found at kv/data/projects/sample/TLS_CERT", "2", "staat niet in de vault"),
+            ("No value found at kv/data/projects/sample/TLS_CERT", "2", "staat niet in de vault"),
+        ],
+    )
+    def test_a_definitive_answer_fails_instead_of_waiting(
+        self, vault_podspec: dict[str, Any], tmp_path: Path, message: str, exit_code: str, expected: str
+    ) -> None:
+        script = vault_podspec["initContainers"][0]["args"][0]
+
+        result = _run_init_script(script, tmp_path, FAKE_KV_ERROR=message, FAKE_KV_EXIT=exit_code)
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert expected in result.stderr
+        assert "TLS_CERT" in result.stderr
+        assert "over 5s opnieuw" not in result.stdout
+
+    def test_a_message_the_script_does_not_know_is_retried(self, vault_podspec: dict[str, Any], tmp_path: Path) -> None:
+        """The other half of the rule: an unknown failure keeps the pod on ``Init:0/1``."""
+        script = vault_podspec["initContainers"][0]["args"][0]
+
+        with pytest.raises(subprocess.TimeoutExpired) as waiting:
+            _run_init_script(script, tmp_path, timeout=2, FAKE_KV_ERROR="connection refused", FAKE_KV_EXIT="2")
+
+        # TimeoutExpired carries the output as bytes, text=True or not.
+        assert b"over 5s opnieuw" in (waiting.value.stdout or b"")
 
 
 class TestAKeyNameCannotEscapeItsPath:
@@ -316,18 +369,27 @@ class TestAKeyNameCannotEscapeItsPath:
             VaultDeploymentConfig(keys=[f"K{i}" for i in range(MAX_KEYS + 1)])
 
 
-def _deployment_manifests(keys: list[str]) -> list:
-    """What the service contributes for a whole deployment that names *keys*."""
+def _deployment_manifests(keys: list[str], ticked: tuple[str, ...] = ("comp",)) -> list:
+    """What the service contributes for a deployment that names *keys*, with the vault
+    ticked on the components in *ticked*."""
     deployment = {
         "name": "dep",
         "cluster": "sandboxed-local",
         "namespace": "sample",
-        "components": [{"reference": "comp"}],
+        "components": [{"reference": "comp"}, {"reference": "other"}],
         "services": [{"name": ServiceType.VAULT.value, "config": {"keys": keys}}] if keys else [],
     }
     ctx = DeploymentManifestContext(
         project_name="sample",
-        project_data={"name": "sample", "services": [ServiceType.VAULT.value], "deployments": [deployment]},
+        project_data={
+            "name": "sample",
+            "services": [ServiceType.VAULT.value],
+            "components": [
+                {"name": name, "services": [ServiceType.VAULT.value] if name in ticked else []}
+                for name in ("comp", "other")
+            ],
+            "deployments": [deployment],
+        },
         deployment=deployment,
         cluster="sandboxed-local",
         namespace="rig-sample",
@@ -356,6 +418,19 @@ class TestTheEgressPolicyFollowsTheKeys:
 
     def test_a_deployment_without_keys_gets_no_rule(self) -> None:
         assert _deployment_manifests([]) == []
+
+    def test_only_the_ticked_components_get_a_rule(self) -> None:
+        """RC-557: the vault is ticked per component, so a component that reads nothing out
+        of it must not be allowed to reach OpenBao either."""
+        specs = _deployment_manifests(["STRIPE_KEY"], ticked=("comp",))
+        assert [spec.values["pod_selector"]["app"] for spec in specs] == ["dep-comp"]
+
+    def test_both_ticked_components_get_their_own_rule(self) -> None:
+        specs = _deployment_manifests(["STRIPE_KEY"], ticked=("comp", "other"))
+        assert [spec.values["pod_selector"]["app"] for spec in specs] == ["dep-comp", "dep-other"]
+
+    def test_no_ticked_component_means_no_rule(self) -> None:
+        assert _deployment_manifests(["STRIPE_KEY"], ticked=()) == []
 
 
 class TestTheKeyEditableRejectsABadName:

@@ -29,9 +29,6 @@ NIET_PER_COMPONENT = {
     ServiceType.DEPLOYMENT_HEALTH,
     ServiceType.RESOURCE_TUNING,
     ServiceType.DEPLOYMENT_SHUTDOWN,
-    # The keys belong to the deployment and every component of that deployment reads the
-    # same files, so there is no per-component choice to make (RC-528).
-    ServiceType.VAULT,
 }
 
 

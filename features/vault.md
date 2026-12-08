@@ -32,6 +32,14 @@ Op de projectpagina staat een knop naar de vault van het project. Die gaat recht
 naar het pad van dat project: niemand mag de namen van andere projecten zien, dus van boven
 af navigeren levert niets op.
 
+Op dat inlogscherm staat OIDC als enige methode, en daarmee ook voorgeselecteerd: OPI zet
+`listing_visibility: unauth` op de OIDC-mount, en de andere mounts blijven uit die lijst.
+Een klik op "Sign in with OIDC Provider" is wat er overblijft. Meteen doorlopen zonder die
+klik kan de UI van OpenBao 2.7.2 niet: zijn inlog start alleen uit de submit van dat
+formulier, en de enige manier om de UI een token aan te reiken is een wrapped token in de
+URL (`?wrapped_token=`), wat een token in een adresbalk en in een access-log betekent. Zie
+de meting in de PR van RC-557.
+
 Inloggen gaat met OIDC tegen **het realm waar ZAD zelf op inlogt**, hetzelfde account als
 waarmee iemand in ZAD zit. Dat realm staat nergens als naam in de code of in een manifest:
 OPI leidt het af uit zijn eigen `OIDC_DISCOVERY_URL` (vandaag het realm
@@ -47,10 +55,37 @@ zonder handwerk of project.
 Een API of CLI van buiten het cluster is er niet. De ingress laat alleen de paden door die
 de UI nodig heeft.
 
+### Een leeg projectpad bestaat toch
+
+OpenBao kent geen pad dat niets bevat, dus een project waarin nog geen sleutel een waarde
+had, landde op "404 Not Found" en moest zelf een pad typen. Daarom zet OPI bij elke
+verwerking elke sleutel uit het projectbestand klaar: met KV-v2 check-and-set op versie 0,
+dus alleen als er nog niets staat. Een waarde die het team erin heeft gezet, raakt OPI
+nooit aan, en lezen doet het nog steeds niet.
+
+Wat er dan staat is een **placeholder zonder veld `value`**: alleen een veld
+`zad-nog-in-te-vullen` met de uitleg dat de waarde in een veld `value` hoort. Dat is met
+opzet, want `value` is wat de init container leest: zolang de placeholder er staat, krijgt
+de pod geen bruikbare waarde maar meldt de init container dat die sleutel nog geen waarde
+heeft en start de pod niet, precies zoals bij een sleutel die er helemaal niet is. De
+gebruiker ziet het pad van zijn project met zijn sleutels erin, en vult de waarde in zonder
+een pad te typen.
+
+Hier hoort `create` op `kv/data/projects/*` bij in de policy van OPI, en dat is `create`
+zonder `update`. Dat is niet alleen netjes: een schrijfactie op een sleutel die al bestaat is
+voor OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2, 08-12-2026).
+De grens "OPI overschrijft nooit een waarde" wordt dus door de ACL afgedwongen, en de
+check-and-set die OPI meestuurt is de tweede laag eronder.
+
+Die policy komt uit de zelf-initialisatie van OpenBao, en die draait maar EEN keer, dus op een
+cluster dat al geinitialiseerd was is dit een stap met de hand (`docs/operations/openbao.md`,
+"Een bestaand cluster bijwerken"). Tot die stap gezet is, zet OPI niets klaar en geeft een leeg
+projectpad nog steeds een 404; verder blijft de vault werken zoals hij werkte.
+
 ### Pods: een init container die bestanden schrijft
 
-Per deployment geeft een project op welke sleutels de pods mogen lezen. Elke pod krijgt dan
-een init container die:
+Per deployment geeft een project op welke sleutels de pods mogen lezen. Elk component dat de
+vault aanvinkt, krijgt dan een init container die:
 
 1. inlogt met het projected service-account-token van de pod (audience uit de instellingen,
    standaard `openbao`), op de JWT-mount;
@@ -118,8 +153,8 @@ en start hij niet.
 **Wachten is normaal, falen is dat niet.** Is OpenBao even niet bereikbaar, of geeft het een
 tijdelijke fout, dan wacht de init container met backoff en blijft hij draaien: de pod staat
 op `Init:0/1` en niet in `CrashLoopBackOff`, en de draaiende versie van de applicatie merkt
-er niets van. Alleen een definitief antwoord is een fout: geen recht, of een sleutel die
-niet bestaat.
+er niets van. Alleen een definitief antwoord is een fout: geen recht, een sleutel die niet
+bestaat, of een sleutel zonder waarde.
 
 Daar hoort een generieke regel bij die met deze taak is toegevoegd: de opruimpas die een
 kapot component uitzet (`/api/resources/{project}/sanitize`) telt een pod waarvan een init
@@ -187,6 +222,26 @@ puntsegment, zodat geen enkele aanroeper met het token van OPI buiten zijn pad k
 
 Een token van OpenBao is **een uur** geldig (`OPENBAO_TOKEN_TTL`). Een lid dat uit het
 projectbestand gaat, verliest zijn toegang dus binnen een uur.
+
+## Per component aan te zetten
+
+De sleutels horen bij de **deployment**, op een plek beheerd, maar wie ze mag lezen is een
+vinkje per **component**: in het component-modaal, bij Diensten, en standaard uit. Alleen een
+component met dat vinkje krijgt de init container, de mounts en de NetworkPolicy naar
+OpenBao; een component zonder vinkje krijgt niets van de vault. Bij OpenBao komt hij ook
+niet: de NetworkPolicy naar OpenBao is er alleen voor de aangevinkte componenten. De
+pod-role zelf is per project, op de service account van de namespace, dus de grens tussen
+componenten is de NetworkPolicy en niet de role.
+
+Via de API betekent `components` dus ook echt alleen die componenten:
+
+```
+POST /api/v2/projects/{project}/services   { "service": "vault", "components": ["app"] }
+```
+
+Projecten die de vault al hadden voordat dit vinkje bestond, zijn bij de migratie naar
+schemaversie 2.21 aangevinkt op de componenten waarop ze al draaiden, dus er valt bij
+niemand iets weg.
 
 ## Wat een project instelt
 
@@ -300,7 +355,9 @@ zetten. Aanzetten op een cluster gaat in één draaiboek,
 
 ## Wat er niet is
 
-- geen vault per component, en nog geen vault per deployment of per groep;
+- nog geen vault per deployment of per groep: de sleutels zijn van het project, en het
+  vinkje per component bepaalt alleen wie ze leest;
+- geen inlog zonder klik: na Keycloak staat er nog een knop in OpenBao zelf, zie hierboven;
 - geen API of CLI van buiten het cluster;
 - geen dynamic secrets;
 - geen vault-waarden als omgevingsvariabele;

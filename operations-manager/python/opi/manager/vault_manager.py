@@ -27,6 +27,7 @@ from opi.core.config import settings
 from opi.generation.manifests import ManifestGenerator
 from opi.manager.backup.base import get_backup_bucket_name
 from opi.manager.bootstrap.keycloak_setup import extract_realm_from_discovery_url
+from opi.services.catalog.vault import project_keys
 from opi.services.catalog.vault.endpoint import vault_endpoint
 from opi.services.catalog.vault.policies import (
     JWT_MOUNT,
@@ -74,6 +75,16 @@ WALL_SECRET_NAME = "openbao-wall-oidc"  # noqa: S105  # the name of a Secret, no
 #: The role a person's OIDC login lands on. Carries no policy of its own: the identity
 #: groups do, so what someone may do follows from their roles in the project file.
 OIDC_ROLE = "zad"
+
+#: The field the placeholder of an empty key carries, and what it holds. Deliberately NOT
+#: ``value``: that is the field the init container reads, so a placeholder can never reach a
+#: pod as a usable value and the pod reports the key as not yet filled, exactly as it does
+#: for a key that is not there at all.
+PLACEHOLDER_FIELD = "zad-nog-in-te-vullen"
+PLACEHOLDER_TEXT = (
+    "Deze sleutel is in ZAD opgegeven en staat hier klaar. Zet de waarde in een veld "
+    "'value' en haal dit veld weg. Zolang er geen veld 'value' is, start de pod niet."
+)
 
 
 def vault_connector() -> OpenBaoConnector:
@@ -132,6 +143,7 @@ class VaultManager:
         await self._ensure_platform_setup(connector)
         await self._ensure_human_access(connector, project_data, project, results)
         await self._ensure_pod_access(connector, project_data, project, results)
+        await self._ensure_keys_exist(connector, project_data, project, results)
         return results
 
     async def _ensure_platform_setup(self, connector: OpenBaoConnector) -> None:
@@ -274,6 +286,34 @@ class VaultManager:
         results["operations"].append("vault: data, policies, groepen en pod-role verwijderd")
         return results
 
+    async def _ensure_keys_exist(
+        self,
+        connector: OpenBaoConnector,
+        project_data: dict[str, Any],
+        project: str,
+        results: dict[str, Any],
+    ) -> None:
+        """Lay down every key the project names, so its vault path is never an empty prefix.
+
+        OpenBao does not know a prefix that holds nothing, so without this the link on the
+        project page lands on a 404 and a member has to type a path to put a first value
+        anywhere.
+
+        The names that are already there are read first, which is what keeps this to one
+        write per key that is genuinely new. A value is never touched even so:
+        ``create_key_if_absent`` is refused on a key that appears in between.
+        """
+        keys = project_keys(project_data, settings.CLUSTER_MANAGER)
+        if not keys:
+            return
+        present = set(await connector.list_keys(project))
+        placeholder = {PLACEHOLDER_FIELD: PLACEHOLDER_TEXT}
+        created = sum(
+            [await connector.create_key_if_absent(project, key, placeholder) for key in keys if key not in present]
+        )
+        # The count, never the names: a log line is read by more people than the vault is.
+        results["operations"].append(f"vault: {created} van {len(keys)} sleutel(s) klaargezet")
+
     async def _export_keys(self, connector: OpenBaoConnector, project: str) -> int:
         """Write every key of *project* as ONE json object in the backup bucket.
 
@@ -400,6 +440,9 @@ async def ensure_platform_setup(connector: OpenBaoConnector) -> None:
         redirect_uris=redirect_uris,
     )
     await connector.ensure_auth_mount(OIDC_MOUNT, "oidc")
+    # The only method the login screen offers, so it is also the preselected one and a
+    # member has no choice to make there.
+    await connector.tune_auth_mount(OIDC_MOUNT, {"listing_visibility": "unauth"})
     await connector.write_auth_config(
         OIDC_MOUNT,
         {

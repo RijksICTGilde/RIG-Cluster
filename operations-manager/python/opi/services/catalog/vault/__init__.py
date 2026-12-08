@@ -1,8 +1,8 @@
 """Vault service: a per-project password store in OpenBao.
 
 Teams store external secrets and read them via the UI (OIDC behind a wall) or pods (JWT, init
-container as files). OPI writes policies and roles but cannot read values. No per-component
-config: keys belong to a deployment and all components read the same files.
+container as files). OPI writes policies and roles but cannot read values. The keys belong to
+a deployment; which of its components may read them is a per-component tick.
 """
 
 from __future__ import annotations
@@ -79,6 +79,20 @@ def deployment_keys(deployment: dict[str, Any]) -> list[str]:
     return []
 
 
+def project_keys(project_data: dict[str, Any], cluster: str) -> list[str]:
+    """Every key name this project mounts on *cluster*, sorted and without repeats.
+
+    The vault path of a key holds no deployment segment, so the union over the deployments
+    of one cluster is the set of keys that exists in that cluster's vault. Every cluster has
+    its own OpenBao, so a deployment elsewhere keeps its keys elsewhere.
+    """
+    found: set[str] = set()
+    for deployment in project_data.get("deployments", []) or []:
+        if isinstance(deployment, dict) and deployment.get("cluster") == cluster:
+            found.update(deployment_keys(deployment))
+    return sorted(found)
+
+
 class VaultService(Service):
     service_type = ServiceType.VAULT
     definition = ServiceDefinition(
@@ -91,9 +105,7 @@ class VaultService(Service):
         help_template="vault/help.md",
         icon="sleutel",
         color="violet",
-        # No per-component tick: the keys belong to the deployment and every component of
-        # that deployment reads the same files.
-        selectable_per_component=False,
+        selectable_per_component=True,
         variables=[],
         # Policies, groups, entities and the login role are server side, and they are
         # recreatable, so they go the moment the service does.
@@ -237,11 +249,11 @@ class VaultService(Service):
         )
 
     def contribute_deployment_manifests(self, ctx: DeploymentManifestContext) -> list[DeploymentManifestSpec]:
-        """One egress NetworkPolicy towards OpenBao, for a deployment that names keys.
+        """One egress NetworkPolicy towards OpenBao, per component that ticked the vault.
 
         The ingress side sits with OpenBao itself (the platform component). Without a rule
-        here a pod resolves OpenBao and then hangs on connect. No keys means no file, so the
-        prune takes the policy away as soon as the last key goes.
+        here a pod resolves OpenBao and then hangs on connect. The prune keys on the
+        filename, so unticking a component or dropping the last key takes the policy away.
         """
         keys = deployment_keys(ctx.deployment)
         endpoint = vault_endpoint(ctx.cluster)
@@ -249,11 +261,7 @@ class VaultService(Service):
             return []
 
         deployment_name = ctx.deployment["name"]
-        components = [
-            str(component.get("reference"))
-            for component in ctx.deployment.get("components", []) or []
-            if isinstance(component, dict) and component.get("reference")
-        ]
+        components = self.components_using_service(ctx)
         return [
             DeploymentManifestSpec(
                 filename=f"{deployment_name}-{self.service_type.value}-{component}-network-policy",
@@ -271,7 +279,7 @@ class VaultService(Service):
                     ],
                 },
             )
-            for component in sorted(components)
+            for component in components
         ]
 
     @on(UIEvent.PROJECT_SECTIONS)
