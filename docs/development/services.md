@@ -1003,6 +1003,7 @@ contracts genuinely differ:
 |---|---|---|
 | `AFTER_SYNC` | `DeploymentObservationContext` | act on a just-synced deployment |
 | `REDEPLOY` | `RedeployContext` | clear the state you recorded about content that was just replaced |
+| `PLATFORM_STARTUP` | `PlatformStartupContext` | install the platform side of this service on the cluster, at every boot |
 
 ```python
 class SleepModeService(Service):
@@ -1068,6 +1069,30 @@ Three rules:
 
 Mutate `ctx.project_data` in place and never commit: the caller commits the rollout and
 every cleanup in one commit, so two services cannot race to two commits.
+
+### Installing the platform side of a service
+
+`provision` runs for a project. What a service needs on the cluster ITSELF, before and
+without any project, is `@on(ActionEvent.PLATFORM_STARTUP)`: it fires once per boot, for
+the cluster this OPI manages, and only for a service whose `available_on_cluster` says
+that cluster can deliver it. The vault installs its human side there (the Keycloak clients
+of its login and of its authorization wall, plus the Secret the wall reads); before RC-556
+only the project path did that, so the vault stood half installed, with a 503 on its URL,
+until somebody happened to process a project that used it.
+
+Three rules:
+
+- **Idempotent.** Every restart fires it again, so a handler creates what is missing and
+  leaves the rest alone.
+- **It may not hold up or fail the boot.** The runner
+  (`opi/services/platform_startup.py`) lives in a background task, retries each service
+  with backoff while it fails, and logs a lasting failure instead of raising it.
+- **A dependency that does not answer yet is not an answer.** Keycloak that is still
+  starting, a vault that is still sealed: retried, never read as "nothing to do here" and
+  never skipped silently.
+
+A service that keeps its own cache of "already done" for the project path keeps it (the
+project path stays a safety net), but the startup is where it normally happens.
 
 ## Provisioning and cleanup
 

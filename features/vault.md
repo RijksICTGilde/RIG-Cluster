@@ -40,7 +40,9 @@ OPI leidt het af uit zijn eigen `OIDC_DISCOVERY_URL` (vandaag het realm
 verwerking van een vault-project met die reden.
 
 Voor OpenBao staat een wall (oauth2-proxy) als eigen Deployment. Elke gebruiker van dat
-realm mag langs die wall; wat iemand ziet, bepalen de policies.
+realm mag langs die wall; wat iemand ziet, bepalen de policies. Zie stap 5 van
+"Aanzetten op een cluster" in `docs/operations/openbao.md` voor hoe dit na een uitrol klaarkomt
+zonder handwerk of project.
 
 Een API of CLI van buiten het cluster is er niet. De ingress laat alleen de paden door die
 de UI nodig heeft.

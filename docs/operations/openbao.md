@@ -109,6 +109,20 @@ draait er een StatefulSet die niet opengaat.
    gemeten op de sandbox) is niet gemeten; zonder genoeg buffer geeft `/oauth2/callback`
    een 502 en komt de inlog nooit rond.
 
+5. **OPI uitrollen, en verder niets.** De mensenkant van de vault zet OPI zelf neer zodra
+   hij opstart op een cluster met dit blok: de twee Keycloak-clients (`openbao` voor het
+   inloggen in OpenBao, `openbao-wall` voor de wall) in het realm van ZAD, de OIDC-mount in
+   OpenBao, en het Secret `openbao-wall-oidc` dat de wall leest. Daar is geen project voor
+   nodig en geen handwerk; voor RC-556 kwam dit alleen langs als er toevallig een project
+   met de vault verwerkt werd, en tot die tijd gaf `vault.<cluster>` een 503 omdat de wall
+   zonder dat Secret niet start.
+
+   Antwoordt Keycloak of OpenBao nog niet, dan is dat geen fout maar een poging te vroeg:
+   OPI probeert het opnieuw met oplopende pauzes (tot een half uur in totaal) en gaat
+   ondertussen gewoon door met opstarten. In de log van `operations-manager` is dat te
+   volgen op "Platform setup"; lukt het binnen die tijd niet, dan staat er een regel
+   `Platform setup of vault did not succeed` en haalt een herstart van de pod het opnieuw.
+
 ## Zichzelf initialiseren
 
 Auto-unseal is niet auto-init, maar OpenBao kan het tweede ook zelf: het `initialize`-blok
@@ -121,8 +135,10 @@ root-token dat het daarna zelf intrekt. Wat het aanlegt:
 - de policy `zad-operations-manager`, het recht van OPI (de inhoud staat in dat bestand);
 - de jwt-role `zad-operations-manager`, gebonden op het subject van de OPI-pod.
 
-Alles wat per PROJECT is (policies, groepen, entities, de role van een project, de
-OIDC-koppeling met Keycloak) doet OPI, want dat volgt uit een projectbestand.
+Alles wat per PROJECT is (policies, groepen, entities, de role van een project) doet OPI,
+want dat volgt uit een projectbestand. De OIDC-koppeling met Keycloak doet OPI ook, maar
+die hoort bij het cluster en staat er na het opstarten van OPI, zonder project (stap 5 van
+"Aanzetten op een cluster").
 
 Gemeten met 2.7.2 (03-12-2026):
 

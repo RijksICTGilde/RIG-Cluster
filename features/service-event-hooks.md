@@ -68,11 +68,18 @@ catalogus: async-vs-synchroon, en geen `save_and_commit_project` in een actie-ha
 |---|---|---|---|
 | `ActionEvent.AFTER_SYNC` | `DeploymentObservationContext` | `list[ObservationOutcome]` | resource-tuning |
 | `ActionEvent.REDEPLOY` | `RedeployContext` | `list[str]` (opgeruimde toestand, in mensentaal) | sleep-mode, deployment-health |
+| `ActionEvent.PLATFORM_STARTUP` | `PlatformStartupContext` | `list[str]` (wat de dienst klaarzette) | vault |
 | `UIEvent.PROJECT_SECTIONS` | `ProjectPageContext` | `list[DetailPageSection]` | keycloak, attachments, invite |
 | `UIEvent.DEPLOYMENT_SECTIONS` | `DeploymentPageContext` | `list[DetailPageSection]` | metrics-scraper + elke back-upbare dienst |
 | `UIEvent.DEPLOYMENT_STATE` | `DeploymentStateContext` | `list[DeploymentStateFact]` | sleep-mode, deployment-health |
 
-Elk event noemt ook wat het doorloopt (`event.level`: project, deployment of component).
+Elk event noemt ook wat het doorloopt (`event.level`: project, deployment, component of
+cluster).
+
+`PLATFORM_STARTUP` is het enige event zonder project: het vuurt voor het cluster dat deze OPI
+beheert. Een handler installeert wat de dienst op het cluster zelf nodig heeft, zonder enig
+project. Lees "Installing the platform side of a service" in `docs/development/services.md`
+voor de regels en voorbeelden.
 
 ## Drie regels die het mechanisme dragen
 

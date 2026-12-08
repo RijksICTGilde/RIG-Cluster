@@ -76,6 +76,23 @@ WALL_SECRET_NAME = "openbao-wall-oidc"  # noqa: S105  # the name of a Secret, no
 OIDC_ROLE = "zad"
 
 
+def vault_connector() -> OpenBaoConnector:
+    """OPI's connection to the vault of the cluster it manages.
+
+    Raises ``OpenBaoNotConfiguredError`` when the cluster has no OpenBao: policies that
+    were never written leave a member without access, and they only find out when they try
+    the UI. Logging in happens on the first call, with the projected service-account token
+    of OPI's own pod.
+    """
+    endpoint = vault_endpoint(settings.CLUSTER_MANAGER)
+    if endpoint is None:
+        raise OpenBaoNotConfiguredError(f"cluster '{settings.CLUSTER_MANAGER}' heeft geen OpenBao")
+    return OpenBaoConnector(
+        endpoint.address,
+        OpenBaoLogin(JWT_MOUNT, OPERATIONS_MANAGER_ROLE, settings.OPENBAO_TOKEN_FILE),
+    )
+
+
 class VaultManager:
     """Creates, updates and removes a project's access to its own vault."""
 
@@ -86,20 +103,7 @@ class VaultManager:
         self._platform_ready = False
 
     def _connector(self) -> OpenBaoConnector:
-        """OPI's connection to the vault of the cluster it manages.
-
-        Raises ``OpenBaoNotConfiguredError`` when the cluster has no OpenBao: policies that
-        were never written leave a member without access, and they only find out when they
-        try the UI. Logging in happens on the first call, with the projected
-        service-account token of OPI's own pod.
-        """
-        endpoint = vault_endpoint(settings.CLUSTER_MANAGER)
-        if endpoint is None:
-            raise OpenBaoNotConfiguredError(f"cluster '{settings.CLUSTER_MANAGER}' heeft geen OpenBao")
-        return OpenBaoConnector(
-            endpoint.address,
-            OpenBaoLogin(JWT_MOUNT, OPERATIONS_MANAGER_ROLE, settings.OPENBAO_TOKEN_FILE),
-        )
+        return vault_connector()
 
     def _uses_vault(self, project_data: dict[str, Any]) -> bool:
         """Whether this project selected the vault service."""
@@ -131,119 +135,16 @@ class VaultManager:
         return results
 
     async def _ensure_platform_setup(self, connector: OpenBaoConnector) -> None:
-        """The login of the PEOPLE into the vault, once per process. Not per project, but
-        must precede any project so ZAD's vault setup is in one place and cannot drift.
-        Idempotent, skipped after first success.
+        """Fallback for the project path: the startup hook normally arranged this already
+        (RC-556), and a project must never find the platform side missing.
 
-        The kv mount and the JWT login of the pods are NOT here: OpenBao lays those down
-        itself when it initializes (the initialize block in its ConfigMap), because OPI
-        needs that same login to get in at all.
+        Cached per process: the setup is idempotent, but repeating it on every project
+        costs a handful of Keycloak and OpenBao calls for nothing.
         """
         if self._platform_ready:
             return
-
-        endpoint = vault_endpoint(settings.CLUSTER_MANAGER)
-        if endpoint is None:
-            raise OpenBaoNotConfiguredError(f"cluster '{settings.CLUSTER_MANAGER}' heeft geen OpenBao")
-
-        # The people: Keycloak issues their token, so OPI creates the client and hands
-        # OpenBao its credentials over the API. They are never in git and never in a
-        # Kubernetes Secret, because nothing but OpenBao needs them.
-        keycloak = await create_keycloak_connector()
-        realm = extract_realm_from_discovery_url(settings.OIDC_DISCOVERY_URL)
-        if not realm:
-            raise OpenBaoNotConfiguredError(
-                "OIDC_DISCOVERY_URL ontbreekt of noemt geen realm, dus de vault weet niet waar mensen op inloggen"
-            )
-        issuer_url = f"{settings.KEYCLOAK_URL}/realms/{realm}"
-        redirect_uris = [
-            f"{endpoint.ui_url}/ui/vault/auth/{OIDC_MOUNT}/oidc/callback",
-            f"{endpoint.ui_url}/oidc/callback",
-        ]
-        client = await keycloak.create_oidc_client(
-            realm_name=realm,
-            client_id=OIDC_CLIENT_ID,
-            client_name="OpenBao",
-            redirect_uris=redirect_uris,
-        )
-        await connector.ensure_auth_mount(OIDC_MOUNT, "oidc")
-        await connector.write_auth_config(
-            OIDC_MOUNT,
-            {
-                "oidc_discovery_url": issuer_url,
-                "oidc_client_id": OIDC_CLIENT_ID,
-                "oidc_client_secret": client["secret"],
-                "default_role": OIDC_ROLE,
-            },
-        )
-        await connector.put_jwt_role(
-            OIDC_MOUNT,
-            OIDC_ROLE,
-            {
-                "role_type": "oidc",
-                # The email is the username in this realm (the platform blueprint maps it
-                # from the upstream claim and makes it the username), so it is unique and it
-                # is what the entity aliases are keyed on.
-                "user_claim": "email",
-                "allowed_redirect_uris": redirect_uris,
-                "token_ttl": settings.OPENBAO_TOKEN_TTL,
-                "token_max_ttl": settings.OPENBAO_TOKEN_TTL,
-            },
-        )
-
-        # The wall in front of the UI: its client secret DOES need a Kubernetes Secret,
-        # because oauth2-proxy reads it from its environment.
-        wall = await keycloak.create_oidc_client(
-            realm_name=realm,
-            client_id=WALL_CLIENT_ID,
-            client_name="OpenBao authorization wall",
-            redirect_uris=[f"{endpoint.ui_url}/oauth2/callback"],
-        )
-        await self._write_wall_secret(wall["clientId"], wall["secret"], issuer_url, endpoint.namespace)
-        await self._remove_clients_from_platform_realm(keycloak, realm)
-
+        await ensure_platform_setup(connector)
         self._platform_ready = True
-        logger.info("Vault: de OIDC-login en de wall-client staan klaar")
-
-    async def _write_wall_secret(self, client_id: str, client_secret: str, issuer_url: str, namespace: str) -> None:
-        """Put the wall's client credentials and issuer in its Secret, applied straight away.
-
-        The issuer travels along, so no manifest has to name a realm.
-        """
-        with tempfile.TemporaryDirectory(dir=settings.TEMP_DIR) as temp_dir:
-            template_path = Path(__file__).parent.parent.parent / "manifests" / "generic-secret.yaml.to-sops.jinja"
-            manifest = ManifestGenerator().create_manifest_file(
-                template_path=str(template_path),
-                values={
-                    "name": WALL_SECRET_NAME,
-                    "namespace": namespace,
-                    "secret_type": "oidc-credentials",
-                    "secret_pairs": {
-                        "OIDC_CLIENT_ID": client_id,
-                        "OIDC_CLIENT_SECRET": client_secret,
-                        "OIDC_ISSUER_URL": issuer_url,
-                    },
-                    "secret_annotations": {
-                        "operations-manager.rig/managed": "true",
-                        "operations-manager.rig/purpose": "OIDC client credentials for the OpenBao authorization wall",
-                    },
-                },
-                output_dir=temp_dir,
-                output_filename=f"{WALL_SECRET_NAME}-secret.yaml",
-                use_sops=False,
-            )
-            await KubectlConnector().apply_manifest(manifest)
-
-    async def _remove_clients_from_platform_realm(self, keycloak: KeycloakConnector, realm: str) -> None:
-        """Drop the two clients an earlier release created in the platform realm.
-
-        Runs here: the only place that knows both realms, executes once per process, and
-        ``delete_client_by_client_id`` is idempotent.
-        """
-        if realm == settings.KEYCLOAK_DEFAULT_REALM:
-            return
-        for client_id in (OIDC_CLIENT_ID, WALL_CLIENT_ID):
-            await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, client_id)
 
     async def _ensure_human_access(
         self,
@@ -463,3 +364,117 @@ def _pod_subjects(project_data: dict[str, Any]) -> set[str]:
         prefixed = get_prefixed_namespace(str(deployment["cluster"]), str(namespace))
         subjects.add(f"system:serviceaccount:{prefixed}:{account}")
     return subjects
+
+
+async def ensure_platform_setup(connector: OpenBaoConnector) -> None:
+    """The login of the PEOPLE into the vault: the two Keycloak clients, the OIDC mount
+    and the Secret the authorization wall reads. Belongs to the cluster, not to a project,
+    so ZAD's vault setup is in one place and cannot drift. Idempotent.
+
+    The kv mount and the JWT login of the pods are NOT here: OpenBao lays those down
+    itself when it initializes (the initialize block in its ConfigMap), because OPI
+    needs that same login to get in at all.
+    """
+    endpoint = vault_endpoint(settings.CLUSTER_MANAGER)
+    if endpoint is None:
+        raise OpenBaoNotConfiguredError(f"cluster '{settings.CLUSTER_MANAGER}' heeft geen OpenBao")
+
+    # The people: Keycloak issues their token, so OPI creates the client and hands
+    # OpenBao its credentials over the API. They are never in git and never in a
+    # Kubernetes Secret, because nothing but OpenBao needs them.
+    keycloak = await create_keycloak_connector()
+    realm = extract_realm_from_discovery_url(settings.OIDC_DISCOVERY_URL)
+    if not realm:
+        raise OpenBaoNotConfiguredError(
+            "OIDC_DISCOVERY_URL ontbreekt of noemt geen realm, dus de vault weet niet waar mensen op inloggen"
+        )
+    issuer_url = f"{settings.KEYCLOAK_URL}/realms/{realm}"
+    redirect_uris = [
+        f"{endpoint.ui_url}/ui/vault/auth/{OIDC_MOUNT}/oidc/callback",
+        f"{endpoint.ui_url}/oidc/callback",
+    ]
+    client = await keycloak.create_oidc_client(
+        realm_name=realm,
+        client_id=OIDC_CLIENT_ID,
+        client_name="OpenBao",
+        redirect_uris=redirect_uris,
+    )
+    await connector.ensure_auth_mount(OIDC_MOUNT, "oidc")
+    await connector.write_auth_config(
+        OIDC_MOUNT,
+        {
+            "oidc_discovery_url": issuer_url,
+            "oidc_client_id": OIDC_CLIENT_ID,
+            "oidc_client_secret": client["secret"],
+            "default_role": OIDC_ROLE,
+        },
+    )
+    await connector.put_jwt_role(
+        OIDC_MOUNT,
+        OIDC_ROLE,
+        {
+            "role_type": "oidc",
+            # The email is the username in this realm (the platform blueprint maps it
+            # from the upstream claim and makes it the username), so it is unique and it
+            # is what the entity aliases are keyed on.
+            "user_claim": "email",
+            "allowed_redirect_uris": redirect_uris,
+            "token_ttl": settings.OPENBAO_TOKEN_TTL,
+            "token_max_ttl": settings.OPENBAO_TOKEN_TTL,
+        },
+    )
+
+    # The wall in front of the UI: its client secret DOES need a Kubernetes Secret,
+    # because oauth2-proxy reads it from its environment.
+    wall = await keycloak.create_oidc_client(
+        realm_name=realm,
+        client_id=WALL_CLIENT_ID,
+        client_name="OpenBao authorization wall",
+        redirect_uris=[f"{endpoint.ui_url}/oauth2/callback"],
+    )
+    await _write_wall_secret(wall["clientId"], wall["secret"], issuer_url, endpoint.namespace)
+    await _remove_clients_from_platform_realm(keycloak, realm)
+
+    logger.info("Vault: de OIDC-login en de wall-client staan klaar")
+
+
+async def _write_wall_secret(client_id: str, client_secret: str, issuer_url: str, namespace: str) -> None:
+    """Put the wall's client credentials and issuer in its Secret, applied straight away.
+
+    The issuer travels along, so no manifest has to name a realm.
+    """
+    with tempfile.TemporaryDirectory(dir=settings.TEMP_DIR) as temp_dir:
+        template_path = Path(__file__).parent.parent.parent / "manifests" / "generic-secret.yaml.to-sops.jinja"
+        manifest = ManifestGenerator().create_manifest_file(
+            template_path=str(template_path),
+            values={
+                "name": WALL_SECRET_NAME,
+                "namespace": namespace,
+                "secret_type": "oidc-credentials",
+                "secret_pairs": {
+                    "OIDC_CLIENT_ID": client_id,
+                    "OIDC_CLIENT_SECRET": client_secret,
+                    "OIDC_ISSUER_URL": issuer_url,
+                },
+                "secret_annotations": {
+                    "operations-manager.rig/managed": "true",
+                    "operations-manager.rig/purpose": "OIDC client credentials for the OpenBao authorization wall",
+                },
+            },
+            output_dir=temp_dir,
+            output_filename=f"{WALL_SECRET_NAME}-secret.yaml",
+            use_sops=False,
+        )
+        await KubectlConnector().apply_manifest(manifest)
+
+
+async def _remove_clients_from_platform_realm(keycloak: KeycloakConnector, realm: str) -> None:
+    """Drop the two clients an earlier release created in the platform realm.
+
+    Runs here: the only place that knows both realms, and ``delete_client_by_client_id``
+    is idempotent.
+    """
+    if realm == settings.KEYCLOAK_DEFAULT_REALM:
+        return
+    for client_id in (OIDC_CLIENT_ID, WALL_CLIENT_ID):
+        await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, client_id)

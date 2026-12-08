@@ -598,6 +598,20 @@ class RedeployContext:
 
 
 @dataclass
+class PlatformStartupContext:
+    """Inputs a service needs to install its platform side when OPI starts
+    (``ActionEvent.PLATFORM_STARTUP``).
+
+    The one event without a project: it fires once per boot for the cluster this OPI
+    manages, and only for a service that ``available_on_cluster`` says the cluster can
+    deliver. A handler is idempotent, because every restart fires it again.
+    """
+
+    #: The cluster this OPI manages (``settings.CLUSTER_MANAGER``).
+    cluster: str
+
+
+@dataclass
 class DetailPageSection:
     """A read-only section a service renders on the project-details page.
 
@@ -1528,6 +1542,11 @@ class Service(ABC):
 
     @overload
     async def handle_action(self, event: Literal[ActionEvent.REDEPLOY], payload: RedeployContext) -> list[str]: ...
+
+    @overload
+    async def handle_action(
+        self, event: Literal[ActionEvent.PLATFORM_STARTUP], payload: PlatformStartupContext
+    ) -> list[str]: ...
 
     async def handle_action(self, event: ActionEvent, payload: Any) -> list[Any]:
         """What this service does when something happens -- and what it reports back.

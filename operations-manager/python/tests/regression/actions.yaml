@@ -305,6 +305,11 @@ startup:
     where: run_startup_tasks
     dependencies:
       keycloak: {status: measured, test: test_the_whole_boot_runs_three_times_without_changing_anything}
+  - step: run_platform_startup_hooks
+    where: run_startup_tasks
+    dependencies:
+      keycloak: {status: planned, phase: later}
+      vault: {status: planned, phase: later}
   - step: reconcile_caa_records
     where: run_startup_tasks
     dependencies:

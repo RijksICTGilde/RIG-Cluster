@@ -20,6 +20,7 @@ from opi.services.catalog.base import (
     DetailPageSection,
     ManifestContext,
     ManifestContribution,
+    PlatformStartupContext,
     ProjectPageContext,
     ProvisionContext,
     Service,
@@ -33,7 +34,7 @@ from opi.services.catalog.vault.endpoint import vault_endpoint
 from opi.services.catalog.vault.policies import JWT_MOUNT, pod_role_name
 from opi.services.project import Project
 from opi.services.services import ServiceDefinition, service_entry_config, service_entry_name
-from opi.services.services_enums import CleanupStrategy, ManagerKey, ServiceType, UIEvent
+from opi.services.services_enums import ActionEvent, CleanupStrategy, ManagerKey, ServiceType, UIEvent
 from opi.utils.naming import generate_network_policy_name, generate_unique_name
 
 if TYPE_CHECKING:
@@ -179,6 +180,20 @@ class VaultService(Service):
     async def provision(self, ctx: ProvisionContext) -> None:
         manager = await ctx.get_manager(ManagerKey.VAULT)
         await manager.create_resources_for_project(ctx.project_data)
+
+    @on(ActionEvent.PLATFORM_STARTUP)
+    async def install_platform_access(self, ctx: PlatformStartupContext) -> list[str]:
+        """The OIDC login of the people and the Secret of the wall, at every boot.
+
+        Without this the vault only got its human side when some project with the vault
+        happened to be processed, so the wall had no client secret and its URL answered a
+        503 (RC-556).
+        """
+        # Local import: the vault manager imports this package's endpoint and policies.
+        from opi.manager.vault_manager import ensure_platform_setup, vault_connector
+
+        await ensure_platform_setup(vault_connector())
+        return ["de OIDC-login en de wall-client staan klaar"]
 
     def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribution:
         """Init container and subPath mount per key (never the directory itself, as that
