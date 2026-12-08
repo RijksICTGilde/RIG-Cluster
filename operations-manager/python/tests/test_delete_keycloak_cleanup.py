@@ -35,7 +35,7 @@ async def _run(keycloak: MagicMock, *, only_if_present: bool) -> dict:
     mgr.project_manager = AsyncMock()
     results: dict = {"operations": [], "errors": [], "success": True}
     with (
-        patch("opi.connectors.keycloak.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+        patch("opi.manager.keycloak_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         patch("opi.manager.delete_project_manager.Project", MagicMock()),
     ):
         await mgr._cleanup_project_keycloak_realm(

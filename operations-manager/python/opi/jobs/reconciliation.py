@@ -23,164 +23,21 @@ from opi.connectors.minio_mc import MinioConnector, create_minio_connector
 from opi.connectors.seaweedfs_shell import SeaweedfsConnector, create_seaweedfs_connector
 from opi.core.config import settings
 from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.services.project_store import get_project_store
-from opi.utils.naming import (
-    generate_backup_prefix,
-    generate_bucket_name,
-    generate_database_name,
-    generate_minio_policy_name,
-    generate_minio_username,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from opi.connectors.postgres import PostgresConnector
-    from opi.services.project_file_handler import ProjectFileHandler
 
 logger = logging.getLogger(__name__)
 
 
-_LEGACY_DB_ALIASES = {"database", "postgresql"}
-_LEGACY_MINIO_ALIASES = {"minio", "object-storage"}
-
 #: The resource types of seaweedfs-storage, in the order they have to go: first the
 #: permission, then the identity, then the data.
 _SEAWEEDFS_RESOURCE_TYPES = ("seaweedfs_policy", "seaweedfs_user", "seaweedfs_bucket")
-
-
-def _deployment_level_service_names(deployment: dict[str, Any]) -> set[str]:
-    """Service names from the deployment-level ``services`` block.
-
-    Both v1 projects and migrated v2 files carry these entries (they also
-    hold the database generation metadata). Entries are plain strings,
-    ``{reference: name, ...}`` dicts, or ``{name: {config}}`` dicts.
-    """
-    from opi.services.services import service_entry_name
-
-    names: set[str] = set()
-    services = deployment.get("services")
-    if not isinstance(services, list):
-        return names
-    for svc in services:
-        name = service_entry_name(svc)
-        if name is not None:
-            names.add(name)
-    return names
-
-
-def _deployment_uses(
-    handler: ProjectFileHandler,
-    project_data: dict[str, Any],
-    deployment: dict[str, Any],
-    service_types: list[str],
-    legacy_aliases: set[str],
-) -> bool:
-    """Check service usage via BOTH the catalog resolution and the deployment-level block.
-
-    The expected set must err on the inclusive side: a service missed here makes
-    a live resource look orphaned. ``deployment_uses_service`` resolves the
-    schema-v2 truth (components/helm-charts/helmfiles); the deployment-level
-    block covers v1 files and migration leftovers that are still authoritative
-    for generation metadata.
-    """
-    if _deployment_level_service_names(deployment) & (set(service_types) | legacy_aliases):
-        return True
-    return handler.deployment_uses_service(project_data, deployment.get("name", ""), service_types)
-
-
-def _build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, set[tuple[str, str]]]:
-    """Build a set of expected (resource_name, cluster) tuples from project YAML definitions.
-
-    Uses (resource_name, cluster) tuples instead of bare resource names to avoid
-    false matches when two clusters have resources with the same generated name.
-
-    Services are resolved the same way the delete flow does it
-    (``ProjectFileHandler.deployment_uses_service``: catalog components,
-    helm-charts, helmfiles) plus the deployment-level services block, so the
-    expected set works for v1, v2 and v2.2 project files alike.
-
-    Args:
-        project_yamls: List of parsed project YAML dicts.
-
-    Returns:
-        Dict mapping resource_type to a set of (resource_name, cluster) tuples.
-    """
-    from opi.services.project_file_handler import ProjectFileHandler
-    from opi.services.services import ServiceType
-
-    handler = ProjectFileHandler()
-    db_types = [ServiceType.POSTGRESQL_DATABASE.value, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value]
-    minio_types = [ServiceType.MINIO_STORAGE.value]
-    # Separate types next to minio's: both services name their bucket, identity and policy
-    # with the same functions, so only the resource type says where one lives.
-    seaweedfs_types = [ServiceType.SEAWEEDFS_STORAGE.value]
-
-    # keycloak_client is intentionally absent: it is only ever marked through
-    # the orphan-sweep confirm endpoint, which re-validates against a fresh sweep
-    # before marking, so it relies on that gate rather than the purge-time unmark
-    # re-protection that the resource types below get. Per-realm enumeration of
-    # the clients a project legitimately owns has no cheap source here.
-    expected: dict[str, set[tuple[str, str]]] = {
-        "postgresql_database": set(),
-        "postgresql_user": set(),
-        "minio_bucket": set(),
-        "minio_user": set(),
-        "minio_policy": set(),
-        "seaweedfs_bucket": set(),
-        "seaweedfs_user": set(),
-        "seaweedfs_policy": set(),
-        "backup_data": set(),
-    }
-
-    for project in project_yamls:
-        project_name = project.get("name", "")
-        for deployment in project.get("deployments", []):
-            deployment_name = deployment.get("name", "")
-            cluster = deployment.get("cluster", "")
-
-            if _deployment_uses(handler, project, deployment, db_types, _LEGACY_DB_ALIASES):
-                # The database name carries the clone/restore generation suffix
-                # (_vN); the username never does (see DatabaseManager). The
-                # generation is stored under whichever DB service the deployment
-                # uses — central (POSTGRESQL_DATABASE) or in-namespace
-                # (NAMESPACE_POSTGRESQL_DATABASE) — so resolve against both,
-                # otherwise a cloned namespace-postgres DB resolves to its base
-                # name and its live _vN database falls out of the expected set.
-                generation = handler.get_deployment_service_generation(
-                    project, deployment_name, ServiceType.POSTGRESQL_DATABASE.value
-                )
-                if generation is None:
-                    generation = handler.get_deployment_service_generation(
-                        project, deployment_name, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value
-                    )
-                db_name = generate_database_name(project_name, deployment_name, generation)
-                expected["postgresql_database"].add((db_name, cluster))
-                expected["postgresql_user"].add((generate_database_name(project_name, deployment_name), cluster))
-
-            if _deployment_uses(handler, project, deployment, minio_types, _LEGACY_MINIO_ALIASES):
-                expected["minio_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))
-                expected["minio_user"].add((generate_minio_username(project_name, deployment_name), cluster))
-                expected["minio_policy"].add((generate_minio_policy_name(project_name, deployment_name), cluster))
-
-            if _deployment_uses(handler, project, deployment, seaweedfs_types, set()):
-                expected["seaweedfs_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))
-                expected["seaweedfs_user"].add((generate_minio_username(project_name, deployment_name), cluster))
-                expected["seaweedfs_policy"].add((generate_minio_policy_name(project_name, deployment_name), cluster))
-
-            # Must match the resource name the marking side writes.
-            base_namespace = deployment.get("namespace", "")
-            if base_namespace and cluster:
-                from opi.core.cluster_config import get_prefixed_namespace
-                from opi.manager.backup.base import get_backup_bucket_name
-
-                namespace = get_prefixed_namespace(cluster, base_namespace)
-                backup_bucket = get_backup_bucket_name(project_name, cluster)
-                backup_prefix = generate_backup_prefix(cluster, namespace)
-                expected["backup_data"].add((f"{backup_bucket}/{backup_prefix}", cluster))
-
-    return expected
 
 
 async def cleanup_project(
@@ -223,7 +80,7 @@ async def cleanup_project(
     # resource is back in the project YAMLs must never be purged.
 
     all_projects = get_project_store().get_all()
-    expected = _build_expected_resources([p.data for p in all_projects if p.data])
+    expected = build_expected_resources([p.data for p in all_projects if p.data])
 
     await _purge_marks(project_expired, service, results, dry_run, expected=expected)
 
@@ -338,10 +195,15 @@ async def _purge_marks(
             for mark in (m for m in seaweedfs_marks if m["resource_type"] == resource_type):
                 await _purge_seaweedfs_resource(seaweedfs_conn, mark, service, results, dry_run)
 
-    # Keycloak clients (confirmed orphans from the service-orphan sweep)
+    # Keycloak clients and realms (confirmed orphans from the service-orphan sweep). The
+    # client first: deleting the realm takes its clients with it.
     keycloak_client_marks = [m for m in marks if m["resource_type"] == "keycloak_client"]
     for mark in keycloak_client_marks:
         await _purge_keycloak_client(mark, service, results, dry_run)
+
+    keycloak_realm_marks = [m for m in marks if m["resource_type"] == "keycloak_realm"]
+    for mark in keycloak_realm_marks:
+        await _purge_keycloak_realm(mark, service, results, dry_run)
 
     # Backup data (Kopia snapshots)
     for mark in backup_marks:
@@ -377,7 +239,7 @@ async def reconcile(
         grace_period_days = settings.DELETION_GRACE_PERIOD_DAYS
 
     service = MarkedForDeletionService()
-    expected = _build_expected_resources(project_yamls)
+    expected = build_expected_resources(project_yamls)
 
     results: dict[str, Any] = {
         "purged": [],
@@ -663,6 +525,56 @@ async def _purge_keycloak_client(
         error_msg = f"Failed to purge Keycloak client '{client_id}' in realm '{realm}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+
+
+async def _purge_keycloak_realm(
+    mark: dict,
+    service: MarkedForDeletionService,
+    results: dict[str, list],
+    dry_run: bool,
+) -> None:
+    """Purge a Keycloak realm that was confirmed via the orphan sweep.
+
+    Removes the realm, its admin in the master realm and its platform client, through the
+    same function the project-deletion flow uses. Platform and system realms are refused
+    here as well, so a mark on one of them can never take it down.
+    """
+    from opi.jobs.service_orphan_sweep import SKIPPED_REALMS, SYSTEM_REALMS
+
+    realm = mark["resource_name"]
+    project_name = mark["project_name"]
+    cluster = mark["cluster"]
+
+    if realm in SKIPPED_REALMS or realm in SYSTEM_REALMS or realm == settings.KEYCLOAK_DEFAULT_REALM:
+        msg = f"Refusing to purge Keycloak realm '{realm}': platform or system realm"
+        logger.warning(msg)
+        results.setdefault("refused", []).append({"type": "keycloak_realm", "name": realm, "reason": msg})
+        return
+
+    if dry_run:
+        logger.info("[DRY RUN] Would purge Keycloak realm: %s (project %s)", realm, project_name)
+        results["purged"].append({"type": "keycloak_realm", "name": realm})
+        return
+
+    from opi.manager.keycloak_manager import delete_project_realm_resources
+    from opi.utils.naming import generate_project_admin_username
+
+    result = await delete_project_realm_resources(
+        project_name=project_name,
+        cluster=cluster,
+        realm_name=realm,
+        admin_username=generate_project_admin_username(project_name, cluster),
+        keycloak_host=settings.KEYCLOAK_URL,
+        only_if_present=True,
+    )
+    results["errors"].extend(result.errors)
+    if result.errors:
+        return
+
+    # A realm that is already gone (ran is False) reached the goal state, so the mark goes
+    # with it.
+    await service.delete_mark(mark["id"])
+    results["purged"].append({"type": "keycloak_realm", "name": realm})
 
 
 async def _purge_backup_data(

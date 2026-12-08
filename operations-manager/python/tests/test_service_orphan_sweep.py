@@ -7,15 +7,18 @@ The sweep must never offer anything actively used for deletion:
 
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from opi.jobs.service_orphan_sweep import (
     CONFIRMABLE,
+    SKIPPED_REALMS,
+    SYSTEM_REALMS,
     _classify_database,
     _classify_mail_account,
     _classify_project_realm_client,
     _live_deployments,
+    _realm_project_name,
     sweep,
 )
 
@@ -164,6 +167,100 @@ class TestClassifyProjectRealmClient:
     def test_foreign_client_is_unknown(self) -> None:
         classification, _ = _classify_project_realm_client("custom-integration", "regel-k4c", ["regelrecht"])
         assert classification == "unknown"
+
+
+class TestRealmProjectName:
+    """RC-552 C8: only a realm shaped like {project}-{cluster} is ours to propose."""
+
+    def test_dead_project_realm_decodes_to_its_project(self) -> None:
+        assert _realm_project_name("regel-k4c-odcn-production", "odcn-production") == "regel-k4c"
+
+    def test_hand_made_realm_without_the_cluster_suffix_is_not_decoded(self) -> None:
+        assert _realm_project_name("amt-test", "odcn-production") == ""
+
+    def test_realm_that_is_only_the_cluster_suffix_is_not_decoded(self) -> None:
+        """Nothing stands in front of the suffix, so there is no project to blame it on."""
+        assert _realm_project_name("odcn-production", "odcn-production") == ""
+
+    def test_decoded_name_must_round_trip_through_the_generator(self) -> None:
+        """A project name that contains hyphens itself still decodes, because the decoded
+        name is checked by feeding it back through the generator."""
+        assert _realm_project_name("foo-bar-odcn-production", "odcn-production") == "foo-bar"
+
+    def test_a_name_the_generator_would_not_produce_is_not_decoded(self) -> None:
+        """The round-trip is what rejects a realm that merely ends in the suffix string."""
+        assert _realm_project_name("Foo-odcn-production", "odcn-production") == ""
+
+    def test_a_name_no_project_may_carry_is_not_decoded(self) -> None:
+        """The round-trip alone accepts names a project can never have, because the realm
+        generator only lowercases. The project-name rule is what rejects them."""
+        for realm in ("a_b-odcn-production", "foo$bar-odcn-production", "1-odcn-production"):
+            assert _realm_project_name(realm, "odcn-production") == ""
+
+    def test_underscore_realm_cannot_borrow_the_admin_of_a_hyphen_project(self) -> None:
+        """A realm 'a_b-{cluster}' would decode to project 'a_b', whose master-realm admin
+        is byte-identical to that of live project 'a-b': the purge would delete a live
+        project's realm admin."""
+        from opi.utils.naming import generate_project_admin_username
+
+        assert generate_project_admin_username("a_b", "odcn-production") == generate_project_admin_username(
+            "a-b", "odcn-production"
+        )
+        assert _realm_project_name("a_b-odcn-production", "odcn-production") == ""
+
+
+class TestSweepKeycloakRealms:
+    """RC-552 C8: the sweep's realm section classifies by the {project}-{cluster} shape."""
+
+    def _keycloak(self, realms: list[str]) -> AsyncMock:
+        keycloak = AsyncMock()
+        keycloak.list_realms = AsyncMock(return_value=realms)
+        keycloak.list_clients = AsyncMock(return_value=[])
+        return keycloak
+
+    @pytest.mark.asyncio
+    async def test_dead_project_realm_is_orphan_candidate(self) -> None:
+        keycloak = self._keycloak(["regel-k4c-odcn-production"])
+        with patch("opi.jobs.service_orphan_sweep.create_keycloak_connector", AsyncMock(return_value=keycloak)):
+            report = await sweep([], cluster="odcn-production")
+
+        entry = next(e for e in report["keycloak_realms"] if e["name"] == "regel-k4c-odcn-production")
+        assert entry["classification"] == CONFIRMABLE
+        assert entry["project"] == "regel-k4c"
+
+    @pytest.mark.asyncio
+    async def test_hand_made_realm_is_unknown_not_confirmable(self) -> None:
+        """RC-552: amt-test on production has no cluster-suffix shape, so it must never be
+        offered for confirmation, unlike before this task."""
+        keycloak = self._keycloak(["amt-test"])
+        with patch("opi.jobs.service_orphan_sweep.create_keycloak_connector", AsyncMock(return_value=keycloak)):
+            report = await sweep([], cluster="odcn-production")
+
+        entry = next(e for e in report["keycloak_realms"] if e["name"] == "amt-test")
+        assert entry["classification"] == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_live_project_realm_is_expected(self) -> None:
+        yamls = [{"name": "regel-k4c", "deployments": [{"name": "regelrecht", "cluster": "odcn-production"}]}]
+        keycloak = self._keycloak(["regel-k4c-odcn-production"])
+        with patch("opi.jobs.service_orphan_sweep.create_keycloak_connector", AsyncMock(return_value=keycloak)):
+            report = await sweep(yamls, cluster="odcn-production")
+
+        entry = next(e for e in report["keycloak_realms"] if e["name"] == "regel-k4c-odcn-production")
+        assert entry["classification"] == "expected"
+
+    @pytest.mark.asyncio
+    async def test_master_and_system_realms_stay_untouched(self) -> None:
+        keycloak = self._keycloak(["master", *SYSTEM_REALMS])
+        with patch("opi.jobs.service_orphan_sweep.create_keycloak_connector", AsyncMock(return_value=keycloak)):
+            report = await sweep([], cluster="odcn-production")
+
+        names = {e["name"] for e in report["keycloak_realms"]}
+        assert "master" not in names
+        for system_realm in SYSTEM_REALMS:
+            entry = next(e for e in report["keycloak_realms"] if e["name"] == system_realm)
+            assert entry["classification"] == "system"
+        assert "master" in SKIPPED_REALMS
 
 
 class TestClassifyMailAccount:
@@ -357,6 +454,183 @@ class TestPurgeKeycloakClient:
         assert len(results["purged"]) == 1
 
 
+class TestPurgeKeycloakRealm:
+    """RC-552 C10-C11: the reconciliation purge of a confirmed orphan realm."""
+
+    def _mark(self, realm: str = "regel-k4c-odcn-production", project: str = "regel-k4c") -> dict:
+        return {
+            "id": "mark-realm-1",
+            "resource_type": "keycloak_realm",
+            "resource_name": realm,
+            "project_name": project,
+            "cluster": "odcn-production",
+        }
+
+    @pytest.mark.asyncio
+    async def test_dry_run_does_not_touch_keycloak_or_the_mark(self) -> None:
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.manager.keycloak_manager.delete_project_realm_resources") as delete_mock:
+            await _purge_keycloak_realm(self._mark(), mock_service, results, dry_run=True)
+
+        delete_mock.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == [{"type": "keycloak_realm", "name": "regel-k4c-odcn-production"}]
+
+    @pytest.mark.asyncio
+    async def test_real_purge_deletes_realm_resources_and_the_mark(self) -> None:
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+        from opi.manager.keycloak_manager import RealmCleanupResult
+        from opi.utils.naming import generate_project_admin_username
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+        clean_result = RealmCleanupResult(ran=True)
+
+        with patch(
+            "opi.manager.keycloak_manager.delete_project_realm_resources",
+            AsyncMock(return_value=clean_result),
+        ) as delete_mock:
+            await _purge_keycloak_realm(self._mark(), mock_service, results, dry_run=False)
+
+        delete_mock.assert_awaited_once_with(
+            project_name="regel-k4c",
+            cluster="odcn-production",
+            realm_name="regel-k4c-odcn-production",
+            admin_username=generate_project_admin_username("regel-k4c", "odcn-production"),
+            keycloak_host=ANY,
+            only_if_present=True,
+        )
+        mock_service.delete_mark.assert_awaited_once_with("mark-realm-1")
+        assert results["purged"] == [{"type": "keycloak_realm", "name": "regel-k4c-odcn-production"}]
+        assert results["errors"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_failed_step_keeps_the_mark_and_is_reported(self) -> None:
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+        failed_result = RealmCleanupResult(ran=True, errors=["Realm deletion: boom"])
+
+        with patch(
+            "opi.manager.keycloak_manager.delete_project_realm_resources",
+            AsyncMock(return_value=failed_result),
+        ):
+            await _purge_keycloak_realm(self._mark(), mock_service, results, dry_run=False)
+
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+        assert "Realm deletion: boom" in results["errors"]
+
+    @pytest.mark.asyncio
+    async def test_master_is_refused_even_with_a_mark(self) -> None:
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.manager.keycloak_manager.delete_project_realm_resources") as delete_mock:
+            await _purge_keycloak_realm(self._mark(realm="master", project=""), mock_service, results, dry_run=False)
+
+        delete_mock.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+        assert results["refused"][0]["name"] == "master"
+
+    @pytest.mark.asyncio
+    async def test_system_realm_is_refused_even_with_a_mark(self) -> None:
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+
+        system_realm = next(iter(SYSTEM_REALMS))
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.manager.keycloak_manager.delete_project_realm_resources") as delete_mock:
+            await _purge_keycloak_realm(
+                self._mark(realm=system_realm, project=""), mock_service, results, dry_run=False
+            )
+
+        delete_mock.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["refused"][0]["name"] == system_realm
+
+    @pytest.mark.asyncio
+    async def test_platform_realm_is_refused_even_with_a_mark(self) -> None:
+        from opi.core.config import settings
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.manager.keycloak_manager.delete_project_realm_resources") as delete_mock:
+            await _purge_keycloak_realm(
+                self._mark(realm=settings.KEYCLOAK_DEFAULT_REALM, project=""), mock_service, results, dry_run=False
+            )
+
+        delete_mock.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["refused"][0]["name"] == settings.KEYCLOAK_DEFAULT_REALM
+
+    @pytest.mark.asyncio
+    async def test_a_realm_already_gone_clears_the_mark(self) -> None:
+        """``ran`` False means the realm was absent: the goal state is reached, so the mark
+        goes with it rather than staying forever."""
+        from opi.jobs.reconciliation import _purge_keycloak_realm
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        mock_service = AsyncMock()
+        results: dict = {"purged": [], "errors": []}
+        absent_result = RealmCleanupResult(ran=False)
+
+        with patch(
+            "opi.manager.keycloak_manager.delete_project_realm_resources",
+            AsyncMock(return_value=absent_result),
+        ):
+            await _purge_keycloak_realm(self._mark(), mock_service, results, dry_run=False)
+
+        mock_service.delete_mark.assert_awaited_once_with("mark-realm-1")
+        assert results["purged"] == [{"type": "keycloak_realm", "name": "regel-k4c-odcn-production"}]
+
+
+class TestStaleMarks:
+    """RC-552 A4: now that namespace, deployment_manifests and keycloak_realm are in the
+    expected set, a mark on one of them that is back in use is reported as wrong too."""
+
+    @pytest.mark.asyncio
+    async def test_namespace_mark_on_a_live_namespace_is_reported(self) -> None:
+        from opi.services.marked_for_deletion_service import MarkedForDeletionService
+
+        yamls = [
+            {
+                "name": "myproject",
+                "deployments": [
+                    {"name": "main", "cluster": "odcn-production", "namespace": "myproject", "services": []},
+                ],
+            }
+        ]
+        mock_marks_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_marks_service.get_all_marks = AsyncMock(
+            return_value=[
+                {"resource_type": "namespace", "resource_name": "rig-prd-myproject", "cluster": "odcn-production"}
+            ]
+        )
+
+        with (
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", return_value=mock_marks_service),
+        ):
+            report = await sweep(yamls, cluster="odcn-production")
+
+        stale = next(m for m in report["stale_marks"] if m["type"] == "namespace")
+        assert stale["name"] == "rig-prd-myproject"
+        assert "expected set" in stale["reason"]
+
+
 class TestConfirmEndpointSafety:
     """POST /orphans/confirm must reject everything that is not currently
     an orphan_candidate in a fresh sweep."""
@@ -369,6 +643,17 @@ class TestConfirmEndpointSafety:
                 {"name": "ghost_db", "classification": "in_use_anomaly", "reason": "has connections"},
             ],
             "minio_buckets": [],
+            "keycloak_realms": [
+                {
+                    "name": "regel-k4c-odcn-production",
+                    "project": "regel-k4c",
+                    "classification": "orphan_candidate",
+                    "reason": "project realm naming but no live project claims it",
+                },
+                {"name": "amt-test", "classification": "unknown", "reason": "does not match"},
+                {"name": "waggl-9et-odcn-production", "classification": "expected", "reason": "live"},
+                {"name": "operations-manager", "classification": "system", "reason": "platform-owned realm"},
+            ],
             "keycloak_clients": [
                 {
                     "realm": "regel-k4c-odcn-production",
@@ -414,6 +699,10 @@ class TestConfirmEndpointSafety:
                         "name": "regel-k4c-pr250-public",
                         "realm": "regel-k4c-odcn-production",
                     },
+                    {"type": "keycloak_realm", "name": "regel-k4c-odcn-production"},
+                    {"type": "keycloak_realm", "name": "amt-test"},
+                    {"type": "keycloak_realm", "name": "waggl-9et-odcn-production"},
+                    {"type": "keycloak_realm", "name": "operations-manager"},
                 ]
             }
         )
@@ -435,15 +724,29 @@ class TestConfirmEndpointSafety:
         accepted_names = {a["name"] for a in body["accepted"]}
         rejected_names = {r["name"] for r in body["rejected"]}
 
-        assert accepted_names == {"regel_k4c_pr104", "regel-k4c-pr250-public"}
-        assert rejected_names == {"waggl_9et_productie", "ghost_db", "not_in_report"}
-        assert mock_service.mark_resource.await_count == 2
+        assert accepted_names == {"regel_k4c_pr104", "regel-k4c-pr250-public", "regel-k4c-odcn-production"}
+        assert rejected_names == {
+            "waggl_9et_productie",
+            "ghost_db",
+            "not_in_report",
+            "amt-test",
+            "waggl-9et-odcn-production",
+            "operations-manager",
+        }
+        assert mock_service.mark_resource.await_count == 3
 
         # Keycloak client mark must carry the realm in metadata
         keycloak_call = next(
             c for c in mock_service.mark_resource.await_args_list if c.kwargs["resource_type"] == "keycloak_client"
         )
         assert keycloak_call.kwargs["metadata"]["realm"] == "regel-k4c-odcn-production"
+
+        # The realm mark carries the project name the sweep decoded from the realm, so the
+        # purge can derive the admin and platform-client names from it.
+        realm_call = next(
+            c for c in mock_service.mark_resource.await_args_list if c.kwargs["resource_type"] == "keycloak_realm"
+        )
+        assert realm_call.kwargs["project_name"] == "regel-k4c"
 
 
 class TestGitopsFolderInventory:

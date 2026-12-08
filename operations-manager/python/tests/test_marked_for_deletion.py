@@ -2,7 +2,7 @@
 
 Covers:
 - MarkedForDeletionService CRUD operations (via mocked DB pool)
-- _build_expected_resources resource inventory builder
+- build_expected_resources resource inventory builder
 - reconcile() flow: unmark restored, purge expired
 - cleanup_project() with SQL-level project filtering
 - _purge_backup_data mark retention on incomplete metadata
@@ -10,25 +10,28 @@ Covers:
 """
 
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from opi.jobs.reconciliation import _build_expected_resources, _purge_backup_data, cleanup_project, reconcile
+from opi.jobs.reconciliation import _purge_backup_data, cleanup_project, reconcile
+from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
+from opi.utils.naming import generate_deployment_manifests_resource_name, generate_project_realm_name
 from opi.utils.yaml_util import load_yaml_from_string
 from tests.jsonpath_counter import count_jsonpath_compiles
 
 # --- _row_to_dict tests ---
 
 
-# --- _build_expected_resources tests ---
+# --- build_expected_resources tests ---
 
 
 class TestBuildExpectedResources:
     def test_empty_input(self) -> None:
-        result = _build_expected_resources([])
+        result = build_expected_resources([])
         for resource_set in result.values():
             assert len(resource_set) == 0
 
@@ -46,7 +49,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         # Should have a postgresql_database and postgresql_user entry
         assert len(result["postgresql_database"]) == 1
         assert len(result["postgresql_user"]) == 1
@@ -68,7 +71,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["minio_bucket"]) == 1
         assert len(result["minio_user"]) == 1
         assert len(result["minio_policy"]) == 1
@@ -89,7 +92,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["seaweedfs_bucket"]) == 1
         assert len(result["seaweedfs_user"]) == 1
         assert len(result["seaweedfs_policy"]) == 1
@@ -119,10 +122,10 @@ class TestBuildExpectedResources:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         # Same name, different clusters -> 2 entries
         assert len(result["postgresql_database"]) == 2
         clusters = {entry[1] for entry in result["postgresql_database"]}
@@ -142,7 +145,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["postgresql_database"]) == 0
 
     def test_multiple_service_references(self) -> None:
@@ -163,7 +166,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["postgresql_database"]) == 1
         assert len(result["minio_bucket"]) == 1
 
@@ -184,7 +187,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert ("myproject_staging_v2", "local") in result["postgresql_database"]
         # The user never carries the generation suffix.
         assert ("myproject_staging", "local") in result["postgresql_user"]
@@ -212,7 +215,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert ("myproject_staging_v3", "local") in result["postgresql_database"]
         assert ("myproject_staging", "local") in result["postgresql_user"]
 
@@ -339,6 +342,95 @@ class TestReconcile:
 
         assert len(results["unmarked"]) == 0
         mock_service.unmark_resource.assert_not_called()
+
+
+class TestReconcileNamespaceGapScenario:
+    """RC-552: the exact gap the task fixes. X's database, user, backup and namespace are
+    marked for deletion; X comes back under the same name; ``reconcile`` must drop every
+    mark without ever deleting the live namespace, even in the worst case where a mark still
+    reaches the purge stage (the safety net is the expected-set check inside ``_purge_marks``,
+    not just the earlier unmark loop)."""
+
+    def _yamls(self) -> list[dict]:
+        return [
+            {
+                "name": "myproject",
+                "deployments": [
+                    {
+                        "name": "staging",
+                        "cluster": "local",
+                        "namespace": "myproject",
+                        "services": [{"reference": "database"}],
+                    }
+                ],
+            }
+        ]
+
+    @staticmethod
+    def _namespace_patches() -> ExitStack:
+        stack = ExitStack()
+        stack.enter_context(
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"local-{ns}")
+        )
+        stack.enter_context(
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket")
+        )
+        return stack
+
+    def _marks_from_expected(self) -> list[dict]:
+        with self._namespace_patches():
+            expected = build_expected_resources(self._yamls())
+        marks = []
+        for rtype in ("postgresql_database", "postgresql_user", "backup_data", "namespace"):
+            (name, cluster) = next(iter(expected[rtype]))
+            marks.append(_make_mark_row(resource_type=rtype, resource_name=name, cluster=cluster))
+        return marks
+
+    @pytest.mark.asyncio
+    async def test_namespace_is_never_deleted_and_every_mark_is_dropped(self) -> None:
+        marks = self._marks_from_expected()
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_all_marks = AsyncMock(return_value=marks)
+        # Worst case: the marks still come back as expired, as if the expiry query ran
+        # before the earlier unmark loop's deletes had landed.
+        mock_service.get_expired_marks = AsyncMock(return_value=marks)
+        mock_kubectl = AsyncMock()
+
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService", return_value=mock_service),
+            self._namespace_patches(),
+            patch("opi.connectors.kubectl.KubectlConnector", return_value=mock_kubectl),
+        ):
+            results = await reconcile(self._yamls(), grace_period_days=0, dry_run=False)
+
+        mock_kubectl.delete_namespace.assert_not_called()
+        # Each of the 4 marks is unmarked twice: once by the earlier restored-resource
+        # loop, once more by _purge_marks's own expected-set check on the (stale) expired
+        # list. Both protections fire; the namespace is purged by neither.
+        assert len(results["unmarked"]) == 8
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_cleanup_project_also_never_deletes_the_namespace(self) -> None:
+        marks = self._marks_from_expected()
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_expired_marks = AsyncMock(return_value=marks)
+        mock_kubectl = AsyncMock()
+        store_project = Mock(data=self._yamls()[0])
+        store_mock = Mock()
+        store_mock.get_all.return_value = [store_project]
+
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService", return_value=mock_service),
+            patch("opi.jobs.reconciliation.get_project_store", return_value=store_mock),
+            self._namespace_patches(),
+            patch("opi.connectors.kubectl.KubectlConnector", return_value=mock_kubectl),
+        ):
+            results = await cleanup_project("myproject", grace_period_days=0, dry_run=False)
+
+        mock_kubectl.delete_namespace.assert_not_called()
+        assert len(results["unmarked"]) == 4
+        assert results["purged"] == []
 
 
 # --- cleanup_project() tests ---
@@ -550,10 +642,10 @@ class TestBuildExpectedResourcesV2:
 
     def test_component_catalog_service_is_seen(self) -> None:
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources([self._waggl_shape()])
+            result = build_expected_resources([self._waggl_shape()])
         assert ("waggl_9et_productie", "odcn-production") in result["postgresql_database"]
         assert ("waggl_9et_productie", "odcn-production") in result["postgresql_user"]
 
@@ -575,10 +667,10 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert ("regel_k4c_regelrecht", "odcn-production") in result["postgresql_database"]
 
     def test_generation_suffix_on_database_not_user(self) -> None:
@@ -599,10 +691,10 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert ("regel_k4c_pr748_v1", "odcn-production") in result["postgresql_database"]
         assert ("regel_k4c_pr748", "odcn-production") in result["postgresql_user"]
 
@@ -623,12 +715,90 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert len(result["minio_bucket"]) == 1
         assert len(result["minio_user"]) == 1
+
+
+class TestExpectedResourcesNamespaceManifestsAndRealm:
+    """RC-552 A1-A3: namespace, deployment_manifests and keycloak_realm in the expected set,
+    so the purge can never take down a deployment that is back under the same name."""
+
+    def _yaml(
+        self,
+        project: str = "myproject",
+        deployment: str = "main",
+        cluster: str = "local",
+        namespace: str = "myproject",
+    ) -> dict:
+        return {
+            "name": project,
+            "deployments": [
+                {
+                    "name": deployment,
+                    "cluster": cluster,
+                    "namespace": namespace,
+                    "services": [],
+                }
+            ],
+        }
+
+    def test_namespace_is_expected(self) -> None:
+        with (
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
+        ):
+            result = build_expected_resources([self._yaml()])
+        assert ("local-myproject", "local") in result["namespace"]
+
+    def test_deployment_manifests_is_expected(self) -> None:
+        result = build_expected_resources([self._yaml()])
+        assert (generate_deployment_manifests_resource_name("local", "myproject", "main"), "local") in result[
+            "deployment_manifests"
+        ]
+
+    def test_keycloak_realm_is_expected(self) -> None:
+        result = build_expected_resources([self._yaml()])
+        assert (generate_project_realm_name("myproject", "local"), "local") in result["keycloak_realm"]
+
+    def test_without_cluster_nothing_is_added(self) -> None:
+        result = build_expected_resources([self._yaml(cluster="")])
+        assert result["namespace"] == set()
+        assert result["deployment_manifests"] == set()
+        assert result["keycloak_realm"] == set()
+
+    def test_without_declared_namespace_only_namespace_is_absent(self) -> None:
+        """deployment_manifests and keycloak_realm need only a cluster; namespace needs
+        the deployment to declare one (it is only ever marked when it does)."""
+        result = build_expected_resources([self._yaml(namespace="")])
+        assert result["namespace"] == set()
+        assert (generate_deployment_manifests_resource_name("local", "myproject", "main"), "local") in result[
+            "deployment_manifests"
+        ]
+        assert (generate_project_realm_name("myproject", "local"), "local") in result["keycloak_realm"]
+
+    def test_namespace_shared_by_two_deployments_is_one_entry(self) -> None:
+        """A namespace two deployments declare stays expected once either is live, and each
+        deployment still gets its own deployment_manifests entry."""
+        yamls = [
+            {
+                "name": "myproject",
+                "deployments": [
+                    {"name": "main", "cluster": "local", "namespace": "shared", "services": []},
+                    {"name": "second", "cluster": "local", "namespace": "shared", "services": []},
+                ],
+            }
+        ]
+        with (
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
+        ):
+            result = build_expected_resources(yamls)
+        assert result["namespace"] == {("local-shared", "local")}
+        assert len(result["deployment_manifests"]) == 2
 
 
 # --- purge safety gate tests ---
@@ -934,7 +1104,7 @@ class TestMarkedForDeletionServiceRealDB:
         assert await svc.get_marks_in_namespace("ns1", "other-cluster") == []
 
 
-# --- _build_expected_resources houdt de event loop niet vast ---
+# --- build_expected_resources houdt de event loop niet vast ---
 
 
 class TestBuildExpectedResourcesHoudtDeLoopNietVast:
@@ -952,7 +1122,7 @@ class TestBuildExpectedResourcesHoudtDeLoopNietVast:
         assert project_data is not None
 
         with count_jsonpath_compiles() as compiles:
-            expected = _build_expected_resources([project_data])
+            expected = build_expected_resources([project_data])
 
         assert expected
         # Counted rather than timed: a time limit measures the machine, a compile per

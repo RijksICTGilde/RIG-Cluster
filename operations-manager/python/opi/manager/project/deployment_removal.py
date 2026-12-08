@@ -30,6 +30,7 @@ from opi.utils.naming import (
     generate_argocd_appproject_prefix,
     generate_backup_prefix,
     generate_deployment_manifest_path,
+    generate_deployment_manifests_resource_name,
     generate_gitops_argocd_application_path,
     get_output_filename_from_template,
 )
@@ -865,7 +866,9 @@ async def _mark_manifests_for_retry(run: _Run) -> None:
     async with _recorded(run, "Could not mark the manifests for deferred deletion") as marking:
         await MarkedForDeletionService().mark_resource(
             resource_type="deployment_manifests",
-            resource_name=f"{run.cluster}/{run.request.project_name}/{run.request.deployment_name}",
+            resource_name=generate_deployment_manifests_resource_name(
+                run.cluster, run.request.project_name, run.request.deployment_name
+            ),
             project_name=run.request.project_name,
             deployment_name=run.request.deployment_name,
             cluster=run.cluster,

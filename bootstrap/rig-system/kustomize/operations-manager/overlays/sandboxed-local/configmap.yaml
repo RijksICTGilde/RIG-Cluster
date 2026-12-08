@@ -112,3 +112,6 @@ data:
     # Back-uppods op :latest en niet op de gepinde digest uit de code: task
     # build-backup-image bouwt deze image lokaal en laadt hem onder die tag in kind.
     BACKUP_IMAGE=ghcr.io/minbzk/base-images/rig-backup:latest
+
+    # De nachtelijke reconciliation (03:00) verwijdert gemarkeerde resources na de grace period.
+    RECONCILIATION_DRY_RUN=false

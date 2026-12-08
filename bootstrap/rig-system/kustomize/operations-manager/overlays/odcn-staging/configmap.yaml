@@ -102,3 +102,6 @@ data:
     FUNDAMENT_REGISTRATION_ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
     FUNDAMENT_REGISTRATION_SSO_CLIENT_ID=zad-fundament-fieldlab
     FUNDAMENT_REGISTRATION_SSO_DISCOVERY_URL=https://keycloak.rijksapp.nl/realms/rig-platform/.well-known/openid-configuration
+
+    # De nachtelijke reconciliation (03:00) verwijdert gemarkeerde resources na de grace period.
+    RECONCILIATION_DRY_RUN=false

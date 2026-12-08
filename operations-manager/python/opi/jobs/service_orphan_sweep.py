@@ -29,8 +29,8 @@ from opi.connectors.keycloak import create_keycloak_connector
 from opi.connectors.mail import MailRelayNotConfiguredError, create_mail_connector
 from opi.connectors.minio_mc import create_minio_connector
 from opi.core.config import settings
-from opi.jobs.reconciliation import _build_expected_resources
 from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.utils.naming import (
     MAIL_PROJECT_ACCOUNT_PREFIX,
@@ -43,6 +43,7 @@ from opi.utils.naming import (
     generate_project_platform_client_id,
     generate_project_realm_name,
 )
+from opi.utils.project_names import validate_project_name
 
 logger = logging.getLogger(__name__)
 
@@ -133,6 +134,27 @@ def _classify_project_realm_client(
     return "unknown", "does not match project deployment naming"
 
 
+def _realm_project_name(realm: str, cluster: str) -> str:
+    """The project name a realm name encodes, or "" when the realm is not shaped like one.
+
+    A project realm is ``{project}-{cluster}``, so the suffix has to be there and a name a
+    project could actually carry has to stand in front of it. Compared through the generator,
+    so the two cannot drift.
+
+    The name rule is not cosmetic: the purge derives the master-realm admin with
+    ``_sanitize_for_identifier`` (hyphen to underscore) while the realm keeps its hyphens, so
+    an unvalidated ``a_b`` decoded out of a hand-made realm resolves to the admin account of
+    live project ``a-b``.
+    """
+    suffix = f"-{_sanitize_for_lowercase(cluster)}"
+    if not realm.endswith(suffix):
+        return ""
+    project = realm[: -len(suffix)]
+    if not validate_project_name(project) or generate_project_realm_name(project, cluster) != realm:
+        return ""
+    return project
+
+
 def _classify_mail_account(account: str, projects: dict[str, list[str]]) -> tuple[str, str]:
     """Classify an SMTP account on the relay. Returns (classification, reason).
 
@@ -173,7 +195,7 @@ async def sweep(
     Each inventory section is independent: a connector failure degrades the
     report (recorded in ``errors``) instead of failing the whole sweep.
     """
-    expected = _build_expected_resources(project_yamls)
+    expected = build_expected_resources(project_yamls)
     projects = _live_deployments(project_yamls, cluster)
 
     report: dict[str, Any] = {
@@ -292,13 +314,26 @@ async def sweep(
 
             project_name = realm_to_project.get(realm)
             if project_name is None:
-                report["keycloak_realms"].append(
-                    {
-                        "name": realm,
-                        "classification": "orphan_candidate",
-                        "reason": "no live project maps to this realm (realm deletion is manual; not confirmable)",
-                    }
-                )
+                # Only a realm whose name is {project}-{cluster} is ours to propose for
+                # deletion; a hand-made realm without that shape is nobody's orphan.
+                orphan_project = _realm_project_name(realm, cluster)
+                if orphan_project:
+                    report["keycloak_realms"].append(
+                        {
+                            "name": realm,
+                            "project": orphan_project,
+                            "classification": CONFIRMABLE,
+                            "reason": f"project realm naming but no live project '{orphan_project}' claims it",
+                        }
+                    )
+                else:
+                    report["keycloak_realms"].append(
+                        {
+                            "name": realm,
+                            "classification": "unknown",
+                            "reason": "does not match the project realm naming convention",
+                        }
+                    )
                 continue
 
             report["keycloak_realms"].append(

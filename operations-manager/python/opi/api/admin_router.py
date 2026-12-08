@@ -226,7 +226,7 @@ async def confirm_orphans(request: Request) -> JSONResponse:
 
     Body: {"items": [{"type": "...", "name": "...", "realm": "..."}]}
     with type one of postgresql_database, postgresql_user, minio_bucket,
-    keycloak_client (keycloak_client requires "realm").
+    keycloak_client (keycloak_client requires "realm") or keycloak_realm.
 
     Safety: the sweep is re-run server-side and each submitted item must
     still be classified ``orphan_candidate`` in the fresh report. Items
@@ -262,6 +262,8 @@ async def confirm_orphans(request: Request) -> JSONResponse:
         candidates[("minio_bucket", entry["name"])] = entry
     for entry in report["keycloak_clients"]:
         candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
+    for entry in report["keycloak_realms"]:
+        candidates[("keycloak_realm", entry["name"])] = entry
 
     service = _get_marked_for_deletion_service()
     accepted: list[dict[str, Any]] = []
@@ -286,10 +288,14 @@ async def confirm_orphans(request: Request) -> JSONResponse:
         metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
         if itype == "keycloak_client":
             metadata["realm"] = realm
+        # The realm purge derives the admin and platform-client names from project and
+        # cluster, so the project name the sweep read out of the realm name has to travel
+        # with the mark.
+        project_name = entry.get("project", "") if itype == "keycloak_realm" else item.get("project_name", "")
         await service.mark_resource(
             resource_type=itype,
             resource_name=name,
-            project_name=item.get("project_name", ""),
+            project_name=project_name,
             deployment_name=item.get("deployment_name", ""),
             cluster=cluster,
             metadata=metadata,
