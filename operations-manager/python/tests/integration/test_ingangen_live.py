@@ -1191,7 +1191,7 @@ async def test_the_portal_removes_a_deployment(
         },
     )
     assert await tasks_live.wait_until(
-        lambda: bool(tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT)),
+        lambda: bool(tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT, PROJECT)),
         timeout=CLUSTER_TIMEOUT,
     ), "the second deployment has no ArgoCD Application to remove"
 
@@ -1203,7 +1203,8 @@ async def test_the_portal_removes_a_deployment(
     assert tasks_live.deployment_entry(data, SECOND_DEPLOYMENT) is None, "the deployment is still in the file"
     assert tasks_live.deployment_entry(data, DEPLOYMENT) is not None, "the other deployment went with it"
     assert await tasks_live.wait_until(
-        lambda: not tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT), timeout=CLUSTER_TIMEOUT
+        lambda: not tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT, PROJECT),
+        timeout=CLUSTER_TIMEOUT,
     ), "the ArgoCD Application of the removed deployment is still there"
     assert tasks_live.project_namespaces(kubectl, PROJECT), "the namespace of the project went with the deployment"
     assert _members(forgejo) == members, "removing a deployment changed the member list"
