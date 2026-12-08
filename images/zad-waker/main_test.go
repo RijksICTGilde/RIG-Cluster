@@ -626,3 +626,60 @@ func TestConfirmModeRetriesTheFailedWakeOnTheNextVisit(t *testing.T) {
 		t.Fatalf("the click after the pause should reach ZAD, got %d wake calls", got)
 	}
 }
+
+// TestOnlyPostWakes: a wake changes state, so every other method is refused. Without this
+// an <img src="https://<sleeping-app>/__zad/wake"> on any other site wakes the deployment,
+// which in confirm mode is exactly what the button is there to prevent.
+func TestOnlyPostWakes(t *testing.T) {
+	for _, mode := range []string{"auto", "confirm", "manual"} {
+		for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPut} {
+			t.Run(mode+"/"+method, func(t *testing.T) {
+				srv := newStatusServer()
+				defer srv.Close()
+				w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", title: "web", mode: mode})
+
+				rec := httptest.NewRecorder()
+				w.routes().ServeHTTP(rec, httptest.NewRequest(method, "/__zad/wake", nil))
+
+				if rec.Code != http.StatusMethodNotAllowed {
+					t.Fatalf("%s should be refused with 405, got %d", method, rec.Code)
+				}
+				if got := rec.Header().Get("Allow"); got != http.MethodPost {
+					t.Fatalf("the refusal should name the one allowed method, got Allow: %q", got)
+				}
+				if got := srv.wakes.Load(); got != 0 {
+					t.Fatalf("%s must not reach ZAD, got %d wake calls", method, got)
+				}
+				if w.lastVisitor.Load() != 0 {
+					t.Fatalf("%s must not count as a visitor waiting for an answer", method)
+				}
+			})
+		}
+	}
+}
+
+// TestPostStillWakes is the other half: the button's POST does what it always did, and
+// manual mode still refuses it with 403 rather than 405.
+func TestPostStillWakes(t *testing.T) {
+	for mode, wantCode := range map[string]int{"auto": http.StatusAccepted, "confirm": http.StatusAccepted, "manual": http.StatusForbidden} {
+		t.Run(mode, func(t *testing.T) {
+			srv := newStatusServer()
+			defer srv.Close()
+			w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", title: "web", mode: mode})
+
+			rec := httptest.NewRecorder()
+			w.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/__zad/wake", nil))
+
+			if rec.Code != wantCode {
+				t.Fatalf("POST in %s mode should answer %d, got %d", mode, wantCode, rec.Code)
+			}
+			wantWakes := int64(1)
+			if mode == "manual" {
+				wantWakes = 0
+			}
+			if got := srv.wakes.Load(); got != wantWakes {
+				t.Fatalf("POST in %s mode should make %d wake calls, got %d", mode, wantWakes, got)
+			}
+		})
+	}
+}
