@@ -52,6 +52,10 @@ per cluster, en worden per cluster aangezet in
   sessiekoekje van de wall draagt het id-token, en zonder die twee geeft nginx een 502 op
   `/oauth2/callback` en komt de inlog nooit rond.
 
+  De route naar een pad heeft EEN mountsegment: `/ui/vault/secrets/kv/list/<pad>/`. Op
+  een verdubbeld segment antwoordt OpenBao 2.7.2 met zijn eigen 404-pagina, en dat is
+  niet te onderscheiden van een pad dat er niet is (gemeten 07-12-2026, RC-551).
+
   Mist de UI daarna een pad, dan laadt het scherm half met een 404 in de browserconsole.
   Welk pad vraagt de browser op? Zet dat op de lijst: het gaat om een leespad dat de UI
   nodig heeft.

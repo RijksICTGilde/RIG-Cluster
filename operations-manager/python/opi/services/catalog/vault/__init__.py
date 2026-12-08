@@ -277,7 +277,7 @@ class VaultService(Service):
             DetailPageSection(
                 template="vault/section-detail.html.j2",
                 context={
-                    "url": f"{endpoint.ui_url}/ui/vault/secrets/kv/kv/list/projects/{project}/",
+                    "url": f"{endpoint.ui_url}/ui/vault/secrets/{KV_MOUNT}/list/projects/{project}/",
                     "token_ttl": settings.OPENBAO_TOKEN_TTL,
                 },
             )

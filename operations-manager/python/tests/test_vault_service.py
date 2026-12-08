@@ -8,11 +8,12 @@ its env-secret (RC-542).
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from opi.core.config import settings
+from opi.services.catalog.base import ProjectPageContext
 from opi.services.registry import get_service
-from opi.services.services_enums import ServiceType
+from opi.services.services_enums import ServiceType, UIEvent
 
 if TYPE_CHECKING:
     import pytest
@@ -37,3 +38,23 @@ class TestAvailability:
         about is the whole answer."""
         monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITHOUT_OPENBAO)
         assert SERVICE.available_on_cluster(WITH_OPENBAO) is True
+
+
+class TestProjectLink:
+    """The link on the project page lands on the project's own path in the OpenBao UI."""
+
+    def _sections(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+        monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITH_OPENBAO)
+        ctx = ProjectPageContext(project_data={"name": "demo", "services": ["vault"]}, can=lambda _action: True)
+        return SERVICE.handle_ui(UIEvent.PROJECT_SECTIONS, ctx)
+
+    def test_the_url_is_the_route_the_ui_serves(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One mount segment: OpenBao 2.7.2 answers ``/ui/vault/secrets/<mount>/list/<path>/``
+        and gives a 404 page on a doubled one (measured 07-12-2026 on the sandbox)."""
+        (section,) = self._sections(monkeypatch)
+        assert section.context["url"].endswith("/ui/vault/secrets/kv/list/projects/demo/")
+
+    def test_without_the_list_right_there_is_no_link(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITH_OPENBAO)
+        ctx = ProjectPageContext(project_data={"name": "demo", "services": ["vault"]}, can=lambda _action: False)
+        assert SERVICE.handle_ui(UIEvent.PROJECT_SECTIONS, ctx) == []

@@ -28,6 +28,7 @@
                 project, dan verliest het binnen die tijd de toegang.
             </p>
         </nldd-rich-text>
-        <nldd-button href="{{ ctx.url }}" target="_blank" rel="noopener">Vault openen</nldd-button>
+        {# nldd-button renders its label from `text`; it does not render children. #}
+        <nldd-button text="Vault openen" href="{{ ctx.url }}" target="_blank" rel="noopener"></nldd-button>
     </nldd-container>
 </nldd-card>
