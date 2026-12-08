@@ -22,5 +22,11 @@ def begin_drain() -> None:
         logger.info("Entering drain mode: no new tasks will be accepted or claimed")
 
 
+def reset_drain() -> None:
+    """Called at the start of the lifespan, so a second start in one process accepts tasks."""
+    global _draining
+    _draining = False
+
+
 def is_draining() -> bool:
     return _draining

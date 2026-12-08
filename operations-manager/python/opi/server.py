@@ -86,6 +86,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     print_boot_banner()
 
+    # A second lifespan in one process (the live test groups) has to accept tasks again.
+    from opi.core.shutdown import reset_drain
+
+    reset_drain()
+
     # The probe server FIRST, on its own thread: it has to answer whatever the event loop
     # is doing, so also during the rest of this startup (opi/core/probe_server.py).
     from opi.core.probe_server import start_probe_server, stop_probe_server

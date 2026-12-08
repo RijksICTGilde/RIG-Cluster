@@ -38,6 +38,7 @@ from opi.core.database_pools import close_database_pools
 from opi.services.approvals import collect_approval_items
 from opi.services.project_environment import Omgeving
 from opi.services.project_store import reset_project_store
+from opi.services.schema_migration import PROJECT_API_ACCOUNT
 from opi.services.tasks.async_task_service import TaskType
 from tests.integration import forgejo_live, kubernetes_live, startup_live, tasks_live
 from tests.integration.tasks_live import PREFIX, AppUnderTest
@@ -305,13 +306,13 @@ def _file(forgejo: forgejo_live.ForgejoApi, project: str = PROJECT) -> dict[str,
     return data
 
 
-def _members(forgejo: forgejo_live.ForgejoApi) -> list[dict[str, Any]]:
+def _members(forgejo: forgejo_live.ForgejoApi, project: str = PROJECT) -> list[dict[str, Any]]:
     """The member list exactly as it stands, token hashes included."""
-    return copy.deepcopy(_file(forgejo).get("users") or [])
+    return copy.deepcopy(_file(forgejo, project).get("users") or [])
 
 
-def _member(forgejo: forgejo_live.ForgejoApi, name: str) -> dict[str, Any] | None:
-    for member in _members(forgejo):
+def _member(forgejo: forgejo_live.ForgejoApi, name: str, project: str = PROJECT) -> dict[str, Any] | None:
+    for member in _members(forgejo, project):
         if str(member.get("email", "")).lower() == name.lower() or member.get("name") == name:
             return member
     return None
@@ -324,14 +325,14 @@ def _token_hashes(member: dict[str, Any] | None) -> dict[str, str]:
     return {entry["name"]: entry.get("hash", "") for entry in member.get("tokens") or [] if isinstance(entry, dict)}
 
 
-def _people(forgejo: forgejo_live.ForgejoApi) -> list[dict[str, Any]]:
+def _people(forgejo: forgejo_live.ForgejoApi, project: str = PROJECT) -> list[dict[str, Any]]:
     """The people in the member list with the roles they have, as the Team form shows them.
 
     A service account has a ``name`` and no address; a person is an entry with an ``email``.
     """
     return [
         {"email": str(member["email"]).lower(), "roles": list(member.get("roles") or [])}
-        for member in _members(forgejo)
+        for member in _members(forgejo, project)
         if member.get("email")
     ]
 
@@ -366,15 +367,16 @@ def _service_config(
 ) -> Any:  # a stored config block
     """The config block of one service, at the project layer or on a component.
 
-    Whatever shape the entry carries: a ``{name, config}`` entry or the old single-choice
-    ``{service: {config: ...}}``. The block itself is a dict for most services and a list
-    for the storage pair, so this hands it back as it stands.
+    Whatever shape the entry carries: a project-level ``{name, config}`` entry, a component
+    or deployment entry, which names its service in ``reference`` instead, or the old
+    single-choice ``{service: {config: ...}}``. The block itself is a dict for most services
+    and a list for the storage pair, so this hands it back as it stands.
     """
     entries = (_component(data, component) or {}).get("services") if component else data.get("services")
     for entry in entries or []:
         if not isinstance(entry, dict):
             continue
-        if entry.get("name") == service:
+        if service in (entry.get("name"), entry.get("reference")):
             return entry.get("config")
         if len(entry) == 1 and service in entry:
             return (entry[service] or {}).get("config")
@@ -422,8 +424,13 @@ async def test_create_project_opens_the_chain(world: World, forgejo: forgejo_liv
 
     data = _file(forgejo)
     assert data["name"] == PROJECT
-    assert [member.get("email") for member in data.get("users") or []] == [tasks_live.ADMIN_EMAIL], (
-        f"the creator is not the only member: {data.get('users')}"
+    assert [person["email"] for person in _people(forgejo)] == [tasks_live.ADMIN_EMAIL], (
+        f"the creator is not the only person in the project: {data.get('users')}"
+    )
+    # Creating over the API hands back the first credential of the project, and that value IS
+    # a token of the ``project-api`` service account: the account belongs to the creation.
+    assert sorted(_token_hashes(_member(forgejo, PROJECT_API_ACCOUNT))) == ["eerste"], (
+        f"the project key is not a token of '{PROJECT_API_ACCOUNT}': {data.get('users')}"
     )
 
     listing = await _api(world, "GET", f"/api/v2/projects/{PROJECT}/deployments")
@@ -464,7 +471,7 @@ async def _save_the_team(world: World, users: list[dict[str, Any]]) -> httpx.Res
 async def _save_modal_step(world: World, flow_id: str, section_id: str, body: dict[str, Any]) -> httpx.Response:
     """Save one step of an edit modal of the portal, with the token the dialog minted."""
     routes = await _portal(world)
-    token = _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/{flow_id}")
+    token = await _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/{flow_id}")
     answer = await asyncio.to_thread(
         routes.post_json,
         f"/projects/{PROJECT}/modal-wizard/{flow_id}/step/{section_id}?_wizard_token={token}",
@@ -482,13 +489,13 @@ async def _save_modal_step(world: World, flow_id: str, section_id: str, body: di
     return answer
 
 
-def _modal_token(routes: tasks_live.WebRoutes, path: str) -> str:
-    """Open a modal wizard and read the token it minted out of the rendered step.
+async def _modal_token(routes: tasks_live.WebRoutes, path: str) -> str:
+    """Open a modal wizard and extract its _wizard_token from the rendered buttons.
 
-    The token is server-side state: the dialog carries it in the URLs of its own buttons,
-    which is also where the browser reads it.
+    Via asyncio.to_thread: OPI serves on this test's event loop, so a sync request from a
+    coroutine must not block it.
     """
-    opened = routes.get(path)
+    opened = await asyncio.to_thread(routes.get, path)
     assert opened.status_code == 200, f"GET {path} gave {opened.status_code}: {opened.text[:500]}"
     found = re.search(r"_wizard_token=([A-Za-z0-9_.\-]+)", opened.text)
     assert found is not None, f"no wizard token in the opened dialog: {opened.text[:1200]}"
@@ -581,8 +588,9 @@ async def test_the_api_removes_the_service_account(world: World, forgejo: forgej
     assert answer.status_code == 200, f"removing gave {answer.status_code}: {answer.text[:600]}"
 
     assert _member(forgejo, API_ACCOUNT) is None, "the service account is still in the member list"
-    remaining = {str(member.get("email", "")).lower() for member in _members(forgejo)}
+    remaining = {person["email"] for person in _people(forgejo)}
     assert {tasks_live.ADMIN_EMAIL, DEVELOPER_EMAIL} <= remaining, f"a person went with it: {remaining}"
+    assert _member(forgejo, PROJECT_API_ACCOUNT) is not None, "the project-api account went with it"
 
 
 async def test_the_api_refuses_a_member_change_without_a_fresh_step_up(
@@ -733,7 +741,7 @@ async def test_the_portal_refuses_a_member_change_without_a_fresh_step_up(
     before = _members(forgejo)
     routes = await _portal(world, step_up=False)
     answer = await asyncio.to_thread(
-        routes.post, f"/projects/{PROJECT}/leden/toevoegen", {"naam": "mag-niet", "roles": "developer"}
+        routes.post, f"/projects/{PROJECT}/leden/toevoegen", {"naam": "mag-niet", "roles": "developer"}, htmx=True
     )
     assert "data-step-up" in answer.text, (
         f"the portal did not ask for a step-up: {answer.status_code} {answer.text[:600]}"
@@ -871,7 +879,7 @@ async def test_a_platform_admin_decides_the_approval_through_the_portal(
     decided = [{**item, "status": "approved", "message": ""} for item in items]
 
     routes = await _portal(world)
-    token = _modal_token(routes, f"/admin/approvals/{PROJECT}/modal-wizard/admin-approval")
+    token = await _modal_token(routes, f"/admin/approvals/{PROJECT}/modal-wizard/admin-approval")
     answer = await asyncio.to_thread(
         routes.post_json,
         f"/admin/approvals/{PROJECT}/modal-wizard/admin-approval/step/domain-approval?_wizard_token={token}",
@@ -897,8 +905,9 @@ async def test_a_platform_admin_decides_the_approval_through_the_portal(
 async def test_an_ordinary_write_cannot_set_an_approval_status(world: World, forgejo: forgejo_live.ForgejoApi) -> None:
     """The verdict is a field OPI owns, so no ordinary entrance may carry it.
 
-    The refusal is 422 and not a write that silently drops the field: a caller that sent it
-    believes it set it.
+    The project layer of this service holds nothing but the verdict, so it gets no write
+    route at all (``_accepts_config_at``): the refusal is the absence of the entrance, and
+    the approval route measured above stays the only way in.
     """
     before = _file(forgejo)
     answer = await _api(
@@ -907,7 +916,7 @@ async def test_an_ordinary_write_cannot_set_an_approval_status(world: World, for
         f"/api/v2/projects/{PROJECT}/services/persistent-storage/config/project",
         {"size-approval": {"status": "approved", "value": "50Gi"}},
     )
-    assert answer.status_code == 422, f"an ordinary write set an approval status: {answer.status_code}"
+    assert answer.status_code == 404, f"there is an ordinary entrance to the verdict: {answer.status_code}"
     assert _file(forgejo) == before, "the refused write still reached the project file"
 
 
@@ -1019,7 +1028,21 @@ async def test_the_portal_removes_an_attachment(
         timeout=CLUSTER_TIMEOUT,
     ), f"no Secret in {namespace} carries the attachment"
 
+    # An attachment a component still uses cannot be removed: the portal route carries no
+    # confirmation (``confirm_in_use=False``), so the coupling goes first and the catalog
+    # entry after it. Without a rollout, so the round that empties the Secret is the removal.
     routes = await _portal(world)
+    refused = await asyncio.to_thread(routes.post, f"/projects/{PROJECT}/attachments/{ATTACHMENT_ID}/delete")
+    assert refused.status_code == 409, f"a coupled attachment was removed: {refused.status_code}"
+    assert ATTACHMENT_ID in str(_file(forgejo)), "the refused removal still reached the project file"
+
+    await _api_task(
+        world,
+        "PATCH",
+        f"/api/v2/projects/{PROJECT}/services/attachments/config/component/{COMPONENT}?rollout=false",
+        {"remove": [ATTACHMENT_ID]},
+    )
+
     answer = await asyncio.to_thread(routes.post, f"/projects/{PROJECT}/attachments/{ATTACHMENT_ID}/delete")
     await tasks_live.await_task_in_queue(_task_id_from_fragment(answer), timeout=TASK_TIMEOUT)
 
@@ -1086,7 +1109,7 @@ async def test_the_portal_refuses_a_component_removal_without_a_step_up(
     """
     before = _file(forgejo)
     routes = await _portal(world, step_up=False)
-    answer = await asyncio.to_thread(routes.post, f"/projects/{PROJECT}/delete-component/{SECOND_COMPONENT}")
+    answer = await asyncio.to_thread(routes.post, f"/projects/{PROJECT}/delete-component/{SECOND_COMPONENT}", htmx=True)
     assert "data-step-up" in answer.text, (
         f"the portal did not ask for a step-up: {answer.status_code} {answer.text[:600]}"
     )
@@ -1167,9 +1190,10 @@ async def test_the_portal_removes_a_deployment(
             "components": [{"reference": COMPONENT, "image": tasks_live.WORKLOAD_IMAGE}],
         },
     )
-    assert tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT), (
-        "the second deployment has no ArgoCD Application to remove"
-    )
+    assert await tasks_live.wait_until(
+        lambda: bool(tasks_live.argo_names_for(kubectl, "application", SECOND_DEPLOYMENT)),
+        timeout=CLUSTER_TIMEOUT,
+    ), "the second deployment has no ArgoCD Application to remove"
 
     routes = await _portal(world)
     answer = await asyncio.to_thread(routes.post, f"/projects/{PROJECT}/delete-deployment/{SECOND_DEPLOYMENT}")
@@ -1256,7 +1280,7 @@ async def test_the_modal_skip_saves_what_was_entered(world: World, forgejo: forg
     members = _members(forgejo)
     wanted = [*SERVICES, "temp-storage"]
     routes = await _portal(world)
-    token = _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/modal-edit-services")
+    token = await _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/modal-edit-services")
 
     stepped = await asyncio.to_thread(
         routes.post_json,
@@ -1292,7 +1316,7 @@ async def test_a_modal_save_writes_nothing_outside_its_own_write_set(
     """
     members = _members(forgejo)
     routes = await _portal(world)
-    token = _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/modal-edit-identity")
+    token = await _modal_token(routes, f"/projects/{PROJECT}/modal-wizard/modal-edit-identity")
     answer = await asyncio.to_thread(
         routes.post_json,
         f"/projects/{PROJECT}/modal-wizard/modal-edit-identity/step/identity-edit?_wizard_token={token}",
@@ -1506,7 +1530,9 @@ async def test_the_portal_wizard_refuses_an_unfinished_submit(world: World, forg
     """
     tip = await asyncio.to_thread(forgejo.tip, "zad-projects")
     routes = await _portal(world)
-    assert (await asyncio.to_thread(routes.get, "/forms/wizard/restart")).status_code in (200, 303)
+    restarted = await asyncio.to_thread(routes.get, "/forms/wizard/restart")
+    assert restarted.status_code == 302, f"the restart gave {restarted.status_code}"
+    assert restarted.headers.get("Location") == "/forms/wizard/start"
     assert (await asyncio.to_thread(routes.get, "/forms/wizard/create-project")).status_code == 200
 
     submitted = await asyncio.to_thread(routes.post_json, "/forms/wizard/create-project/submit", {})
@@ -1529,7 +1555,9 @@ async def test_the_portal_wizard_creates_a_project(
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(settings, "FIXED_PROJECT_POSTFIX", WIZARD_POSTFIX)
         routes = await _portal(world)
-        assert (await asyncio.to_thread(routes.get, "/forms/wizard/restart")).status_code in (200, 303)
+        restarted = await asyncio.to_thread(routes.get, "/forms/wizard/restart")
+        assert restarted.status_code == 302, f"the restart gave {restarted.status_code}"
+        assert restarted.headers.get("Location") == "/forms/wizard/start"
         assert (await asyncio.to_thread(routes.get, "/forms/wizard/create-project")).status_code == 200
 
         for section_id, data in WIZARD_STEPS:
@@ -1546,7 +1574,11 @@ async def test_the_portal_wizard_creates_a_project(
 
     data = _file(forgejo, WIZARD_PROJECT)
     assert data["name"] == WIZARD_PROJECT
-    assert [member.get("email") for member in data.get("users") or []] == [tasks_live.ADMIN_EMAIL]
+    assert [person["email"] for person in _people(forgejo, WIZARD_PROJECT)] == [tasks_live.ADMIN_EMAIL]
+    # The wizard receives no credential, so the account is there without a token.
+    account = _member(forgejo, PROJECT_API_ACCOUNT, WIZARD_PROJECT)
+    assert account is not None, f"the creation made no '{PROJECT_API_ACCOUNT}' account"
+    assert _token_hashes(account) == {}
     assert tasks_live.project_namespaces(kubectl, WIZARD_PROJECT), "the creation made no namespace"
     assert tasks_live.argo_names(kubectl, "application", WIZARD_PROJECT), "the creation made no ArgoCD Application"
 

@@ -481,8 +481,16 @@ class WebRoutes:
             assert csrf, "geen csrf_token-cookie na GET /projects"
             yield client, {"x-csrf-token": csrf, "Origin": self.base_url}
 
-    def post(self, path: str, data: dict[str, Any] | None = None) -> httpx.Response:
+    def post(self, path: str, data: dict[str, Any] | None = None, *, htmx: bool = False) -> httpx.Response:
+        """``htmx`` marks the request as the portal's own forms do.
+
+        The step-up dialog goes to an htmx request only; anything else gets the same refusal
+        as a 403 (``_step_up_refusal``), so a scenario that measures the dialog has to ask the
+        way the browser asks.
+        """
         with self._client() as (client, headers):
+            if htmx:
+                headers = {**headers, "HX-Request": "true"}
             return client.post(path, data=data or {}, headers=headers)
 
     def post_json(self, path: str, body: dict[str, Any]) -> httpx.Response:

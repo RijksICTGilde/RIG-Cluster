@@ -33,6 +33,9 @@ startup:
   - step: print_boot_banner
     where: lifespan
     dependencies: {}
+  - step: reset_drain
+    where: lifespan
+    dependencies: {}
   - step: start_probe_server
     where: lifespan
     dependencies: {}
