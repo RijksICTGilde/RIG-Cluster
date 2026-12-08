@@ -45,16 +45,17 @@ env:
   #   results-receiver.actions.githubusercontent.com   de artefact-upload van de rapporten
   HARDEN_ENDPOINTS: |
     *.actions.githubusercontent.com:443
-    *.blob.core.windows.net:443
     agent.api.stepsecurity.io:443
     api.github.com:443
     api.projectdiscovery.io:443
     astral.sh:443
     auth.docker.io:443
+    *.blob.core.windows.net:443
     codeload.github.com:443
     files.pythonhosted.org:443
     ghcr.io:443
     github.com:443
+    index.crates.io:443
     index.docker.io:443
     kind.sigs.k8s.io:443
     objects.githubusercontent.com:443
@@ -66,6 +67,8 @@ env:
     registry.k8s.io:443
     release-assets.githubusercontent.com:443
     results-receiver.actions.githubusercontent.com:443
+    static.crates.io:443
+    static.rust-lang.org:443
   # renovate: datasource=github-releases depName=projectdiscovery/nuclei
   NUCLEI_VERSION: 3.11.1
   # Kyverno 1.19.2 draagt nog drie advisories waarvoor geen enkele release een fix heeft:
@@ -112,6 +115,11 @@ jobs:
         with:
           python-version: "3.14"
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -128,7 +136,13 @@ jobs:
       # scan het echte oppervlak achter de inlogmuur ziet.
       # De testserver maakt bij het opstarten een AGE-sleutelpaar aan.
       - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
+          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
+          age --version
 
       - name: Zet het doelwit op
         working-directory: operations-manager/python

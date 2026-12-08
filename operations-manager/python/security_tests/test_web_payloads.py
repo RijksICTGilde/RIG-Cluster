@@ -48,7 +48,9 @@ LEKPATRONEN = (
 
 #: De vorm van een echte AGE-privesleutel. De staart hoort erbij: zonder die eis matcht de
 #: placeholder "AGE-SECRET-KEY-1..." in het sjabloon van /tools, en dat is geen geheim.
-PROJECTGEHEIM = re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]{20,}")
+#: Both key types (RC-540): the classic AGE-SECRET-KEY-1 and the post-quantum
+#: AGE-SECRET-KEY-PQ-1, which every project key is since that task.
+PROJECTGEHEIM = re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]{20,}")
 
 #: Of een projectgeheim naar een aanroeper mag, hangt af van zijn rol, dus het hoort niet in
 #: LEKPATRONEN maar in een eigen proef op de rolpoort (hieronder).
@@ -214,6 +216,7 @@ def test_de_webproef_merkt_een_lek_en_een_reflectie_op() -> None:
     # De vorm, niet een sleutel: "B" staat niet in het bech32-alfabet van age, dus hier kan
     # nooit een geldige sleutel staan. Een echte zou de secretscan van de repo blokkeren.
     assert PROJECTGEHEIM.search("AGE-SECRET-KEY-1" + "B" * 58)
+    assert PROJECTGEHEIM.search("AGE-SECRET-KEY-PQ-1" + "B" * 58)
     assert not PROJECTGEHEIM.search('placeholder="AGE-SECRET-KEY-1..."')
     assert "/auth/logout" not in {route.path for route in sweeproutes()}
 

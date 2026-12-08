@@ -63,6 +63,8 @@ permissions:
 # Task-release komt van github.com en de Keycloak-, PostgreSQL- en MinIO-image anoniem van
 # ghcr.io, en die twee staan er al, dus die jobs hebben geen packages:read nodig.
 # codeberg.org is van de job forgejo-live: daar staat de Forgejo-image.
+# De drie rust-endpoints zijn van setup-rust-toolchain: elke job die `uv sync` doet bouwt
+# de vendored pyrage, en haalt daarvoor de toolchain en de crates op.
 env:
   HARDEN_ENDPOINTS: |
     *.actions.githubusercontent.com:443
@@ -83,6 +85,7 @@ env:
     files.pythonhosted.org:443
     ghcr.io:443
     github.com:443
+    index.crates.io:443
     index.docker.io:443
     kind.sigs.k8s.io:443
     mirror.gcr.io:443
@@ -96,6 +99,8 @@ env:
     registry.k8s.io:443
     release-assets.githubusercontent.com:443
     results-receiver.actions.githubusercontent.com:443
+    static.crates.io:443
+    static.rust-lang.org:443
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -122,6 +127,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
 
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -170,6 +180,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
 
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -224,6 +239,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -253,6 +273,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
 
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -305,6 +330,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -356,6 +386,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -401,6 +436,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -445,6 +485,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
 
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -512,6 +557,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -576,6 +626,11 @@ jobs:
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14'
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
 
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -644,6 +699,11 @@ jobs:
         with:
           python-version: '3.14'
 
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
+
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
@@ -668,7 +728,13 @@ jobs:
       # Creating a project generates its AGE key pair and encrypts with SOPS, so OPI needs
       # both binaries; the same steps as jobs.test-shard in ci.yml.
       - name: Install age
-        run: sudo apt-get install -y age
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
+          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
+          age --version
       - name: Install sops
         run: |
           curl -fsSL --retry 3 --retry-all-errors -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64

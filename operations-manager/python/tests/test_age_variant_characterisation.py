@@ -18,6 +18,8 @@ from opi.forms.editables.converters import KeyValueConverter
 from opi.services.catalog.image_registries.converters import ProjectAgeSecretConverter
 from opi.services.project_file_handler import ProjectFileHandler
 from opi.utils.age import (
+    PQ_IDENTITY_PREFIX,
+    PQ_RECIPIENT_PREFIX,
     AgeDecryptionError,
     AgeEncryptionError,
     carries_encrypted_value,
@@ -31,6 +33,7 @@ from opi.utils.age import (
     get_decoded_project_private_key_sync,
     is_age_encrypted,
     project_private_key_or_none,
+    unwrap_project_key_sync,
     wrap_project_key_sync,
 )
 
@@ -157,6 +160,34 @@ class TestProjectKeyLookups:
 
     def test_lenient_lookup_returns_the_key(self, kek: str) -> None:
         assert project_private_key_or_none(_project_data()) == PRIVATE_KEY
+
+
+class TestMixedPqAndClassicCandidates:
+    """Unwrap mixes PQ and classic keys on both sides of the KEK boundary (RC-540)."""
+
+    def test_a_classic_kek_unwraps_a_post_quantum_project_key(self) -> None:
+        kek_private, kek_public = _key_pair()
+        project_private, _project_public = generate_age_key_pair()
+        wrapped = encrypt_age_content_sync(project_private, kek_public)
+
+        assert unwrap_project_key_sync(wrapped, [("kek", kek_private)]) == project_private
+
+    def test_a_post_quantum_kek_unwraps_a_classic_project_key(self) -> None:
+        kek_private, kek_public = generate_age_key_pair()
+        project_private, _project_public = _key_pair()
+        wrapped = encrypt_age_content_sync(project_private, kek_public)
+
+        assert unwrap_project_key_sync(wrapped, [("kek", kek_private)]) == project_private
+
+    def test_a_wrong_post_quantum_kek_falls_back_to_the_platform_key(self) -> None:
+        wrong_kek_private, _wrong_kek_public = generate_age_key_pair()
+        platform_private, platform_public = generate_age_key_pair()
+        project_private, _project_public = _key_pair()
+        wrapped = encrypt_age_content_sync(project_private, platform_public)
+
+        result = unwrap_project_key_sync(wrapped, [("kek", wrong_kek_private), ("platform", platform_private)])
+
+        assert result == project_private
 
 
 class TestHandlerDecryptWrapper:
@@ -298,6 +329,12 @@ class TestKeyGeneration:
             private_key, public_key = generate_age_key_pair()
         assert private_key.startswith("AGE-SECRET-KEY-")
         assert public_key.startswith("age1")
+
+    def test_every_pair_is_post_quantum(self) -> None:
+        """Every generated pair is ML-KEM-768 + X25519, never classic (RC-540)."""
+        private_key, public_key = generate_age_key_pair()
+        assert private_key.upper().startswith(PQ_IDENTITY_PREFIX)
+        assert public_key.startswith(PQ_RECIPIENT_PREFIX)
 
     def test_the_pair_opens_what_it_encrypts(self) -> None:
         private_key, public_key = generate_age_key_pair()

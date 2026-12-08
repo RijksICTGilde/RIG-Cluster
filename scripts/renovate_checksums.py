@@ -104,6 +104,12 @@ RELEASES: dict[str, Release] = {
         artefact=f"{GITHUB}/go-acme/lego/releases/download/v{{kaal}}/lego_v{{kaal}}_linux_{{arch}}.tar.gz",
         checksums=f"{GITHUB}/go-acme/lego/releases/download/v{{kaal}}/lego_{{kaal}}_checksums.txt",
     ),
+    # rustup publiceert geen amd64/arm64 maar de volledige target triple in het pad.
+    "RUSTUP": Release(
+        artefact="https://static.rust-lang.org/rustup/archive/{versie}/{arch}/rustup-init",
+        archen={"AMD64": "x86_64-unknown-linux-gnu", "ARM64": "aarch64-unknown-linux-gnu"},
+        checksums="https://static.rust-lang.org/rustup/archive/{versie}/{arch}/rustup-init.sha256",
+    ),
 }
 
 ARG_VERSIE = re.compile(r"^ARG ([A-Z0-9_]+)_VERSION=(\S+)$", re.MULTILINE)

@@ -224,6 +224,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 ## Geheimen en sleutels
 
 - [AGE-ontsleuteling in het proces](age-ontsleuteling-in-proces.md)
+- [Post-quantum AGE-sleutels (hybride ML-KEM-768 + X25519)](age-post-quantum.md)
 - [De SOPS-sleutel en een GitHub-token roteren](sops-sleutel-roteren.md)
 - [Vault per project (vault)](vault.md)
 - [Een projectsleutel vervangen](projectsleutel-vervangen.md)

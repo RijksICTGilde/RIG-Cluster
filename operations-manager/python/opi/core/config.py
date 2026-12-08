@@ -458,6 +458,9 @@ class Settings(BaseSettings):
 
     # Database configuration
     DATABASE_HOST: str = "postgresql.kind"
+    # Settable so a rotation round can reach the database over a port-forward: in a cluster the
+    # service listens on 5432, on a workstation that port is often occupied (RC-540).
+    DATABASE_PORT: int = 5432
     DATABASE_NAME: str = "operations_manager"
     DATABASE_ADMIN_NAME: str = "postgres"
     DATABASE_ADMIN_PASSWORD: str = "changeMe123!"  # noqa: S105  # a dev default, overridden by the environment in a cluster

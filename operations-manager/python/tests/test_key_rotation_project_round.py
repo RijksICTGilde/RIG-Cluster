@@ -2690,3 +2690,43 @@ def test_de_gedocumenteerde_kek_rondes_komen_voorbij_de_clustergrendel(monkeypat
             assert arguments.cluster or (arguments.kek and arguments.fingerprint), (
                 f"deze regel strandt op de clustergrendel: {line}"
             )
+
+
+@pytest.mark.asyncio
+async def test_the_kek_round_names_the_plaintext_password_it_refused_on(
+    projects_repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Plain repository passwords block the round; the error message names them (RC-540)."""
+    platform_private, platform_public = generate_age_key_pair()
+    kek_private, _kek_public = generate_age_key_pair()
+    write_private_file(tmp_path / "platform.txt", platform_private)
+    write_private_file(tmp_path / "kek.txt", kek_private)
+    directory = projects_repo / "projects"
+    path = await _write_project(directory, "plat", platform_public)
+    document = path.read_text().replace(
+        next(line for line in path.read_text().splitlines() if line.strip().startswith("password:")),
+        "    password: plain:admin1234",
+    )
+    path.write_text(document)
+    before = path.read_text()
+
+    code = await main_rewrap_project_keys(
+        [
+            "--ja",
+            "--projects",
+            str(directory),
+            "--platform-key",
+            str(tmp_path / "platform.txt"),
+            "--kek",
+            str(tmp_path / "kek.txt"),
+            "--fingerprint",
+            str(tmp_path / "kek-fingerprint.json"),
+        ]
+    )
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert "STOPPED nothing was written." in printed.err
+    assert "plat.yaml: conversion would leave plaintext secrets" in printed.err
+    assert "open with neither key" not in printed.err, "that was never the cause here"
+    assert path.read_text() == before, "a refused round writes nothing"

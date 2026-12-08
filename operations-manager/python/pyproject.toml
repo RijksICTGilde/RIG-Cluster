@@ -117,12 +117,21 @@ dev = [
 ]
 
 
+# pyrage komt uit onze eigen boom tot er een release met pyrage.pq is: die module levert
+# het hybride post-quantum sleuteltype. Weghalen van de map maakt dit weer een gewone
+# dependency, zonder dat er code verandert. Zie vendor/pyrage/README.md en
+# RijksICTGilde/RIG-Cluster#500.
+[tool.uv.sources]
+pyrage = { path = "vendor/pyrage" }
+
+
 # Ruff settings: https://docs.astral.sh/ruff/configuration/
 [tool.ruff]
 line-length = 120
 target-version = "py314"
 src = ["opi","tests"]
-exclude = ["opi/migrations"]
+# vendor/pyrage is overgenomen bron: niet onze stijl en niet onze regels.
+exclude = ["opi/migrations", "vendor"]
 # De gegenereerde ratchet-baseline: per bestand de regels die daar nog overtreden worden.
 # Regenereren met `task lint-baseline`; de baseline kan alleen krimpen. De handgeschreven
 # uitzonderingen hieronder staan in extend-per-file-ignores, zodat beide samenvoegen.
@@ -262,6 +271,7 @@ exclude = [
     ".venv",
     "tests",
     "scripts",
+    "vendor",
 ]
 
 [tool.coverage.run]

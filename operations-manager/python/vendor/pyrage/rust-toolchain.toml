@@ -1,0 +1,6 @@
+# Ours, not upstream's. age 0.13 needs Rust 1.87, but upstream's Cargo.toml writes the pyo3
+# dependency as a multi-line inline table, which cargo only parses from 1.94 on. Measured:
+# 1.93 fails with "invalid inline table", 1.94 builds.
+[toolchain]
+channel = "1.94.0"
+profile = "minimal"

@@ -44,6 +44,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 import sops_rotation as tool  # noqa: E402
+from database_rotation import DatabaseRound  # noqa: E402
 from key_rotation import (  # noqa: E402
     AGE_KEY_MARKER,
     LOOSE_VALUE_FILES,
@@ -751,12 +752,14 @@ async def test_removing_the_old_key_happens_once_the_check_is_clean(
 
     with (
         patch.object(tool, "sops_files_for", return_value=[]),
+        patch.object(tool, "database_still_on_old_key", return_value=[]),
         patch.object(tool, "loose_paths", return_value=[]),
     ):
         code = await tool.main(
             [
                 "--ja",
                 "--remove-old-key",
+                "--database",
                 "--projects",
                 str(projects),
                 "--argo-applications",
@@ -807,6 +810,7 @@ async def test_the_documented_step_8_command_counts_the_projects_fingerprint_too
     command = [
         "--ja",
         "--remove-old-key",
+        "--database",
         "--projects",
         str(projects),
         "--argo-applications",
@@ -821,6 +825,7 @@ async def test_the_documented_step_8_command_counts_the_projects_fingerprint_too
 
     with (
         patch.object(tool, "sops_files_for", return_value=[]),
+        patch.object(tool, "database_still_on_old_key", return_value=[]),
         patch.object(tool, "loose_paths", return_value=[env_path]),
         patch.object(tool, "DEFAULT_PROJECTS_FINGERPRINT", projects_fingerprint),
     ):
@@ -888,6 +893,7 @@ ENTRY_SCRIPTS = (
     "edit-secret.py",
     "rotate-sops-key.py",
     "rotate-project-keys.py",
+    "rotate-project-keys-to-pq.py",
     "rewrap-project-keys.py",
     "replace-git-pat.py",
     "set-sops-key-secret.py",
@@ -2329,6 +2335,166 @@ async def test_the_old_key_does_not_go_away_while_the_argocd_secrets_are_unwalke
 
 
 @pytest.mark.asyncio
+async def test_the_old_key_does_not_go_away_while_the_database_is_unwalked(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Clean elsewhere doesn't discard the key when the database still sits on the old one (RC-540)."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    old_file = tmp_path / "old_key.txt"
+    write_private_file(old_file, old_private)
+    write_private_file((tmp_path / "key.txt"), new_private)
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    await _project_file(projects, "een", new_public)
+    argo = tmp_path / "zad-argo-user-applications"
+    argo.mkdir()
+
+    with (
+        patch.object(tool, "sops_files_for", return_value=[]),
+        patch.object(tool, "loose_paths", return_value=[]),
+        patch.object(tool, "check_repository_secrets", return_value=None),
+    ):
+        code = await tool.main(
+            [
+                "--ja",
+                "--remove-old-key",
+                "--projects",
+                str(projects),
+                "--argo-applications",
+                str(argo),
+                "--old-key",
+                str(old_file),
+                "--new-key",
+                str(tmp_path / "key.txt"),
+                "--fingerprint",
+                str(tmp_path / "absent.json"),
+            ]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert "REFUSED the old key does not go away without --database" in printed.err
+    assert "columns in OPI's own database were not walked" in printed.err
+    assert old_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_the_old_key_does_not_go_away_while_the_database_is_not_clean(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The other half: ``--database`` given, but a value still opens with the old key."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    old_file = tmp_path / "old_key.txt"
+    write_private_file(old_file, old_private)
+    write_private_file((tmp_path / "key.txt"), new_private)
+    projects = tmp_path / "projects"
+    projects.mkdir()
+    await _project_file(projects, "een", new_public)
+    argo = tmp_path / "zad-argo-user-applications"
+    argo.mkdir()
+
+    with (
+        patch.object(tool, "sops_files_for", return_value=[]),
+        patch.object(tool, "loose_paths", return_value=[]),
+        patch.object(tool, "check_repository_secrets", return_value=None),
+        patch.object(tool, "database_still_on_old_key", return_value=["users.otp_secret[1]"]),
+    ):
+        code = await tool.main(
+            [
+                "--ja",
+                "--remove-old-key",
+                "--database",
+                "--projects",
+                str(projects),
+                "--argo-applications",
+                str(argo),
+                "--old-key",
+                str(old_file),
+                "--new-key",
+                str(tmp_path / "key.txt"),
+                "--fingerprint",
+                str(tmp_path / "absent.json"),
+            ]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert "FAIL still opens with the old key: users.otp_secret[1]" in printed.err
+    assert "Database: NOT CLEAN" in printed.out
+    assert old_file.exists()
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_a_dry_run_with_database_reports_the_fifth_place_too(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """``--database`` on a dry run shows what the fifth place would convert, and still
+    writes nothing -- the file round already proved that for the other four.
+    """
+    old_private, old_public = generate_age_key_pair()
+    new_private, _new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, old_public)
+    fingerprint = tmp_path / "fingerprint.json"
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database", return_value=DatabaseRound(converted=["users.otp_secret[1]"])),
+    ):
+        code = await tool.main(
+            [
+                "--ja",
+                "--dry-run",
+                "--database",
+                *_key_files(tmp_path, old_private, new_private),
+                "--fingerprint",
+                str(fingerprint),
+            ]
+        )
+
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert "Database (3 columns): would convert 1 value(s)" in printed
+    assert "users.otp_secret[1]" in printed
+    assert "Dry run: nothing was changed." in printed
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_the_round_stops_after_the_file_half_when_the_database_round_is_dirty(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The database round runs AFTER ``run_rotation``, so a dirty verdict here means the
+    files are already converted and the operator has to finish the database by hand -- a
+    half-finished cutover, not a no-op, and the point of this test is that it is reported as
+    one and not silently swallowed.
+    """
+    old_private, old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, old_public)
+    fingerprint = tmp_path / "fingerprint.json"
+    dirty = DatabaseRound(changed_content=["users.otp_secret[1]"])
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database", return_value=dirty),
+    ):
+        code = await tool.main(
+            ["--ja", "--database", *_key_files(tmp_path, old_private, new_private), "--fingerprint", str(fingerprint)]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert "STOPPED the database round did not come out clean." in printed.err
+    assert "FAIL plaintext changed, which a rotation must not do: users.otp_secret[1]" in printed.err
+    assert sops_recipients(sops_path) == [new_public], "the file round already ran before this stop"
+
+
+@pytest.mark.asyncio
 async def test_a_coverage_gap_stops_the_round_before_a_byte_is_written(
     tmp_path: Path, capsys: pytest.CaptureFixture
 ) -> None:
@@ -2509,12 +2675,14 @@ async def test_removing_the_old_key_follows_the_answered_path_not_the_default(
 
     with (
         patch.object(tool, "sops_files_for", return_value=[]),
+        patch.object(tool, "database_still_on_old_key", return_value=[]),
         patch.object(tool, "loose_paths", return_value=[]),
         patch("builtins.input", side_effect=[str(answered_old), str(answered_new)]),
     ):
         code = await tool.main(
             [
                 "--remove-old-key",
+                "--database",
                 "--projects",
                 str(projects),
                 "--argo-applications",
@@ -3267,3 +3435,114 @@ async def test_the_flag_also_holds_past_the_dry_run(tmp_path: Path, capsys: pyte
 
     assert code == 0, printed.out + printed.err
     assert "opens with neither key" not in printed.out + printed.err
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_an_empty_file_plan_still_walks_the_database(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """Empty file plan still walks the database when step 2 is repeated (RC-540)."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, new_public)
+    fingerprint = tmp_path / "fingerprint.json"
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database", return_value=DatabaseRound(converted=["users.otp_secret[1]"])) as walked,
+    ):
+        code = await tool.main(
+            ["--ja", "--database", *_key_files(tmp_path, old_private, new_private), "--fingerprint", str(fingerprint)]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 0, printed.out + printed.err
+    assert "Nothing to do: no field sits on the old key any more." in printed.out
+    assert walked.called, "the database was skipped over an empty file plan"
+    assert "Database (3 columns): converted 1 value(s)" in printed.out
+    assert "users.otp_secret[1]" in printed.out
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_an_empty_file_plan_fails_on_a_dirty_database(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    """The same path, and a value that came out wrong there is still a failure."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, new_public)
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database", return_value=DatabaseRound(unreadable=["users.otp_secret[1]: boom"])),
+    ):
+        code = await tool.main(
+            [
+                "--ja",
+                "--database",
+                *_key_files(tmp_path, old_private, new_private),
+                "--fingerprint",
+                str(tmp_path / "fingerprint.json"),
+            ]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 1
+    assert "FAIL opens with neither key: users.otp_secret[1]: boom" in printed.err
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_an_empty_file_plan_leaves_the_database_alone_without_the_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """Without ``--database`` the fifth place is not this run's business, as before."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, new_public)
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database") as untouched,
+    ):
+        code = await tool.main(
+            ["--ja", *_key_files(tmp_path, old_private, new_private), "--fingerprint", str(tmp_path / "f.json")]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 0, printed.out + printed.err
+    assert not untouched.called
+    assert "Nothing to do: no field sits on the old key any more." in printed.out
+
+
+@pytest.mark.asyncio
+@needs_sops
+async def test_an_empty_file_plan_with_database_writes_nothing_on_a_dry_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture
+) -> None:
+    """The dry run reaches the fifth place too, and says it would convert, not that it did."""
+    old_private, _old_public = generate_age_key_pair()
+    new_private, new_public = generate_age_key_pair()
+    sops_path, env_path, _ = await _two_place_tree(tmp_path, new_public)
+
+    with (
+        _selecting_from(sops_path.parent),
+        patch.object(tool, "loose_paths", return_value=[env_path]),
+        patch.object(tool, "rotate_database", return_value=DatabaseRound(converted=["users.otp_secret[1]"])) as walked,
+    ):
+        code = await tool.main(
+            [
+                "--ja",
+                "--dry-run",
+                "--database",
+                *_key_files(tmp_path, old_private, new_private),
+                "--fingerprint",
+                str(tmp_path / "f.json"),
+            ]
+        )
+
+    printed = capsys.readouterr()
+    assert code == 0, printed.out + printed.err
+    assert walked.call_args.kwargs["dry_run"] is True
+    assert "Database (3 columns): would convert 1 value(s)" in printed.out

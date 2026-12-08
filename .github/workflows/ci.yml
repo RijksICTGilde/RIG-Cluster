@@ -16,17 +16,18 @@ permissions:
 env:
   HARDEN_ENDPOINTS: |
     *.actions.githubusercontent.com:443
-    *.blob.core.windows.net:443
     agent.api.stepsecurity.io:443
     api.adoptium.net:443
     api.github.com:443
     archive.ubuntu.com:80
     astral.sh:443
     azure.archive.ubuntu.com:80
+    *.blob.core.windows.net:443
     codeload.github.com:443
     esm.ubuntu.com:443
     files.pythonhosted.org:443
     github.com:443
+    index.crates.io:443
     motd.ubuntu.com:443
     objects.githubusercontent.com:443
     pypi.org:443
@@ -36,6 +37,8 @@ env:
     repo1.maven.org:443
     results-receiver.actions.githubusercontent.com:443
     security.ubuntu.com:80
+    static.crates.io:443
+    static.rust-lang.org:443
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -57,13 +60,25 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
       # De secret-scan-hook roept age-keygen aan om een sleutelvormige string op geldigheid te
       # toetsen, net als de secret-scan-job in security.yml.
+      # Niet uit apt: daar staat 1.1, en `age-keygen -pq` (het hybride post-quantum
+      # sleuteltype) bestaat vanaf 1.3. Vastgepind op versie en checksum, zoals sops.
       - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
+          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
+          age --version
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   # De suite in vier delen naast elkaar; de job `test` hieronder voegt de dekking samen
@@ -90,12 +105,24 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync --all-groups
       # test_create_project_api genereert een echt SOPS/AGE-sleutelpaar; dat vereist
       # de age-keygen binary op de runner.
+      # Niet uit apt: daar staat 1.1, en `age-keygen -pq` (het hybride post-quantum
+      # sleuteltype) bestaat vanaf 1.3. Vastgepind op versie en checksum, zoals sops.
       - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
+          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
+          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
+          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
+          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
+          age --version
       # Vastgepind op versie en checksum omdat een release-tag muteerbaar is.
       - name: Install sops
         run: |
@@ -147,6 +174,10 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
           version: "latest"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: coverage-*
@@ -202,6 +233,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
       # Toetst of elke ASVS-eis een oordeel heeft, of elke genoemde toets bestaat, en of het
@@ -227,6 +262,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
       # Toetst op gaten (score H zonder toets), drift en dekking. Zie features/biv-inventaris.md.
@@ -251,6 +290,10 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: |
           uv sync --all-groups

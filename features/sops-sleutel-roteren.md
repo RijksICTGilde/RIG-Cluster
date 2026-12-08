@@ -24,7 +24,13 @@ platformsleutel  (security/key.txt = k8s secret `sops-age-key`, in de OPI-pod ge
    |      per project nog EEN veld: repositories[].password
    |
    +-- de ArgoCD repository-secrets in de argo-applicatierepo
-          afgeleid uit repositories[].password, met het wachtwoord er PLAT in
+   |      afgeleid uit repositories[].password, met het wachtwoord er PLAT in
+   |
+   +-- drie versleutelde kolommen in de eigen database van OPI (--database)
+          users.otp_secret, fundament_registrations.private_key en
+          fundament_acme_accounts.files. Dit is de vijfde plek, en tot RC-540 liep de
+          rotatie er helemaal langs; zonder --database blijft een tweede factor achter
+          op een sleutel die weg gaat.
 
 
 project-KEK      (security/project-kek-<cluster>.txt = k8s secret `project-kek`, alleen in
@@ -136,6 +142,17 @@ De streepjesnamen zijn dunne ingangen; de logica staat in modules ernaast, zie `
 
 Op de productie-overlays staat een tweede laag: `test_productie_overlay_geen_platte_secrets.py` weigert een `kind: Secret` onder `**/overlays/odcn*/` dat niet SOPS-versleuteld is. De secret-scan kan dat niet vangen (die zoekt sleutelVORMEN, en korte wachtwoorden hebben geen vorm), dus deze toets kijkt naar de documentsoort en draait in CI.
 
+## Post-quantum
+
+De nieuwe sleutel is sinds RC-540 een hybride post-quantum sleutel: maak hem met
+`age-keygen -pq` (of laat `--generate-new-key` dat doen, die gebruikt het al). De rotatie
+zelf is er niet anders van, want elk veld wordt gewoon voor de nieuwe recipient versleuteld.
+Wat het wel betekent: de recipient is 1959 tekens in plaats van 62, en `age` 1.3 of nieuwer is
+nodig om de sleutel te kunnen maken en lezen. Zie `features/age-post-quantum.md`.
+
+Dezelfde rotatie kan ook terug, van een PQ-sleutel naar een klassieke, zolang die oude sleutel
+nog bestaat. Dat is de terugweg van de overstap.
+
 ## Twee situaties
 
 Bepaal eerst welke van de twee je doet. Ze lopen door dezelfde fasen; alleen stap 3 en de eindtoetsen verschillen.
@@ -160,9 +177,20 @@ Draai alles vanuit de repo-root. De ronde heeft vier fasen, en de grens die telt
 # 1. sleutel B maken en de namen op hun plek zetten
 uv run --project operations-manager/python python scripts/rotate-sops-key.py --rename --generate-new-key
 
-# 2. deze repo EN de argo-applicatierepo: eerst kijken, dan doen
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --argo-applications /tmp/zad-argo --dry-run
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --argo-applications /tmp/zad-argo
+# 2. deze repo EN de argo-applicatierepo: eerst kijken, dan doen. --database zet ook de drie
+#    versleutelde kolommen in de eigen database van OPI om, en wil de DATABASE_*-instellingen
+#    van het cluster, meestal over een port-forward. Deze stap is te herhalen: een waarde die
+#    al op de nieuwe sleutel staat meldt zich als "already on the new key".
+#
+#    De port-forward hoeft NIET op 5432 te landen: kies een vrije poort en zet DATABASE_PORT.
+#    Op een werkplek is 5432 vaak al bezet, en tot RC-540 pinde de DSN die poort hard.
+#      kubectl -n rig-system port-forward svc/rig-db-rw 15432:5432 &   # productie: rig-prd-operations
+#      export DATABASE_HOST=127.0.0.1 DATABASE_PORT=15432 DATABASE_NAME=operations_manager
+#      export DATABASE_APP_USER=operations_manager
+#      read -rsp 'DATABASE_APP_PASSWORD: ' DATABASE_APP_PASSWORD && export DATABASE_APP_PASSWORD
+#      # de waarde staat in het secret operations-manager-db-credentials
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --argo-applications /tmp/zad-argo --database --dry-run
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --argo-applications /tmp/zad-argo --database
 
 # 3. de projectbestanden, op een VERSE clone. Dit is situatie A. In situatie B draai je hier
 #    replace-git-pat.py in plaats van rotate-project-keys.py, met --argo-applications erbij,
@@ -176,7 +204,7 @@ uv run --project operations-manager/python python scripts/rotate-project-keys.py
 
 ```bash
 # 4. alle drie de repo's nalopen TERWIJL er nog niets gepusht is
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --database
 git -C /tmp/zad-projects log --oneline | head
 git -C /tmp/zad-projects diff --stat origin/HEAD
 
@@ -258,7 +286,7 @@ Alleen die ene configmap, niet de hele overlay: die draagt ook de ArgoCD-CR, de 
 # 6. de rooktest en de eindtoets
 kubectl -n $NS get applications -o wide
 kubectl -n $NS rollout status deployment/operations-manager
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --database
 ```
 
 ### Daarna -- de tokenronde, alleen na situatie A
@@ -271,10 +299,10 @@ uv run --project operations-manager/python python scripts/replace-git-pat.py --p
 uv run --project operations-manager/python python scripts/replace-git-pat.py --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo
 
 # 7b. de eindtoets MET beide tokens erbij
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --pat-new-file security/pat_new.txt --pat-current-file security/pat_current.txt
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --assert-old-key-dead --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --database --pat-new-file security/pat_new.txt --pat-current-file security/pat_current.txt
 
 # 8. een dag later nog een keer, en dan pas mag de oude sleutel weg
-uv run --project operations-manager/python python scripts/rotate-sops-key.py --remove-old-key --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --pat-new-file security/pat_new.txt --pat-current-file security/pat_current.txt
+uv run --project operations-manager/python python scripts/rotate-sops-key.py --remove-old-key --projects /tmp/zad-projects/projects --argo-applications /tmp/zad-argo --database --pat-new-file security/pat_new.txt --pat-current-file security/pat_current.txt
 ```
 
 Daarna pas de twee tokenbestanden opruimen. En trek de oude token in bij GitHub; zolang dat niet gebeurd is, is de rotatie niet af.
@@ -294,6 +322,13 @@ Daarna pas de twee tokenbestanden opruimen. En trek de oude token in bij GitHub;
 ```bash
 uv run --project operations-manager/python python scripts/rotate-sops-key.py --verify --argo-applications /tmp/zad-argo
 ```
+
+**Een PLAT wachtwoord in een projectbestand blokkeert de hele ronde.** Draagt een
+projectbestand een `plain:`-wachtwoord in `repositories[].password`, dan weigert de ronde dat
+bestand (omzetten zou het geheim plat in git laten staan) en stopt daarmee de hele ronde: er
+wordt niets geschreven. De weigering noemt sinds RC-540 per bestand de reden; daarvoor zei hij
+"fields open with neither key", en dat stuurde je op zoek naar een sleutel die niet kwijt was.
+Zet zo'n wachtwoord eerst om, of haal dat project uit de clone, voordat je de ronde draait.
 
 **Op de lijst met losse waarden zit een guard.** Een getrackt bestand met echte ciphertext dat nergens wordt bereikt stopt het gereedschap. Dat is er niet voor niets: drie waarden zaten eerder buiten elke ronde en de eindtoets meldde CLEAN over ze heen.
 
