@@ -1690,6 +1690,22 @@ tasks:
           IMAGE_TAG: '{{.MC_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
+  publish-web-application-firewall:
+    desc: "Vul de spiegel van het OWASP CRS-image in GHCR (zie images/web-application-firewall/README.md)"
+    deps: [requirements-check]
+    vars:
+      WAF_VERSION:
+        sh: sed -n 's/^ARG WAF_VERSION=//p' images/web-application-firewall/Dockerfile | head -1
+    cmds:
+      - task: docker-build-and-push
+        vars:
+          BUILD_CONTEXT: images/web-application-firewall
+          DOCKERFILE_PATH: Dockerfile
+          IMAGE_NAME: web-application-firewall
+          REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.WAF_VERSION}}'
+          PLATFORMS: linux/amd64,linux/arm64
+
   publish-haproxy-redirect:
     desc: "Build and publish the haproxy-redirect image to GitHub Container Registry"
     deps: [requirements-check]
