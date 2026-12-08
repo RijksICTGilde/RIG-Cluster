@@ -931,9 +931,9 @@ def realm_exists(project: str = PROJECT) -> bool:
     return keycloak_api().status(f"/admin/realms/{realm_name(project)}") == 200
 
 
-def argo_names_for(kubectl: kubernetes_live.Kubectl, kind: str, deployment: str) -> set[str]:
-    """De Applications of AppProjects van dit project die deze deployment noemen."""
-    return {name for name in argo_names(kubectl, kind) if deployment in name}
+def argo_names_for(kubectl: kubernetes_live.Kubectl, kind: str, deployment: str, project: str = PROJECT) -> set[str]:
+    """The Applications or AppProjects of a project that name this deployment."""
+    return {name for name in argo_names(kubectl, kind, project) if deployment in name}
 
 
 def _secrets_in(kubectl: kubernetes_live.Kubectl, namespace: str) -> list[dict[str, Any]]:
