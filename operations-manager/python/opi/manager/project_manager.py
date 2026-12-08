@@ -79,6 +79,7 @@ from opi.services.catalog.base import (
 )
 from opi.services.deployment_order import order_deployments_by_clone_dependency
 from opi.services.expected_resources import build_expected_resources
+from opi.services.mark_audit import record_mark_outcome
 from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_file_handler import (
@@ -1888,6 +1889,7 @@ class ProjectManager:
                 if (mark["resource_name"], cluster) not in expected.get(mark["resource_type"], set()):
                     continue
                 await service.unmark_resource(mark["resource_type"], mark["resource_name"], cluster)
+                await record_mark_outcome(mark, "unmarked")
                 logger.info(
                     "Resource %s '%s' on cluster '%s' is provisioned again - unmarking",
                     mark["resource_type"],

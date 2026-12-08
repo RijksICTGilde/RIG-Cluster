@@ -759,7 +759,6 @@ class DeleteProjectManager:
         cluster: str,
         kc_config: dict[str, Any],
         deletion_results: dict[str, Any],
-        only_if_present: bool = False,
     ) -> None:
         """Clean up the project-level Keycloak resources of a cluster: the project realm, the
         project admin in the master realm, the platform client in the RIG Platform realm, and
@@ -780,7 +779,6 @@ class DeleteProjectManager:
             realm_name=realm_name,
             admin_username=admin_username,
             keycloak_host=keycloak_host,
-            only_if_present=only_if_present,
         )
         deletion_results["operations"].extend(result.operations)
         deletion_results["errors"].extend(result.errors)
@@ -860,7 +858,6 @@ class DeleteProjectManager:
                 "host": keycloak_manager._get_keycloak_url_for_cluster(cluster),
             },
             deletion_results=deletion_results,
-            only_if_present=True,
         )
 
     async def _cleanup_project_infrastructure(

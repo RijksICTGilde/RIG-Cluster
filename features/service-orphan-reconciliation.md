@@ -89,7 +89,9 @@ Een bevestigde realm wordt na de grace-periode door de reconciliation verwijderd
 samen met zijn project-admin in het master-realm en zijn platform-client in
 `rig-platform`. Dat zijn exact de stappen die ook een projectverwijdering zet
 (`delete_project_realm_resources`). De purge weigert `master`, de system-realms
-en het platformrealm altijd, ook als er een mark op staat.
+en het platformrealm altijd, ook als er een mark op staat. Is de realm zelf al weg, dan
+draaien de andere twee stappen alsnog: een realm die eerder halverwege verdween liet zijn
+admin en platform-client achter, en geen rapport toont die twee.
 
 Het rapport bevat ook `stale_marks`: marks waarvan de resource al weg is of
 juist weer in de verwachte set zit.
@@ -142,6 +144,14 @@ verwijderen.
    wachten na een verwijderen-en-opnieuw-aanmaken met dezelfde naam. Mislukt de
    provisioning, dan blijft de mark staan; is de marks-database onbereikbaar,
    dan faalt de provisioning daar niet op en doet de reconciliation het later.
+
+### In het audit log
+
+Elke echte handeling van de reconciliation op een gemarkeerde resource staat als rij in
+het audit log: wat er verwijderd is, welke mark is weggehaald omdat de resource weer in
+gebruik is, en welke purge geweigerd werd. Een dry-run schrijft geen enkele rij. De
+velden, de uitkomsten en een voorbeeldsamenvatting staan in
+[`features/audit.md`](audit.md) onder "Rijen buiten een verzoek".
 
 ### Bekende beperking (geparkeerd)
 

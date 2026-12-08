@@ -502,7 +502,6 @@ class TestPurgeKeycloakRealm:
             realm_name="regel-k4c-odcn-production",
             admin_username=generate_project_admin_username("regel-k4c", "odcn-production"),
             keycloak_host=ANY,
-            only_if_present=True,
         )
         mock_service.delete_mark.assert_awaited_once_with("mark-realm-1")
         assert results["purged"] == [{"type": "keycloak_realm", "name": "regel-k4c-odcn-production"}]
@@ -578,14 +577,19 @@ class TestPurgeKeycloakRealm:
 
     @pytest.mark.asyncio
     async def test_a_realm_already_gone_clears_the_mark(self) -> None:
-        """``ran`` False means the realm was absent: the goal state is reached, so the mark
-        goes with it rather than staying forever."""
+        """A realm that is already gone has reached the goal state, so the mark goes with it
+        rather than staying forever."""
         from opi.jobs.reconciliation import _purge_keycloak_realm
         from opi.manager.keycloak_manager import RealmCleanupResult
 
         mock_service = AsyncMock()
         results: dict = {"purged": [], "errors": []}
-        absent_result = RealmCleanupResult(ran=False)
+        absent_result = RealmCleanupResult(
+            ran=True,
+            operations=[
+                {"type": "keycloak_realm_deletion", "target": "regel-k4c-odcn-production", "status": "not_found"}
+            ],
+        )
 
         with patch(
             "opi.manager.keycloak_manager.delete_project_realm_resources",

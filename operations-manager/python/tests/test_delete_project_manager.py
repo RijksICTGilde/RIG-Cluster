@@ -573,8 +573,8 @@ class TestDeleteProjectOrchestration:
         It used to be skipped, which left the realm AND the master-realm admin user behind
         for good; that account carries the shared OTP credential. Both names come
         deterministically from project and cluster, so a missing config block is no reason
-        to leave them. ``only_if_present`` keeps it quiet for a project that never used
-        Keycloak, instead of filling its delete report with failed operations.
+        to leave them. A project that never used Keycloak gets three ``not_found``
+        operations out of it and no failures.
         """
         mock_pm = _make_project_manager_mock()
         mock_pm._keycloak_manager._get_project_keycloak_config_for_cluster = AsyncMock(return_value=None)
@@ -613,7 +613,6 @@ class TestDeleteProjectOrchestration:
 
         mock_realm_cleanup.assert_called_once()
         kwargs = mock_realm_cleanup.call_args.kwargs
-        assert kwargs["only_if_present"] is True
         assert kwargs["kc_config"]["realm"], "a realm name must be derived, not left empty"
         assert kwargs["kc_config"]["username"], "an admin username must be derived, not left empty"
 

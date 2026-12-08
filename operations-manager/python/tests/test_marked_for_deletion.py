@@ -13,6 +13,7 @@ import uuid
 from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -968,6 +969,232 @@ class TestPurgeSafetyGates:
 
         server.connector.delete_database.assert_awaited_once_with("waggl_9et_productie")
         assert results["purged"] == [{"type": "postgresql_database", "name": "waggl_9et_productie"}]
+
+
+class TestMarkOutcomeIsRecorded:
+    """RC-554: each purge function records the outcome in the audit log, except the
+    'try again next night' cases, which change nothing and would write the same row
+    every night otherwise."""
+
+    def _db_mark(self, name: str = "regel_k4c_pr375") -> dict:
+        return {
+            "id": "mark-1",
+            "resource_type": "postgresql_database",
+            "resource_name": name,
+            "project_name": "regel-k4c",
+            "deployment_name": "pr375",
+            "cluster": "odcn-production",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_successful_purge_records_the_purged_outcome(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=0)
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "purged")
+
+    @pytest.mark.asyncio
+    async def test_active_connections_record_a_refused_outcome_with_its_cause(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=3)
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "refused", cause="active-connections")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_purge_records_a_refused_outcome_with_cause_error(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=0)
+        mock_connector.delete_database = AsyncMock(side_effect=RuntimeError("boom"))
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "refused", cause="error")
+
+    @pytest.mark.asyncio
+    async def test_an_unanswering_shared_server_records_no_outcome(self) -> None:
+        """Will be retried next night without anything having changed: no row."""
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[self._server_that_fails_to_answer()])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_on_holder(
+                servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False
+            )
+
+        record_mock.assert_not_called()
+
+    def _server_that_fails_to_answer(self) -> Any:
+        from opi.jobs.shared_postgres import SharedPostgresServer
+
+        connector = AsyncMock()
+        connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        connector.list_users = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        return SharedPostgresServer(version="17", host="h17", connector=connector, databases=None, roles=None)
+
+    @pytest.mark.asyncio
+    async def test_a_namespace_still_holding_other_marks_records_no_outcome(self) -> None:
+        """Will be retried next night once the other marks have been cleared: no row."""
+        from opi.jobs.reconciliation import _purge_namespace
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_marks_in_namespace = AsyncMock(
+            return_value=[{"id": "mark-1"}, {"id": "mark-2", "resource_type": "pvc"}]
+        )
+        results: dict = {"purged": [], "errors": []}
+        mark = {"id": "mark-1", "resource_type": "namespace", "resource_name": "regel-k4c-pr375", "cluster": "local"}
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_namespace(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_namespace_purge_records_the_purged_outcome(self) -> None:
+        from opi.jobs.reconciliation import _purge_namespace
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_marks_in_namespace = AsyncMock(return_value=[])
+        results: dict = {"purged": [], "errors": []}
+        mark = {"id": "mark-1", "resource_type": "namespace", "resource_name": "regel-k4c-pr375", "cluster": "local"}
+
+        with (
+            patch("opi.connectors.kubectl.KubectlConnector.delete_namespace", AsyncMock(return_value=True)),
+            patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await _purge_namespace(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "purged")
+
+    @pytest.mark.asyncio
+    async def test_an_argocd_app_still_present_records_no_outcome(self) -> None:
+        """Will be retried next night once the app is actually gone: no row."""
+        from opi.jobs.reconciliation import _purge_deployment_manifests
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = {
+            "id": "mark-1",
+            "resource_type": "deployment_manifests",
+            "resource_name": "regel-k4c-pr375",
+            "project_name": "regel-k4c",
+            "deployment_name": "pr375",
+            "cluster": "local",
+            "metadata": {"argocd_app_name": "regel-k4c-pr375", "repository_name": "main"},
+        }
+        mock_argo = AsyncMock()
+        mock_argo.application_exists = AsyncMock(return_value=True)
+
+        with (
+            patch("opi.connectors.create_argo_connector", return_value=mock_argo),
+            patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await _purge_deployment_manifests(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_cleanup_project_sets_the_run_before_purging(self) -> None:
+        from opi.jobs.reconciliation import cleanup_project
+
+        with (
+            patch("opi.jobs.reconciliation.set_run") as set_run_mock,
+            patch("opi.jobs.reconciliation.MarkedForDeletionService") as mock_service_cls,
+        ):
+            mock_service_cls.return_value.get_expired_marks = AsyncMock(return_value=[])
+            await cleanup_project("regel-k4c", grace_period_days=3, dry_run=True)
+
+        set_run_mock.assert_called_once_with(3, True)
+
+    @pytest.mark.asyncio
+    async def test_reconcile_sets_the_run_before_purging(self) -> None:
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService") as mock_service_cls,
+            patch("opi.jobs.reconciliation.set_run") as set_run_mock,
+        ):
+            mock_service_cls.return_value.get_expired_marks = AsyncMock(return_value=[])
+            mock_service_cls.return_value.get_all_marks = AsyncMock(return_value=[])
+            await reconcile([], grace_period_days=5, dry_run=False)
+
+        set_run_mock.assert_called_once_with(5, False)
+
+
+class TestRealmPurgeSummary:
+    """RC-554: the summary of a realm purge that only had leftovers to remove."""
+
+    def _mark(self) -> dict:
+        return {"id": "mark-1", "resource_type": "keycloak_realm", "resource_name": "x", "project_name": "regel-k4c"}
+
+    def test_a_realm_already_gone_with_leftovers_gets_a_summary(self) -> None:
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[
+                {"type": "keycloak_realm_deletion", "target": "x", "status": "not_found"},
+                {"type": "keycloak_user_deletion", "target": "y", "status": "success"},
+                {"type": "keycloak_platform_client_deletion", "target": "z", "status": "success"},
+            ],
+        )
+
+        summary = _realm_purge_summary(self._mark(), "x", result)
+        assert summary == "regel-k4c: realm x was al weg, achtergebleven admin en platform-client verwijderd"
+
+    def test_a_realm_already_gone_without_leftovers_gets_no_summary(self) -> None:
+        """Nothing extra happened, so the default generated summary stands."""
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[{"type": "keycloak_realm_deletion", "target": "x", "status": "not_found"}],
+        )
+
+        assert _realm_purge_summary(self._mark(), "x", result) is None
+
+    def test_a_present_realm_gets_no_leftover_summary_even_with_other_successes(self) -> None:
+        """Only an absent realm justifies this summary; a normal purge uses the generic one."""
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[
+                {"type": "keycloak_realm_deletion", "target": "x", "status": "success"},
+                {"type": "keycloak_user_deletion", "target": "y", "status": "success"},
+                {"type": "keycloak_platform_client_deletion", "target": "z", "status": "success"},
+            ],
+        )
+
+        assert _realm_purge_summary(self._mark(), "x", result) is None
 
 
 class TestPurgeSeaweedfs:

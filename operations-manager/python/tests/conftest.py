@@ -414,6 +414,17 @@ def reset_actor_context() -> Any:
 
 
 @pytest.fixture(autouse=True)
+def reset_mark_audit_run() -> Any:
+    """Reset the reconciliation-run contextvar between tests, so one test's ``set_run``
+    (a dry-run, a grace period) can never leak into another test's audit rows."""
+    from opi.services.mark_audit import _run
+
+    token = _run.set(None)
+    yield
+    _run.reset(token)
+
+
+@pytest.fixture(autouse=True)
 def reset_rate_limiters() -> Any:
     """Leegt de emmers van de limiters tussen tests.
 

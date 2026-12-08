@@ -206,7 +206,7 @@ class RealmCleanupResult:
     """What the Keycloak side of a project-realm cleanup did.
 
     ``ran`` is False when nothing was touched: the names did not derive from project and
-    cluster, or the realm was absent while only its presence would have justified the work.
+    cluster, or Keycloak was unreachable.
     """
 
     operations: list[dict[str, str]] = dataclasses.field(default_factory=list)
@@ -220,7 +220,6 @@ async def delete_project_realm_resources(
     realm_name: str,
     admin_username: str,
     keycloak_host: str,
-    only_if_present: bool = False,
 ) -> RealmCleanupResult:
     """Delete the Keycloak side of a project realm: the realm, its admin in the master realm
     and its platform client in the RIG Platform realm.
@@ -228,7 +227,8 @@ async def delete_project_realm_resources(
     Shared by the project-deletion flow and the reconciliation purge of a confirmed orphan
     realm, so both delete exactly the same three things. Each step is independent: a failure
     is recorded and the next step still runs, and a resource that is already gone is no
-    failure.
+    failure. An absent realm does not skip the other two: a realm that disappeared earlier
+    left its admin and its platform client behind, and no report shows those.
     """
     result = RealmCleanupResult()
 
@@ -256,14 +256,6 @@ async def delete_project_realm_resources(
             admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
             admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
         )
-
-        if only_if_present and not await keycloak.realm_exists(realm_name):
-            # Called with names derived from project + cluster rather than read from the
-            # file. A project that never used Keycloak has nothing here, and reporting
-            # three failed deletions for it would bury the failures that do matter.
-            logger.info(f"No Keycloak realm '{realm_name}' present; nothing to clean up")
-            return result
-
         result.ran = True
 
         try:

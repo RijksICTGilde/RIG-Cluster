@@ -612,6 +612,27 @@ class TestUnmarkProvisionedDeployment:
             await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
 
     @pytest.mark.asyncio
+    async def test_an_unmarked_resource_gets_an_audit_row(self) -> None:
+        """RC-554: the unmark during provisioning gets the same audit row as the
+        reconciliation's own unmark, with the actor of this provisioning run."""
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        mark = self._mark("namespace", "local-myproject")
+        service.get_marks_for_deployment = AsyncMock(return_value=[mark])
+
+        with (
+            patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)),
+            patch(
+                "opi.manager.project_manager.build_expected_resources",
+                return_value={"namespace": {("local-myproject", "local")}},
+            ),
+            patch("opi.manager.project_manager.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        record_mock.assert_awaited_once_with(mark, "unmarked")
+
+    @pytest.mark.asyncio
     async def test_an_unreachable_marks_database_does_not_raise(self) -> None:
         """Provisioning must not fail because the marks database is down; the reconciliation
         drops the mark later instead."""
