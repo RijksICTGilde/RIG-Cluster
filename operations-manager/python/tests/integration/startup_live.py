@@ -79,10 +79,10 @@ STRANGER_ROLE = f"{PREFIX}_vreemd"
 #: storingstoets laat ze beide tijdelijk ergens anders uitkomen.
 PLATFORM_DATABASE_NAMES = frozenset({postgres_live.SERVICE_NAME, get_database_server(CLUSTER)})
 
-#: De rollen die de opstelling aanmaakt. De database ``mailrelay`` en zijn rol staan er al
-#: als deze groep begint: de relay heeft ze nodig om te starten, dus ``task test-startup``
-#: maakt die twee voordat hij de relay start.
-OPSTELLING_ROLES = (*PLATFORM_DATABASES, PLATFORM_BACKUP_ROLE, STRANGER_ROLE)
+#: The roles the setup creates and removes. Not the role of ``mailrelay``: the task creates
+#: that database and role before it starts the relay, and dropping or recreating them under
+#: the running relay turns every management call into a 500.
+OPSTELLING_ROLES = (*OWN_ROLE_DATABASES, PLATFORM_BACKUP_ROLE, STRANGER_ROLE)
 
 
 def mail_api_url() -> str:
@@ -439,8 +439,7 @@ async def prepare_platform_databases(password: str) -> None:
     """Zet de platformdatabases en hun rollen neer, zoals de gedeelde server ze heeft.
 
     Herhaalbaar: een afgebroken run laat ze staan, en dan hoort deze stap ze te vinden in
-    plaats van te struikelen. Een bestaande rol houdt zijn wachtwoord: dat van de relay is
-    van de task, en het omzetten zou de relay bij zijn eerste herverbinding buitensluiten.
+    plaats van te struikelen. Een bestaande rol houdt zijn wachtwoord.
     """
     postgres_live.assert_local()
     conn = await postgres_live.admin_connection()
@@ -448,7 +447,7 @@ async def prepare_platform_databases(password: str) -> None:
         for role in OPSTELLING_ROLES:
             if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
                 await conn.execute(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'")
-        for database in PLATFORM_DATABASES:
+        for database in OWN_ROLE_DATABASES:
             if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", database):
                 await conn.execute(f'CREATE DATABASE "{database}" OWNER "{database}"')
     finally:
@@ -460,9 +459,13 @@ async def drop_platform_databases() -> None:
     postgres_live.assert_local()
     conn = await postgres_live.admin_connection()
     try:
-        for database in (*PLATFORM_DATABASES, OWN_DATABASE):
+        for database in (*OWN_ROLE_DATABASES, OWN_DATABASE):
             await conn.execute(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
         for role in OPSTELLING_ROLES:
+            # The boot grants the backup role access to every database, the relay's too, and
+            # that grant outlives the role unless it is revoked first.
+            if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                await conn.execute(f'DROP OWNED BY "{role}"')
             await conn.execute(f'DROP ROLE IF EXISTS "{role}"')
     finally:
         await conn.close()
