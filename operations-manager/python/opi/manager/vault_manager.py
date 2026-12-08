@@ -86,6 +86,16 @@ PLACEHOLDER_TEXT = (
     "'value' en haal dit veld weg. Zolang er geen veld 'value' is, start de pod niet."
 )
 
+#: The entry that keeps a project's folder in existence: OpenBao knows no empty prefix, and
+#: without a folder the link on the project page is a 404 and "Create secret" has no place
+#: to start from.
+FOLDER_MARKER_KEY = "LEESMIJ"
+FOLDER_MARKER_FIELD = "uitleg"
+FOLDER_MARKER_TEXT = (
+    "Dit is de map van je project. Maak hier secrets aan met Create secret. Een pod krijgt "
+    "alleen de sleutels die in ZAD bij de deployment zijn opgegeven, uit het veld 'value'."
+)
+
 
 def vault_connector() -> OpenBaoConnector:
     """OPI's connection to the vault of the cluster it manages.
@@ -293,7 +303,8 @@ class VaultManager:
         project: str,
         results: dict[str, Any],
     ) -> None:
-        """Lay down every key the project names, so its vault path is never an empty prefix.
+        """Lay down the folder marker and every key the project names, so the project's vault
+        path is never an empty prefix.
 
         OpenBao does not know a prefix that holds nothing, so without this the link on the
         project page lands on a 404 and a member has to type a path to put a first value
@@ -304,10 +315,11 @@ class VaultManager:
         ``create_key_if_absent`` is refused on a key that appears in between.
         """
         keys = project_keys(project_data, settings.CLUSTER_MANAGER)
-        if not keys:
-            return
         present = set(await connector.list_keys(project))
         placeholder = {PLACEHOLDER_FIELD: PLACEHOLDER_TEXT}
+        # Only an empty folder needs the marker: any key keeps the folder in existence.
+        if not present and not keys:
+            await connector.create_key_if_absent(project, FOLDER_MARKER_KEY, {FOLDER_MARKER_FIELD: FOLDER_MARKER_TEXT})
         created = sum(
             [await connector.create_key_if_absent(project, key, placeholder) for key in keys if key not in present]
         )

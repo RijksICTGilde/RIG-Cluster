@@ -17,6 +17,7 @@ from opi.connectors.openbao import OpenBaoNotConfiguredError
 from opi.core.config import settings
 from opi.manager.backup.base import get_backup_bucket_name
 from opi.manager.vault_manager import (
+    FOLDER_MARKER_KEY,
     OIDC_CLIENT_ID,
     PLACEHOLDER_FIELD,
     WALL_CLIENT_ID,
@@ -455,7 +456,7 @@ class TestTheKeysOfAProjectAreLaidDown:
 
         await manager._ensure_keys_exist(connector, project, "sample", results)
 
-        assert connector.created_keys == {}
+        assert "STRIPE_KEY" not in connector.created_keys
 
     async def test_a_key_that_already_has_a_value_is_left_alone(
         self, manager: VaultManager, connector: FakeConnector
@@ -468,12 +469,27 @@ class TestTheKeysOfAProjectAreLaidDown:
         assert connector.created_keys == {}
         assert connector.keys["STRIPE_KEY"] == {"value": "the-team-put-this-here"}
 
-    async def test_a_project_without_keys_writes_nothing(self, manager: VaultManager, connector: FakeConnector) -> None:
+    async def test_a_project_without_keys_still_gets_its_folder(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Without the marker the folder does not exist: the project page link is a 404 and
+        "Create secret" has no folder to start in (measured 08-12-2026 on the sandbox)."""
         results: dict[str, Any] = {"operations": []}
 
         await manager._ensure_keys_exist(connector, _project(), "sample", results)
 
-        assert connector.calls == []
+        assert list(connector.created_keys) == [FOLDER_MARKER_KEY]
+        assert "value" not in connector.created_keys[FOLDER_MARKER_KEY]
+
+    async def test_a_folder_that_holds_anything_gets_no_marker(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        connector.keys["MADE_IN_THE_UI"] = {"value": "the-team-put-this-here"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_keys_exist(connector, _project(), "sample", results)
+
+        assert connector.created_keys == {}
 
     async def test_a_key_that_is_already_there_is_not_written_at_all(
         self, manager: VaultManager, connector: FakeConnector

@@ -71,6 +71,11 @@ heeft en start de pod niet, precies zoals bij een sleutel die er helemaal niet i
 gebruiker ziet het pad van zijn project met zijn sleutels erin, en vult de waarde in zonder
 een pad te typen.
 
+Een project dat nog geen enkele sleutel opgeeft en een lege map heeft, krijgt een item
+`LEESMIJ` met een veld `uitleg`. Daarmee bestaat de map, opent de knop op de projectpagina
+het overzicht, en maakt de gebruiker daar secrets aan met "Create secret". Zodra er iets
+anders in de map staat, mag `LEESMIJ` weg; OPI zet hem alleen terug als de map weer leeg is.
+
 Hier hoort `create` op `kv/data/projects/*` bij in de policy van OPI, en dat is `create`
 zonder `update`. Dat is niet alleen netjes: een schrijfactie op een sleutel die al bestaat is
 voor OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2, 08-12-2026).
