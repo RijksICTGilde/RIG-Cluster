@@ -603,13 +603,13 @@ vulnerabilities:
       HIGH in github.com/prometheus/prometheus, via mc. Niet weg te nemen met een patch- of
       minor-bump in dit repo: mc RELEASE.2025-08-13 is de laatste release en MinIO publiceert
       niets meer.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-42154
     statement: >-
       HIGH in github.com/prometheus/prometheus, via mc. Niet weg te nemen met een patch- of
       minor-bump in dit repo: mc RELEASE.2025-08-13 is de laatste release en MinIO publiceert
       niets meer.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-42198
     statement: >-
       HIGH in org.postgresql:postgresql, via keycloak-base. Niet weg te nemen met een patch- of
@@ -916,12 +916,12 @@ vulnerabilities:
     statement: >-
       HIGH in golang.org/x/mod, via kopia. Niet weg te nemen met een patch- of minor-bump in dit
       repo: kopia 0.23.1 is de laatste release.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-56865
     statement: >-
       HIGH in golang.org/x/mod, via kopia. Niet weg te nemen met een patch- of minor-bump in dit
       repo: kopia 0.23.1 is de laatste release.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-59901
     statement: >-
       HIGH in io.netty:netty-codec, via keycloak-base. Niet weg te nemen met een patch- of
