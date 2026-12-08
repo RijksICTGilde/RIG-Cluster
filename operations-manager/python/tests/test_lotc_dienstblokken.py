@@ -92,7 +92,7 @@ BLOKKEN: dict[str, dict[str, Any]] = {
     },
     "vault/section-detail.html.j2": {
         "section": _section(
-            {"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/list/projects/p/", "token_ttl": "1h"}
+            {"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/list/projects/p/", "token_ttl": "1 uur"}
         ),
     },
     "vlam/section-detail.html.j2": {
