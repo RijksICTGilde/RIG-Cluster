@@ -105,7 +105,7 @@ def shared_server(monkeypatch: pytest.MonkeyPatch, resolve_service_name: None) -
     toets niet op de default van ``DATABASE_RESTRICT_PUBLIC_CONNECT`` leunt.
     """
     username, password = admin_credentials()
-    monkeypatch.setattr("opi.manager.database_manager.get_database_server", lambda _cluster: SERVICE_NAME)
+    monkeypatch.setattr("opi.manager.database_manager.get_database_server", lambda _cluster, _version=None: SERVICE_NAME)
     monkeypatch.setattr("opi.manager.database_manager.other_project_deployments", lambda _name: {})
     monkeypatch.setattr(settings, "DATABASE_ADMIN_NAME", username)
     monkeypatch.setattr(settings, "DATABASE_ADMIN_PASSWORD", password)
