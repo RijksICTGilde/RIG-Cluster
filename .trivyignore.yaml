@@ -228,6 +228,45 @@ vulnerabilities:
       HIGH in pcre2, pcre2-syntax, via keycloak-base. Niet weg te nemen met een patch- of
       minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch.
     expired_at: 2027-01-27
+  - id: CVE-2026-107494
+    purls:
+      - pkg:apk/alpine/openssl?distro=3.24.4
+      - pkg:apk/alpine/libssl3?distro=3.24.4
+      - pkg:apk/alpine/libcrypto3?distro=3.24.4
+    statement: >-
+      HIGH in openssl, libssl3, libcrypto3 3.5.9-r1 (fix in 3.5.10-r0), in de alpine-laag van
+      web-application-firewall. Niet weg te nemen in dit repo: de image is een spiegel van
+      owasp/modsecurity-crs en de pin staat al op de nieuwste upstream-build
+      (4.31.0-nginx-alpine-202611300311, 30 november 2026); upstream bouwt meerdere keren per
+      maand opnieuw en neemt de apk-fix dan mee. Niet bereikbaar in deze opstelling: de sidecar
+      luistert alleen plain HTTP op de poort van de service en spreekt zijn upstream over
+      localhost, dus er is geen TLS-pad door openssl. De scope op pakketnaam en alpine-release
+      houdt de uitzondering bij deze ene laag. Gemeten op 8 december 2026 met Trivy 0.76.0.
+    expired_at: 2027-01-15
+  - id: CVE-2026-124709
+    purls:
+      - pkg:apk/alpine/openssl?distro=3.24.4
+      - pkg:apk/alpine/libssl3?distro=3.24.4
+      - pkg:apk/alpine/libcrypto3?distro=3.24.4
+    statement: >-
+      HIGH in openssl, libssl3, libcrypto3 3.5.9-r1 (fix in 3.5.9-r2), in de alpine-laag van
+      web-application-firewall. Zelfde reden en zelfde bereikbaarheid als CVE-2026-107494
+      hierboven: de pin staat op de nieuwste upstream-build en de sidecar heeft geen TLS-pad.
+      Gemeten op 8 december 2026 met Trivy 0.76.0.
+    expired_at: 2027-01-15
+  - id: CVE-2026-140044
+    purls:
+      - pkg:apk/alpine/busybox?distro=3.24.4
+      - pkg:apk/alpine/busybox-binsh?distro=3.24.4
+      - pkg:apk/alpine/ssl_client?distro=3.24.4
+    statement: >-
+      HIGH in busybox, busybox-binsh, ssl_client 1.37.0-r31 (fix in 1.37.0-r32), in de
+      alpine-laag van web-application-firewall. Zelfde reden als CVE-2026-107494 hierboven: de
+      pin staat op de nieuwste upstream-build. Niet bereikbaar in deze opstelling: de bevinding
+      zit in de httpd-applet van busybox en in ssl_client, en de pod start geen van beide; de
+      init-stap draait alleen cp en de sidecar alleen nginx. Gemeten op 8 december 2026 met
+      Trivy 0.76.0.
+    expired_at: 2027-01-15
   - id: CVE-2026-111943
     statement: >-
       HIGH in stdlib (crypto/x509, fix in Go 1.26.10 en 1.27.3), via mc, kopia, sops, chisel,

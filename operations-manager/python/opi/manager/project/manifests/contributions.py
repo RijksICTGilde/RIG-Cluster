@@ -41,16 +41,27 @@ def apply_manifest_contributions(variables: dict[str, Any], contributions: list[
 
     Three merge semantics, and the difference is load-bearing:
 
-    * ``template_vars`` OVERRIDE a base key (auth-wall moves ``service_port`` 8080 ->
-      4180).
+    * ``template_vars`` OVERRIDE a base key (health-check moves ``probe_scheme`` from tcp
+      to http).
     * ``env_vars`` are ADDITIVE: they join the component's own variables instead of
       replacing them. That is why they are a field of their own rather than a
       ``template_vars`` entry -- as an override, one service handing out one variable
       would wipe every variable the component itself declared.
     * ``sidecars``, ``init_containers`` and ``volume_mounts`` are additive too.
+
+    A ``front_port`` CHAINS instead of overriding: the ``service_port`` found is recorded as
+    that sidecar's upstream in ``sidecar_upstreams`` and ``service_port`` moves to the front
+    port. Several fronting sidecars (auth wall, WAF) then stack in ``manifest_order``, with
+    the highest order outermost and each one pointing at the one before it.
     """
     for contribution in contributions:
         variables.update(contribution.template_vars)
+        if contribution.front_port is not None:
+            upstream = variables.get("service_port") or variables.get("application_port")
+            upstreams = variables.setdefault("sidecar_upstreams", {})
+            for sidecar_name in contribution.sidecars:
+                upstreams[sidecar_name] = upstream
+            variables["service_port"] = contribution.front_port
         if contribution.env_vars:
             variables["env_vars"] = {**variables.get("env_vars", {}), **contribution.env_vars}
         if contribution.sidecars:

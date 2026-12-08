@@ -10,6 +10,8 @@ class ServiceType(Enum):
     AUTHORIZATION_WALL = "authorization-wall"
     METRICS_SCRAPER = "metrics-scraper"
     HEALTH_CHECK = "health-check"
+    # nginx + ModSecurity + the OWASP Core Rule Set as a sidecar in front of the pod
+    WEB_APPLICATION_FIREWALL = "web-application-firewall"
 
     # Storage services
     PERSISTENT_STORAGE = "persistent-storage"

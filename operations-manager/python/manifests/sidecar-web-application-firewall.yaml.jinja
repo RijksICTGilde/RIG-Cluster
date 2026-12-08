@@ -1,0 +1,156 @@
+{# De upstream komt uit de keten van voorliggende sidecars: staat er ook een authorization
+   wall op dit component, dan stuurt de WAF naar de wall en de wall naar de app. #}
+{% set waf_upstream = sidecar_upstreams['web-application-firewall'] %}
+{% set waf_port = web_application_firewall.port %}
+{% set waf_configmap = name ~ "-waf-conf" %}
+{% if section == 'container' %}
+        - name: web-application-firewall
+          image: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311@sha256:c16ba37d087c625c310180994f7407474c32d55e09be38d2563f0f359c1ba87d
+          env:
+            - name: PORT
+              value: {{ waf_port | string | tojson }}
+            - name: BACKEND
+              value: {{ ("http://localhost:" ~ waf_upstream) | tojson }}
+            {# DetectionOnly weert niets: elke treffer staat in de auditlog en het verzoek
+               gaat gewoon door naar de upstream. #}
+            - name: MODSEC_RULE_ENGINE
+              value: {{ ("On" if web_application_firewall.blocking else "DetectionOnly") | tojson }}
+            {# De image-standaarden $scheme en $server_port zouden de waarden van de router
+               vervangen door http en de sidecar-poort; doorgeven houdt de sidecar transparant.
+               Een ontbrekende header wordt een lege waarde, en die stuurt nginx niet mee. #}
+            - name: NGINX_X_FORWARDED_PROTO
+              value: "$http_x_forwarded_proto"
+            - name: NGINX_X_FORWARDED_PORT
+              value: "$http_x_forwarded_port"
+            - name: BLOCKING_PARANOIA
+              value: "1"
+            {# Eén worker: het image zet er standaard één per core van de node neer, en een
+               sidecar naast één applicatiecontainer heeft die niet nodig. #}
+            - name: NGINX_WORKER_PROCESSES
+              value: "1"
+            {# CRS standaard: GET HEAD POST OPTIONS; voeg PUT PATCH DELETE toe voor REST. #}
+            - name: ALLOWED_METHODS
+              value: "GET HEAD POST OPTIONS PUT PATCH DELETE"
+            {# Grootte blokkeert niet: ProcessPartial in plaats van Reject. #}
+            - name: MODSEC_REQ_BODY_LIMIT_ACTION
+              value: "ProcessPartial"
+            {# Dezelfde limiet als body: 12,5 MB. #}
+            - name: MODSEC_REQ_BODY_NOFILES_LIMIT
+              value: "13107200"
+            {# Groter limiet voor formulieren en JSON. #}
+            - name: MODSEC_ARGUMENTS_LIMIT
+              value: "10000"
+            {# Geen responses inspecteren: kost CPU en latency. #}
+            - name: MODSEC_RESP_BODY_ACCESS
+              value: "off"
+            {# Parts: A (method/path/status), H (rule IDs), Z (stats). #}
+            - name: MODSEC_AUDIT_LOG_PARTS
+              value: "AHZ"
+            {# Log only 5xx responses, not 4xx from the app. #}
+            - name: MODSEC_AUDIT_LOG_RELEVANT_STATUS
+              value: "^5"
+            {# Rename peer address so incoming X-Real-IP remains unchanged. #}
+            - name: REAL_IP_PROXY_HEADER
+              value: "X-Waf-Peer-Ip"
+            {# Empty values remove CORS headers set by the image. #}
+            - name: CORS_HEADER_ACCESS_CONTROL_ALLOW_HEADERS
+              value: ""
+            - name: CORS_HEADER_403_ALLOW_ORIGIN
+              value: ""
+            {# Config revision: changes trigger pod replacement. #}
+            - name: ZAD_WAF_CONFIG_REVISION
+              value: {{ web_application_firewall.revision | tojson }}
+          ports:
+            - containerPort: {{ waf_port }}
+              name: waf
+          volumeMounts:
+            {# De schrijfbare kopieen die de init-stap klaarzette, met de eigen regels er al
+               in; zie init-web-application-firewall.yaml.jinja voor waarom. #}
+            - name: waf-nginx
+              mountPath: /etc/nginx
+            - name: waf-modsecurity
+              mountPath: /etc/modsecurity.d
+            - name: waf-crs
+              mountPath: /opt/owasp-crs
+            - name: waf-cache
+              mountPath: /var/cache/nginx
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "20m"
+            limits:
+              memory: "128Mi"
+              cpu: "500m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            {# Afwijking van de andere sidecars: de entrypoint van dit image rendert zijn
+               configuratie met envsubst naar /etc/nginx en maakt /etc/nginx/modsecurity.d
+               aan, dus read-only komt niet op. De Kyverno-policy hiervoor staat op Audit, en
+               de applicatiecontainer zelf heeft hetzelfde. #}
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ waf_port }}
+            initialDelaySeconds: 3
+            {# 2s: de sidecar moet ook Ready zijn voordat de pod meetelt; zelfde afweging als
+               de readinessProbe in deployment.yaml.jinja. #}
+            periodSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: {{ waf_port }}
+            initialDelaySeconds: 3
+            periodSeconds: 30
+{% elif section == 'configmap' %}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ waf_configmap | tojson }}
+  namespace: {{ namespace | tojson }}
+  labels:
+    app: {{ name | tojson }}
+    project: {{ project.name | tojson }}
+    component: application
+{% for k, v in (extra_labels or {}).items() %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
+data:
+  rate-limit.conf: |
+{% if web_application_firewall.rate_limit %}
+    # De sleutel is het MEEST RECHTSE adres in X-Forwarded-For: dat is het adres dat de
+    # router er zelf bij zette. Het linkse kiest de client zelf. Een verzoek zonder die
+    # header krijgt een lege sleutel, en die telt nginx niet mee, dus verkeer van andere
+    # componenten en de probes van de kubelet blijven buiten de telling.
+    map $http_x_forwarded_for $zad_client_ip {
+        default                        "";
+        ~,\s*(?<last>[^,\s]+)\s*$      $last;
+        ~^\s*(?<only>[^,\s]+)\s*$      $only;
+    }
+    limit_req_zone $zad_client_ip zone=zad_per_ip:10m rate={{ web_application_firewall.rate_limit | int }}r/s;
+    limit_req zone=zad_per_ip burst={{ web_application_firewall.rate_limit_burst | int }} nodelay;
+    limit_req_status 429;
+{% if not web_application_firewall.blocking %}
+    # detect: de overschrijding wordt alleen gelogd, het verzoek gaat door.
+    limit_req_dry_run on;
+{% endif %}
+{% else %}
+    # Rate limiting staat uit (rate-limit 0).
+{% endif %}
+  disabled-rules.conf: |
+{% if web_application_firewall.disabled_rules %}
+    # Per component uitgezette CRS-regels, gevalideerd tegen de twee toegestane bereiken in
+    # WebApplicationFirewallConfig.
+{% for rule_id in web_application_firewall.disabled_rules %}
+    SecRuleRemoveById {{ rule_id | int }}
+{% endfor %}
+{% else %}
+    # Geen uitgezette regels.
+{% endif %}
+{% endif %}

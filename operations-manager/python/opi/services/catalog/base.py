@@ -388,16 +388,19 @@ class ManifestContribution:
     """What a provider adds to a component's manifests.
 
     A declarative description the generic component loop merges into the template
-    context -- the provider never touches the manifest generator itself. Two merge
-    semantics, matching "a service may *add to* and *override* the base manifest":
+    context -- the provider never touches the manifest generator itself. Three merge
+    semantics, matching "a service may *add to*, *override* and *chain in front of* the
+    base manifest":
 
     * ``env_from_secrets`` / ``sidecars`` / ``init_containers`` / ``volume_mounts`` are
       **additive** (the loop extends the base lists, in ``manifest_order``).
     * ``template_vars`` is an **override** (the loop ``update``s the base template
-      context, so e.g. auth-wall replaces ``service_port`` 8080 -> 4180).
+      context, so e.g. health-check replaces ``probe_scheme`` tcp -> http).
+    * ``front_port`` **chains** (see the field below).
 
-    ``manifest_order`` decides precedence when several providers override the same key
-    (e.g. two proxies chained in front).
+    ``manifest_order`` decides precedence when several providers override the same key.
+    Two proxies chained in front do NOT use that: each declares ``front_port``, and the
+    loop chains them so the inner one keeps the port of the outer one as its upstream.
     """
 
     #: Secret names to append to the pod's ``envFrom`` list, in ``manifest_order``.
@@ -422,6 +425,10 @@ class ManifestContribution:
     volume_mounts: list[VolumeMountSpec] = field(default_factory=list)
     #: SOPS secret manifests this service needs written.
     secret_files: list[SecretFileSpec] = field(default_factory=list)
+    #: The port this sidecar fronts the pod on. The loop records the ``service_port`` it
+    #: found as this sidecar's upstream and moves ``service_port`` here, so several
+    #: fronting sidecars chain in ``manifest_order`` instead of fighting over one key.
+    front_port: int | None = None
 
 
 @dataclass
@@ -880,6 +887,10 @@ class Service(ABC):
     #: first. The envFrom append order is db 10, minio 20, keycloak 30, redis 40,
     #: metrics 50.
     manifest_order: ClassVar[int] = 100
+    #: The port this service's sidecar fronts the pod on, or None when it does not front
+    #: the pod. Read by ``component_fronting_services`` so a caller holding only the project
+    #: file knows which port a component is reached on.
+    front_port: ClassVar[int | None] = None
     #: Service types that activate this provider's manifest contribution. Empty means
     #: "just my own service_type"; the shared postgres/redis providers override this to
     #: also fire for their namespace variant (mirroring the provisioning grouping), so

@@ -365,6 +365,8 @@ def test_manifest_providers_includes_auth_wall_after_secrets():
         "metrics-scraper",
         "health-check",
         "authorization-wall",
+        # The firewall fronts the auth wall, so it chains its front port last.
+        "web-application-firewall",
         "send-email",
         # vlam (RC-142) contributes a plain env var and joins last, so no already
         # rendered manifest changes order because of it.
@@ -391,10 +393,11 @@ def test_auth_wall_contributes_sidecar_and_port_override():
     )
     contribution = get_service(ServiceType.AUTHORIZATION_WALL).contribute_manifest_context(ctx)
 
-    # Byte-identical to the old manager block: sidecar added, service_port overridden,
-    # authorization_wall dict built from the resolved keycloak secret + project banner.
+    # Sidecar added, the pod fronted on the proxy port, authorization_wall dict built from
+    # the resolved keycloak secret + project banner.
     assert contribution.sidecars == ["authorization-wall"]
-    assert contribution.template_vars["service_port"] == 4180
+    assert contribution.front_port == 4180
+    assert "service_port" not in contribution.template_vars
     assert contribution.template_vars["authorization_wall"] == {
         "issuer_url": "https://kc.example/realms/r",
         "client_id": "my-client",
@@ -810,6 +813,7 @@ def test_component_layout_collection_is_ordered_by_config_component_order():
         "Publicatie op het web",
         "Prometheus metrics scraper configuratie",
         "Health check configuratie",
+        "Web application firewall configuratie",
     ]
 
 

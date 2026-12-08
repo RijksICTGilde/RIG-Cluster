@@ -206,6 +206,10 @@ jobs:
             dockerfile: images/keycloak-zad/Dockerfile
             context: .
             target: ""
+          - name: web-application-firewall
+            dockerfile: images/web-application-firewall/Dockerfile
+            context: images/web-application-firewall
+            target: ""
           # Geen Dockerfile: upstream plus patches via images/argocd-rig/Taskfile.yaml.
           # Gescand wordt wat productie draait; versie uit overlay zodat hij niet dubbel staat.
           - name: argocd-rig

@@ -47,6 +47,7 @@ UNREACHABLE_BY_SCHEMA_WALK = {
     "components[*]/services{attachments}/config",
     "components[*]/services{persistent-storage}/config",
     "components[*]/services{temp-storage}/config",
+    "components[*]/services{web-application-firewall}/config/disabled-rules",
     "deployments[*]/components[*]/services/attachments/config",
     "deployments[*]/components[*]/services/persistent-storage",
     "deployments[*]/components[*]/services/temp-storage",

@@ -12,6 +12,8 @@ An [oauth2-proxy](https://oauth2-proxy.github.io/oauth2-proxy/) sidecar containe
 Browser → ingress → service:4180 → oauth2-proxy (sidecar) → app (localhost:app_port)
 ```
 
+The wall is not necessarily the outermost sidecar. A component that also uses the [web application firewall](web-application-firewall.md) gets that one in front, and then the Service points at the firewall while the wall's upstream becomes the firewall's port instead of the application's. Both sidecars declare a `front_port`, and the chain is built in `manifest_order`; see `apply_manifest_contributions`.
+
 1. User visits the application URL
 2. oauth2-proxy checks for a valid session cookie
 3. If no session: redirects to Keycloak login page
@@ -73,7 +75,7 @@ De regel hierboven klopt niet: de wall stuurt een sessieloze navigatie **niet** 
 When `authorization-wall` is enabled for a component:
 
 - **Deployment**: An `authorization-wall` sidecar container is added alongside the `app` container
-- **Service**: Traffic is routed to port 4180 (oauth2-proxy) instead of the application port
+- **Service**: Traffic is routed to port 4180 (oauth2-proxy) instead of the application port, unless another sidecar fronts the wall (see above)
 - **Cookie secret**: A SOPS-encrypted Kubernetes Secret with a random cookie encryption key
 
 No ingress changes are needed - the ingress routes to the service as normal.

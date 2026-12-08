@@ -44,6 +44,8 @@ from opi.services.catalog.temp_storage import TempStorageService
 from opi.services.catalog.user_env_vars import UserEnvVarsService
 from opi.services.catalog.vault import VaultService
 from opi.services.catalog.vlam import VlamService
+from opi.services.catalog.web_application_firewall import WebApplicationFirewallService
+from opi.services.services import service_entry_name
 from opi.services.services_enums import ActionEvent, ServiceEvent, ServiceType, UIEvent
 
 if TYPE_CHECKING:
@@ -59,6 +61,7 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.AUTHORIZATION_WALL: AuthorizationWallService(),
     ServiceType.METRICS_SCRAPER: MetricsScraperService(),
     ServiceType.HEALTH_CHECK: HealthCheckService(),
+    ServiceType.WEB_APPLICATION_FIREWALL: WebApplicationFirewallService(),
     ServiceType.IMAGE_REGISTRIES: ImageRegistriesService(),
     ServiceType.PERSISTENT_STORAGE: PersistentStorageService(),
     ServiceType.TEMP_STORAGE: TempStorageService(),
@@ -238,6 +241,24 @@ def manifest_services() -> list[Service]:
     """
     contributing = [s for s in SERVICES.values() if type(s).contributes_to_manifests()]
     return sorted(contributing, key=lambda s: s.manifest_order)
+
+
+def component_fronting_services(component: dict[str, Any]) -> list[Service]:
+    """The services whose sidecar sits in front of this component, outermost last.
+
+    A fronting sidecar moves the port the Service targets to its own ``front_port``, so the
+    outermost one decides which port the component is reached on. Reads the component's own
+    services list, which makes the project file enough: no deployment or rendered manifest
+    needed.
+    """
+    selected = {service_entry_name(entry) for entry in component.get("services") or []}
+    fronting = [s for s in SERVICES.values() if s.front_port is not None and s.service_type.value in selected]
+    return sorted(fronting, key=lambda s: s.manifest_order)
+
+
+def fronting_service_ports(component: dict[str, Any]) -> set[int]:
+    """Every port the sidecars in front of this component claim."""
+    return {port for service in component_fronting_services(component) if (port := service.front_port)}
 
 
 def collect_deployment_actions(project_data: dict, deployment_name: str) -> list:

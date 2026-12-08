@@ -988,6 +988,25 @@ class TestDeWallPoortLegtZichzelfUit:
         opties = self._opties({"name": "web", "ports": {"inbound": [8080, 4180]}, "services": []})
         assert opties["4180"] == "4180"
 
+    def test_the_firewall_port_says_where_it_comes_from(self) -> None:
+        options = self._opties(
+            {"name": "web", "ports": {"inbound": [8080]}, "services": ["web-application-firewall"]},
+        )
+        assert options["8095"] == "8095 (via web application firewall)"
+        assert options["8080"] == "8080"
+
+    def test_with_both_only_the_outermost_port_is_offered(self) -> None:
+        """The firewall fronts the wall, so the wall port is not reachable from outside."""
+        options = self._opties(
+            {
+                "name": "web",
+                "ports": {"inbound": [8080]},
+                "services": ["authorization-wall", "web-application-firewall"],
+            },
+        )
+        assert set(options) == {"", "8080", "8095"}
+        assert options["8095"] == "8095 (via web application firewall)"
+
 
 # --- de wildcard-peer: "geen projectlimiet" (RC-142) --------------------------------------
 

@@ -220,6 +220,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Shared Resource Warning: ACME HTTP Network Policy](shared-resource-warning-acme-network-policy.md)
 - [Uploads: een plafond, een spill naar schijf en een slot](uploads-plafond-en-slot.md)
 - [User Admin CRUD](user-admin-crud.md)
+- [Web Application Firewall](web-application-firewall.md)
 
 ## Geheimen en sleutels
 

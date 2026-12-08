@@ -1,0 +1,70 @@
+{# Het CRS-image rendert bij het opstarten zijn configuratie naar /etc/nginx,
+   /etc/modsecurity.d en /opt/owasp-crs, en die zijn van uid 101 (nginx). De pod draait
+   onder een andere uid (1001 op kind, een door de SCC toegekende uid op OpenShift), dus die
+   schrijfacties lopen op Permission denied en de sidecar start niet. Een runAsUser op de
+   container zou dat op kind oplossen maar op OpenShift door de admission geweigerd worden.
+   Daarom zet deze stap schrijfbare kopieen in emptyDir-volumes, die de fsGroup van de pod
+   krijgen; de ConfigMap met de eigen regels gaat er in dezelfde stap in, zodat de sidecar
+   geen mount binnen een mount nodig heeft. #}
+{% set waf_configmap = name ~ "-waf-conf" %}
+{% if section == 'container' %}
+        - name: web-application-firewall-seed
+          image: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311@sha256:c16ba37d087c625c310180994f7407474c32d55e09be38d2563f0f359c1ba87d
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            {# -d houdt de symlink /etc/modsecurity.d/owasp-crs naar /opt/owasp-crs heel, en
+               die wijst dus naar de kopie. Geen -a of -p: eigendom overnemen mag een
+               niet-root-gebruiker niet, en dat maakt cp luidruchtig. #}
+            - |
+              cp -dR /etc/nginx/. /seed/nginx/
+              cp -dR /etc/modsecurity.d/. /seed/modsecurity.d/
+              cp -dR /opt/owasp-crs/. /seed/owasp-crs/
+              cp /conf/rate-limit.conf /seed/nginx/conf.d/zad-rate-limit.conf
+              cp /conf/disabled-rules.conf /seed/owasp-crs/plugins/zad-disabled-rules-after.conf
+          volumeMounts:
+            - name: waf-nginx
+              mountPath: /seed/nginx
+            - name: waf-modsecurity
+              mountPath: /seed/modsecurity.d
+            - name: waf-crs
+              mountPath: /seed/owasp-crs
+            - name: waf-conf
+              mountPath: /conf
+              readOnly: true
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "200m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+{% elif section == 'volumes' %}
+        - name: waf-nginx
+          emptyDir:
+            sizeLimit: "16Mi"
+        - name: waf-modsecurity
+          emptyDir:
+            sizeLimit: "4Mi"
+        - name: waf-crs
+          emptyDir:
+            sizeLimit: "32Mi"
+        {# nginx maakt hier zijn client_temp en proxy_temp aan; zonder schrijfrecht stopt het
+           met mkdir() ... failed (13: Permission denied). Ruim, want hier buffert nginx ook
+           een upload: gemeten 128 MB in client_temp voor een body van 80 MB, en een pod die
+           over de grens gaat wordt door de kubelet verdrongen. #}
+        - name: waf-cache
+          emptyDir:
+            sizeLimit: "1Gi"
+        - name: waf-conf
+          configMap:
+            name: {{ waf_configmap | tojson }}
+{% endif %}

@@ -45,6 +45,7 @@ from opi.services.services_enums import ServiceKind, ServiceType
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 
 if TYPE_CHECKING:
+    from opi.services.catalog.base import Service
     from opi.services.catalog.config_settings import IntegerSetting
 
 logger = logging.getLogger(__name__)
@@ -1928,32 +1929,37 @@ class CrossDomainLocalComponentOptionsProvider:
         )
 
 
-WALL_PORT = 4180
+def _front_port_label(service: Service) -> str:
+    """The label of a fronting sidecar's port in a list of options.
 
-#: The label of the wall port in a list of options. Why 4180 is there belongs in the option
-#: itself and not in a help text under the field: it holds for one option and not for the
-#: field, and it is an edge case you only need to understand if you pick it.
-WALL_PORT_LABEL = f"{WALL_PORT} (via authorization wall)"
+    The explanation belongs in the option itself, not in a help text under the field.
+    """
+    return f"{service.front_port} (via {service.definition.name.lower()})"
 
 
-def _component_has_wall(component: dict[str, Any]) -> bool:
-    """Whether an authorization wall fronts this component."""
-    return any(
-        service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value for entry in component.get("services") or []
-    )
+def _component_front_port(component: dict[str, Any]) -> int | None:
+    """The port the OUTERMOST sidecar in front of this component listens on, or None.
+
+    That is the port another component actually reaches it on: a fronting sidecar moves the
+    Service to its own port, and the one with the highest ``manifest_order`` sits outermost.
+    """
+    from opi.services.registry import component_fronting_services
+
+    fronting = component_fronting_services(component)
+    return fronting[-1].front_port if fronting else None
 
 
 def _cross_domain_component_ports(component: dict[str, Any]) -> list[int]:
-    """The ports a component is reachable on: its inbound ports, plus 4180 behind the wall.
+    """The ports a component is reachable on: its inbound ports, plus the fronting one.
 
-    Same rule the precomputed union used, now per component: an authorization-wall fronts the
-    component with an oauth2-proxy on 4180, which is then the port the other side actually
-    reaches it on.
+    Same rule the precomputed union used, now per component: an authorization wall or a web
+    application firewall fronts the component with a sidecar on its own port, and that is
+    then the port the other side actually reaches it on.
     """
     ports = [port for port in (component.get("ports") or {}).get("inbound") or [] if isinstance(port, int)]
-    for entry in component.get("services") or []:
-        if service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value and WALL_PORT not in ports:
-            ports.append(WALL_PORT)
+    front_port = _component_front_port(component)
+    if front_port is not None and front_port not in ports:
+        ports.append(front_port)
     return ports
 
 
@@ -1973,7 +1979,8 @@ class CrossDomainPortOptionsProvider:
 
     options_source: ClassVar[OptionsSource | None] = OptionsSource(
         description=(
-            "De inkomende poorten van het ontvangende component, plus 4180 als daar een authorization-wall voor staat."
+            "De inkomende poorten van het ontvangende component, plus de poort van de sidecar die ervoor "
+            "staat (de authorization wall of de web application firewall)."
         ),
         endpoint="GET /api/v2/projects/{project_name}/components",
         path="components[].ports",
@@ -2037,26 +2044,30 @@ class CrossDomainPortOptionsProvider:
             empty_label=empty_label,
             choose_label="-- Kies een poort --",
             stale_suffix="(niet in de lijst)",
-            labels={str(WALL_PORT): WALL_PORT_LABEL} if self._wall_port_is_the_walls(ports) else None,
+            labels=self._front_port_labels(ports),
         )
 
-    def _wall_port_is_the_walls(self, ports: list[int]) -> bool:
-        """Whether 4180 is in this list because of the authorization wall.
+    def _front_port_labels(self, ports: list[int]) -> dict[str, str] | None:
+        """Label a port in this list that is there because a sidecar fronts the component.
 
-        A component may simply carry 4180 as an inbound port of its own, and then the label
-        "via authorization wall" is wrong, so only label it when a wall really fronts it.
+        A component may simply carry 4180 or 8095 as an inbound port of its own, and then
+        "via authorization wall" is wrong, so only label a port a fronting sidecar really
+        claims on one of the components in question.
         """
-        if WALL_PORT not in ports:
-            return False
+        from opi.services.registry import component_fronting_services
+
         source = self.yaml_data
         if _cross_domain_direction(self.yaml_path) == "outbound":
             peer = _cross_domain_peer_ref(self.row_data, self.yaml_path, self.yaml_data)
             source = _cross_domain_peer_project_data(self.yaml_data, peer.get("project")) or {}
-        return any(
-            _component_has_wall(component)
-            for component in source.get("components") or []
-            if isinstance(component, dict)
-        )
+        labels: dict[str, str] = {}
+        for component in source.get("components") or []:
+            if not isinstance(component, dict):
+                continue
+            for service in component_fronting_services(component):
+                if service.front_port in ports:
+                    labels[str(service.front_port)] = _front_port_label(service)
+        return labels or None
 
 
 def _peer_component_ports(project_data: dict[str, Any] | None, component_name: str | None) -> list[int]:
@@ -2244,6 +2255,20 @@ class HealthCheckSchemeOptionsProvider:
         ]
 
 
+class WafModeOptionsProvider:
+    """Modes of the web-application-firewall. The empty value means 'default': detect."""
+
+    # The list is fixed: every project gets these choices.
+    options_source: ClassVar[OptionsSource | None] = None
+
+    def get_options(self) -> list[dict[str, Any]]:
+        return [
+            {"value": "", "label": "Standaard (detect: alleen loggen)"},
+            {"value": "detect", "label": "Detect (alleen loggen)"},
+            {"value": "block", "label": "Block (weigeren met een 403)"},
+        ]
+
+
 class InviteApplicationUrlOptionsProvider:
     """Where the success button of an invitation points: a public URL of this project.
 
@@ -2380,6 +2405,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "WakerComponentOptionsProvider": WakerComponentOptionsProvider,
     "ImageRegistryOptionsProvider": ImageRegistryOptionsProvider,
     "HealthCheckSchemeOptionsProvider": HealthCheckSchemeOptionsProvider,
+    "WafModeOptionsProvider": WafModeOptionsProvider,
     "InviteLanguageOptionsProvider": InviteLanguageOptionsProvider,
     "InviteAuthMethodOptionsProvider": InviteAuthMethodOptionsProvider,
     "InviteApplicationUrlOptionsProvider": InviteApplicationUrlOptionsProvider,

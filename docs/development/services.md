@@ -1135,14 +1135,15 @@ def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribut
     )
 ```
 
-`ManifestContribution` has five fields with two different merge semantics:
+`ManifestContribution` has six fields with three different merge semantics:
 
 | Field | Semantics |
 |---|---|
 | `env_from_secrets` | **Additive**, appended in `manifest_order` |
 | `env_vars` | **Additive** plain (non-secret) env vars, merged into the component's own set in `manifest_order` |
 | `sidecars` | **Additive**, appended in `manifest_order` |
-| `template_vars` | **Override**, `dict.update` on the template context (auth-wall moves `service_port` 8080 to 4180) |
+| `template_vars` | **Override**, `dict.update` on the template context (health-check moves `probe_scheme` from tcp to http) |
+| `front_port` | **Chains**: the `service_port` found becomes this sidecar's upstream in `sidecar_upstreams` and `service_port` moves to the front port, so several fronting sidecars (auth wall 4180, WAF 8095) stack in `manifest_order` with the highest outermost |
 | `secret_files` | `SecretFileSpec`s the shared writer turns into SOPS secret manifests |
 
 `env_vars` is a field of its own rather than a `template_vars` entry precisely because
