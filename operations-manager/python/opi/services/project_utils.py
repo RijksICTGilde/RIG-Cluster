@@ -453,6 +453,33 @@ def encrypted_repository_password() -> str:
     return ensure_base64_age_sync(stored, settings.SOPS_AGE_PRIVATE_KEY, settings.SOPS_AGE_PUBLIC_KEY)
 
 
+def add_project_api_account(users: list[dict[str, Any]], token_hash: str | None = None) -> None:
+    """Give a new project its ``project-api`` service account, unless the member list already has it.
+
+    The account carries the API access of the project with the roles of an admin. It only
+    gets a first token when the caller RECEIVES that value, which is the case on creation
+    through the API. The portal wizard does not, so there the account stays without a token:
+    a token nobody knows is a credential nobody can use and nobody cleans up. The admin
+    issues one on the Team tab.
+    """
+    if any(member.get("name") == PROJECT_API_ACCOUNT for member in users):
+        return
+    tokens = (
+        [
+            {
+                "name": "eerste",
+                "expires": expiry_date(settings.TOKEN_MAX_DAGEN_SERVICE_ACCOUNT).isoformat(),
+                "hash": token_hash,
+            }
+        ]
+        if token_hash
+        else []
+    )
+    users.append(
+        {"type": "service-account", "name": PROJECT_API_ACCOUNT, "roles": list(PROJECT_API_ROLES), "tokens": tokens}
+    )
+
+
 async def generate_self_service_project_yaml(project_data: Any, *, api_token: str | None = None) -> str:  # noqa: ANN401  # a project-file value
     """Build the project file for a self-service creation, as a YAML string.
 
@@ -470,11 +497,6 @@ async def generate_self_service_project_yaml(project_data: Any, *, api_token: st
     # The first credential of this project: a token of the ``project-api`` service account.
     # Only the hash goes into the file (schema version 2.12), so the value cannot be read
     # back afterwards and the caller is the one that has to keep it.
-    #
-    # Only when the caller actually RECEIVES that value, which is the case on creation
-    # through the API. The wizard does not receive it, so there the account stays without a
-    # token: a token nobody knows is a credential nobody can use and nobody cleans up. The
-    # admin issues one on the Team tab.
     token_hash = hash_of(api_token) if api_token else None
 
     repo_password = encrypted_repository_password()
@@ -594,26 +616,7 @@ async def generate_self_service_project_yaml(project_data: Any, *, api_token: st
                 chosen = sorted(role.value for role in roles_from_value(role_value))
                 users.append({"email": email.strip(), "roles": chosen or list(PROJECT_API_ROLES)})
 
-    # The service account carrying the API access of this project, with the roles of an
-    # admin: it opens the whole write side.
-    users.append(
-        {
-            "type": "service-account",
-            "name": PROJECT_API_ACCOUNT,
-            "roles": list(PROJECT_API_ROLES),
-            "tokens": (
-                [
-                    {
-                        "name": "eerste",
-                        "expires": expiry_date(settings.TOKEN_MAX_DAGEN_SERVICE_ACCOUNT).isoformat(),
-                        "hash": token_hash,
-                    }
-                ]
-                if token_hash
-                else []
-            ),
-        }
-    )
+    add_project_api_account(users, token_hash)
     project_config["users"] = users
 
     # Handle multiline password with literal block scalar
