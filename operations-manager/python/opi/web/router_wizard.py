@@ -58,7 +58,7 @@ from opi.services.project_file_handler import merge_staged_attachments
 from opi.services.project_roles import CREATOR_ROLES
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError, validate_project_schema
 from opi.services.project_store import ConflictError
-from opi.services.project_utils import apply_literal_scalars
+from opi.services.project_utils import add_project_api_account, apply_literal_scalars
 from opi.services.schema_migration import normalize_service_entries
 from opi.services.services import merge_config_advice
 from opi.utils.csrf import reject_misfired_form_get
@@ -2469,6 +2469,9 @@ async def _start_project_creation(
 
     # Ensure multiline AGE-encrypted values use literal block scalars
     apply_literal_scalars(data)
+
+    # The same API account as a creation through the API, without a token: the wizard hands none out.
+    add_project_api_account(data.setdefault("users", []))
 
     # A new project can be created in a state that already asks for an approval, so creating it
     # records that request, with the same function as the edit wizard.
