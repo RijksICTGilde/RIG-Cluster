@@ -4,6 +4,7 @@ Four cases run through most of this: no fronting sidecar, the authorization wall
 firewall only, and both. Those four are what the chain exists for.
 """
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,6 +19,10 @@ from opi.services.project_validation import ProjectIntegrityError, validate_proj
 from opi.services.registry import component_fronting_services, fronting_service_ports, get_service
 from opi.services.services_enums import ServiceType
 from pydantic import ValidationError
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+FEATURE_DOC = REPO_ROOT / "features/web-application-firewall.md"
+SERVICE_HELP = Path(__file__).resolve().parents[1] / "opi/services/catalog/web_application_firewall/help.md"
 
 WALL = ServiceType.AUTHORIZATION_WALL.value
 WAF = ServiceType.WEB_APPLICATION_FIREWALL.value
@@ -252,6 +257,26 @@ def test_the_sidecar_runs_on_writable_copies_of_the_image_configuration() -> Non
         "/var/cache/nginx",
     ]
     assert sidecar["securityContext"]["readOnlyRootFilesystem"] is False
+
+
+def test_the_seed_and_the_sidecar_pin_the_same_image_by_digest() -> None:
+    """Two templates name the image; a bump that updates only one of them would seed the
+    configuration of one version into a sidecar running another."""
+    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
+    pod = deployment["spec"]["template"]["spec"]
+    seed = next(c for c in pod["initContainers"] if c["name"] == "web-application-firewall-seed")
+    sidecar = next(c for c in pod["containers"] if c["name"] == "web-application-firewall")
+    assert seed["image"] == sidecar["image"]
+    assert "@sha256:" in sidecar["image"]
+
+
+@pytest.mark.parametrize("doc", [FEATURE_DOC, SERVICE_HELP], ids=["feature-doc", "service-help"])
+def test_no_text_promises_a_request_value_in_the_log(doc: Path) -> None:
+    """The image keeps every request value out of its logs, so no text may tell a tenant to
+    guard against one landing there."""
+    text = doc.read_text(encoding="utf-8")
+    for claim in ("hele waarde van het geraakte", "dan staat dat geheim in de log", "Matched Data"):
+        assert claim not in text, f"{doc.name} still claims a request value is logged: {claim}"
 
 
 def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
