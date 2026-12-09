@@ -1,0 +1,17 @@
+name: 'Install pinned tools'
+description: >-
+  Installeert gereedschap in de versie uit .tool-versions, met een sha256-controle per
+  artefact uit .tool-checksums. De enige weg: een curl met een versie in zijn URL is
+  onzichtbaar voor Renovate, en daardoor liepen kind en kubectl in CI twee minors achter.
+inputs:
+  tools:
+    description: 'Namen zoals .tool-versions ze schrijft, gescheiden door spaties (age sops kustomize task kind kubectl)'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install ${{ inputs.tools }}
+      shell: bash
+      run: |
+        root="$(cd "${{ github.action_path }}/../../.." && pwd)"
+        python3 "$root/scripts/install_tools.py" ${{ inputs.tools }} --bin "$RUNNER_TEMP/zad-tools"

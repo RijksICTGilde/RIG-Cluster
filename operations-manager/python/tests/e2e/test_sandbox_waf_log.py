@@ -23,6 +23,7 @@ import pytest
 from tests.e2e.conftest import FORGEJO_VERIFY_SSL, SANDBOX_TEST_USER
 from tests.e2e.helpers import cluster
 from tests.e2e.helpers.lifecycle import CreatedProject, create_project_with_services
+from tests.image_pins import declared_platform_image
 
 logger = logging.getLogger(__name__)
 
@@ -129,7 +130,9 @@ def test_the_sidecar_runs_the_pinned_image_with_its_rules_loaded(waf_project: Cr
         container["name"]: container["image"]
         for container in cluster.get_json_strict("get", "pod", pod, "-n", namespace)["spec"]["containers"]
     }
-    assert "@sha256:" in images["web-application-firewall"], images
+    # Exactly the reference in catalog/web_application_firewall/images.yaml, not just any
+    # digest: that file is the one place the version lives (features/renovate.md).
+    assert images["web-application-firewall"] == declared_platform_image("web-application-firewall"), images
     logger.info("Firewall sidecar image: %s", images["web-application-firewall"])
 
     check = _exec(namespace, pod, "nginx", "-t", "-g", "error_log stderr notice;")
@@ -246,3 +249,60 @@ def test_the_chain_shows_the_wall_and_still_blocks_an_attack(chain_project: Crea
     assert ids, f"No rule hit in block:\n{logs[-2000:]}"
     assert MARKER not in logs, [line for line in logs.splitlines() if MARKER in line]
     logger.info("Rule ids in block: %s", sorted(set(ids)))
+
+
+def test_the_wall_sidecar_runs_the_image_from_its_images_yaml(chain_project: CreatedProject) -> None:
+    """The authorization wall runs exactly the oauth2-proxy from its own images.yaml.
+
+    The pin used to sit in the sidecar template, where no Renovate manager reads it, and so
+    oauth2-proxy stayed on v7.7.1 while CVE-2026-40575 went by.
+    """
+    namespace = _namespace(chain_project.name)
+    assert cluster.wait_for(lambda: "authorization-wall" in cluster.pod_container_names(namespace), timeout=900.0), (
+        f"No wall sidecar appeared in {namespace}"
+    )
+    pod = _waf_pod(chain_project.name)
+    images = {
+        container["name"]: container["image"]
+        for container in cluster.get_json_strict("get", "pod", pod, "-n", namespace)["spec"]["containers"]
+    }
+
+    assert images["authorization-wall"] == declared_platform_image("oauth2-proxy"), images
+    logger.info("Wall sidecar image: %s", images["authorization-wall"])
+
+
+def test_the_wall_answers_a_sessionless_request_without_ever_passing_it_on(
+    chain_project: CreatedProject,
+) -> None:
+    """A fetch gets a 401, a stylesheet gets a 401, and the CVE-2026-40575 request never
+    reaches the app.
+
+    That CVE let a crafted `X-Forwarded-Uri` slip past `--skip-auth-regex`. We set neither
+    that flag nor `--reverse-proxy`, so the header is ignored, and this measures it instead
+    of assuming it.
+    """
+    url = _public_url(chain_project.name)
+
+    with httpx.Client(verify=FORGEJO_VERIFY_SSL, timeout=30.0, follow_redirects=False) as client:
+        navigation = client.get(url)
+        api = client.get(f"{url}api/status")
+        stylesheet = client.get(f"{url}static/app.css")
+        forwarded = client.get(url, headers={"X-Forwarded-Uri": "/api/status"})
+
+    # 403 and not 200: oauth2-proxy serves the sign-in page with the upstream status code
+    # (`SignInPage(rw, req, http.StatusForbidden)` in oauthproxy.go), in 7.7.1 as well as in
+    # 7.15.6. A browser renders the card all the same.
+    assert navigation.status_code == 403, navigation.status_code
+    assert "<title>Inloggen</title>" in navigation.text, navigation.text[:400]
+
+    logger.info(
+        "api -> %s, stylesheet -> %s, X-Forwarded-Uri -> %s",
+        api.status_code,
+        stylesheet.status_code,
+        forwarded.status_code,
+    )
+    assert api.status_code == 401, f"a sessionless fetch has to get a 401, got {api.status_code}"
+    assert stylesheet.status_code == 401, f"a sessionless stylesheet has to get a 401, got {stylesheet.status_code}"
+    assert forwarded.status_code != 200, (
+        f"X-Forwarded-Uri reached the application: {forwarded.status_code} {forwarded.text[:300]}"
+    )

@@ -10,6 +10,9 @@ version: '3'
 dotenv: ['.env', '.env-taskfile-{{.CLUSTER_TYPE}}', '{{if not .CLUSTER_TYPE}}.env-taskfile-current{{end}}']
 
 vars:
+  # De node-image van het sandboxcluster; gelijk aan bootstrap/sandbox/kind-config.yaml,
+  # wat tests/test_test_images_follow_pins.py afdwingt.
+  # renovate: datasource=docker depName=kindest/node extractVersion=^v(?<version>.+)$
   KIND_VERSION: 1.32.0
   # Cluster configuration - can be overridden by .env-taskfile-current or environment variables
   KIND_CLUSTER_NAME: '{{default "rig-sandbox" .KIND_CLUSTER_NAME}}'
@@ -963,7 +966,7 @@ tasks:
           exit 0
         fi
 
-        echo "📦 Installing CloudNativePG operator v1.30.2..."
+        echo "📦 Installing CloudNativePG operator..."
         {{.KUBECTL}} apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
         echo ""
@@ -4270,6 +4273,7 @@ tasks:
     vars:
       CNI: '{{default "kindnet" .CNI}}'
       NETPOL_CLUSTER: '{{default "rig-netpol-meting" .NETPOL_CLUSTER}}'
+      # renovate: datasource=github-tags depName=projectcalico/calico
       CALICO_VERSION: '{{default "v3.28.2" .CALICO_VERSION}}'
     preconditions:
       - sh: command -v envsubst

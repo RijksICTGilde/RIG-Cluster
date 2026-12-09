@@ -99,15 +99,13 @@ data:
 
     LOG_TO_FILE=false
 
-    # Sleep-mode: pull the published waker image, same tag as production and as the code
-    # default, so a fresh sandbox works without anyone building anything first. Pinning
-    # a sandbox-only tag here made this the only place pointing at a tag that does not
-    # exist on ghcr, which fails the pull with a 403 rather than something that reads as
-    # "missing". Publish a new waker with `task publish-waker` instead.
-    # A short sweep interval keeps the sleep/wake cycle observable for the sandbox E2E.
+    # Geen SLEEP_MODE_WAKER_IMAGE: de default uit catalog/sleep_mode/images.yaml is de
+    # gepubliceerde image, en die werkt hier zonder dat iemand eerst iets bouwt. Een
+    # sandbox-eigen tag hier was de enige plek die naar een tag wees die niet op ghcr
+    # bestaat, wat de pull op een 403 laat vallen. Publiceren met `task publish-waker`.
+    # Een kort sweep-interval houdt de slaap-wakker-cyclus zichtbaar voor de sandbox-E2E.
     SLEEP_MODE_SCHEDULER_ENABLED=true
     SLEEP_MODE_SWEEP_MINUTES=1
-    SLEEP_MODE_WAKER_IMAGE=ghcr.io/minbzk/base-images/zad-waker:latest
 
     # Back-uppods op :latest en niet op de gepinde digest uit de code: task
     # build-backup-image bouwt deze image lokaal en laadt hem onder die tag in kind.

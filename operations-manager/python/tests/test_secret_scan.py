@@ -988,6 +988,15 @@ def test_every_script_parses_on_the_oldest_python_the_hook_may_meet() -> None:
     assert broken == [], f"not parseable on python {floor[0]}.{floor[1]}:\n" + "\n".join(broken)
 
 
+def _install_tools_requests(job: dict) -> list[str]:
+    """Extract the tools input from every install-tools step."""
+    return [
+        str(step["with"]["tools"])
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("./.github/actions/install-tools")
+    ]
+
+
 def test_ci_scans_the_whole_tree_and_not_the_diff() -> None:
     """Layer 2, the one that binds: it knows no ``--no-verify``.
 
@@ -1001,7 +1010,7 @@ def test_ci_scans_the_whole_tree_and_not_the_diff() -> None:
     assert any("scripts/scan-secrets.py" in command for command in commands)
     assert not any("--files" in command for command in commands)
     # age-keygen has to be there, or every placeholder in the suite becomes a finding.
-    assert any("age" in command for command in commands)
+    assert any(re.search(r"\bage\b", tools) for tools in _install_tools_requests(job))
     # On every pull request, and on a push. Which branches the push covers is a choice that may
     # change; that it covers main is not, because that is where a merge lands. A push filter that
     # is absent altogether means every branch, which is wider and therefore also fine.
@@ -1033,7 +1042,7 @@ def test_the_history_job_runs_weekly_and_not_on_a_pull_request() -> None:
     commands = [step.get("run", "") for step in job["steps"]]
     assert any("scripts/scan-secrets.py --history" in command for command in commands)
     # age-keygen has to be there, or every placeholder in the history becomes a finding.
-    assert any("age" in command for command in commands)
+    assert any(re.search(r"\bage\b", tools) for tools in _install_tools_requests(job))
 
 
 def test_every_flag_the_docs_hand_an_operator_exists_on_the_scanner() -> None:

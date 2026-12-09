@@ -40,6 +40,7 @@ from opi.services.catalog.vault import (
 from opi.services.registry import get_service
 from opi.services.services_enums import ServiceType
 from opi.utils.naming import SHARED_VAULT_SECRET_NAME
+from tests.platform_image_fixtures import TEST_IMAGES
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -68,7 +69,7 @@ BASE: dict[str, Any] = {
 #: include a template without calling the service.
 VAULT_VARS: dict[str, Any] = {
     "address": "http://openbao.rig-system.svc.cluster.local:8200",
-    "image": "openbao/openbao:2.7.2",
+    "image": TEST_IMAGES["openbao"],
     "jwt_mount": "jwt",
     "kv_mount": "kv",
     "namespace": "zad/sample",

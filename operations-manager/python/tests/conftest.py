@@ -35,6 +35,7 @@ from sqlalchemy import Engine, create_engine, text
 from tests.docker_runtime import DockerError, container_state, docker
 from tests.image_pins import REPO_ROOT, pinned_image
 from tests.kubectl_probe import kubectl_arrangement_for
+from tests.platform_image_fixtures import IMAGE_SETTINGS, TEST_IMAGES
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
@@ -343,6 +344,21 @@ def stub_platform_repo_sync(monkeypatch: pytest.MonkeyPatch) -> None:
         return None
 
     monkeypatch.setattr("opi.runtime.tasks.task_handlers_operations.sync_platform_repos", nothing)
+
+
+@pytest.fixture(autouse=True)
+def platform_images_for_tests() -> Any:
+    """Let every render and every setting use the test versions instead of the real ones."""
+    from opi.core.config import settings
+
+    # Its own context and not the `monkeypatch` fixture: that fixture would then exist for
+    # every test, and its undo runs after `reset_kubectl_singleton` closes the cluster gate,
+    # which leaves the gate's subprocess wrapper in place for the rest of the session.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("opi.core.platform_images.platform_images", lambda: dict(TEST_IMAGES))
+        for setting, key in IMAGE_SETTINGS.items():
+            mp.setattr(settings, setting, TEST_IMAGES[key])
+        yield
 
 
 @pytest.fixture(autouse=True)

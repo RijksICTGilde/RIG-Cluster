@@ -2,7 +2,7 @@ name: Renovate
 
 on:
   schedule:
-    - cron: '0 6 * * *'  # Dagelijks 6:00 UTC: prHourlyLimit laat per run maar 3 PR's door
+    - cron: '0 6 * * *'  # Dagelijks 6:00 UTC: prHourlyLimit laat per run maar 20 PR's door
   workflow_dispatch:
     inputs:
       logLevel:
@@ -28,14 +28,17 @@ env:
     api.github.com:443
     astral.sh:443
     auth.docker.io:443
+    cdn.dl.k8s.io:443
     cdn01.quay.io:443
     cdn02.quay.io:443
     cdn03.quay.io:443
     codeload.github.com:443
+    dl.k8s.io:443
     files.pythonhosted.org:443
     ghcr.io:443
     github.com:443
     index.docker.io:443
+    kind.sigs.k8s.io:443
     mirror.gcr.io:443
     objects.githubusercontent.com:443
     pkg-containers.githubusercontent.com:443
@@ -75,8 +78,10 @@ jobs:
           LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
           RENOVATE_REPOSITORIES: RijksICTGilde/RIG-Cluster
           RENOVATE_PLATFORM: github
-          # Het enige commando dat postUpgradeTasks mag draaien. Het schrijft de sha256-sommen
-          # bij een opgehoogde versie mee, want anders faalt de bouw op `sha256sum -c`.
-          RENOVATE_ALLOWED_COMMANDS: '["^python3 scripts/renovate_checksums\\.py$"]'
+          # De enige commando's die postUpgradeTasks mag draaien. Het eerste schrijft de
+          # sha256-sommen bij een opgehoogde versie mee, want anders faalt de bouw op
+          # `sha256sum -c` of weigert de install-action de download. Het tweede schrijft de
+          # gevendorde frontend-bestanden bij de npm-versie die de lockfile oploste.
+          RENOVATE_ALLOWED_COMMANDS: '["^python3 scripts/renovate_checksums\\.py$", "^python3 scripts/vendor_static\\.py$"]'
         with:
           token: ${{ secrets.RENOVATE_TOKEN }}

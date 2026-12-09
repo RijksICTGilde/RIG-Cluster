@@ -12,7 +12,7 @@ spec:
   activeDeadlineSeconds: 120
   containers:
     - name: kopia
-      image: ghcr.io/minbzk/base-images/kopia:latest
+      image: {{ image('kopia') }}
       imagePullPolicy: IfNotPresent
       command:
         - /bin/sh

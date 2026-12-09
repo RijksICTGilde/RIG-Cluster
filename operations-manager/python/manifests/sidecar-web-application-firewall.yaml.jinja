@@ -5,7 +5,7 @@
 {% set waf_configmap = name ~ "-waf-conf" %}
 {% if section == 'container' %}
         - name: web-application-firewall
-          image: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311-zad-2026.12.09.1110-99e9765f@sha256:23ddc847884085fb700e6940c80b1f3270e9d3256e9e606b165d2698081a5c6c
+          image: {{ image('web-application-firewall') }}
           env:
             - name: PORT
               value: {{ waf_port | string | tojson }}

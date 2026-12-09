@@ -56,6 +56,20 @@ def _steps_that_run(workflow: dict, job: str | None = None) -> list[str]:
     ]
 
 
+def _install_tools_requests(workflow: dict, job: str) -> list[str]:
+    """The ``tools`` input of every active ``install-tools`` step in this job.
+
+    Since RC-566 a curl in the job's own ``run:`` is not how age or sops gets there; this
+    is the one action that installs them, checked against ``.tool-checksums``.
+    """
+    return [
+        str(step["with"]["tools"])
+        for step in workflow["jobs"][job]["steps"]
+        if str(step.get("uses", "")).startswith("./.github/actions/install-tools")
+        and str(step.get("if", "true")).strip().lower() not in {"false", "${{ false }}"}
+    ]
+
+
 def test_ci_installs_age_and_sops_so_the_rotation_guards_actually_run() -> None:
     """A skip reads as green, and the rotation guards are exactly what must not go quiet.
 
@@ -65,26 +79,21 @@ def test_ci_installs_age_and_sops_so_the_rotation_guards_actually_run() -> None:
 
     The job matters as much as the install. Measured: with both install steps moved from ``test``
     to ``license-check`` a sweep over all jobs stays green, while the test job has neither binary
-    and 168 rotation tests skip under a summary that says passed.
+    and 168 rotation tests skip under a summary that says passed. Which tool is pinned to which
+    version, and that the download is checksum-verified, is `scripts/install_tools.py`'s own
+    contract (see test_workflow_tool_pins.py and test_ci_sops_install.py); this guards only that
+    the job actually asks for both.
     """
     workflow = yaml.safe_load((_WORKFLOWS / "ci.yml").read_text())
-    # A step behind a falsy condition installs nothing, and reading only the "run" lines would
-    # call that wired up.
-    installs = _steps_that_run(workflow, job="test-shard")
+    requested = _install_tools_requests(workflow, "test-shard")
 
-    assert any(re.search(r"\bage\b", command) for command in installs), (
+    assert any(re.search(r"\bage\b", tools) for tools in requested), (
         "the job 'test' must install age: without it the three rotation test modules skip whole, "
         "and a skip reads as green"
     )
-    assert any("sops" in command and "chmod +x" in command for command in installs)
-    dockerfile = (_REPO_ROOT / "operations-manager" / "Dockerfile").read_text()
-    pinned = re.search(r"ARG SOPS_VERSION=(v[\d.]+)", dockerfile)
-    assert pinned is not None
-    assert any(pinned.group(1) in command for command in installs), (
-        f"CI must install the same sops as the image ({pinned.group(1)})"
-    )
-    assert any("sops" in command and "sha256sum -c" in command for command in installs), (
-        "the sops download must be checked against a pinned sha256"
+    assert any(re.search(r"\bsops\b", tools) for tools in requested), (
+        "the job 'test' must install sops: without it every test that rotates a real SOPS file "
+        "skips, and a skip reads as green"
     )
 
 

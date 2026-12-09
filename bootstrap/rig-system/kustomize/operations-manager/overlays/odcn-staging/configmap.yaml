@@ -94,8 +94,6 @@ data:
     # Geen REGISTRY_*: de registry-organisatie rig/zad is die van productie. Zonder
     # REGISTRY_URL staat de image-upload uit.
 
-    SLEEP_MODE_WAKER_IMAGE=rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-waker:latest
-
     # Registratie-endpoint voor Fundament-installaties (features/fundament-registratie.md).
     # Code, TransIP-token, client-secret en ACME-adres staan in de env-secret. De echte
     # Let's Encrypt: een installatie vertrouwt een certificaat van de staging niet.

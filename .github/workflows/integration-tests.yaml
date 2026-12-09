@@ -66,6 +66,8 @@ permissions:
 # De drie rust-endpoints zijn van setup-rust-toolchain: elke job die `uv sync` doet bouwt
 # de vendored pyrage, en haalt daarvoor de toolchain en de crates op.
 env:
+  # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+  UV_VERSION: '0.13.1'
   HARDEN_ENDPOINTS: |
     *.actions.githubusercontent.com:443
     *.blob.core.windows.net:443
@@ -121,7 +123,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -174,7 +176,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -232,7 +234,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -267,7 +269,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -286,15 +288,13 @@ jobs:
       # pwgen voor de wegwerpwachtwoorden van de containers, Task omdat de groep via de
       # Taskfile start: een tweede opstartroute in deze job zou stil kunnen afwijken van
       # wat een ontwikkelaar draait. yq en docker staan al op de runner.
-      - name: Install pwgen and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'task'
+      - name: Install pwgen
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          task --version
 
       # KEYCLOAK_LIVE_REQUIRED maakt een ontbrekende KEYCLOAK_IMAGE_TEST_URL een FOUT in
       # plaats van een skip. Zonder dat zou deze job groen zijn terwijl de hele groep
@@ -323,7 +323,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -343,15 +343,13 @@ jobs:
       # het wachtwoord van de wegwerpcontainer, en Task omdat de groep via de Taskfile
       # start: een tweede opstartroute hier zou stil kunnen afwijken van wat een
       # ontwikkelaar draait.
-      - name: Install pwgen, the psql client and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'task'
+      - name: Install pwgen and the psql client
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen postgresql-client
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          task --version
 
       # POSTGRES_LIVE_REQUIRED maakt een ontbrekende POSTGRES_LIVE_DSN een FOUT in plaats
       # van een skip. Zonder dat zou deze job groen zijn terwijl de groep zichzelf oversloeg.
@@ -379,7 +377,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -395,15 +393,13 @@ jobs:
         working-directory: operations-manager/python
         run: uv sync --all-groups
 
-      - name: Install pwgen and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'task'
+      - name: Install pwgen
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          task --version
 
       - name: Run the minio_live group against the pinned image
         env:
@@ -429,7 +425,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -445,15 +441,13 @@ jobs:
         working-directory: operations-manager/python
         run: uv sync --all-groups
 
-      - name: Install pwgen and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'task'
+      - name: Install pwgen
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          task --version
 
       - name: Run the forgejo_live group against the pinned image
         env:
@@ -479,7 +473,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -498,19 +492,9 @@ jobs:
       # kind en kubectl voor het wegwerpcluster, en Task omdat de groep via de Taskfile
       # start: een tweede opstartroute in deze job zou stil kunnen afwijken van wat een
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
-      - name: Install kind, kubectl and Task
-        run: |
-          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
-          chmod +x kind
-          sudo mv kind /usr/local/bin/kind
-          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          kind version && kubectl version --client && task --version
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'kind kubectl task'
 
       # De node-image komt uit de pin in bootstrap/sandbox/kind-config.yaml; de taak leest
       # hem daar. tests/test_test_images_follow_pins.py bewaakt dat.
@@ -550,7 +534,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -569,19 +553,9 @@ jobs:
       # kind en kubectl voor het wegwerpcluster, en Task omdat de groep via de Taskfile
       # start: een tweede opstartroute in deze job zou stil kunnen afwijken van wat een
       # ontwikkelaar draait. yq, jq, envsubst en docker staan al op de runner.
-      - name: Install kind, kubectl and Task
-        run: |
-          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
-          chmod +x kind
-          sudo mv kind /usr/local/bin/kind
-          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          kind version && kubectl version --client && task --version
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'kind kubectl task'
 
       - name: Set up the throwaway cluster
         run: task test-cluster-up
@@ -620,7 +594,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -637,21 +611,13 @@ jobs:
         run: uv sync --all-groups
 
       # Dezelfde tools als andere live jobs, plus kind en kubectl voor het cluster.
-      - name: Install pwgen, kind, kubectl and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'kind kubectl task'
+      - name: Install pwgen
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
-          chmod +x kind
-          sudo mv kind /usr/local/bin/kind
-          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          kind version && kubectl version --client && task --version
 
       - name: Set up the throwaway cluster
         run: task test-cluster-up
@@ -692,7 +658,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - name: Set up Python
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -709,39 +675,19 @@ jobs:
         run: uv sync --all-groups
 
       # Dezelfde tools als startup-live: de opstelling is dezelfde task.
-      - name: Install pwgen, kind, kubectl and Task
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'kind kubectl task'
+      - name: Install pwgen
         run: |
           sudo apt-get update
           sudo apt-get install -y pwgen
-          curl -fsSL --retry 3 --retry-all-errors -o kind https://kind.sigs.k8s.io/dl/v0.24.0/kind-linux-amd64
-          chmod +x kind
-          sudo mv kind /usr/local/bin/kind
-          curl -fsSLO --retry 3 --retry-all-errors "https://dl.k8s.io/release/v1.32.0/bin/linux/amd64/kubectl"
-          chmod +x kubectl
-          sudo mv kubectl /usr/local/bin/kubectl
-          curl -fsSL --retry 3 --retry-all-errors -o task.tar.gz \
-            https://github.com/go-task/task/releases/download/v3.54.0/task_linux_amd64.tar.gz
-          tar -xzf task.tar.gz task
-          sudo mv task /usr/local/bin/task
-          kind version && kubectl version --client && task --version
 
       # Creating a project generates its AGE key pair and encrypts with SOPS, so OPI needs
       # both binaries; the same steps as jobs.test-shard in ci.yml.
-      - name: Install age
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
-          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
-          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
-          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
-          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
-          age --version
-      - name: Install sops
-        run: |
-          curl -fsSL --retry 3 --retry-all-errors -o /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  /tmp/sops" | sha256sum -c -
-          chmod +x /tmp/sops
-          sudo mv /tmp/sops /usr/local/bin/sops
-          sops --version --disable-version-check
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'age sops'
 
       - name: Set up the throwaway cluster
         run: task test-cluster-up

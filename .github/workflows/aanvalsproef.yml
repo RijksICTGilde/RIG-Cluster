@@ -19,6 +19,8 @@ permissions:
   contents: read
 
 env:
+  # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+  UV_VERSION: '0.13.1'
   # De runner staat op egress-policy: block, dus alles buiten deze lijst wordt tegengehouden
   # en als annotatie gemeld. Komt er een stap bij die iets anders ophaalt, dan staat het
   # endpoint in die annotatie en hoort het hier. Zie SECURITY.md.
@@ -69,7 +71,7 @@ env:
     results-receiver.actions.githubusercontent.com:443
     static.crates.io:443
     static.rust-lang.org:443
-  # renovate: datasource=github-releases depName=projectdiscovery/nuclei
+  # renovate: datasource=github-releases depName=projectdiscovery/nuclei extractVersion=^v(?<version>.+)$
   NUCLEI_VERSION: 3.11.1
   # Kyverno 1.19.2 draagt nog drie advisories waarvoor geen enkele release een fix heeft:
   # GHSA-459x-q9hg-4gpq, GHSA-cvq5-hhx3-f99p en GHSA-qr4g-8hrp-c4rw. Dat is de vorm van
@@ -86,10 +88,8 @@ env:
   #        dan een Policy aanmaken, en daarmee is GHSA-cvq5-hhx3-f99p wel bereikbaar. Die
   #        ClusterRole hoort er dan uit. tests/test_aanvalsproef.py laat deze regel verlopen.
   # vervalt: 2027-04-01
-  # renovate: datasource=github-releases depName=kyverno/kyverno
+  # renovate: datasource=github-releases depName=kyverno/kyverno extractVersion=^v(?<version>.+)$
   KYVERNO_VERSION: 1.19.2
-  # renovate: datasource=github-releases depName=kubernetes-sigs/kind
-  KIND_VERSION: 0.24.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -109,7 +109,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
@@ -135,14 +135,9 @@ jobs:
       # zonder cluster, database of Keycloak. Auth staat AAN, zodat de ongeauthenticeerde
       # scan het echte oppervlak achter de inlogmuur ziet.
       # De testserver maakt bij het opstarten een AGE-sleutelpaar aan.
-      - name: Install age
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/age.tar.gz" https://github.com/FiloSottile/age/releases/download/v1.3.1/age-v1.3.1-linux-amd64.tar.gz
-          echo "bdc69c09cbdd6cf8b1f333d372a1f58247b3a33146406333e30c0f26e8f51377  $RUNNER_TEMP/age.tar.gz" | sha256sum -c -
-          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/age.tar.gz"
-          sudo install -m 0755 "$RUNNER_TEMP/age/age" /usr/local/bin/age
-          sudo install -m 0755 "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/age-keygen
-          age --version
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'age'
 
       - name: Zet het doelwit op
         working-directory: operations-manager/python
@@ -224,11 +219,9 @@ jobs:
           echo "$UITKOMST" | grep -q "pass: 5, fail: 4" \
             || { echo "verwacht 5 geslaagd en 4 gefaald: de policies meten niet meer wat ze beloven"; exit 1; }
 
-      - name: Install Kind
-        run: |
-          curl -sSLo ./kind "https://kind.sigs.k8s.io/dl/v${KIND_VERSION}/kind-linux-amd64"
-          chmod +x ./kind
-          sudo mv ./kind /usr/local/bin/kind
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'kind'
 
       - name: Maak het cluster
         run: kind create cluster --name rig-admission-audit --wait 120s

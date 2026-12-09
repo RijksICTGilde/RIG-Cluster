@@ -11,7 +11,7 @@ en `.tool-versions`.
 |---|---|
 | Configuratie | `renovate.json` op de root |
 | Workflow | `.github/workflows/renovate.yml` |
-| Schema | dagelijks 6:00 UTC (per run maximaal 3 nieuwe PR's door `prHourlyLimit`), plus `workflow_dispatch`. Alleen de cron: GitHub start hem soms uren later, en een `schedule` in `renovate.json` zou dan elke branch tegenhouden |
+| Schema | dagelijks 6:00 UTC (per run maximaal 20 nieuwe PR's door `prHourlyLimit`, met `prConcurrentLimit` van 10 als echte rem), plus `workflow_dispatch`. Alleen de cron: GitHub start hem soms uren later, en een `schedule` in `renovate.json` zou dan elke branch tegenhouden |
 | Token | repository secret `RENOVATE_TOKEN` |
 | Dashboard | GitHub-issue "Dependency Dashboard" in `RijksICTGilde/RIG-Cluster` |
 
@@ -31,10 +31,14 @@ andere workflows, waardoor `ci.yml` niet op de Renovate-PR's zou draaien.
 | Kubernetes-manifesten | `image:` in `infrastructure/`, `bootstrap/` | `kubernetes` |
 | Kustomize-overlays | `newName` + `newTag` in `infrastructure/`, `bootstrap/` | `kustomize` |
 | GitHub Actions | `.github/workflows/*.yml` | `github-actions` |
-| Tools | `.tool-versions` | `asdf` + custom managers voor `task` en `mc` |
+| Tools | `.tool-versions` | `asdf`, plus de generieke annotatie voor wat `asdf` niet kent (`age`, `task`, `mc`) |
+| Gereedschap in CI | `.github/actions/install-tools` installeert uit `.tool-versions` | zie "CI installeert uit `.tool-versions`" |
+| Images die OPI uitrolt | `opi/services/catalog/<dienst>/images.yaml` | custom manager |
+| Gevendorde frontend-JS | `operations-manager/python/static/js/package.json` | `npm` |
 | Remote kustomize-resources | versies in de raw.githubusercontent-URL's | custom manager |
 | Taskfile | de CNPG-URL (patch en het `release-X.Y`-segment), de snapshot-CRD-URL, de argocd-operator-versie | custom manager |
-| kind-node | `bootstrap/sandbox/kind-config.yaml` | custom manager |
+| kind-node | `bootstrap/sandbox/kind-config.yaml` en `vars.KIND_VERSION` in de Taskfile | custom manager + annotatie |
+| Alles met een `# renovate:`-annotatie | elk yaml-bestand, de Taskfiles, `scripts/*.sh` | generieke custom manager |
 | Versies in een Dockerfile-ARG | `ARG <NAAM>_VERSION` met een `# renovate:`-annotatie | preset `customManagers:dockerfileVersions` |
 | De themajar van keycloak-zad | de versie in de download-URL | custom manager |
 
@@ -94,10 +98,110 @@ ARG <NAAM>_VERSION=<versie>
   `^kustomize/v(?<version>.+)$` of `^v(?<version>.+)$` als de ARG de `v` niet meeschrijft.
 - `versioning` is nodig als de versie geen semver is. `minio/mc` tagt met
   `RELEASE.<datum>`, dus daar staat een `regex:`-versioning op de regel.
-- `.tool-versions` kent dezelfde annotatie, via een eigen custom manager.
 
-Een tool dat in meer dan een bestand staat (sops, kopia, mc) gaat via `packageRules` in een
-enkele PR, want een halve ophoging laat de checksumcontrole in het andere bestand omvallen.
+Een tool dat in meer dan een bestand staat (sops, kustomize, kubectl, yq, kopia, mc,
+oauth2-proxy, openbao, rig-backup, trivy, de kind-node) gaat via `packageRules` in een
+enkele PR, want een halve ophoging laat de checksumcontrole of een gelijkheidstest in het
+andere bestand omvallen.
+
+## Dezelfde annotatie buiten een Dockerfile
+
+Sinds RC-566 geldt die annotatie overal: in elk yaml-bestand, in de Taskfiles en in
+`scripts/*.sh`. Een generieke custom manager leest hem, en de regel ERONDER draagt de
+versie. Waar op die regel de versie staat maakt niet uit: in een image-ref, achter een
+`=`, of in een Task-default.
+
+```yaml
+  # renovate: datasource=docker depName=ghcr.io/cloudnative-pg/postgresql
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.11
+```
+
+```yaml
+      # renovate: datasource=github-tags depName=projectcalico/calico
+      CALICO_VERSION: '{{default "v3.28.2" .CALICO_VERSION}}'
+```
+
+De annotatie is de poort: zonder annotatie leest de manager de regel niet, dus een losse
+regex per bestand is niet meer nodig. Dat vervangt de drie custom managers die er apart
+waren voor `.tool-versions`, voor de scanners in `security.yml`/`aanvalsproef.yml` en voor
+`task`.
+
+`extractVersion` hoort erbij zodra de upstream een `v` in zijn tag heeft en de regel niet:
+de generieke manager heeft geen `extractVersionTemplate` van zichzelf, want die zou voor de
+helft van de annotaties verkeerd zijn.
+
+## CI installeert uit `.tool-versions`
+
+Een `curl` met een versie in zijn URL leest geen enkele manager. Daardoor liepen `kind` en
+`kubectl` in de workflows maanden op 0.24.0 en 1.32.0 terwijl `.tool-versions` al op 0.27.0
+en 1.32.3 stond.
+
+`.github/actions/install-tools` is nu de enige weg:
+
+```yaml
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'age sops kustomize'
+```
+
+De action draait `scripts/install_tools.py`, dat de versie uit `.tool-versions` leest, het
+artefact ophaalt en de sha256 toetst tegen `.tool-checksums`. Een tool zonder som voor deze
+architectuur wordt geweigerd, dus een ontbrekende regel kan nooit stil een ongetoetste
+download worden. Waar de artefacten staan, staat in `scripts/tool_releases.py`: dezelfde
+tabel die `renovate_checksums.py` gebruikt.
+
+`operations-manager/python/tests/test_workflow_tool_pins.py` weigert een download-URL met
+een literale versie in `.github/`, en toetst dat elk gereedschap dat de action kan
+installeren een pin en een som heeft.
+
+De scanners (gitleaks, kube-linter, nuclei, kyverno) blijven een `curl`, want hun versie
+staat als geannoteerde env-pin in de workflow en de URL noemt alleen `${VAR}`. Die vorm
+leest de generieke manager wel.
+
+## De images die OPI uitrolt
+
+Een image-verwijzing in een manifestsjabloon of in `opi/core/config.py` ziet Renovate niet:
+de kubernetes-manager leest alleen `infrastructure/` en `bootstrap/`. Daarop bleef
+oauth2-proxy in de authorization wall op v7.7.1 staan terwijl CVE-2026-40575 voorbij kwam.
+
+Elke dienst declareert zijn images nu in een `images.yaml` in zijn eigen pakket:
+
+```yaml
+oauth2-proxy: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+```
+
+Een tweede generieke manager leest die bestanden; de naam komt uit de regel zelf, dus er
+hoeft geen annotatie bij. De sjablonen halen het image via de Jinja-global
+`{{ image('oauth2-proxy') }}`, de code via `platform_image()`, en de settings
+`OPENBAO_IMAGE`, `BACKUP_IMAGE`, `SLEEP_MODE_WAKER_IMAGE`, `DB_CONSOLE_PGWEB_IMAGE` en
+`DB_CONSOLE_DBGATE_IMAGE` nemen hun default daaruit en houden hun env-override.
+
+Een override in een overlay die alleen de default herhaalt hoort weg: anders hoogt Renovate
+de default op en blijft het cluster op de oude versie staan. Het rcr-pad is geen reden om
+hem te laten staan, want de image-rewrite zet dat pad zelf.
+
+`TestPlatformImages` in `test_image_layer_guard.py` weigert een image-ref als literal in
+`manifests/**/*.jinja` of `opi/**/*.py`, op een korte lijst voorbeelden na.
+
+Een autouse-fixture (`tests/platform_image_fixtures.py`) rendert vaste testversies, zodat
+een ophoging in een `images.yaml` geen golden file en geen assert raakt.
+
+## De gevendorde frontend-bibliotheken
+
+chart.js, chartjs-plugin-annotation, mermaid, htmx, idiomorph, swagger-ui-dist en redoc
+staan in eigen beheer onder `operations-manager/python/static/`, zodat de CSP geen externe
+host hoeft toe te staan. Hun versies stonden alleen als tabel in `static/HERKOMST.md`.
+
+Ze staan nu exact gepind in `static/js/package.json` met de lockfile, dus de `npm`-manager
+vindt ze. `scripts/vendor_static.py` haalt per bibliotheek het bestand uit het npm-tarball
+van de versie die de lockfile oploste, toetst het tarball tegen de `integrity` daarvan en
+legt in `.vendored-checksums` vast wat het schreef. Een bestand waarvan de vastgelegde
+versie al de gepinde is, wordt niet opnieuw opgehaald.
+
+`tests/test_vendored_static.py` weigert een bestand dat van die vastlegging afwijkt, en een
+vastlegging die van de lockfile afwijkt.
+
+Mermaid blijft bewust op 10, met `allowedVersions` in `renovate.json`.
 
 `operations-manager/python/tests/test_dockerfile_downloads_hebben_een_checksum.py` bewaakt
 dat elke `ARG <NAAM>_VERSION` een annotatie heeft, in een `FROM` wordt gebruikt, of met een
@@ -109,7 +213,8 @@ Sinds RC-294 staat naast elke binary-download een literale sha256 per architectu
 Renovate werkt die niet bij, dus een PR die alleen de versie ophoogt zou falen op
 `sha256sum -c`. `scripts/renovate_checksums.py` schrijft ze mee: Renovate draait het als
 `postUpgradeTasks` over de branch, en `RENOVATE_ALLOWED_COMMANDS` in `renovate.yml` laat
-precies dat ene commando toe.
+precies die commando's toe (dat script en `vendor_static.py`, elk op een exacte regex).
+Hetzelfde script houdt `.tool-checksums` gelijk aan `.tool-versions`.
 
 Het script leest per gereedschap het checksumbestand dat het project zelf bij de release
 publiceert (`checksums.txt`, `<artefact>.sha256sum`, een `.sha256` met alleen de som, of de
@@ -131,6 +236,9 @@ bytes die het downloadt. Zou het dat op elke branch voor elk gereedschap doen, d
 upstream dat zijn artefact onder een bestaande tag vervangt stil opnieuw gepind in plaats
 van luid gestopt door `sha256sum -c`. Het scheelt ook de honderden MB's die het anders op
 elke branch zou downloaden.
+
+`vendor_static.py` werkt op dezelfde manier: wat al op de vastgelegde versie staat haalt
+het niet opnieuw op, dus een branch die geen van die pakketten raakt kost niets.
 
 `postUpgradeTasks` staat daarom bewust op het hoogste niveau en niet in een
 `packageRules`-regel met `matchFileNames`. Dat laatste zou de poort op de verkeerde plek
@@ -172,31 +280,31 @@ levert niets op.
 
 ## Wat Renovate met opzet niet bijwerkt
 
-- **Eigen images met een CalVer-tag** (`operations-manager`, `keycloak-zad`). De pin in
-  de odcn-overlay is een deploybeslissing in git, die neemt een mens.
+- **Eigen images met een CalVer-tag** (`operations-manager`, `keycloak-zad`,
+  `web-application-firewall`). De pin in de odcn-overlay is een deploybeslissing in git, die
+  neemt een mens.
 - **Eigen images zonder upstream-versiereeks** (`argocd-rig`, `zad-waker`,
-  `rig-cmp-argo-kustomize-sops`). De sidecar staat sinds RC-348 op een digest; ophogen
+  `rig-cmp-argo-kustomize-sops`, `kopia`). De sidecar staat sinds RC-348 op een digest; ophogen
   gaat met `task pin-cmp-image` en is een deploybeslissing, dus ook de digest-update blijft
   uit.
 - **Lokale sandboxverwijzingen** (`localhost:5001/...`, `operations-manager:latest`): er
   is geen registry om een versie bij op te zoeken.
-- **Shellscripts** (`scripts/*.sh`). Geen Renovate-manager leest een `.sh`, ook geen custom
-  manager, dus `registry:2.8.3` in `scripts/setup-kind-registry.sh` krijgt nooit een
-  update-PR. `TestVasteVersies` leest die regel wel, dus de pin kan niet stil terugvallen.
-- **De `imageName` van de platformdatabase**
-  (`infrastructure/bootstrap/infrastructure/postgresql/database/base/cluster.yaml` en de
-  `/spec/imageName`-patch in de twee odcn-overlays). De kubernetes-manager leest alleen
-  `image:`-regels en de kustomize-manager alleen `images:`-entries, dus `17.11` krijgt nooit
-  een update-PR. `TestVasteVersies` leest die drie regels wel, dus de pin kan niet stil
-  terugvallen.
+- **De klant-major van postgresql** (`ghcr.io/cloudnative-pg/postgresql:17` in de
+  service-schema's van `postgresql_database` en `namespace_postgres`). Dat is een major die
+  de klant kiest en die met opzet binnen 17 meeloopt.
+- **De policy-fixtures in `.github/aanvalsproef/`** en de gevendorde fork
+  `operations-manager/python/vendor/pyrage`.
+- **De Flux-HelmRelease `vault`** (`infrastructure/bootstrap/infrastructure/vault/controller`)
+  op chart 0.24.1. Die staat in alle drie de clusterkustomizations uitgecommentarieerd en
+  draait dus nergens; hij is daarom niet geannoteerd.
 - **`archive/`**, de testmappen en `self-service-portal/` (een schets, geen app).
 
 ## Zwevende tags: gedekt
 
 Geen image van derden onder `infrastructure/`, `bootstrap/`, `images/` of `scripts/` staat
-nog op een tag die meebeweegt. Voor de yaml- en Dockerfile-verwijzingen stelt Renovate er
-gewone patch- en minor-PR's voor, op twee plekken na: `scripts/` en de `imageName` van de
-platformdatabase leest geen enkele manager, dus daar houdt alleen de grendel de pin vast.
+nog op een tag die meebeweegt, en sinds RC-566 stelt Renovate er overal gewone patch- en
+minor-PR's voor: `scripts/setup-kind-registry.sh` en de `imageName` van de platformdatabase
+hebben nu een `# renovate:`-annotatie, die de generieke manager leest.
 RC-348 pinde `rig-cmp-argo-kustomize-sops` en `rig-backup`, RC-353 de images van derden.
 `TestVasteVersies` in `operations-manager/python/tests/test_image_layer_guard.py` houdt dit
 vast en noemt per uitzondering de reden.
@@ -213,7 +321,8 @@ Renovate kan hier niets zinnigs voorstellen; elk van deze punten is een eigen ve
   MinIO RELEASE-datum.
 - `aquasecurity/trivy-action` in `security.yml` is op een kale SHA gepind, zonder
   `# vX.Y.Z` erachter. Renovate meldt `unversioned-reference` en laat hem staan. Zet de
-  versie in een commentaar achter de SHA en hij gaat wel mee.
+  versie in een commentaar achter de SHA en hij gaat wel mee. De trivy-VERSIE die die
+  action gebruikt is wel gedekt, via de annotatie op `TRIVY_SCANNER_VERSION`.
 - **external-dns staat met een `allowedVersions` op `<v0.22.0`.** Versie 0.22 haalde de
   ingebouwde transip-provider eruit, en `--provider=transip` geeft op v0.23.0 een fatal bij
   het parsen van de vlaggen. Verder dan 0.21 vraagt dus een migratie naar de
@@ -222,7 +331,6 @@ Renovate kan hier niets zinnigs voorstellen; elk van deze punten is een eigen ve
 - **byte-buddy staat op de mainline-versielijn** (`allowedVersions` op drie cijfers). Naast
   1.17.7 bestaat een 1.18.15-jdk5, de JDK5-compatibele artefactlijn, en die leest als
   nieuwer.
-- `KIND_VERSION` in `Taskfile.yaml` is dode config: niets gebruikt hem.
 
 ## Van GitHub naar de ontwikkeling
 
@@ -245,7 +353,10 @@ Daarna verschijnt het Dependency Dashboard als issue.
 ## De configuratie toetsen
 
 ```bash
-npx --yes --package renovate renovate-config-validator renovate.json
+npx --yes --package renovate renovate-config-validator --strict renovate.json
+
+# Wat Renovate vindt, per bestand en per manager. Dit werkt zonder token.
+npx --yes --package renovate renovate --platform=local --dry-run=extract
 
 # Wat Renovate in deze repo vindt, zonder iets te schrijven.
 # Zonder GITHUB_COM_TOKEN lopen de github-tags-lookups tegen de rate limit aan.

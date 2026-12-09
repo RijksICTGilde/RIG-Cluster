@@ -1,0 +1,10 @@
+# Images die het platform zelf uitrolt buiten een dienst om: de back-upketen
+# (opi/manager/backup/) en de tijdelijke databaseconsole (opi/manager/db_console_manager.py).
+
+# Eigen image, op digest zodat vast staat wat er draait. Ophogen: publiceren met
+# `task publish-backup-image` en de nieuwe digest hier zetten.
+rig-backup: ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c
+# Eigen image zonder upstream-reeks; leest de snapshots van een kopia-repository uit.
+kopia: ghcr.io/minbzk/base-images/kopia:latest
+pgweb: sosedoff/pgweb:0.16.2
+dbgate: dbgate/dbgate:6.6.1

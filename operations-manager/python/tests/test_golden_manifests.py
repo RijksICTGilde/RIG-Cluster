@@ -46,6 +46,7 @@ from pathlib import Path
 
 import pytest
 from opi.generation.manifests import render_template
+from tests.platform_image_fixtures import TEST_IMAGES
 from tests.test_template_injection_sweep import BACKUP_CTX
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "manifests"
@@ -127,9 +128,7 @@ _RUN_POD_CTX: dict[str, object] = {
     "cluster": "odcn-production",
     "service_account_name": "myproject-sa",
 }
-_BACKUP_IMAGE = (
-    "ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c"
-)
+_BACKUP_IMAGE = TEST_IMAGES["rig-backup"]
 
 # Each scenario: (id, template_name, variables). The id is the golden filename stem.
 SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
@@ -507,7 +506,7 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
             "extra_annotations": {"rig.zad/expires-at": "2026-06-26T22:00:00+00:00"},
             "target_deployment": "prod",
             "ttl_seconds": 3600,
-            "tool_image": "ghcr.io/sosedoff/pgweb:0.16.2",
+            "tool_image": f"ghcr.io/{TEST_IMAGES['pgweb']}",
             "application_port": 8081,
             "tool_args": ["--bind=0.0.0.0", "--listen=8081", "--readonly"],
             "secret_name": "dbconsole-myproject-prod-abcd1234",

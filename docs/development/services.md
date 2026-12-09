@@ -39,6 +39,7 @@ opi/services/catalog/keycloak/
 ├── variables.py           the env variables it hands to a deployment
 ├── visualizers.py         EditableVisualizer definitions (widgets, labels, help texts)
 ├── help.md                the long explanation behind the question mark (markdown)
+├── images.yaml            the container images this service deploys, one per line
 ├── section-detail.html.j2 its block on the project page
 └── keycloak.v1.0.json     generated JSON-schema fragment, committed and drift-locked
 ```
@@ -50,6 +51,22 @@ out. The measure is literal: copy the directory, rename it, and it works.
 
 Only `__init__.py` is required. A behaviour-only service is a few lines
 (`opi/services/catalog/redis/__init__.py`); keycloak and namespace-postgres use every file.
+A service that deploys a container image of its own declares it in `images.yaml`, a flat
+map of a short name to a full reference:
+
+```yaml
+oauth2-proxy: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+```
+
+That file is the ONE place the version lives. A manifest template reads it through the
+Jinja global `{{ image('oauth2-proxy') }}`, Python through `platform_image()`
+(`opi/core/platform_images.py`), and a setting that an overlay must be able to override
+takes its default from it (`OPENBAO_IMAGE` and friends in `opi/core/config.py`). A literal
+reference anywhere else is invisible to Renovate, and `TestPlatformImages` in
+`tests/test_image_layer_guard.py` refuses one. Images the platform deploys outside a
+service (the backup chain, the database console) sit in `catalog/platform/images.yaml`.
+See `features/renovate.md`.
+
 Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the config shape of
 the two storage services, and `storage_service.py` for the hooks that carry their size rule:
 a mixin both services bring in, like `BackupsPageMixin`).

@@ -13,6 +13,7 @@ import pytest
 from jinja2 import UndefinedError
 from opi.generation.manifests import ManifestGenerator, cmp_env_rejection, render_template
 from ruamel.yaml import YAML
+from tests.platform_image_fixtures import TEST_IMAGES
 
 MANIFESTS_DIR = os.path.join(os.path.dirname(__file__), "..", "manifests")
 
@@ -901,7 +902,7 @@ class TestRenderRealTemplates:
         sidecar = containers[1]
         assert app_container["name"] == "app"
         assert sidecar["name"] == "authorization-wall"
-        assert sidecar["image"] == "quay.io/oauth2-proxy/oauth2-proxy:v7.7.1"
+        assert sidecar["image"] == TEST_IMAGES["oauth2-proxy"]
         assert sidecar["ports"][0]["containerPort"] == 4180
         # Verify OIDC args
         args = sidecar["args"]

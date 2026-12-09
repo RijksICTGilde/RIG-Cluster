@@ -4,7 +4,7 @@
   "dependencyDashboard": {"enabled": true},
   "labels": ["dependencies"],
   "prConcurrentLimit": 10,
-  "prHourlyLimit": 3,
+  "prHourlyLimit": 20,
   "minimumReleaseAge": "7 days",
   "internalChecksFilter": "strict",
   "ignorePaths": [
@@ -24,11 +24,30 @@
     "managerFilePatterns": ["/^(infrastructure|bootstrap)/.+/kustomization\\.ya?ml$/"]
   },
   "postUpgradeTasks": {
-    "commands": ["python3 scripts/renovate_checksums.py"],
-    "fileFilters": ["**/Dockerfile"],
+    "commands": ["python3 scripts/renovate_checksums.py", "python3 scripts/vendor_static.py"],
+    "fileFilters": ["**/Dockerfile", ".tool-checksums", ".vendored-checksums", "operations-manager/python/static/**"],
     "executionMode": "branch"
   },
   "customManagers": [
+    {
+      "customType": "regex",
+      "description": "De enige vorm voor een versie die geen manager standaard leest: de # renovate:-annotatie, met de versie op de regel eronder. Geldt voor elk yaml-bestand, de Taskfiles en de scripts, zodat een nieuwe plek geen eigen regex in deze configuratie vraagt. De annotatie is de poort, dus de versie mag overal op die regel staan: in een image-ref, achter een = of in een Task-default",
+      "managerFilePatterns": ["/^\\.tool-versions$/", "/\\.ya?ml$/", "/\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>\\S+?)(?: packageName=(?<packageName>\\S+?))?(?: versioning=(?<versioning>\\S+?))?(?: extractVersion=(?<extractVersion>\\S+?))?(?: registryUrl=(?<registryUrl>\\S+?))?[^\\S\\n]*\\n[^\\n]*?[=:\\s]['\"]?(?<currentValue>v?\\d[\\w.+-]*)"
+      ],
+      "depTypeTemplate": "annotated-version"
+    },
+    {
+      "customType": "regex",
+      "description": "De images die OPI uitrolt: elke dienst declareert ze in de images.yaml van zijn eigen pakket. De volledige verwijzing staat er, dus de naam komt uit de regel zelf en niet uit een annotatie",
+      "managerFilePatterns": ["/(^|/)images\\.yaml$/"],
+      "matchStrings": [
+        "(?m)^[a-z0-9][a-z0-9-]*:[ \\t]+(?<depName>[^\\s:@]+)(?::(?<currentValue>[^\\s@]+))?(?:@(?<currentDigest>sha256:[0-9a-f]{64}))?[ \\t]*$"
+      ],
+      "datasourceTemplate": "docker",
+      "depTypeTemplate": "platform-image"
+    },
     {
       "customType": "regex",
       "description": "Versies in de URL's van remote kustomize-resources en kubectl apply in de Taskfile",
@@ -94,37 +113,6 @@
     },
     {
       "customType": "regex",
-      "description": "Dezelfde # renovate:-annotatie als in de Dockerfiles, voor gereedschap dat de asdf-manager niet kent",
-      "managerFilePatterns": ["/^\\.tool-versions$/"],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>[^\\s]+?)(?: versioning=(?<versioning>[^\\s]+?))?(?: extractVersion=(?<extractVersion>[^\\s]+?))?\\s+[^\\s]+ (?<currentValue>[^\\s]+)"
-      ],
-      "depTypeTemplate": "tool-version"
-    },
-    {
-      "customType": "regex",
-      "description": "De scanners van de aanvalsproef: de versie staat als env-pin in de workflow, met dezelfde # renovate:-annotatie als in de Dockerfiles",
-      "managerFilePatterns": ["/^\\.github/workflows/(security|aanvalsproef)\\.yml$/"],
-      "matchStrings": [
-        "# renovate: datasource=(?<datasource>[a-zA-Z0-9-._]+?) depName=(?<depName>[^\\s]+?)(?: versioning=(?<versioning>[^\\s]+?))?\\s+[A-Z_]+: (?<currentValue>[0-9][^\\s]*)"
-      ],
-      "extractVersionTemplate": "^v?(?<version>.+)$",
-      "depTypeTemplate": "scanner-version"
-    },
-    {
-      "customType": "regex",
-      "description": "task kent de asdf-manager niet",
-      "managerFilePatterns": ["/^\\.tool-versions$/"],
-      "matchStrings": [
-        "task (?<currentValue>\\d+\\.\\d+\\.\\d+)"
-      ],
-      "depNameTemplate": "go-task/task",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$",
-      "depTypeTemplate": "tool-version"
-    },
-    {
-      "customType": "regex",
       "description": "De node-image van het kind-sandboxcluster",
       "managerFilePatterns": ["/^bootstrap/sandbox/kind-config\\.yaml$/"],
       "matchStrings": [
@@ -141,6 +129,23 @@
       "description": "CNPG publiceert geen patchcijfer, maar wel een tag met de build-datumstempel erin. Dit houdt de updates binnen de standard-bookworm-lijn, zodat geen voorstel naar bullseye of trixie overstapt",
       "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql"],
       "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)-(?<patch>\\d+)-standard-bookworm$"
+    },
+    {
+      "description": "De plain CNPG-tags (17.11, 18.6) zijn een eigen variant zonder datumstempel, die de bookworm-versioning hierboven niet leest. 17 en 18 bewegen apart, dus elk zijn eigen PR",
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql", "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql"],
+      "matchCurrentValue": "/^\\d+\\.\\d+$/",
+      "versioning": "docker",
+      "allowedVersions": "/^\\d+\\.\\d+$/"
+    },
+    {
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql", "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql"],
+      "matchCurrentValue": "/^17\\./",
+      "groupName": "postgresql 17"
+    },
+    {
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql", "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql"],
+      "matchCurrentValue": "/^18\\./",
+      "groupName": "postgresql 18"
     },
     {
       "description": "Patch en minor per ecosysteem, zodat een rode update de andere niet blokkeert",
@@ -192,6 +197,53 @@
       "description": "Een tool dat in meer dan een bestand staat gaat in een enkele PR: een halve ophoging laat de checksumcontrole in het andere bestand omvallen",
       "matchPackageNames": ["getsops/sops", "kopia/kopia", "minio/mc"],
       "groupName": "{{{depName}}}"
+    },
+    {
+      "description": "oauth2-proxy staat in de images.yaml van de authorization wall en in de openbao wall-deployment",
+      "matchPackageNames": ["quay.io/oauth2-proxy/oauth2-proxy", "rcr.rijksapps.nl/quay-rig/oauth2-proxy/oauth2-proxy"],
+      "groupName": "oauth2-proxy"
+    },
+    {
+      "description": "openbao staat in de images.yaml van de vault en in de statefulset van de infrastructuur",
+      "matchPackageNames": ["openbao/openbao", "rcr.rijksapps.nl/dockerhub-rig/openbao/openbao"],
+      "groupName": "openbao"
+    },
+    {
+      "description": "rig-backup staat in de images.yaml van het platform en in de platform-backup-cronjob",
+      "matchPackageNames": ["ghcr.io/minbzk/base-images/rig-backup", "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/rig-backup"],
+      "groupName": "rig-backup"
+    },
+    {
+      "description": "De node-image staat in de Taskfile en in bootstrap/sandbox/kind-config.yaml; test_test_images_follow_pins.py dwingt af dat ze gelijk zijn",
+      "matchPackageNames": ["kindest/node"],
+      "groupName": "kind-node"
+    },
+    {
+      "description": "trivy staat in security.yml en als default in de image-gate-action; test_trivyignore.py dwingt af dat ze gelijk zijn",
+      "matchPackageNames": ["aquasecurity/trivy"],
+      "groupName": "trivy"
+    },
+    {
+      "description": "Hetzelfde gereedschap onder twee namen: de asdf-manager leest .tool-versions, de dockerfile-annotatie noemt het project. Een halve ophoging laat .tool-checksums en de Dockerfile uit elkaar lopen",
+      "matchPackageNames": ["sops", "getsops/sops"],
+      "groupName": "sops"
+    },
+    {
+      "matchPackageNames": ["kustomize", "kubernetes-sigs/kustomize"],
+      "groupName": "kustomize"
+    },
+    {
+      "matchPackageNames": ["kubectl", "kubernetes/kubernetes"],
+      "groupName": "kubectl"
+    },
+    {
+      "matchPackageNames": ["yq", "mikefarah/yq"],
+      "groupName": "yq"
+    },
+    {
+      "description": "Een nieuwe upstream van Argo CD vraagt een nieuwe patchtak in images/argocd-rig, dus alleen op het dashboard",
+      "matchPackageNames": ["argoproj/argo-cd"],
+      "dependencyDashboardApproval": true
     },
     {
       "description": "Een major komt alleen op het dashboard. Pas na een vinkje maakt Renovate de PR",
@@ -280,9 +332,18 @@
         "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops",
         "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/rig-cmp-argo-kustomize-sops",
         "ghcr.io/minbzk/base-images/zad-waker",
-        "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-waker"
+        "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-waker",
+        "ghcr.io/minbzk/base-images/kopia",
+        "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/kopia",
+        "ghcr.io/minbzk/base-images/web-application-firewall",
+        "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/web-application-firewall"
       ],
       "enabled": false
+    },
+    {
+      "description": "Mermaid blijft op 10: de gevendorde build is de UMD-bundel, en 11 levert die niet meer in dezelfde vorm. Zie static/HERKOMST.md",
+      "matchPackageNames": ["mermaid"],
+      "allowedVersions": "^10"
     },
     {
       "description": "Lokale sandboxverwijzingen: geen registry om een versie bij op te zoeken",

@@ -29,7 +29,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: authorization-wall
-          image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
           args:
             - --provider=oidc
             - --oidc-issuer-url=$(OIDC_ISSUER_URL)

@@ -23,7 +23,7 @@ spec:
       type: RuntimeDefault
   containers:
     - name: kopia
-      image: ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c
+      image: ghcr.io/minbzk/base-images/rig-backup@sha256:1111111111111111111111111111111111111111111111111111111111111111
       imagePullPolicy: IfNotPresent
       securityContext:
         allowPrivilegeEscalation: false

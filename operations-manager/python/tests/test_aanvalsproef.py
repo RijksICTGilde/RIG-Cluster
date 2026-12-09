@@ -187,15 +187,19 @@ def test_gitleaks_history_draait_wekelijks_en_niet_op_een_pull_request() -> None
     assert "if" not in workflow["jobs"]["gitleaks"], "de boom-scan hoort op elke pull request te draaien"
 
 
-def _aanvalsproef_custom_manager() -> dict[str, Any]:
-    """De customManager uit renovate.json die de scanner-pins in deze twee workflows volgt."""
+def _annotation_custom_manager() -> dict[str, Any]:
+    """The customManager in renovate.json that follows every `# renovate:` annotation.
+
+    Since RC-566 there is one for the whole repo instead of one per file, so this reads it
+    by its shape and not by a file pattern.
+    """
     inhoud = json.loads((REPO_ROOT / "renovate.json").read_text(encoding="utf-8"))
     kandidaten = [
         beheerder
         for beheerder in inhoud["customManagers"]
-        if any("aanvalsproef" in patroon for patroon in beheerder.get("managerFilePatterns", []))
+        if any("# renovate: datasource=" in patroon for patroon in beheerder.get("matchStrings", []))
     ]
-    assert len(kandidaten) == 1, f"verwacht precies een customManager voor de aanvalsproef-workflows: {kandidaten}"
+    assert len(kandidaten) == 1, f"expected exactly one customManager on the annotation: {kandidaten}"
     return kandidaten[0]
 
 
@@ -204,7 +208,7 @@ def test_de_renovate_regel_vindt_elke_scannerversie_in_de_workflows() -> None:
 
     renovate.json gebruikt PCRE-achtige named groups (``(?<naam>...)``); re wil ``(?P<naam>...)``.
     """
-    beheerder = _aanvalsproef_custom_manager()
+    beheerder = _annotation_custom_manager()
     (patroon,) = beheerder["matchStrings"]
     regex = re.compile(re.sub(r"\(\?<(\w+)>", r"(?P<\1>", patroon), re.MULTILINE)
 
@@ -218,8 +222,10 @@ def test_de_renovate_regel_vindt_elke_scannerversie_in_de_workflows() -> None:
     assert gevonden.keys() >= aanwezig, (
         f"renovate-regex matcht niet elke geannoteerde pin: gemist {aanwezig - gevonden.keys()}"
     )
-    assert all(waarde[0].isdigit() for waarde in gevonden.values()), gevonden
-    pins = dict(re.findall(r"depName=(\S+)\n\s+\w+: (\S+)", text))
+
+    # The version sits on the line below the annotation, optionally quoted and with a
+    # leading `v`: that is the shape the generic manager reads.
+    pins = {name: value.strip("'\"") for name, value in re.findall(r"depName=(\S+)[^\n]*\n\s+\w+: (\S+)", text)}
     assert gevonden == pins
 
 
