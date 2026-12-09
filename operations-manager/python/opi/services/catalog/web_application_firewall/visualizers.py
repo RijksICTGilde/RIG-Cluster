@@ -19,9 +19,8 @@ WAF_MODE = EditableVisualizer(
     widget=WidgetType.SELECT,
     label="Modus",
     description=(
-        "Detect logt treffers maar laat alle verzoeken door. Block antwoordt met een 403. "
-        "Begin altijd in detect, lees de log, en zet block pas aan als je geen treffers op je "
-        "eigen verkeer ziet. Leeg laten betekent detect."
+        "Block antwoordt met een 403. Detect logt treffers maar laat alle verzoeken door, "
+        "voor wie eerst wil zien wat er op het eigen verkeer valt. Leeg laten betekent block."
     ),
 )
 

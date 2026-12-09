@@ -24,7 +24,7 @@ WAF_PORT = 8095
 _UNSUPPORTED_TLS = "passthrough"
 
 #: What the sidecar renders when the component left the field out.
-DEFAULT_MODE = "detect"
+DEFAULT_MODE = "block"
 DEFAULT_RATE_LIMIT = 20
 
 #: The burst nginx allows on top of the rate, as a multiple of it. Without a burst a browser

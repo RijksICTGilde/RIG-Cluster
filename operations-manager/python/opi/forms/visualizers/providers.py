@@ -2256,14 +2256,14 @@ class HealthCheckSchemeOptionsProvider:
 
 
 class WafModeOptionsProvider:
-    """Modes of the web-application-firewall. The empty value means 'default': detect."""
+    """Modes of the web-application-firewall. The empty value means 'default': block."""
 
     # The list is fixed: every project gets these choices.
     options_source: ClassVar[OptionsSource | None] = None
 
     def get_options(self) -> list[dict[str, Any]]:
         return [
-            {"value": "", "label": "Standaard (detect: alleen loggen)"},
+            {"value": "", "label": "Standaard (block: weigeren met een 403)"},
             {"value": "detect", "label": "Detect (alleen loggen)"},
             {"value": "block", "label": "Block (weigeren met een 403)"},
         ]

@@ -37,7 +37,7 @@ class WebApplicationFirewallConfig(BaseModel):
         default=None,
         description=(
             "'detect' logs a rule hit and lets the request through, 'block' answers it with a 403. "
-            "Left out means detect: a new firewall must not refuse traffic before its hits have been read."
+            "Left out means block."
         ),
     )
     disabled_rules: list[CrsRuleId] | None = Field(

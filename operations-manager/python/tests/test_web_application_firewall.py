@@ -110,9 +110,9 @@ def _waf_contribution(config: dict[str, Any] | None) -> ManifestContribution:
     return get_service(ServiceType.WEB_APPLICATION_FIREWALL).contribute_manifest_context(ctx)
 
 
-def test_the_defaults_are_detect_and_twenty_per_second() -> None:
+def test_the_defaults_are_block_and_twenty_per_second() -> None:
     sidecar = _waf_contribution(None).template_vars["web_application_firewall"]
-    assert sidecar["blocking"] is False
+    assert sidecar["blocking"] is True
     assert sidecar["rate_limit"] == 20
     assert sidecar["disabled_rules"] == []
 
