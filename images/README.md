@@ -6,8 +6,9 @@ dl.min.io), dus halen operations-manager/Dockerfile en de backup-image hem hier 
 uit de GitHub-release. Zie images/mc/README.md. Build+publish: `task publish-mc`.
 
 web-application-firewall: owasp/modsecurity-crs (nginx-alpine), op digest vastgepind, met een patch op
-libmodsecurity en herschreven CRS-regels zodat geen waarde uit een verzoek in een log komt. De
-WAF-sidecar komt zo uit ons eigen register en gaat door de Trivy-scan. Zie
+libmodsecurity en herschreven CRS-regels zodat geen waarde uit een verzoek in een log komt, en
+zonder paden, poorten of headers die de applicatie merkt. De WAF-sidecar komt zo uit ons eigen
+register en gaat door de Trivy-scan. Zie
 images/web-application-firewall/README.md. Toets: `task test-web-application-firewall`.
 Build+publish: `task publish-web-application-firewall`.
 

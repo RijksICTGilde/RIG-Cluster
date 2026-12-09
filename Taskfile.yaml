@@ -1691,32 +1691,51 @@ tasks:
           PLATFORMS: linux/amd64,linux/arm64
 
   test-web-application-firewall:
-    desc: "Toets dat ons WAF-image geen waarde uit een verzoek logt, in detect en in block"
+    desc: "Toets ons WAF-image: geen waarde uit een verzoek in de log, en voor de applicatie alsof hij er niet is"
     summary: |
-      Bouwt het image voor het eigen platform, start het in beide modi met de env van de
-      sidecar, en stuurt verzoeken die CRS-regels raken met een marker in elk veld waar een
-      verzoek een waarde meedraagt (zie images/web-application-firewall/smoke-requests.sh).
-      Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en
-      veldnaam meer in de log komt.
+      Bouwt het image voor het eigen platform en start het in beide modi met de env van de
+      sidecar, onder een uid buiten het image in groep 0 zoals OpenShift dat doet, voor een
+      echo-app (images/web-application-firewall/smoke-echo.py).
+
+      Log: verzoeken die CRS-regels raken met een marker in elk veld waar een verzoek een
+      waarde meedraagt (smoke-requests.sh). Faalt als de marker in een logregel staat, of als
+      er geen treffer met regelnummer en veldnaam meer in de log komt.
+
+      Transparant: elk verzoek gaat rechtstreeks en via de WAF naar de app (smoke-transparency.sh).
+      Faalt als de app iets anders ontvangt of de client iets anders terugkrijgt, als de WAF op
+      meer dan zijn eigen poort luistert, of als een aanval in block geen 403 krijgt.
     vars:
       IMAGE: zad-web-application-firewall:smoke
       CONTAINER: zad-waf-smoke
+      ECHO: zad-waf-smoke-echo
+      ECHO_IMAGE: python:3.14-alpine
     cmds:
       - defer: |
-          docker rm -f {{.CONTAINER}} >/dev/null 2>&1
+          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
           exit 0
       - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
       - |
         set -eu
+        dir=images/web-application-firewall
         for engine in DetectionOnly On; do
           marker="ZADMARK$(date +%s)$$"
-          docker rm -f {{.CONTAINER}} >/dev/null 2>&1 || true
-          docker run -d --name {{.CONTAINER}} -e BACKEND=http://127.0.0.1:9 \
-            -e MODSEC_RULE_ENGINE="$engine" -e MODSEC_AUDIT_LOG_PARTS=AHZ \
-            -e MODSEC_AUDIT_LOG_RELEVANT_STATUS='^5' {{.IMAGE}} >/dev/null
-          sleep 4
-          docker cp images/web-application-firewall/smoke-requests.sh {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
+          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1 || true
+          docker run -d --name {{.ECHO}} -v "$PWD/$dir/smoke-echo.py:/smoke-echo.py:ro" \
+            {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
+          docker run -d --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
+            -e BACKEND=http://127.0.0.1:9000 -e MODSEC_RULE_ENGINE="$engine" \
+            -e MODSEC_AUDIT_LOG_PARTS=AHZ -e MODSEC_AUDIT_LOG_RELEVANT_STATUS='^5' {{.IMAGE}} >/dev/null
+          tries=0
+          until docker exec {{.CONTAINER}} curl -s -o /dev/null http://127.0.0.1:8080/ 2>&1; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 30 ]; then docker logs {{.CONTAINER}} >&2; echo "$engine: de WAF komt niet op" >&2; exit 1; fi
+            sleep 1
+          done
+          docker cp "$dir/smoke-requests.sh" {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
+          docker cp "$dir/smoke-transparency.sh" {{.CONTAINER}}:/tmp/smoke-transparency.sh >/dev/null
           echo "$engine: $(docker exec {{.CONTAINER}} sh /tmp/smoke-requests.sh "$marker")"
+          docker exec {{.CONTAINER}} sh /tmp/smoke-transparency.sh "$engine"
+          echo "$engine: voor de app alsof de WAF er niet is"
           sleep 1
           logs="$(docker logs {{.CONTAINER}} 2>&1)"
           if echo "$logs" | grep -qi "$marker"; then
@@ -1730,13 +1749,16 @@ tasks:
         done
 
   publish-web-application-firewall:
-    desc: "Bouw en publiceer ons OWASP CRS-image (zonder verzoekwaarden in de log) naar GHCR (zie images/web-application-firewall/README.md)"
+    desc: "Bouw en publiceer ons OWASP CRS-image naar GHCR (zie images/web-application-firewall/README.md)"
     deps: [requirements-check]
     vars:
       WAF_VERSION:
         sh: sed -n 's/^ARG WAF_VERSION=//p' images/web-application-firewall/Dockerfile | head -1
-      ZAD_REVISION:
-        sh: sed -n 's/^ARG ZAD_REVISION=//p' images/web-application-firewall/Dockerfile | head -1
+      IMAGE_VERSION:
+        sh: scripts/calver-tag.sh images/web-application-firewall
+    preconditions:
+      - sh: 'case "{{.IMAGE_VERSION}}" in *-dirty) exit 1;; esac'
+        msg: "images/web-application-firewall heeft niet-gecommitte wijzigingen; commit eerst, de tag noemt de commit"
     cmds:
       - task: test-web-application-firewall
       - task: docker-build-and-push
@@ -1745,7 +1767,7 @@ tasks:
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: web-application-firewall
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
-          IMAGE_TAG: '{{.WAF_VERSION}}-zad{{.ZAD_REVISION}}'
+          IMAGE_TAG: '{{.WAF_VERSION}}-zad-{{.IMAGE_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-haproxy-redirect:

@@ -1,6 +1,6 @@
-# web-application-firewall: ons OWASP CRS-image, zonder verzoekwaarden in de log
+# web-application-firewall: ons OWASP CRS-image
 
-`ghcr.io/minbzk/base-images/web-application-firewall:<WAF_VERSION>-zad<ZAD_REVISION>` is `owasp/modsecurity-crs` (variant nginx-alpine): nginx, ModSecurity v3 en de OWASP Core Rule Set. De sidecar van de service `web-application-firewall` draait dit image en stelt alles in met env vars. Bron: `github.com/coreruleset/modsecurity-crs-docker`.
+`ghcr.io/minbzk/base-images/web-application-firewall:<WAF_VERSION>-zad-<CalVer>` is `owasp/modsecurity-crs` (variant nginx-alpine): nginx, ModSecurity v3 en de OWASP Core Rule Set. De sidecar van de service `web-application-firewall` draait dit image en stelt alles in met env vars. Bron: `github.com/coreruleset/modsecurity-crs-docker`.
 
 Het image staat in ons eigen register, zodat het door de Trivy-scan gaat en een build niet van Docker Hub afhangt. Op ODCN herschrijft de admission `ghcr.io` naar `rcr.rijksapps.nl/ghcr-rig`.
 
@@ -18,7 +18,29 @@ De prijs van `LOGLEVEL=crit`: fouten naar de upstream (een app die niet antwoord
 
 Wat er wel blijft staan: het pad van het verzoek. Een token in het pad (`/reset/<token>`) staat dus in de accesslog, net als in de log van de router.
 
-`task test-web-application-firewall` bouwt het image en toetst het in `detect` en `block`. Een marker gaat in een formulierveld, een JSON-veld, een multipart-veld, een cookie, `Authorization`, een eigen header, de referer en de querystring, plus kapotte JSON en XML. De task faalt als de marker in een logregel staat, en ook als er geen treffer met regelnummer en veldnaam meer in de log komt. `task publish-web-application-firewall` draait die toets eerst.
+Daarnaast merkt de applicatie niet dat de WAF er is. Upstream pikt paden in, luistert op een tweede poort en verandert headers; dat halen we er in de build uit, met een guard per punt:
+
+| Upstream | Wij |
+|---|---|
+| `/healthz`, `/metrics/nginx` en `/50x.html` zijn van nginx | geen location naast `location /` |
+| een TLS-server op `SSL_PORT` (8443) | weg, TLS stopt bij de router |
+| `Host` als `$host` (kleine letters, zonder poort) | `$http_host` |
+| `X-Forwarded-For` met de peer erachter, en een eigen `X-Real-IP` | beide ongewijzigd door |
+| `X-Forwarded-Proto` en `-Port` uit env | ongewijzigd door |
+| `Proxy` weggehaald | ongewijzigd door (CRS-regel 920450 blokkeert hem in `block`, dat is een regel en geen proxygedrag) |
+| headers met een underscore weggegooid, 400 boven 8 kB aan headers | doorgelaten, buffers van 64 kB |
+| `Server: nginx`, CORS-headers erbij en op elke 403 `Content-Type: text/html` | de headers van de applicatie |
+
+Wat bij een sidecar hoort en dus blijft: de applicatie ziet `127.0.0.1` als peer, ModSecurity leest de body voordat het verzoek doorgaat, en in `block` antwoordt een treffer met een 403.
+
+De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start. Een initcontainer die ze kopieert is niet nodig.
+
+`task test-web-application-firewall` bouwt het image en draait het in `detect` en `block`, onder uid 1001 in groep 0, voor een echo-app (`smoke-echo.py`):
+
+- **Log** (`smoke-requests.sh`): een marker in een formulierveld, een JSON-veld, een multipart-veld, een cookie, `Authorization`, een eigen header, de referer en de querystring, plus kapotte JSON en XML. Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en veldnaam meer in de log komt.
+- **Transparant** (`smoke-transparency.sh`): elk verzoek uit de tabel gaat rechtstreeks en via de WAF naar de app. Faalt als de app iets anders ontvangt, de client iets anders terugkrijgt, de WAF op meer dan zijn eigen poort luistert, of een aanval in `block` geen 403 krijgt.
+
+`task publish-web-application-firewall` draait die toets eerst.
 
 ## Een nieuwe versie
 
@@ -29,14 +51,14 @@ Wat er wel blijft staan: het pad van het verzoek. Een token in het pad (`/reset/
    docker buildx imagetools inspect "owasp/modsecurity-crs:${TAG}" | sed -n 's/^Digest: *//p'
    ```
 
-2. Zet `WAF_VERSION` en `WAF_DIGEST` in `Dockerfile` op die waarden, en `ZAD_REVISION` terug op `1`. Een wijziging aan de patch of de guards op dezelfde upstream hoogt alleen `ZAD_REVISION` op.
+2. Zet `WAF_VERSION` en `WAF_DIGEST` in `Dockerfile` op die waarden.
 3. Kijk welke libmodsecurity upstream meelevert (`ls /usr/local/modsecurity/lib/` in het image). Is dat een andere versie, zet dan `LIBMODSECURITY_VERSION` en `LIBMODSECURITY_SHA256` op die versie, toets de handtekening van de tarball (`.asc` bij de release, sleutel `0B2BA1924065B44691202A2AD286E022149F0F6E`, OWASP ModSecurity), en kijk of de patch nog past. De build faalt als nginx een andere library laadt dan de onze, dus een vergeten stap valt op.
-4. `task publish-web-application-firewall`. Dat draait de rooktest, bouwt voor amd64 en arm64 en pusht naar GHCR, met `--provenance=false --sbom=false`. Upstream heeft wel een attestation-manifest (`unknown/unknown`), en die vorm geeft 500 via het proxypad `ghcr-rig` (Quay PROJQUAY-10068); onze build laat hem weg.
+4. Commit, en draai `task publish-web-application-firewall`. De tag is `<WAF_VERSION>-zad-<CalVer>`, met de CalVer van `scripts/calver-tag.sh` (datum, tijd en commit); met niet-gecommitte wijzigingen in deze map weigert de task. Hij draait de rooktest, bouwt voor amd64 en arm64 en pusht naar GHCR, met `--provenance=false --sbom=false`. Upstream heeft wel een attestation-manifest (`unknown/unknown`), en die vorm geeft 500 via het proxypad `ghcr-rig` (Quay PROJQUAY-10068); onze build laat hem weg.
 5. Zet het package in GHCR op **public** als het nieuw is, anders kan een cluster hem niet anoniem ophalen.
 6. Toets wat je gepusht hebt. De manifest list noemt linux/amd64 en linux/arm64 en verder niets. Toets de anonieme toegang apart, want ingelogd zegt niets:
 
    ```bash
-   TAG=4.31.0-nginx-alpine-202611300311-zad1
+   TAG=<de tag uit de uitvoer van de publish>
    docker buildx imagetools inspect ghcr.io/minbzk/base-images/web-application-firewall:${TAG}
 
    TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:minbzk/base-images/web-application-firewall:pull&service=ghcr.io" | jq -r .token)

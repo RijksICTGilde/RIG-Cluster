@@ -1,7 +1,10 @@
-# The OWASP CRS image (nginx + ModSecurity v3 + Core Rule Set), with one change: no value from
-# a request reaches a log. Only names do (rule id, field name, path), so disabled-rules keeps
-# working. The sidecar of the web-application-firewall service sets all other configuration
-# through env.
+# The OWASP CRS image (nginx + ModSecurity v3 + Core Rule Set), with two changes. No value from
+# a request reaches a log: only names do (rule id, field name, path), so disabled-rules keeps
+# working. And the application cannot tell the WAF is there: it takes no path and no extra
+# port, and passes every request and response header unchanged. The directories the
+# entrypoint writes are group 0 writable, so the image runs under any uid in group 0, as
+# OpenShift starts it. The sidecar of the web-application-firewall service sets all other
+# configuration through env.
 #
 # Three places wrote request values, and each has its own fix below:
 # - libmodsecurity puts the matched value in every match message, and the URI with its query
@@ -14,11 +17,9 @@
 #
 # The digest is the guard on upstream: a re-pushed tag fails the build instead of slipping in.
 # A new WAF_VERSION needs a new digest, and libmodsecurity must stay the version upstream
-# ships; the steps are in README.md next to this file. The published tag is
-# <WAF_VERSION>-zad<ZAD_REVISION>; raise ZAD_REVISION for a change here on the same upstream.
+# ships; the steps are in README.md next to this file.
 ARG WAF_VERSION=4.31.0-nginx-alpine-202611300311
 ARG WAF_DIGEST=sha256:1c939a520bdcbd39c1f4ea3f2ef2b7c17963131a5725c252ec09bacaab995c92
-ARG ZAD_REVISION=1
 
 FROM owasp/modsecurity-crs:${WAF_VERSION}@${WAF_DIGEST} AS upstream
 
@@ -73,7 +74,28 @@ RUN set -eux; \
     if grep -rqE 'logdata:[^'"'"']' /opt/owasp-crs "$base"; then echo "unquoted logdata escapes the rewrite" >&2; exit 1; fi; \
     log="/etc/nginx/templates/conf.d/logging.conf.template"; \
     sed -i -e 's/"\$request"/"$request_method $uri $server_protocol"/' -e 's/ "\$http_referer"//' "$log"; \
-    if grep -qE '\$request"|\$request_uri|\$args|\$query_string|\$http_referer' "$log"; then echo "the access log still writes the query string or referer" >&2; exit 1; fi
+    if grep -qE '\$request"|\$request_uri|\$args|\$query_string|\$http_referer' "$log"; then echo "the access log still writes the query string or referer" >&2; exit 1; fi; \
+    tpl="/etc/nginx/templates"; \
+    server="$tpl/conf.d/default.conf.template"; \
+    proxy="$tpl/includes/proxy_backend.conf.template"; \
+    : > "$tpl/includes/location_common.conf.template"; \
+    awk '/^server \{/{n++} n<2' "$server" > /tmp/server && cat /tmp/server > "$server" && rm /tmp/server; \
+    sed -i -e '/more_set_headers/d' -e '/include includes\/cors.conf;/d' "$server"; \
+    rm "$tpl/includes/cors.conf.template"; \
+    sed -i -e 's/^proxy_set_header Host .*/proxy_set_header Host $http_host;/' \
+        -e '/^proxy_set_header Proxy /d' -e '/REAL_IP_PROXY_HEADER/d' \
+        -e 's/\$proxy_add_x_forwarded_for/$http_x_forwarded_for/' \
+        -e 's/\${NGINX_X_FORWARDED_PORT}/$http_x_forwarded_port/' \
+        -e 's/\${NGINX_X_FORWARDED_PROTO}/$http_x_forwarded_proto/' "$proxy"; \
+    printf '%s\n' 'proxy_pass_header Server;' 'proxy_pass_header Date;' >> "$proxy"; \
+    printf '%s\n' 'underscores_in_headers on;' 'ignore_invalid_headers off;' 'large_client_header_buffers 4 64k;' \
+        > "$tpl/conf.d/zad-transparent.conf.template"; \
+    if [ "$(grep -c 'listen ' "$server")" != 1 ]; then echo "the WAF listens on more than its own port" >&2; exit 1; fi; \
+    if grep -rnE 'location ' "$tpl" | grep -v 'location / {'; then echo "the WAF claims a path of the application" >&2; exit 1; fi; \
+    if grep -rn 'more_set_headers' "$tpl"; then echo "the WAF sets a response header" >&2; exit 1; fi; \
+    if grep -nE 'proxy_add_x_forwarded_for|REAL_IP_PROXY_HEADER|PROXY_HOST_HEADER|NGINX_X_FORWARDED|Proxy ""' "$proxy"; then echo "the WAF changes a request header" >&2; exit 1; fi; \
+    chgrp -R 0 /etc/nginx /etc/modsecurity.d /opt/owasp-crs /var/cache/nginx; \
+    chmod -R g=u /etc/nginx /etc/modsecurity.d /opt/owasp-crs /var/cache/nginx
 USER nginx
 
 ENV LOGLEVEL=crit
