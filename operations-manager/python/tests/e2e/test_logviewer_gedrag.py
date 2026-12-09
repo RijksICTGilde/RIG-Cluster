@@ -589,3 +589,88 @@ def test_beeld_van_het_paneel_met_de_podkiezer(paneel_met_pods: Page) -> None:
     )
 
     paneel_met_pods.screenshot(path=f"{SCREENSHOT_DIR}/logviewer-podkiezer.png", animations="disabled")
+
+
+# ---------------------------------------------------------------------------
+# The container picker (RC-565)
+#
+# A component with sidecars (the WAF, the authorization wall) has more than one
+# container, and the firewall's hits sit in its own. Same setup as the pod picker
+# above: /api/logs/pods now also carries ``containers``, and the picker is only
+# there when there is more than one.
+
+PODLIST_WITH_SIDECAR = {
+    **PODLIJST,
+    "containers": ["app", "web-application-firewall"],
+    "pods": [PODLIJST["pods"][0]],
+}
+
+
+@pytest.fixture
+def panel_with_containers(auth_page: Page, app_server: str) -> Page:
+    """The same panel, with a container list behind the endpoint."""
+    auth_page.add_init_script(FAKE_WEBSOCKET)
+    auth_page.set_viewport_size({"width": 1440, "height": 900})
+    _onderschep_podlijst(auth_page, PODLIST_WITH_SIDECAR)
+    auth_page.goto(f"{app_server}/projects/{PROJECT}/deployments")
+    _wait_for_nldd(auth_page)
+    _open_paneel(auth_page)
+    auth_page.wait_for_function(
+        "() => document.getElementById('log-container-selector').options.length > 1", timeout=5000
+    )
+    return auth_page
+
+
+def _container_options(page: Page) -> list[str]:
+    return page.evaluate(
+        "() => Array.from(document.getElementById('log-container-selector').options).map(o => o.value)"
+    )
+
+
+def _stream_container(page: Page) -> str | None:
+    """Which container the stream currently CARRIES, from the last switch or the url."""
+    sent = page.evaluate("() => window.__wsSent")
+    for message in reversed(sent):
+        data = json.loads(message)
+        if data.get("action") == "switch":
+            return data.get("container")
+    url = page.evaluate("() => window.__wsUrl") or ""
+    found = re.search(r"[?&]container=([^&]+)", url)
+    return unquote(found.group(1)) if found else None
+
+
+def test_the_container_picker_stays_hidden_without_sidecars(paneel: Page) -> None:
+    """A component without sidecars only has ``app``; the picker is then noise."""
+    assert paneel.locator("#log-container-dropdown").is_hidden()
+
+
+def test_the_container_picker_fills_with_app_first(panel_with_containers: Page) -> None:
+    options = _container_options(panel_with_containers)
+
+    assert options == ["app", "web-application-firewall"]
+    assert panel_with_containers.locator("#log-container-dropdown").is_visible()
+
+
+def test_the_default_container_is_app(panel_with_containers: Page) -> None:
+    assert panel_with_containers.locator("#log-container-selector").input_value() == "app"
+
+
+def test_a_container_choice_sends_a_switch_with_the_container_name(panel_with_containers: Page) -> None:
+    panel_with_containers.select_option("#log-container-selector", "web-application-firewall")
+
+    sent = "".join(panel_with_containers.evaluate("() => window.__wsSent")).replace(" ", "")
+    assert '"action":"switch"' in sent
+    assert '"container":"web-application-firewall"' in sent
+    assert _stream_container(panel_with_containers) == "web-application-firewall"
+
+
+def test_picking_another_component_resets_the_container_to_app(panel_with_containers: Page) -> None:
+    """A container belongs to ONE component: the new component's sidecars can be different
+    ones, so a component switch falls back to the application container."""
+    panel_with_containers.select_option("#log-container-selector", "web-application-firewall")
+    panel_with_containers.select_option("#log-component-selector", "component-2")
+
+    sent = [json.loads(b) for b in panel_with_containers.evaluate("() => window.__wsSent")]
+    last_switch = next(b for b in reversed(sent) if b.get("action") == "switch")
+    assert last_switch["component"] == "component-2"
+    assert last_switch["container"] == "app"

@@ -20,9 +20,6 @@ Drie instellingen, per component:
 
 ## Waar je op moet letten
 
-- **`/healthz` is bezet.** De sidecar antwoordt zelf op dat pad, dus een `/healthz` van je eigen applicatie is van buiten niet meer bereikbaar. Gebruik een ander pad.
-- **`tls: passthrough` kan niet.** Dan krijgt de pod de versleutelde stroom en is er geen verzoek om te lezen. Met het standaardcertificaat of een eigen certificaat (`provided`) werkt het wel.
-- **De poort van je component verschuift.** Een ander component bereikt dit component op de poort die de portal laat zien, niet meer op je eigen inbound-poort. Dat gaat automatisch mee in de rechten tussen componenten.
-- **Bouw geen allowlist op `X-Real-IP`.** De firewall laat die header staan zoals hij binnenkomt, dus een bezoeker kan hem zelf meesturen. Dat de router hem overschrijft is alleen vastgesteld voor de ingress-stand van de sandbox, niet voor de gateway-stand en niet voor productie. Gebruik hem dus niet voor een allowlist, een eigen begrenzing of een blokkade voordat dat voor jouw route gemeten is. De rechtse waarde in `X-Forwarded-For` is het adres van de firewall zelf, en dus ook niet dat van de bezoeker.
-- **Een treffer noemt de naam van het veld, niet de inhoud.** Geen waarde uit een verzoek komt in de log: geen wachtwoord, token, koekje of querystring. Je ziet het regelnummer, de melding van de regel en de naam van het veld, bijvoorbeeld `ARGS:password`. Dat is genoeg om een false positive thuis te brengen en het nummer in `disabled-rules` te zetten. Wat wel in de log staat is het pad van het verzoek, dus een token in een pad als `/reset/<token>` komt erin, net als in de log van de router.
-- **De treffers staan in de log** van de container `web-application-firewall`, als JSON, en zijn dus in Loki te zoeken. Zie `features/web-application-firewall.md` voor wat er in die log staat en wat je eraan kunt doen.
+- **`tls: passthrough` kan niet.** De firewall moet het verzoek kunnen lezen. Het standaardcertificaat of een eigen certificaat (`provided`) werkt wel.
+- **De poort van je component verschuift.** Andere componenten bereiken dit component op de poort die de portal laat zien. De rechten tussen componenten gaan vanzelf mee.
+- **Geblokkeerde verzoeken staan in de log van de container `web-application-firewall`.**

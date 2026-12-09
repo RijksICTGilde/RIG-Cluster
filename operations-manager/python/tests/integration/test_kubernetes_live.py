@@ -450,7 +450,7 @@ async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
 async def test_get_deployment_logs_returns_the_lines_the_container_wrote(
     connector: KubectlConnector, workload: str
 ) -> None:
-    regels = await connector.get_deployment_logs(workload, NAMESPACE, lines=5)
+    regels = await connector.get_deployment_logs(workload, NAMESPACE, APPLICATION_CONTAINER_NAME, lines=5)
 
     assert any(regel.startswith("regel ") for regel in regels), regels
     assert len(regels) <= 5
@@ -460,7 +460,7 @@ async def test_get_deployment_logs_is_empty_for_a_deployment_that_is_not_there(
     connector: KubectlConnector, namespaces: tuple[str, str]
 ) -> None:
     namespace, _ = namespaces
-    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace) == []
+    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace, APPLICATION_CONTAINER_NAME) == []
 
 
 async def test_stream_deployment_logs_keeps_handing_over_new_lines(connector: KubectlConnector, workload: str) -> None:

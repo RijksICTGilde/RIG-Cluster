@@ -68,6 +68,6 @@ De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals Open
    ```
 
    Die laatste moet 200 geven. Een private package geeft 401.
-7. Zet daarna pas de tag en digest van het gepubliceerde image in het sidecar-template en het init-template.
+7. Zet daarna pas de tag en digest van het gepubliceerde image in het sidecar-template.
 
 Let bij een nieuwe CRS-versie op de standaardwaarden die de sidecar overschrijft (toegestane methoden, de limieten van de body, timeouts): die staan bij de sidecar van de service. Een nieuwe CRS-versie kan regels toevoegen die in `detect` eerst te zien moeten zijn.

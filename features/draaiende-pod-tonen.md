@@ -141,6 +141,34 @@ Het ad-hoc-podpad (de database-console en jobs, herkenbaar aan het `rig.zad/run`
 krijgt geen podselectie en is ongewijzigd: dat is al één pod, aangesproken op zijn eigen
 label.
 
+## De containerkiezer
+
+Een component met sidecars heeft meer dan één container in zijn pod, en de interessante
+regels staan niet altijd in die van de applicatie: de treffers van de
+[web application firewall](web-application-firewall.md) staan in de log van de container
+`web-application-firewall`, en het inloggen in die van `authorization-wall`. Naast de
+component- en de podkiezer staat daarom een **containerkiezer**, standaard op `app`. Hij
+staat er alleen als er meer dan één container is; een component zonder sidecars heeft
+niets te kiezen.
+
+De lijst komt mee met de podlijst van hetzelfde endpoint, afgeleid uit de containers van
+de pods van dit component. Een containernaam van de client loopt langs dezelfde grendel
+als een podnaam, en om dezelfde reden: `kubectl logs -c <naam>` kijkt niet naar welk
+component een container hoort. `resolve_component_containers` in `opi/api/logs_router.py`
+is het enige antwoord, de WebSocket toetst ook hier bij het openen én bij `switch`, en een
+componentwissel valt terug op `app`, want een container hoort net als een pod bij één
+component. De applicatiecontainer staat altijd in de lijst, ook bij een component dat op
+nul replica's staat.
+
+**De authorization wall staat er niet in.** Gemeten op oauth2-proxy v7.7.1: zijn
+request-log noemt de volle request-URI, querystring en al, en `--request-logging-format`
+heeft geen veld voor alleen het pad. Een koekje, een `Authorization`-header en een
+formulierveld komen er niet in, de querystring wel, en dat zijn waarden van bezoekers. De
+container staat daarom in `CONTAINERS_WITHHELD` (`opi/api/logs_router.py`) en is niet te
+kiezen zolang dat zo is. De WAF is dezelfde meting wel doorgekomen: zijn image schrijft
+`$request_method $uri $server_protocol` zonder querystring, en geen enkele waarde uit een
+verzoek komt in zijn log.
+
 ## De vorige poging, en waarom dat geen lopende stroom is
 
 Een pod in `CrashLoopBackOff` zit tussen twee pogingen in een backoff-venster van minuten.
@@ -178,7 +206,7 @@ Twee eigenschappen van deze stand bepalen het gedrag:
 | aan de kaart hangen | `_fetch_argocd_deployment_status`, `opi/web/router.py` |
 | het blok op de kaart | `opi/templates_lotc/bg/_argocd-deployment-card.html.j2` |
 | de bijgestelde crashmelding | `opi/services/event_interpreter.py` |
-| de podlijst en de autorisatie | `opi/api/logs_router.py` |
+| de podlijst, de containerlijst en de autorisatie | `opi/api/logs_router.py` |
 | logs van één pod, en van de vorige poging | `KubectlConnector.stream_deployment_logs`, `opi/connectors/kubectl.py` |
 | de WebSocket en de grendel | `opi/api/logs_websocket_router.py` |
 | de kiezer en de schakelaar | `opi/templates_lotc/bg/_log-viewer.html.j2`, `static/js/log_viewer.js` |

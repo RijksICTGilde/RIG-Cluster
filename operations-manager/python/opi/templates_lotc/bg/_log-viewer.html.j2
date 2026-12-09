@@ -127,22 +127,17 @@
                     onchange="switchLogPod(this.value)"></select>
         </c-dropdown>
 
-        {# De vorige poging. Een pod in CrashLoopBackOff zit tussen twee pogingen in een
-           backoff-venster van minuten, en 'kubectl logs -f' levert dan NIETS tot de
-           volgende poging - je kijkt op precies het verkeerde moment tegen een leeg
-           scherm aan. De fout die de crash verklaart staat in de vorige poging.
+        {# Containerkiezer, alleen zichtbaar als de pod meer dan één container heeft. #}
+        <c-dropdown id="log-container-dropdown" size="sm" width="16rem">
+            <select id="log-container-selector" aria-label="Container"
+                    onchange="switchLogContainer(this.value)"></select>
+        </c-dropdown>
 
-           Alleen bedienbaar met een gekozen pod die zo'n poging heeft: op "Alle pods"
-           bestaat de vraag niet, want --previous geldt per container. Het script zet
-           .disabled en .checked; de statusregel zegt erbij dat dit een AFGESLOTEN
-           logboek is en geen lopende stroom, anders leest een stilstaand paneel als een
-           kapotte verbinding. #}
+        {# Vorige poging: alleen als een gekozen pod eentje heeft; op "Alle pods" kan dit niet. #}
         <c-switch-field id="log-previous-attempt" label="Vorige poging"
                         @change="toggleLogPrevious()" />
 
-        {# Het zoekveld van het thema, inclusief zijn eigen vergrootglas en wisknop. Dat
-           laatste verving .log-search-clear met zijn .is-visible; het wissen loopt nu via
-           het 'search'-event van het veld, dus de eigen clearSearch() is weg. #}
+        {# Zoekveld met vergrootglas en wisknop. #}
         <c-search-field id="log-search-input"
                         placeholder="Zoek in logs"
                         accessible-label="Zoek in logs"
@@ -152,11 +147,7 @@
                         @search="filterLogs()" />
         <span id="log-search-count" class="log-search-count"></span>
 
-        {# De vier niveaufilters. Een toggle-button-group met type=checkbox is precies wat
-           dit is: meerdere onafhankelijke aan/uit-knoppen met een gedeelde
-           toetsenbordbediening. Vroeger waren het verborgen <input type=checkbox>'en met
-           een zelfgetekend gekleurd badge ernaast, en las het script .checked; nu leest
-           het .selected. De groep stuurt een change bij elke wisseling. #}
+        {# Niveaufilters: meerdere onafhankelijke aan/uit-knoppen. #}
         <nldd-toggle-button-group type="checkbox" size="sm" accessible-label="Logniveaus"
                                   onchange="filterLogs()">
             <nldd-toggle-button id="filter-error" text="Error" selected></nldd-toggle-button>

@@ -1130,16 +1130,19 @@ class KubectlConnector:
             logger.error(f"Error applying annotation to {resource_type}/{resource_name}: {e}")
             return False
 
-    async def get_deployment_logs(self, deployment_name: str, namespace: str, lines: int = 100) -> list[str]:
+    async def get_deployment_logs(
+        self, deployment_name: str, namespace: str, container: str, lines: int = 100
+    ) -> list[str]:
         """The last ``lines`` log lines of every pod of a deployment, empty on any failure.
 
         Through a label selector and not ``deployment/``, so this needs only the pods and
-        pods/log permissions and not get on the deployment.
+        pods/log permissions and not get on the deployment. The caller names the container,
+        because a pod with sidecars has more than one and kubectl would pick for us.
         """
         logger.debug(f"Getting logs for deployment {deployment_name} in namespace {namespace}")
 
         try:
-            args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}"]
+            args = ["logs", "-l", f"app={deployment_name}", "-c", container, "-n", namespace, f"--tail={lines}"]
             stdout, stderr, code = await self._run_kubectl_command(args)
 
             if code != 0:
@@ -1150,7 +1153,17 @@ class KubectlConnector:
             # No lines at all means there is no running container (a CrashLoopBackOff), and
             # then the previous attempt is what the reader wants.
             if not log_lines:
-                prev_args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}", "--previous"]
+                prev_args = [
+                    "logs",
+                    "-l",
+                    f"app={deployment_name}",
+                    "-c",
+                    container,
+                    "-n",
+                    namespace,
+                    f"--tail={lines}",
+                    "--previous",
+                ]
                 prev_stdout, _, prev_code = await self._run_kubectl_command(prev_args)
                 if prev_code == 0 and prev_stdout.strip():
                     log_lines = ["[previous container logs]"] + [
@@ -1226,6 +1239,8 @@ class KubectlConnector:
                     "-f",
                     "-l",
                     f"app={deployment_name}",
+                    "-c",
+                    container,
                     "-n",
                     namespace,
                     f"--tail={lines}",
@@ -1389,8 +1404,9 @@ class KubectlConnector:
         decided in one place above this connector.
 
         One dict per pod with ``name``, ``app`` (the component's unique name),
-        ``pod_template_hash``, ``deleting``, and from the ``app`` container's status
-        ``ready``, ``image``, ``restart_count``, ``started_at`` and ``has_previous_attempt``.
+        ``pod_template_hash``, ``deleting``, ``containers`` (every container of the pod, in
+        spec order) and from the ``app`` container's status ``ready``, ``image``,
+        ``restart_count``, ``started_at`` and ``has_previous_attempt``.
         Best-effort like the rest of this connector: a failing command or unparsable output
         logs and yields an empty list, never raises.
         """
@@ -1433,6 +1449,11 @@ class KubectlConnector:
                 "app": labels.get("app", ""),
                 "pod_template_hash": labels.get("pod-template-hash", ""),
                 "deleting": bool(metadata.get("deletionTimestamp")),
+                "containers": [
+                    spec_container["name"]
+                    for spec_container in (item.get("spec", {}) or {}).get("containers", []) or []
+                    if spec_container.get("name")
+                ],
                 "ready": False,
                 "image": "",
                 "restart_count": 0,

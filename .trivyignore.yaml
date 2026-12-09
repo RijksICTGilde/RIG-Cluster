@@ -264,8 +264,7 @@ vulnerabilities:
       alpine-laag van web-application-firewall. Zelfde reden als CVE-2026-107494 hierboven: de
       pin staat op de nieuwste upstream-build. Niet bereikbaar in deze opstelling: de bevinding
       zit in de httpd-applet van busybox en in ssl_client, en de pod start geen van beide; de
-      init-stap draait alleen cp en de sidecar alleen nginx. Gemeten op 8 december 2026 met
-      Trivy 0.76.0.
+      sidecar draait alleen nginx. Gemeten op 8 december 2026 met Trivy 0.76.0.
     expired_at: 2027-01-15
   - id: CVE-2026-111943
     statement: >-

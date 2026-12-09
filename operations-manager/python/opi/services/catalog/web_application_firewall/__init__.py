@@ -186,9 +186,6 @@ class WebApplicationFirewallService(Service):
             template_vars={"web_application_firewall": sidecar_config},
             front_port=self.front_port,
             sidecars=["web-application-firewall"],
-            # The sidecar runs on writable copies of the image's own configuration; the init
-            # step puts them there and declares the volumes both containers use.
-            init_containers=["web-application-firewall"],
         )
 
 

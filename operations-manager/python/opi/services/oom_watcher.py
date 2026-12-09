@@ -1061,7 +1061,9 @@ def create_health_check_callback(
             logs: list[str] | None = None
             if health.crash_loop_detected or health.oom_detected:
                 try:
-                    logs = await kubectl.get_deployment_logs(health.component_name, namespace, lines=20)
+                    logs = await kubectl.get_deployment_logs(
+                        health.component_name, namespace, container=MAIN_CONTAINER_NAME, lines=20
+                    )
                 except (
                     OSError,
                     ValueError,

@@ -228,3 +228,54 @@ async def test_een_falende_aanroep_gooit_niet():
             await connector.get_application_pods("ns", deployment_pod_selector("pr-114"), APPLICATION_CONTAINER_NAME)
             == []
         )
+
+
+@pytest.mark.asyncio
+async def test_the_container_list_comes_from_spec_in_order():
+    """RC-565: the container picker in the portal reads this list. A sidecar like the WAF
+    sits after app in spec.containers, and that order must survive."""
+    pods = await _run(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "pod-1", "labels": {"app": "x"}},
+                        "spec": {
+                            "containers": [
+                                {"name": "app"},
+                                {"name": "web-application-firewall"},
+                            ]
+                        },
+                        "status": {"containerStatuses": [{"name": "app", "ready": True, "restartCount": 0}]},
+                    }
+                ]
+            }
+        )
+    )
+    assert pods[0]["containers"] == ["app", "web-application-firewall"]
+
+
+@pytest.mark.asyncio
+async def test_a_container_without_a_name_in_the_spec_is_skipped():
+    pods = await _run(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "metadata": {"name": "pod-1", "labels": {"app": "x"}},
+                        "spec": {"containers": [{"name": "app"}, {}]},
+                        "status": {"containerStatuses": [{"name": "app", "ready": True, "restartCount": 0}]},
+                    }
+                ]
+            }
+        )
+    )
+    assert pods[0]["containers"] == ["app"]
+
+
+@pytest.mark.asyncio
+async def test_a_pod_without_a_spec_yields_an_empty_container_list():
+    """The existing fixtures (PR_114_PODS) carry no ``spec``: the field must not raise
+    there, only come back empty."""
+    pods = await _run(json.dumps(PR_114_PODS))
+    assert pods[0]["containers"] == []

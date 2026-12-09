@@ -250,35 +250,39 @@ def test_each_case_renders_its_own_sidecars(services: list[str], expected_contai
     assert containers == expected_containers
 
 
-def test_the_sidecar_runs_on_writable_copies_of_the_image_configuration() -> None:
-    """Measured on the sandbox: the image writes to /etc/nginx, /etc/modsecurity.d and
-    /opt/owasp-crs, which are owned by uid 101 while the pod runs as another uid, so without
-    these copies the container dies on Permission denied."""
+def test_the_firewall_brings_no_init_container_of_its_own() -> None:
+    """The image writes its own configuration under any uid in group 0, so the seed step that
+    copied /etc/nginx, /etc/modsecurity.d and /opt/owasp-crs into emptyDirs is gone. Its own
+    config goes straight in, each file on a path inside a directory of the image."""
     deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
     pod = deployment["spec"]["template"]["spec"]
-    assert [c["name"] for c in pod["initContainers"]] == ["web-application-firewall-seed"]
-    assert {v["name"] for v in pod["volumes"]} == {"waf-nginx", "waf-modsecurity", "waf-crs", "waf-cache", "waf-conf"}
+    assert "initContainers" not in pod
+    assert {v["name"] for v in pod["volumes"]} == {"waf-cache", "waf-conf"}
     size_limits = {v["name"]: v["emptyDir"]["sizeLimit"] for v in pod["volumes"] if "emptyDir" in v}
     assert size_limits["waf-cache"] == "1Gi"
     sidecar = next(c for c in pod["containers"] if c["name"] == "web-application-firewall")
-    assert [m["mountPath"] for m in sidecar["volumeMounts"]] == [
-        "/etc/nginx",
-        "/etc/modsecurity.d",
-        "/opt/owasp-crs",
-        "/var/cache/nginx",
+    assert [(m["mountPath"], m.get("subPath")) for m in sidecar["volumeMounts"]] == [
+        ("/etc/nginx/conf.d/zad-rate-limit.conf", "rate-limit.conf"),
+        ("/opt/owasp-crs/plugins/zad-disabled-rules-after.conf", "disabled-rules.conf"),
+        ("/var/cache/nginx", None),
     ]
     assert sidecar["securityContext"]["readOnlyRootFilesystem"] is False
-
-
-def test_the_seed_and_the_sidecar_pin_the_same_image_by_digest() -> None:
-    """Two templates name the image; a bump that updates only one of them would seed the
-    configuration of one version into a sidecar running another."""
-    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
-    pod = deployment["spec"]["template"]["spec"]
-    seed = next(c for c in pod["initContainers"] if c["name"] == "web-application-firewall-seed")
-    sidecar = next(c for c in pod["containers"] if c["name"] == "web-application-firewall")
-    assert seed["image"] == sidecar["image"]
+    # Group 0: only this lets the image's entrypoint write its directories under
+    # a uid the pod does not pick itself (RC-565).
+    assert sidecar["securityContext"]["runAsGroup"] == 0
     assert "@sha256:" in sidecar["image"]
+
+
+def test_the_probes_do_not_take_a_path_of_the_application() -> None:
+    """The image claims no path any more, so /healthz is the application's. nginx binds the
+    port only once ModSecurity and the CRS are loaded, so the open port says the same."""
+    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
+    sidecar = next(
+        c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "web-application-firewall"
+    )
+    for probe in ("readinessProbe", "livenessProbe"):
+        assert "httpGet" not in sidecar[probe]
+        assert sidecar[probe]["tcpSocket"]["port"] == WAF_PORT
 
 
 @pytest.mark.parametrize("doc", [FEATURE_DOC, SERVICE_HELP], ids=["feature-doc", "service-help"])
@@ -303,25 +307,30 @@ def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
     assert env["MODSEC_AUDIT_LOG_RELEVANT_STATUS"] == "^5"
 
 
-def test_the_sidecar_leaves_the_client_address_and_the_cors_headers_of_the_application_alone() -> None:
-    """The image writes its own peer address into X-Real-IP and rewrites the CORS headers of the
-    application on every response; both are env defaults we override."""
+def test_the_sidecar_sets_no_header_env_of_the_image_any_more() -> None:
+    """The image passes every request and response header through, so an env that names a
+    header would be a setting on something that no longer happens."""
     deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
     sidecar = next(
         c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "web-application-firewall"
     )
-    env = {e["name"]: e["value"] for e in sidecar["env"]}
-    assert env["REAL_IP_PROXY_HEADER"] == "X-Waf-Peer-Ip"
-    assert env["CORS_HEADER_ACCESS_CONTROL_ALLOW_HEADERS"] == ""
-    assert env["CORS_HEADER_403_ALLOW_ORIGIN"] == ""
+    env = {e["name"] for e in sidecar["env"]}
+    assert env.isdisjoint(
+        {
+            "REAL_IP_PROXY_HEADER",
+            "CORS_HEADER_ACCESS_CONTROL_ALLOW_HEADERS",
+            "CORS_HEADER_403_ALLOW_ORIGIN",
+            "NGINX_X_FORWARDED_PROTO",
+            "NGINX_X_FORWARDED_PORT",
+        }
+    )
 
 
 def test_the_sidecar_never_names_a_uid_of_its_own() -> None:
     """An explicit runAsUser would be refused by the SCC on OpenShift, which assigns one per
-    namespace; that is why the writable copies exist instead."""
+    namespace; the image writes under any uid in group 0 instead."""
     deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
-    pod = deployment["spec"]["template"]["spec"]
-    for container in [*pod["initContainers"], *pod["containers"]]:
+    for container in deployment["spec"]["template"]["spec"]["containers"]:
         assert "runAsUser" not in container.get("securityContext", {}), container["name"]
 
 
@@ -330,16 +339,6 @@ def test_the_firewall_points_at_the_application_without_a_wall() -> None:
     containers = {c["name"]: c for c in deployment["spec"]["template"]["spec"]["containers"]}
     backend = next(e for e in containers["web-application-firewall"]["env"] if e["name"] == "BACKEND")
     assert backend["value"] == f"http://localhost:{APP_PORT}"
-
-
-def test_the_firewall_passes_the_forwarded_scheme_and_port_through() -> None:
-    """The image defaults ($scheme, $server_port) would tell the application it is on
-    cleartext port 8095, which costs it Secure cookies, HSTS and https redirects."""
-    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
-    containers = {c["name"]: c for c in deployment["spec"]["template"]["spec"]["containers"]}
-    env = {e["name"]: e["value"] for e in containers["web-application-firewall"]["env"]}
-    assert env["NGINX_X_FORWARDED_PROTO"] == "$http_x_forwarded_proto"
-    assert env["NGINX_X_FORWARDED_PORT"] == "$http_x_forwarded_port"
 
 
 def test_with_both_the_firewall_points_at_the_wall_and_the_wall_at_the_application() -> None:

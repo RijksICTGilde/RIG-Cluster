@@ -33,6 +33,12 @@
  *   - de pauzeknop is <nldd-toggle-button>: .selected in plaats van de klasse .is-active
  *   - de componentkiezer is nog steeds een echte <select>, in een <nldd-dropdown>
  *
+ * DE CONTAINERKIEZER (RC-565)
+ *
+ * Een component met sidecars heeft meer dan een container, en de treffers van de WAF staan
+ * in de zijne. De kiezer staat er alleen bij meer dan een container; de lijst komt met de
+ * podlijst van /api/logs/pods mee, dat zelf beoordeelt wat deze gebruiker mag lezen.
+ *
  * DE PODKIEZER EN DE VORIGE-POGING-SCHAKELAAR (RC-162)
  *
  * Zonder podnaam volgt de server een label-selector, en die levert de regels van ELKE
@@ -74,11 +80,21 @@
     // leest hieruit of de gekozen pod er een HEEFT.
     let podsByName = {};
 
+    // De gekozen container. Een component met sidecars (de WAF, de authorization wall) heeft
+    // er meer dan een, en de treffers van de firewall staan in de zijne. Dezelfde splitsing
+    // als bij de pod: de kiezer en de lopende stroom kunnen uit elkaar lopen, want de
+    // containerlijst komt pas met de podlijst binnen.
+    const APPLICATION_CONTAINER = 'app';
+    let currentContainer = APPLICATION_CONTAINER;
+    let streamContainer = APPLICATION_CONTAINER;
+
     // DOM elements
     const panel = document.getElementById('log-viewer-panel');
     const heading = document.getElementById('log-viewer-heading');
     const componentSelector = document.getElementById('log-component-selector');
     const podSelector = document.getElementById('log-pod-selector');
+    const containerSelector = document.getElementById('log-container-selector');
+    const containerDropdown = document.getElementById('log-container-dropdown');
     const previousToggle = document.getElementById('log-previous-attempt');
     const statusIndicator = document.getElementById('log-status-indicator');
     const statusText = document.getElementById('log-status-text');
@@ -147,6 +163,8 @@
         // blijft dus op "Alle pods" openen.
         currentPod = pod || null;
         previousAttempt = false;
+        currentContainer = APPLICATION_CONTAINER;
+        streamContainer = currentContainer;
         // De verbinding die zo opgezet wordt draagt precies deze stand. Hier al gelijk
         // zetten, zodat het vullen van de kiezer hieronder geen wissel uitlokt naar iets
         // wat er toch al op gaat.
@@ -181,6 +199,7 @@
         // NIET met renderPodOptions: die gooit een pod weg die niet in zijn lijst staat, en
         // op een lege lijst is dat altijd - ook de pod die de kaartknop net meegaf.
         renderPodPlaceholder();
+        renderContainerOptions([]);
         loadPods();
 
         // Clear previous logs
@@ -229,12 +248,40 @@
                 // Er kan intussen van component gewisseld zijn; dan gaat dit antwoord over
                 // een lijst die niemand meer op het scherm heeft staan.
                 if (component !== currentComponent) return;
+                renderContainerOptions(data.containers || []);
                 renderPodOptions(data.pods || []);
             })
             .catch(err => {
                 console.warn('Kon de pods niet ophalen:', err);
                 if (component === currentComponent) renderPodPlaceholder();
             });
+    }
+
+    /**
+     * Vul de containerkiezer, en verberg hem als er niets te kiezen is.
+     *
+     * Een component zonder sidecars heeft alleen `app`, en dan is de kiezer ruis in de
+     * bedieningsrij. De gekozen container blijft staan zolang hij in de lijst voorkomt;
+     * anders terug naar de applicatiecontainer, die de server altijd toestaat.
+     */
+    function renderContainerOptions(containers) {
+        const namen = containers.length ? containers : [APPLICATION_CONTAINER];
+        containerSelector.innerHTML = '';
+        namen.forEach(naam => {
+            const option = document.createElement('option');
+            option.value = naam;
+            option.textContent = naam;
+            containerSelector.appendChild(option);
+        });
+        if (!namen.includes(currentContainer)) {
+            currentContainer = APPLICATION_CONTAINER;
+        }
+        containerSelector.value = currentContainer;
+        containerDropdown.hidden = namen.length < 2;
+        // Zonder deze change tekent <nldd-dropdown> de gekozen tekst niet bij; zelfde reden
+        // als bij de pod- en componentkiezer. switchLogContainer keert meteen terug als de
+        // stroom deze container al draagt.
+        containerSelector.dispatchEvent(new Event('change', {bubbles: true}));
     }
 
     /**
@@ -379,9 +426,10 @@
         // Wat deze verbinding draagt. De url hieronder wordt hier letterlijk uit gebouwd.
         streamPod = currentPod;
         streamPrevious = previousAttempt;
+        streamContainer = currentContainer;
 
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let wsUrl = `${protocol}//${window.location.host}/api/logs/stream/${currentProject}?deployment=${encodeURIComponent(currentDeployment)}&component=${encodeURIComponent(currentComponent)}&lines=250`;
+        let wsUrl = `${protocol}//${window.location.host}/api/logs/stream/${currentProject}?deployment=${encodeURIComponent(currentDeployment)}&component=${encodeURIComponent(currentComponent)}&lines=250&container=${encodeURIComponent(currentContainer)}`;
         if (currentPod) {
             wsUrl += `&pod=${encodeURIComponent(currentPod)}`;
             if (previousAttempt) {
@@ -447,6 +495,11 @@
                 if (data.component) {
                     currentComponent = data.component;
                     componentSelector.value = data.component;
+                }
+                if (data.container) {
+                    currentContainer = data.container;
+                    streamContainer = currentContainer;
+                    containerSelector.value = currentContainer;
                 }
                 if (Object.prototype.hasOwnProperty.call(data, 'pod')) {
                     currentPod = data.pod || null;
@@ -779,18 +832,23 @@
         // terecht weigert - een foutmelding op een wissel die de gebruiker gewoon vroeg.
         currentPod = null;
         previousAttempt = false;
+        // Een container hoort net zo bij EEN component: de sidecars van het nieuwe component
+        // kunnen andere zijn, dus terug naar de applicatiecontainer.
+        currentContainer = APPLICATION_CONTAINER;
 
         // Send switch command via WebSocket
         if (logSocket && logSocket.readyState === WebSocket.OPEN) {
             logSocket.send(JSON.stringify({
                 action: 'switch',
                 component: component,
+                container: currentContainer,
                 pod: null,
                 previous: false
             }));
             currentComponent = component;
             streamPod = null;
             streamPrevious = false;
+            streamContainer = currentContainer;
             updateStatus('connecting', `Switching to ${component}...`);
         } else {
             // Reconnect with new component
@@ -824,7 +882,22 @@
 
         clearLogs();
         emptyState.querySelector('p').textContent = 'Switching pod...';
-        sendPodSelection();
+        sendStreamSelection();
+    };
+
+    /**
+     * Wissel naar de log van een andere container van dezelfde pod.
+     *
+     * Dezelfde weg als de pod- en componentwissel: een switch-bericht over de bestaande
+     * verbinding. De servernaam wordt daar getoetst tegen de containers van dit component.
+     */
+    window.switchLogContainer = function(name) {
+        currentContainer = name || APPLICATION_CONTAINER;
+        if (currentContainer === streamContainer) return;
+
+        clearLogs();
+        emptyState.querySelector('p').textContent = 'Switching container...';
+        sendStreamSelection();
     };
 
     /**
@@ -839,19 +912,21 @@
         emptyState.querySelector('p').textContent = previousAttempt
             ? 'Vorige poging ophalen...'
             : 'Verbinden met de logstroom...';
-        sendPodSelection();
+        sendStreamSelection();
     };
 
     /**
      * Stuur de huidige pod- en vorige-poging-stand naar de server.
      */
-    function sendPodSelection() {
+    function sendStreamSelection() {
         if (logSocket && logSocket.readyState === WebSocket.OPEN) {
             streamPod = currentPod;
             streamPrevious = previousAttempt;
+            streamContainer = currentContainer;
             logSocket.send(JSON.stringify({
                 action: 'switch',
                 component: currentComponent,
+                container: currentContainer,
                 pod: currentPod,
                 previous: previousAttempt
             }));

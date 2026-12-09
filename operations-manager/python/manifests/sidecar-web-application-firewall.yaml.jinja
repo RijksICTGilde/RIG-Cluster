@@ -5,7 +5,7 @@
 {% set waf_configmap = name ~ "-waf-conf" %}
 {% if section == 'container' %}
         - name: web-application-firewall
-          image: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311-zad1@sha256:9887b76d376b5fdc0cd466f97fbc13dc794b18335bcdcac825afbacfcfc3e39e
+          image: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311-zad-2026.12.09.1110-99e9765f@sha256:23ddc847884085fb700e6940c80b1f3270e9d3256e9e606b165d2698081a5c6c
           env:
             - name: PORT
               value: {{ waf_port | string | tojson }}
@@ -15,13 +15,6 @@
                gaat gewoon door naar de upstream. #}
             - name: MODSEC_RULE_ENGINE
               value: {{ ("On" if web_application_firewall.blocking else "DetectionOnly") | tojson }}
-            {# De image-standaarden $scheme en $server_port zouden de waarden van de router
-               vervangen door http en de sidecar-poort; doorgeven houdt de sidecar transparant.
-               Een ontbrekende header wordt een lege waarde, en die stuurt nginx niet mee. #}
-            - name: NGINX_X_FORWARDED_PROTO
-              value: "$http_x_forwarded_proto"
-            - name: NGINX_X_FORWARDED_PORT
-              value: "$http_x_forwarded_port"
             - name: BLOCKING_PARANOIA
               value: "1"
             {# Eén worker: het image zet er standaard één per core van de node neer, en een
@@ -49,14 +42,6 @@
             {# Log only 5xx responses, not 4xx from the app. #}
             - name: MODSEC_AUDIT_LOG_RELEVANT_STATUS
               value: "^5"
-            {# Rename peer address so incoming X-Real-IP remains unchanged. #}
-            - name: REAL_IP_PROXY_HEADER
-              value: "X-Waf-Peer-Ip"
-            {# Empty values remove CORS headers set by the image. #}
-            - name: CORS_HEADER_ACCESS_CONTROL_ALLOW_HEADERS
-              value: ""
-            - name: CORS_HEADER_403_ALLOW_ORIGIN
-              value: ""
             {# Config revision: changes trigger pod replacement. #}
             - name: ZAD_WAF_CONFIG_REVISION
               value: {{ web_application_firewall.revision | tojson }}
@@ -64,14 +49,15 @@
             - containerPort: {{ waf_port }}
               name: waf
           volumeMounts:
-            {# De schrijfbare kopieen die de init-stap klaarzette, met de eigen regels er al
-               in; zie init-web-application-firewall.yaml.jinja voor waarom. #}
-            - name: waf-nginx
-              mountPath: /etc/nginx
-            - name: waf-modsecurity
-              mountPath: /etc/modsecurity.d
-            - name: waf-crs
-              mountPath: /opt/owasp-crs
+            {# Elk bestand in de ConfigMap op een pad binnen een image-map met subPath. #}
+            - name: waf-conf
+              mountPath: /etc/nginx/conf.d/zad-rate-limit.conf
+              subPath: rate-limit.conf
+              readOnly: true
+            - name: waf-conf
+              mountPath: /opt/owasp-crs/plugins/zad-disabled-rules-after.conf
+              subPath: disabled-rules.conf
+              readOnly: true
             - name: waf-cache
               mountPath: /var/cache/nginx
           resources:
@@ -84,30 +70,36 @@
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
-            {# Afwijking van de andere sidecars: de entrypoint van dit image rendert zijn
-               configuratie met envsubst naar /etc/nginx en maakt /etc/nginx/modsecurity.d
-               aan, dus read-only komt niet op. De Kyverno-policy hiervoor staat op Audit, en
-               de applicatiecontainer zelf heeft hetzelfde. #}
+            {# Groep 0: het image geeft zijn mappen die rechten, zodat de entrypoint kan renderen. #}
+            runAsGroup: 0
+            {# Dit image rendert /etc/nginx bij opstarten, dus read-only staat op false. #}
             readOnlyRootFilesystem: false
             capabilities:
               drop:
                 - ALL
             seccompProfile:
               type: RuntimeDefault
+          {# tcpSocket: nginx bindt de poort pas als de configuratie geladen is. #}
           readinessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: {{ waf_port }}
             initialDelaySeconds: 3
             {# 2s: de sidecar moet ook Ready zijn voordat de pod meetelt; zelfde afweging als
                de readinessProbe in deployment.yaml.jinja. #}
             periodSeconds: 2
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: {{ waf_port }}
             initialDelaySeconds: 3
             periodSeconds: 30
+{% elif section == 'volumes' %}
+        {# nginx buffert uploads hier; 1Gi voorkomt dat een pod verdrongen wordt. #}
+        - name: waf-cache
+          emptyDir:
+            sizeLimit: "1Gi"
+        - name: waf-conf
+          configMap:
+            name: {{ waf_configmap | tojson }}
 {% elif section == 'configmap' %}
 apiVersion: v1
 kind: ConfigMap
