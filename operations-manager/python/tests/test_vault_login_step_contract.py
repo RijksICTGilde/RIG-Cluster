@@ -54,9 +54,9 @@ def test_the_wall_sends_the_two_paths_of_the_login_step_to_the_login_step() -> N
     assert "openbao-login" not in upstreams[-1]
 
 
-def test_the_wall_mounts_the_sign_in_card_opi_writes_for_it() -> None:
-    """``_write_wall_signin_configmap`` names the ConfigMap after the wall, and the wall
-    does not start at all while it is absent."""
+def test_the_wall_mounts_the_sign_in_card_the_bootstrap_lays_down_for_it() -> None:
+    """The generated ConfigMap in the bootstrap is named after the wall, and the wall does
+    not start at all while it is absent. See tests/test_vault_wall_signin_configmap.py."""
     deployment = _deployment("wall-deployment.yaml")
     volume = next(v for v in deployment["spec"]["template"]["spec"]["volumes"] if "configMap" in v)
 

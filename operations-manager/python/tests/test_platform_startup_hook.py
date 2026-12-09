@@ -81,7 +81,6 @@ class TestTheVaultInstallsItsHumanSide:
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager.vault_connector", lambda: connector),
             patch("opi.manager.vault_manager._write_wall_secret", write_wall_secret),
-            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()) as write_signin_configmap,
             patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
         ):
             notices = await run_platform_startup_hooks(CLUSTER)
@@ -89,7 +88,6 @@ class TestTheVaultInstallsItsHumanSide:
         created = {call.kwargs["client_id"] for call in keycloak.create_oidc_client.await_args_list}
         assert created == {"openbao", "openbao-wall"}
         write_wall_secret.assert_awaited_once()
-        write_signin_configmap.assert_awaited_once()
         connector.ensure_auth_mount.assert_awaited()
         assert notices
 
@@ -125,7 +123,6 @@ class TestADependencyThatIsNotUpYet:
             patch("opi.manager.vault_manager.create_keycloak_connector", _connect),
             patch("opi.manager.vault_manager.vault_connector", lambda: AsyncMock()),
             patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
-            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
             patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
             patch("opi.core.connect_retry.asyncio.sleep", AsyncMock()),
         ):

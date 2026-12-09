@@ -6,9 +6,8 @@ wachtwoorden van andere partijen, waarden die nergens in een repository horen.
 
 **ZAD regelt wie erbij mag en zet de secrets klaar, niet wat erin staat.** OPI schrijft de
 policies, de identity groups, de entities en de login-roles, en maakt per project twee
-soorten LEGE secrets aan. Het geeft nooit een waarde door aan iets anders. Twee
-uitzonderingen, en die staan verderop: het verwijderen van een project, en de eenmalige
-verhuizing van de sleutels van de vorige opzet.
+soorten LEGE secrets aan. Het geeft nooit een waarde door aan iets anders. Een
+uitzondering, en die staat verderop: het verwijderen van een project.
 
 Dit is **geen vervanging van de omgevingsvariabelen** van een component. Die blijven
 precies zoals ze waren; de vault staat ernaast.
@@ -68,9 +67,14 @@ die instelling, of noemt hij geen realm, dan weigert de verwerking van een vault
 die reden.
 
 De inlogkaart en de foutpagina van de wall komen uit **hetzelfde sjabloon** als de
-authorization wall van een project (`manifests/sidecar-authorization-wall.yaml.jinja`); OPI
-zet die ConfigMap neer bij het opstarten, naast `openbao-wall-oidc`. Zonder sessie zie je ze
-niet, want de wall stuurt dan meteen door; na een fout of na het uitloggen wel.
+authorization wall van een project (`manifests/sidecar-authorization-wall.yaml.jinja`), maar
+als gegenereerd bestand in de bootstrap (`wall-signin-configmap.yaml`), niet uit OPI. Zo
+start de wall ook als OPI niet draait; `task render-vault-wall-signin` werkt het bestand bij
+en een toets geeft rood bij een verschil. Zonder sessie zie je ze niet, want de wall stuurt
+dan meteen door; na een fout of na het uitloggen wel.
+
+Het Secret `openbao-wall-oidc` blijft wel van OPI: clients in Keycloak zijn het werk van OPI.
+Dat is daarmee het enige dat de wall nog van OPI nodig heeft.
 
 ### Een werkdag binnen blijven
 
@@ -139,36 +143,9 @@ OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2, 08-12-
 grens "OPI overschrijft nooit een waarde" wordt dus door de ACL afgedwongen, en de
 check-and-set die OPI meestuurt is de tweede laag eronder.
 
-Die policy komt uit de zelf-initialisatie van OpenBao, en die draait maar EEN keer, dus op een
-cluster dat al geinitialiseerd was is dit een stap met de hand (`docs/operations/openbao.md`,
-"Een bestaand cluster bijwerken").
-
-### Van de oude opzet naar deze
-
-Tot RC-563 stond de map van een project als prefix in de root van OpenBao
-(`kv/projects/<project>/`). Bij de eerste verwerking na deze release verhuist OPI elk secret
-daaruit naar de eigen namespace van het project, op dezelfde relatieve plek: het leest het
-oude secret, schrijft het nieuwe, en verwijdert het oude pas als het nieuwe er staat. Een
-`LEESMIJ` van een eerdere release wordt niet verhuisd maar weggehaald, want de kv-mount in de
-namespace is de map al.
-
-Kan het nieuwe secret niet geschreven worden omdat het er al is (OPI mag aanmaken en niet
-bijwerken), dan blijft het oude STAAN: OPI logt dat met het AANTAL (nooit de namen) en de
-stap met de hand staat in `docs/operations/openbao.md`. Niets wordt verwijderd dat niet
-geschreven is.
-
-Tot RC-561 was elke sleutel een eigen secret (`projects/<p>/<SLEUTEL>`) met de waarde in een
-veld `value`, en moest de sleutel ook in ZAD bij de deployment staan. Bij de eerste
-verwerking na deze release verhuist OPI die sleutels naar `alle-deployments`: het leest hun
-`value` en zet ze als velden in het secret dat het dan aanmaakt, en verwijdert de oude
-sleutels pas daarna.
-
-Dat gaat in één schrijfactie, want OPI mag een secret aanmaken en niet bijwerken. Bestaat
-`alle-deployments` al, dan kan OPI de velden er niet bij zetten en blijven de oude sleutels
-staan; het logt dat met het AANTAL (nooit de namen) en de stap met de hand staat in
-`docs/operations/openbao.md`. Een oude sleutel zonder veld `value`, zoals een placeholder
-van RC-557, blijft ook staan: daar is geen waarde om te verhuizen, en hem weghalen zou een
-secret weggooien dat OPI niet alleen toebehoort.
+Die policy wordt bij elke sync opnieuw toegepast door een eigen stap naast OpenBao, dus een
+wijziging erin bereikt ook een cluster dat al geinitialiseerd was, zonder handwerk. Zie
+`docs/operations/openbao.md`, "De instellingen bij elke sync".
 
 ### Pods: een init container die bestanden schrijft
 
@@ -415,8 +392,7 @@ Dan gebeurt er, in deze orde:
    de namespace echt verdwenen is: OpenBao antwoordt een verwijdering met `in-progress` en
    ruimt erachter op. Een sleutel in een subpad kan zo niet gemist worden. Wat OPI zelf in de
    root neerzette, ruimt het daarna op: de policies, de groepen en de login-roles van elke
-   deployment. Blijft er nog iets onder het oude prefix in de root staan, dan gaat dat ook mee,
-   en de export hierboven heeft het meegenomen in een eigen veld.
+   deployment.
 
 Het lijstje hierboven is ook de ORDE: de export gaat eerst, en een mislukte export stopt het wissen: data weg zonder kopie is het
 enige dat niemand kan repareren. Dit is de bewuste uitzondering op "OPI leest geen waarden".

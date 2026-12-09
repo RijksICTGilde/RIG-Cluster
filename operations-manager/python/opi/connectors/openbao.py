@@ -34,9 +34,8 @@ OPENBAO_REQUEST_TIMEOUT_SECONDS = 30.0
 KV_MOUNT = "kv"
 
 #: Namespace every project's namespace sits under, so one management policy with ``+`` as a
-#: wildcard covers every project and OPI reaches nothing in root. Laid down by OpenBao's
-#: self-initialization (the initialize block in its ConfigMap), so this name and that block
-#: have to say the same thing.
+#: wildcard covers every project and OPI reaches nothing in root. Laid down by the bootstrap
+#: step next to OpenBao, so this name and that step have to say the same thing.
 NAMESPACE_PARENT = "zad"
 
 #: What kv v2 answers a check-and-set write whose version does not match, which for
@@ -124,26 +123,12 @@ def data_path(project: str) -> str:
     return f"{project_namespace(project)}/{KV_MOUNT}/data"
 
 
-def legacy_metadata_path(project: str) -> str:
-    """Where a project's key NAMES sat before the namespaces: a prefix in root.
-
-    Named here because the keys have to be MOVED out of it; see
-    ``VaultManager._migrate_to_namespace``.
-    """
-    return f"{KV_MOUNT}/metadata/projects/{project}"
-
-
-def legacy_data_path(project: str) -> str:
-    """Where a project's key VALUES sat before the namespaces. See above."""
-    return f"{KV_MOUNT}/data/projects/{project}"
-
-
 @dataclass(frozen=True)
 class OpenBaoLogin:
     """How OPI gets a vault token: the JWT mount, the role on it, and the token it offers.
 
-    The three always travel together, and the role plus the mount are written by OpenBao's
-    own self-initialization.
+    The three always travel together, and the role plus the mount are written by the
+    bootstrap step next to OpenBao.
     """
 
     mount: str
@@ -288,8 +273,8 @@ class OpenBaoConnector:
             return False
         return bool(health and health.get("initialized") and not health.get("sealed"))
 
-    # The auth mounts. The kv engine is not here: OpenBao mounts it itself when it
-    # initializes, because OPI's own login already hangs off that initialization.
+    # The auth mounts. The kv engine is not here: a project has its own inside its namespace,
+    # and the JWT mount OPI logs in on is laid down by the bootstrap step next to OpenBao.
 
     async def ensure_auth_mount(self, mount: str, method: str) -> None:
         """Enable auth method *method* at *mount*, unless it is already there."""
@@ -316,14 +301,6 @@ class OpenBaoConnector:
         return None if found is None else dict(found.get("data") or {})
 
     # The namespace of a project, and the kv engine inside it
-
-    async def ensure_namespace_parent(self) -> None:
-        """The namespace the namespace of every project hangs under, created when absent.
-
-        The only namespace OPI may touch in root, and only create and read: removing it would
-        take the vault of every project in one call.
-        """
-        await self._request("POST", f"sys/namespaces/{NAMESPACE_PARENT}")
 
     async def ensure_project_namespace(self, project: str) -> None:
         """The namespace of *project* with its own kv v2 engine, created when absent.
@@ -518,9 +495,8 @@ class OpenBaoConnector:
     async def read_key(self, project: str, key: str) -> dict[str, Any] | None:
         """The values of one key, or None when it does not exist.
 
-        One of the two paths that read a value: the export that precedes deleting a project
-        (besluit 8), and the one-off move of the keys of the previous layout into the shared
-        secret. OPI's own policy opens this on nothing else.
+        The only path that reads a value: the export that precedes deleting a project
+        (besluit 8). OPI's own policy opens this on nothing else.
         """
         return await self._read_at(f"{data_path(project)}/{key}")
 
@@ -532,18 +508,3 @@ class OpenBaoConnector:
     async def delete_key(self, project: str, key: str) -> None:
         """Remove one key of this project, metadata and every version with it."""
         await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)
-
-    # The keys of the layout before the namespaces, in root. Only the move out of it reads
-    # these; see ``VaultManager._migrate_to_namespace``.
-
-    async def list_legacy_keys(self, project: str) -> list[str]:
-        """Every key this project still has under the prefix in root."""
-        return await self._list_keys_under(legacy_metadata_path(project), "")
-
-    async def read_legacy_key(self, project: str, key: str) -> dict[str, Any] | None:
-        """The values of one key under the prefix in root."""
-        return await self._read_at(f"{legacy_data_path(project)}/{key}")
-
-    async def delete_legacy_key(self, project: str, key: str) -> None:
-        """Remove one key under the prefix in root, every version with it."""
-        await self._request("DELETE", f"{legacy_metadata_path(project)}/{key}", allow_missing=True)

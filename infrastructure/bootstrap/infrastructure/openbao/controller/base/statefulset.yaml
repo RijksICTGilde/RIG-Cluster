@@ -31,8 +31,8 @@ spec:
           args:
             # node_id per pod, uit de ordinale naam van de StatefulSet: elke Raft-node
             # heeft een eigen, stabiele identiteit nodig en de ConfigMap is voor alle
-            # pods dezelfde. De issuer en het subject van OPI komen uit de env, want ze
-            # verschillen per cluster.
+            # pods dezelfde. De issuer en het subject van de bootstrap-stap komen uit de
+            # env, want ze verschillen per cluster.
             #
             # Wachten op de jwks-proxy voordat de server start: de zelf-initialisatie
             # schrijft de config van de JWT-mount, en OpenBao haalt die URL daarbij meteen
@@ -41,7 +41,7 @@ spec:
             - |
               sed -e "s/NODE_ID_PLACEHOLDER/${HOSTNAME}/" \
                   -e "s|TOKEN_ISSUER_PLACEHOLDER|${TOKEN_ISSUER}|" \
-                  -e "s|OPI_SUBJECT_PLACEHOLDER|system:serviceaccount:${POD_NAMESPACE}:${OPI_SERVICE_ACCOUNT}|" \
+                  -e "s|BOOTSTRAP_SUBJECT_PLACEHOLDER|system:serviceaccount:${POD_NAMESPACE}:${BOOTSTRAP_SERVICE_ACCOUNT}|" \
                   /openbao/config-template/config.hcl > /openbao/config/config.hcl
               until wget -q -O /dev/null http://127.0.0.1:8001/openid/v1/jwks; do
                 echo "openbao: de jwks-proxy antwoordt nog niet, over 2s opnieuw"
@@ -67,15 +67,15 @@ spec:
             # certificaat, ook als de listener dat niet doet.
             - name: BAO_CLUSTER_ADDR
               value: https://$(POD_IP):8201
-            # Het subject van OPI in de login-role van de zelf-initialisatie. De namespace
-            # komt van de pod zelf: OPI staat in dezelfde namespace als OpenBao, en de CMP
-            # zet die namespace per cluster.
+            # Het subject van de bootstrap-stap in de login-role van de zelf-initialisatie.
+            # De namespace komt van de pod zelf: die stap staat in dezelfde namespace als
+            # OpenBao, en de CMP zet die namespace per cluster.
             - name: POD_NAMESPACE
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.namespace
-            - name: OPI_SERVICE_ACCOUNT
-              value: namespace-manager
+            - name: BOOTSTRAP_SERVICE_ACCOUNT
+              value: openbao-bootstrap
             # Het iss-claim van een serviceaccount-token van DIT cluster. Kind en OpenShift
             # schrijven niet dezelfde string, dus de overlays patchen deze waarde.
             - name: TOKEN_ISSUER

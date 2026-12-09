@@ -3857,6 +3857,12 @@ tasks:
       - uv run pytest tests/ -m "wide and not requires_infra and not e2e" -v
     silent: false
 
+  render-vault-wall-signin:
+    desc: "Werk de gegenereerde inlogkaart van de vault-wall bij uit het sjabloon"
+    dir: operations-manager/python
+    cmds:
+      - uv run python -m opi.tools.render_vault_wall_signin --write
+
   test-changed:
     desc: "Toetsen die bij je wijzigingen horen (BASE= andere tak, default origin/main)"
     dir: operations-manager/python
@@ -5596,6 +5602,37 @@ tasks:
 
         echo ""
         echo "Forgejo initialized with rig-admin/admin1234 and 4 repositories"
+    silent: true
+
+  sandbox:reset-vault:
+    desc: "Maak OpenBao op de sandbox leeg, zodat de zelf-initialisatie opnieuw draait"
+    preconditions:
+      - sh: '[ "{{.CLUSTER_TYPE}}" = "sandboxed-local" ]'
+        msg: "Alleen op sandboxed-local (nu: '{{.CLUSTER_TYPE}}'). Deze taak gooit de hele vault weg."
+    cmds:
+      - |
+        # Ook hier en niet alleen in preconditions: `task --force` slaat die over, en deze
+        # taak gooit de kluis van elk project weg.
+        if [ "{{.CLUSTER_TYPE}}" != "sandboxed-local" ]; then
+          echo "Alleen op sandboxed-local (nu: '{{.CLUSTER_TYPE}}')." >&2
+          exit 1
+        fi
+
+        echo "OpenBao leegmaken in {{.RIG_NAMESPACE}}..."
+        # De PVC eerst, de pod daarna: zolang de pod het volume mount blijft de PVC
+        # Terminating, en de StatefulSet zet pod en een verse PVC daarna zelf terug.
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} delete pvc data-openbao-0 --ignore-not-found --wait=false
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} delete pod openbao-0 --ignore-not-found
+
+        echo "Wachten tot OpenBao opnieuw geinitialiseerd en open is..."
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} wait --for=condition=Ready pod/openbao-0 --timeout=300s
+
+        # De bootstrap-stap heeft een token van de oude opslag; opnieuw starten laat hem
+        # meteen opnieuw toepassen in plaats van pas na zijn eigen interval.
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} rollout restart deployment/openbao-bootstrap
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} rollout status deployment/openbao-bootstrap --timeout=300s
+
+        echo "Klaar. De platforminstellingen staan weer, zonder handwerk in OpenBao."
     silent: true
 
   sandbox:sync:

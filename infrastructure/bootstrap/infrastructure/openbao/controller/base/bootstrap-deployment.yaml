@@ -1,0 +1,104 @@
+# Platforminstellingen bij elke sync. Init draait EEN keer, dus dit is de herhaalbare kant.
+# Een Deployment, geen PostSync-hook: wacht op OpenBao, past toe, herhaalt bij wijziging.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbao-bootstrap
+  namespace: rig-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: openbao-bootstrap
+  template:
+    metadata:
+      labels:
+        app: openbao-bootstrap
+    spec:
+      serviceAccountName: openbao-bootstrap
+      automountServiceAccountToken: false
+      # Dezelfde UID/GID als de StatefulSet: het image noemt zijn gebruiker bij naam
+      # (openbao), en dan kan de kubelet runAsNonRoot niet verifieren zonder nummer.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: openbao/openbao:2.7.2
+          command: ["/bin/sh", "-ec"]
+          args:
+            - exec /bin/sh /etc/openbao-bootstrap/apply.sh
+          env:
+            # iss-claim van serviceaccount-token: jwt-role controleert exact match.
+            # Overlays patchen deze op naam.
+            - name: TOKEN_ISSUER
+              value: https://kubernetes.default.svc.cluster.local
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: OPI_SERVICE_ACCOUNT
+              value: namespace-manager
+            # Zonder namespace: deze pod staat in dezelfde namespace als OpenBao, en de
+            # CMP zet die namespace per cluster.
+            - name: BAO_ADDR
+              value: http://openbao:8200
+            - name: JWT_MOUNT
+              value: jwt
+            - name: BOOTSTRAP_ROLE
+              value: openbao-bootstrap
+            - name: BOOTSTRAP_TOKEN_FILE
+              value: /var/run/secrets/zad/openbao/token
+            # De JWKS komt bij OpenBao binnen via zijn eigen kubectl-proxy-sidecar, dus
+            # localhost IN de OpenBao-pod en niet in deze.
+            - name: JWKS_URL
+              value: http://127.0.0.1:8001/openid/v1/jwks
+            - name: NAMESPACE_PARENT
+              value: zad
+            - name: OPI_POLICY
+              value: zad-operations-manager
+            - name: OPI_ROLE
+              value: zad-operations-manager
+            - name: POLL_SECONDS
+              value: "30"
+            - name: REAPPLY_SECONDS
+              value: "600"
+          volumeMounts:
+            - name: settings
+              mountPath: /etc/openbao-bootstrap
+              readOnly: true
+            - name: openbao-token
+              mountPath: /var/run/secrets/zad/openbao
+              readOnly: true
+          resources:
+            requests:
+              memory: 32Mi
+              cpu: 10m
+            limits:
+              memory: 128Mi
+              cpu: 200m
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: settings
+          configMap:
+            name: openbao-bootstrap
+        # Hetzelfde soort token als OPI gebruikt: een serviceaccount-token met de audience
+        # van OpenBao, dat de jwt-mount inwisselt voor een vault-token.
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: openbao
+                  expirationSeconds: 3600

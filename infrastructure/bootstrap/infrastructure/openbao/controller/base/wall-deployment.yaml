@@ -74,14 +74,16 @@ spec:
             # wat je ziet na een fout of na het uitloggen.
             - --skip-provider-button=true
             # Dezelfde inlogkaart en foutpagina als de authorization wall van een project,
-            # uit hetzelfde sjabloon. OPI zet die ConfigMap neer bij het opstarten; zie
-            # _write_wall_signin_configmap in opi/manager/vault_manager.py.
+            # uit hetzelfde sjabloon. Die ConfigMap is gegenereerd en staat in git naast dit
+            # manifest, dus de wall start ook als OPI niet draait; zie
+            # wall-signin-configmap.yaml en `task render-vault-wall-signin`.
             - --custom-templates-dir=/etc/oauth2-proxy/templates
             - --insecure-oidc-allow-unverified-email=false
             - --scope=openid profile email
           env:
             # OPI maakt deze client aan in het realm waar ZAD op inlogt en schrijft dit
-            # Secret; zie VaultManager._ensure_platform_setup.
+            # Secret; zie ensure_platform_setup in opi/manager/vault_manager.py. Dit is het
+            # enige dat de wall nog van OPI nodig heeft.
             - name: OIDC_CLIENT_ID
               valueFrom:
                 secretKeyRef:

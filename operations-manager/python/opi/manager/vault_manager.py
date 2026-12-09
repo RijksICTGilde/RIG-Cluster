@@ -4,10 +4,8 @@ What OPI arranges is ACCESS and the two empty secrets a project writes its conte
 policies per role, the identity group each role's members sit in, and the login role the
 pods of each deployment use. It hands no value to anything (besluit 2 of the plan).
 
-Two paths in this file do read a value: deleting a project, which exports the keys to the
-backup destination before wiping them (besluit 8), and the one-off moves out of an earlier
-layout (into the project's own namespace, and into the shared secret). Neither hands a value
-to anything else.
+One path in this file does read a value: deleting a project, which exports the keys to the
+backup destination before wiping them (besluit 8). It hands no value to anything else.
 """
 
 from __future__ import annotations
@@ -26,7 +24,7 @@ from opi.connectors.minio_mc import MinioConnector
 from opi.connectors.openbao import OpenBaoConnector, OpenBaoLogin, OpenBaoNotConfiguredError
 from opi.core.cluster_config import get_prefixed_namespace
 from opi.core.config import settings
-from opi.generation.manifests import ManifestGenerator, render_template
+from opi.generation.manifests import ManifestGenerator
 from opi.manager.backup.base import get_backup_bucket_name
 from opi.manager.bootstrap.keycloak_setup import extract_realm_from_discovery_url
 from opi.services.catalog.vault.endpoint import vault_endpoint
@@ -46,7 +44,6 @@ from opi.services.catalog.vault.policies import (
 )
 from opi.services.project_members import human_members_from_data
 from opi.services.services_enums import ServiceType
-from opi.utils.env_vars import UPPERCASE_ENV_VAR_NAME_PATTERN
 from opi.utils.naming import SHARED_VAULT_SECRET_NAME, generate_project_service_account_name
 from opi.utils.patterns import KUBERNETES_NAME_PATTERN
 
@@ -92,15 +89,6 @@ OIDC_ROLE = "zad"
 #: 09-12-2026). The login step's Deployment names this mount and this role in its
 #: environment, so these two names and that manifest have to say the same thing.
 WALL_ROLE = "zad-wall"
-
-#: The entry an earlier release put in an empty project folder to make the folder exist. A
-#: project's namespace holds its own kv engine, which exists while it is empty, so this one
-#: is removed rather than moved.
-FOLDER_MARKER_KEY = "LEESMIJ"
-
-#: The field a key of the previous layout carried its value in. Read once, to move it into
-#: the shared secret; see ``_migrate_legacy_keys``.
-LEGACY_VALUE_FIELD = "value"
 
 
 def vault_connector() -> OpenBaoConnector:
@@ -159,9 +147,6 @@ class VaultManager:
         await self._ensure_platform_setup(connector)
         await connector.ensure_project_namespace(project)
         await self._ensure_human_access(connector, project_data, project, results)
-        # Before the secrets go down: a write cannot update, so an empty secret of its own
-        # would block the move of the one that still holds the team's keys.
-        await self._migrate_to_namespace(connector, project, results)
         stale = await self._ensure_secrets(connector, project_data, results)
         await self._ensure_pod_access(connector, project_data, stale, results)
         return results
@@ -308,8 +293,6 @@ class VaultManager:
         # (measured on 2.7.2, RC-562 A6). What stays in root is what OPI itself put there:
         # the policies, the groups and the login roles below.
         await connector.delete_project_namespace(project)
-        for key in await connector.list_legacy_keys(project):
-            await connector.delete_legacy_key(project, key)
         for role in human_roles():
             await connector.delete_group(group_name(project, role))
             await connector.delete_policy(policy_name(project, role))
@@ -336,94 +319,14 @@ class VaultManager:
         project = str(project_data.get("name") or "")
         deployments = set(_pod_subjects(project_data))
         present = {key for key in await connector.list_keys(project) if "/" not in key}
-        legacy = {key for key in present if re.match(UPPERCASE_ENV_VAR_NAME_PATTERN, key)}
-        await self._migrate_legacy_keys(connector, project, legacy, results)
         created = 0
         for secret in [SHARED_VAULT_SECRET_NAME, *sorted(deployments)]:
             created += await connector.create_key_if_absent(project, secret, {})
         results["operations"].append(f"vault: {created} van {len(deployments) + 1} secret(s) aangemaakt")
         # Only names a deployment could carry: a member names a secret themselves, and the
         # caller turns these into a role and a policy to DELETE.
-        stale = present - legacy - deployments - {SHARED_VAULT_SECRET_NAME}
+        stale = present - deployments - {SHARED_VAULT_SECRET_NAME}
         return {name for name in stale if re.match(KUBERNETES_NAME_PATTERN, name)}
-
-    async def _migrate_to_namespace(
-        self,
-        connector: OpenBaoConnector,
-        project: str,
-        results: dict[str, Any],
-    ) -> None:
-        """Move the secrets of the layout before the namespaces, a prefix in root, into the
-        project's own namespace. Once, and replay-safe.
-
-        Writes first and removes the old one only once the new one is there, so a run that
-        stops halfway loses nothing and simply runs again. A secret the namespace already
-        holds cannot be written (OPI may create, not update), and then the old one STAYS:
-        the step by hand for that is in docs/operations/openbao.md.
-        """
-        blocked = 0
-        moved = 0
-        for key in await connector.list_legacy_keys(project):
-            if key == FOLDER_MARKER_KEY:
-                await connector.delete_legacy_key(project, key)
-                continue
-            values = await connector.read_legacy_key(project, key)
-            if values is None:
-                continue
-            if not await connector.create_key_if_absent(project, key, values):
-                blocked += 1
-                continue
-            await connector.delete_legacy_key(project, key)
-            moved += 1
-        if moved:
-            results["operations"].append(f"vault: {moved} secret(s) verplaatst naar de eigen namespace")
-        if blocked:
-            # The count, never the names: a log line is read by more people than the vault is.
-            logger.warning(
-                "Vault van project '%s': %d secret(s) staan nog in de oude opzet en bestaan al in de "
-                "namespace; zie het draaiboek",
-                project,
-                blocked,
-            )
-            results["operations"].append(f"vault: {blocked} secret(s) niet verplaatst, zie het draaiboek")
-
-    async def _migrate_legacy_keys(
-        self,
-        connector: OpenBaoConnector,
-        project: str,
-        legacy: set[str],
-        results: dict[str, Any],
-    ) -> None:
-        """Move the keys of the previous layout (one secret per key, in a field ``value``)
-        into the shared secret, once.
-
-        Only when the shared secret is not there yet: OPI may create a secret but not update
-        one, so the fields have to go in with the write that creates it. A folder that
-        already has the shared secret keeps its old keys, and the step by hand for that is in
-        docs/operations/openbao.md.
-        """
-        if not legacy:
-            return
-        values: dict[str, str] = {}
-        for key in sorted(legacy):
-            data = await connector.read_key(project, key) or {}
-            if LEGACY_VALUE_FIELD in data:
-                values[key] = str(data[LEGACY_VALUE_FIELD])
-        if not values:
-            return
-        if not await connector.create_key_if_absent(project, SHARED_VAULT_SECRET_NAME, values):
-            # The count, never the names: a log line is read by more people than the vault is.
-            logger.warning(
-                "Vault van project '%s': %d sleutel(s) in de oude opzet, maar '%s' bestaat al; zie het draaiboek",
-                project,
-                len(values),
-                SHARED_VAULT_SECRET_NAME,
-            )
-            results["operations"].append(f"vault: {len(values)} oude sleutel(s) niet verplaatst, zie het draaiboek")
-            return
-        for key in values:
-            await connector.delete_key(project, key)
-        results["operations"].append(f"vault: {len(values)} sleutel(s) verplaatst naar {SHARED_VAULT_SECRET_NAME}")
 
     async def _export_keys(self, connector: OpenBaoConnector, project: str) -> int:
         """Write every key of *project* as ONE json object in the backup bucket.
@@ -432,20 +335,14 @@ class VaultManager:
         nothing is a copy nobody needs and still a copy of a path.
 
         Raises ``MinioError`` when the write fails, which stops the wipe above it.
-
-        Whatever is still under the prefix in root travels along in its own field: a project
-        that is deleted before its first processing on this release never moved, and the wipe
-        below takes that prefix too.
         """
         keys = await connector.list_keys(project)
-        legacy = await connector.list_legacy_keys(project)
-        if not keys and not legacy:
+        if not keys:
             return 0
         document = {
             "project": project,
             "exported_at": datetime.now(UTC).isoformat(),
             "keys": {key: await connector.read_key(project, key) for key in keys},
-            "legacy_keys": {key: await connector.read_legacy_key(project, key) for key in legacy},
         }
 
         minio = MinioConnector()
@@ -467,8 +364,8 @@ class VaultManager:
             json.dumps(document, indent=2, sort_keys=True),
         )
         # The count, never the names: a log line is read by more people than the vault is.
-        logger.info("Vault van project '%s' geexporteerd: %d sleutel(s)", project, len(keys) + len(legacy))
-        return len(keys) + len(legacy)
+        logger.info("Vault van project '%s' geexporteerd: %d sleutel(s)", project, len(keys))
+        return len(keys)
 
 
 def _entity_name(email: str) -> str:
@@ -530,18 +427,13 @@ async def ensure_platform_setup(connector: OpenBaoConnector) -> None:
     and the Secret the authorization wall reads. Belongs to the cluster, not to a project,
     so ZAD's vault setup is in one place and cannot drift. Idempotent.
 
-    The kv mount and the JWT login of the pods are NOT here: OpenBao lays those down
-    itself when it initializes (the initialize block in its ConfigMap), because OPI
-    needs that same login to get in at all.
+    The JWT login of the pods, the parent namespace of the projects and OPI's own policy are
+    NOT here: the bootstrap step next to OpenBao applies those on every sync, because OPI
+    needs that login to get in at all.
     """
     endpoint = vault_endpoint(settings.CLUSTER_MANAGER)
     if endpoint is None:
         raise OpenBaoNotConfiguredError(f"cluster '{settings.CLUSTER_MANAGER}' heeft geen OpenBao")
-
-    # The namespace every project's namespace hangs under. OpenBao's self-initialization lays
-    # it down on a fresh cluster, but that block runs once, so a cluster that was already
-    # initialized gets it here.
-    await connector.ensure_namespace_parent()
 
     # The people: Keycloak issues their token, so OPI creates the client and hands
     # OpenBao its credentials over the API. They are never in git and never in a
@@ -600,7 +492,6 @@ async def ensure_platform_setup(connector: OpenBaoConnector) -> None:
         redirect_uris=[f"{endpoint.ui_url}/oauth2/callback"],
     )
     await _write_wall_secret(wall["clientId"], wall["secret"], issuer_url, endpoint.namespace)
-    await _write_wall_signin_configmap(endpoint.namespace)
     await _remove_clients_from_platform_realm(keycloak, realm)
 
     # What the login step exchanges the id token of the wall on. Bound to the audience of
@@ -651,29 +542,6 @@ async def _write_wall_secret(client_id: str, client_secret: str, issuer_url: str
             use_sops=False,
         )
         await KubectlConnector().apply_manifest(manifest)
-
-
-async def _write_wall_signin_configmap(namespace: str) -> None:
-    """The sign-in and error pages of the wall in front of the vault, applied straight away.
-
-    The SAME template as the authorization wall of a project renders them, so the card a
-    member sees in front of the vault is the card they know and there is no second copy to
-    keep in step. Written by OPI and not laid down in git, because the wall of a project
-    gets its ConfigMap the same way.
-    """
-    manifest = render_template(
-        "sidecar-authorization-wall.yaml.jinja",
-        {
-            "section": "configmap",
-            "name": WALL_DEPLOYMENT_NAME,
-            "namespace": namespace,
-            "authorization_wall": {},
-        },
-    )
-    with tempfile.TemporaryDirectory(dir=settings.TEMP_DIR) as temp_dir:
-        path = Path(temp_dir) / f"{WALL_DEPLOYMENT_NAME}-oauth2-signin.yaml"
-        path.write_text(manifest)
-        await KubectlConnector().apply_manifest(str(path))
 
 
 async def _remove_clients_from_platform_realm(keycloak: KeycloakConnector, realm: str) -> None:
