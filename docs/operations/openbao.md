@@ -205,14 +205,14 @@ Daarom staan de platforminstellingen in EEN ConfigMap,
 Hoe het loopt: de pod wacht tot `bao status` zegt dat OpenBao open is, logt in op de role
 `openbao-bootstrap` met het projected serviceaccount-token van zijn eigen pod, past toe, en
 wacht daarna op een wijziging in de gemounte ConfigMap. De kubelet werkt die mount na een
-sync binnen een minuut bij, en de stap past dan opnieuw toe. Gebeurt er niets, dan past hij
-in elk geval na `REAPPLY_SECONDS` (10 minuten) opnieuw toe, zodat een verse opslag ook
-zonder sync weer goed komt. Een schrijfactie die faalt laat de pod stoppen met een
-foutcode, dus een probleem is zichtbaar als een CrashLoopBackOff en niet als stilte.
+sync binnen een minuut bij, en de stap past dan opnieuw toe. Een lege OpenBao komt alleen
+voor bij een nieuw cluster, waar de pod bij zijn start toepast, en na
+`task sandbox:reset-vault`, die de pod herstart. Een schrijfactie die faalt laat de pod
+stoppen met een foutcode, dus een probleem is zichtbaar als een CrashLoopBackOff en niet als
+stilte.
 
 **Een Deployment en geen PostSync-hook van Argo CD.** Een Job draait alleen bij een sync, en
-dan komt een verse opslag (`task sandbox:reset-vault`) of een OpenBao die zijn data kwijt is
-er niet meer bovenop. Het image is dat van OpenBao zelf (`bao`-CLI), dus er komt geen nieuw
+na `task sandbox:reset-vault` is er geen sync. Het image is dat van OpenBao zelf (`bao`-CLI), dus er komt geen nieuw
 image bij.
 
 **Wat de policy `openbao-bootstrap` mag**, staat in het `initialize`-blok, en dat is precies

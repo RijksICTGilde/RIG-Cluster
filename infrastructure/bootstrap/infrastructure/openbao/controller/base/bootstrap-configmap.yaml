@@ -48,10 +48,9 @@ data:
     apply_settings
     echo "openbao-bootstrap: de platforminstellingen staan"
 
-    # Opnieuw bij wijziging ConfigMap of na REAPPLY_SECONDS (verse opslag zonder handwerk).
+    # Opnieuw bij een wijziging in de ConfigMap.
     before=$(checksum)
-    deadline=$(( $(date +%s) + REAPPLY_SECONDS ))
-    while [ "$(checksum)" = "${before}" ] && [ "$(date +%s)" -lt "${deadline}" ]; do
+    while [ "$(checksum)" = "${before}" ]; do
       sleep "${POLL_SECONDS}"
     done
 
