@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 from opi.forms.editables.engine import validate_field
+from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.reindex import materialize_wildcard_visualizer
 from opi.forms.visualizers.bridge import editable_to_form_field
 from opi.forms.visualizers.providers import WafRateLimitOptionsProvider
@@ -18,7 +19,7 @@ from opi.forms.widgets.lotc import LOTCWidgetAdapter
 from opi.generation.manifests import render_template
 from opi.manager.project.manifests.contributions import apply_manifest_contributions
 from opi.services.catalog.base import ManifestContext, ManifestContribution
-from opi.services.catalog.web_application_firewall import WAF_PORT
+from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT, WAF_PORT
 from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES, WebApplicationFirewallConfig
 from opi.services.catalog.web_application_firewall.editables import (
     WAF_DISABLED_RULES_EDITABLE,
@@ -460,9 +461,17 @@ def test_the_api_takes_any_rate_limit_up_to_a_hundred(rate_limit: int) -> None:
     assert WebApplicationFirewallConfig(**{"rate-limit": rate_limit}).rate_limit == rate_limit
 
 
-def test_the_form_offers_the_rate_limit_choices_with_empty_as_twenty() -> None:
+def test_the_form_offers_the_rate_limit_choices_behind_an_empty_default() -> None:
     options = WafRateLimitOptionsProvider().get_options()
-    assert sorted(int(o["value"] or 20) for o in options) == list(RATE_LIMIT_CHOICES)
+    assert options[0]["value"] == ""
+    assert str(DEFAULT_RATE_LIMIT) in options[0]["label"]
+    assert [int(o["value"]) for o in options[1:]] == list(RATE_LIMIT_CHOICES)
+
+
+def test_a_rate_limit_the_choices_do_not_hold_is_offered_too() -> None:
+    """The API takes any number up to a hundred, and the form must keep the one it finds."""
+    options = WafRateLimitOptionsProvider(current_value="30").get_options()
+    assert [o["label"] for o in options if o["value"] == "30"] == ["30 (eigen waarde)"]
 
 
 def test_an_unknown_mode_is_refused() -> None:
@@ -543,7 +552,7 @@ async def test_the_guards_also_refuse_a_write_straight_to_the_project_file() -> 
         await validate_project_structure(project_data)
 
 
-@pytest.mark.parametrize(("stored", "selected"), [(None, ""), (50, "50"), (30, "30")])
+@pytest.mark.parametrize(("stored", "selected"), [(None, ""), (50, "50"), (30, "30"), (20, "20")])
 def test_the_rate_limit_select_shows_the_stored_value(stored: int | None, selected: str) -> None:
     """A value the API set outside the choices stays selected, so saving the form keeps it."""
     config = {} if stored is None else {"rate-limit": stored}
@@ -553,3 +562,23 @@ def test_the_rate_limit_select_shows_the_stored_value(stored: int | None, select
     assert [line for line in html.splitlines() if " selected" in line] == [
         next(line for line in html.splitlines() if f'<option value="{selected}"' in line)
     ]
+
+
+@pytest.mark.parametrize(
+    ("chosen", "stored"),
+    [("0", 0), ("50", 50), ("", None)],
+    ids=["no-limit", "a-choice", "the-default"],
+)
+@pytest.mark.asyncio
+async def test_the_rate_limit_the_form_posts_is_what_lands(chosen: str, stored: int | None) -> None:
+    """0 means "no limit" and has to reach the project file; empty leaves the key absent."""
+    project = {
+        "components": [{"name": "app", "services": [{"name": WAF, "config": {}}], "ports": {"inbound": [8080]}}],
+        "services": [WAF],
+    }
+    submitted = {"components": [{"_services-config": [{"name": WAF, "config": {"rate-limit": chosen}}]}]}
+    result, errors = await EditableFormProcessor().process_json_submission(
+        submitted, [materialize_wildcard_visualizer(WAF_RATE_LIMIT, 0)], project
+    )
+    assert errors == {}
+    assert result["components"][0]["services"][0]["config"].get("rate-limit") == stored

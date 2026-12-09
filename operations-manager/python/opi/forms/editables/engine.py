@@ -17,7 +17,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
-from opi.forms.editables.editable import Editable, FormState
+from opi.forms.editables.editable import Editable, FormState, value_is_empty
 from opi.forms.editables.flow_target import COMPONENTS_SELECTABLE
 from opi.forms.editables.hooks import (
     PreserveAttachmentContentHook,
@@ -440,13 +440,13 @@ def apply_dependent_generators(editables: Sequence[EditableNode], yaml_data: dic
     """Run the generators of editables that have both ``depends_on`` and a generator.
 
     These are computed fields derived from another field (the issuer from the base domain).
-    Mutates *yaml_data* in place; a falsy value with ``remove_when_none`` removes the key.
+    Mutates *yaml_data* in place; an empty value with ``remove_when_none`` removes the key.
     """
     for editable in walk_editables(editables):
         if not editable.generator or not editable.depends_on:
             continue
         value = editable.generator.generate(yaml_data)
-        if not value and editable.remove_when_none:
+        if value_is_empty(value) and editable.remove_when_none:
             smart_delete_value(yaml_data, editable.yaml_path)
         elif value is not None:
             smart_set_value(yaml_data, editable.yaml_path, value)

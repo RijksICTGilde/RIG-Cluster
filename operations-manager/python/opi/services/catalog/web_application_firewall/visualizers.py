@@ -40,7 +40,7 @@ WAF_RATE_LIMIT = EditableVisualizer(
     widget=WidgetType.SELECT,
     label="Verzoeken per seconde",
     description=(
-        "Hoeveel verzoeken per seconde een bezoeker mag doen, geteld per IP-adres. Verkeer van "
-        "andere componenten telt niet mee."
+        "Hoeveel verzoeken per seconde een bezoeker mag doen, geteld per IP-adres. 0 zet de "
+        "begrenzing uit. Verkeer van andere componenten telt niet mee."
     ),
 )

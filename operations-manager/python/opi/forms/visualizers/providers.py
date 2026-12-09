@@ -36,6 +36,8 @@ from opi.services.catalog.shared.noncurrent_versions import (
     project_noncurrent_expire_days,
 )
 from opi.services.catalog.shared.storage import STORAGE_SIZES
+from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT
+from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES
 from opi.services.postgres_scope import postgres_scope
 from opi.services.project import Project
 from opi.services.project_environment import DEFAULT_ENVIRONMENT, ENVIRONMENT_LABELS, Omgeving
@@ -2269,19 +2271,16 @@ class WafModeOptionsProvider:
         ]
 
 
-class WafRateLimitOptionsProvider:
-    """Requests per second the form offers for the web-application-firewall; empty means 20."""
+class WafRateLimitOptionsProvider(IntegerStepOptionsProvider):
+    """Requests per second the form offers for the web-application-firewall.
 
-    # The list is fixed: every project gets these choices.
-    options_source: ClassVar[OptionsSource | None] = None
+    The empty choice stores nothing, and the sidecar then renders its own default.
+    """
 
-    def get_options(self) -> list[dict[str, Any]]:
-        return [
-            {"value": "0", "label": "Geen begrenzing"},
-            {"value": "", "label": "20 per seconde (standaard)"},
-            {"value": "50", "label": "50 per seconde"},
-            {"value": "100", "label": "100 per seconde"},
-        ]
+    steps: ClassVar[tuple[int, ...]] = RATE_LIMIT_CHOICES
+
+    def empty_label(self) -> str:
+        return f"Standaard ({DEFAULT_RATE_LIMIT} per seconde)"
 
 
 class InviteApplicationUrlOptionsProvider:
