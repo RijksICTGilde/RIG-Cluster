@@ -84,7 +84,11 @@ class FakeOpenBao:
         self.entities: dict[str, dict[str, Any]] = {}  # name -> {id, aliases}
         self.groups: dict[str, dict[str, Any]] = {}
         self.roles: dict[tuple[str, str], dict[str, Any]] = {}
-        self.kv: dict[str, dict[str, Any]] = {}  # "project/key" -> data
+        self.kv: dict[str, dict[str, Any]] = {}  # "project/key" -> data, inside the project's namespace
+        self.legacy_kv: dict[str, dict[str, Any]] = {}  # "project/key" -> data, under the prefix in root
+        self.namespaces: set[str] = set()
+        self.namespace_parent = False
+        self.namespace_mounts: set[tuple[str, str]] = set()  # (project, mount)
         self.sealed = False
         self.calls: list[tuple[str, str]] = []
         self.fail_next_with: Exception | None = None
@@ -217,12 +221,31 @@ class FakeOpenBao:
                 return _FakeResponse(204, None)
             role = self.roles.get((mount, name))
             return _FakeResponse(404, None) if role is None else _FakeResponse(200, {"data": role})
+        if parts == ["sys", "namespaces", openbao_module.NAMESPACE_PARENT] and method == "POST":
+            self.namespace_parent = True
+            return _FakeResponse(200, {"data": {"path": f"{openbao_module.NAMESPACE_PARENT}/"}})
+        if parts[:3] == [openbao_module.NAMESPACE_PARENT, "sys", "namespaces"] and len(parts) >= 4:
+            name = parts[3]
+            if method == "POST":
+                self.namespaces.add(name)
+                return _FakeResponse(200, {"data": {"path": f"{openbao_module.NAMESPACE_PARENT}/{name}/"}})
+            if method == "DELETE":
+                # OpenBao clears the contents behind the answer, so the fake does the same
+                # thing the connector waits for: the namespace is gone on the next read.
+                self.namespaces.discard(name)
+                self.namespace_mounts = {entry for entry in self.namespace_mounts if entry[0] != name}
+                self.kv = {key: value for key, value in self.kv.items() if not key.startswith(f"{name}/")}
+                return _FakeResponse(200, {"data": {"status": "in-progress"}})
+            if method == "GET":
+                if name not in self.namespaces:
+                    return _FakeResponse(404, None)
+                return _FakeResponse(200, {"data": {"path": f"{openbao_module.NAMESPACE_PARENT}/{name}/"}})
+        if parts[0] == openbao_module.NAMESPACE_PARENT and len(parts) >= 4:
+            return self._handle_in_namespace(method, parts[1], parts[2:], payload)
         if parts[:3] == ["kv", "metadata", "projects"] and method == "LIST" and len(parts) >= 4:
             prefix = "/".join(parts[3:]) + "/"
-            # Real OpenBao's LIST answers one entry per immediate child, a sub-path
-            # carrying the trailing slash a directory does.
-            children: set[str] = set()
-            for stored in self.kv:
+            children = set()
+            for stored in self.legacy_kv:
                 if not stored.startswith(prefix):
                     continue
                 rest = stored[len(prefix) :]
@@ -231,18 +254,52 @@ class FakeOpenBao:
                 _FakeResponse(404, None) if not children else _FakeResponse(200, {"data": {"keys": sorted(children)}})
             )
         if parts[:3] == ["kv", "metadata", "projects"] and method == "DELETE" and len(parts) >= 5:
-            self.kv.pop("/".join(parts[3:]), None)
+            self.legacy_kv.pop("/".join(parts[3:]), None)
             return _FakeResponse(204, None)
-        if parts[:3] == ["kv", "data", "projects"] and method == "POST" and len(parts) >= 5:
-            key = "/".join(parts[3:])
-            if ((payload or {}).get("options") or {}).get("cas") == 0 and key in self.kv:
-                return _FakeResponse(400, {"errors": [openbao_module.CAS_MISMATCH]})
-            self.kv[key] = (payload or {}).get("data") or {}
-            return _FakeResponse(200, {"data": {"version": 1}})
         if parts[:3] == ["kv", "data", "projects"] and method == "GET" and len(parts) >= 5:
-            value = self.kv.get("/".join(parts[3:]))
+            value = self.legacy_kv.get("/".join(parts[3:]))
             return _FakeResponse(404, None) if value is None else _FakeResponse(200, {"data": {"data": value}})
         raise AssertionError(f"unhandled fake call: {method} {path}")
+
+    def _handle_in_namespace(
+        self, method: str, project: str, parts: list[str], payload: dict[str, Any] | None
+    ) -> _FakeResponse:
+        """A call inside the namespace of one project, with the namespace already stripped."""
+        if parts[:2] == ["sys", "mounts"] and method == "POST" and len(parts) >= 3:
+            if (project, parts[2]) in self.namespace_mounts:
+                return _FakeResponse(400, {"errors": [f"{openbao_module.MOUNT_IN_USE} at {parts[2]}/"]})
+            self.namespace_mounts.add((project, parts[2]))
+            return _FakeResponse(204, None)
+        if parts[:2] == ["kv", "metadata"] and method == "LIST":
+            return self._list_kv(f"{project}/" + "/".join(parts[2:]))
+        if parts[:2] == ["kv", "metadata"] and method == "DELETE" and len(parts) >= 3:
+            self.kv.pop(f"{project}/" + "/".join(parts[2:]), None)
+            return _FakeResponse(204, None)
+        if parts[:2] == ["kv", "data"] and len(parts) >= 3:
+            key = f"{project}/" + "/".join(parts[2:])
+            if method == "POST":
+                if ((payload or {}).get("options") or {}).get("cas") == 0 and key in self.kv:
+                    return _FakeResponse(400, {"errors": [openbao_module.CAS_MISMATCH]})
+                self.kv[key] = (payload or {}).get("data") or {}
+                return _FakeResponse(200, {"data": {"version": 1}})
+            if method == "GET":
+                value = self.kv.get(key)
+                return _FakeResponse(404, None) if value is None else _FakeResponse(200, {"data": {"data": value}})
+        raise AssertionError(f"unhandled fake call in namespace {project}: {method} {'/'.join(parts)}")
+
+    def _list_kv(self, prefix: str) -> _FakeResponse:
+        """One entry per immediate child, a sub-path carrying the trailing slash a directory
+        does, the way real OpenBao answers a LIST."""
+        prefix = prefix.rstrip("/") + "/"
+        children: set[str] = set()
+        for stored in self.kv:
+            if not stored.startswith(prefix):
+                continue
+            rest = stored[len(prefix) :]
+            children.add(rest.split("/", 1)[0] + "/" if "/" in rest else rest)
+        if not children:
+            return _FakeResponse(404, None)
+        return _FakeResponse(200, {"data": {"keys": sorted(children)}})
 
 
 class _FakeSession:
@@ -520,21 +577,34 @@ class TestKeys:
     ) -> None:
         await connector.delete_key(PROJECT, "does-not-exist")
 
-    async def test_delete_project_keys_removes_every_key_found(
+    async def test_deleting_the_namespace_takes_every_key_with_it(
         self, connector: OpenBaoConnector, fake: FakeOpenBao
     ) -> None:
-        fake.kv[f"{PROJECT}/stripe-key"] = {"value": "v"}
-        fake.kv[f"{PROJECT}/mollie-key"] = {"value": "v"}
-        await connector.delete_project_keys(PROJECT)
-        assert fake.kv == {}
-
-    async def test_delete_project_keys_also_takes_a_key_in_a_sub_path(
-        self, connector: OpenBaoConnector, fake: FakeOpenBao
-    ) -> None:
+        """What keeps a project's keys apart is a namespace, so the wipe is one call and a
+        key in a sub-path cannot be missed by it (measured on 2.7.2, RC-562 A6)."""
         fake.kv[f"{PROJECT}/stripe-key"] = {"value": "v"}
         fake.kv[f"{PROJECT}/sub/deeper/other-key"] = {"value": "v"}
-        await connector.delete_project_keys(PROJECT)
+
+        await connector.delete_project_namespace(PROJECT)
+
         assert fake.kv == {}
+        assert PROJECT not in fake.namespaces
+
+    async def test_deleting_a_namespace_that_is_not_there_does_not_raise(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        await connector.delete_project_namespace("never-existed")
+
+    async def test_the_namespace_and_its_kv_engine_are_laid_down_once(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        """Both calls are replay-safe, so a processing round may repeat them: a mount that is
+        already there answers 400 with MOUNT_IN_USE and that is not a failure."""
+        await connector.ensure_project_namespace(PROJECT)
+        await connector.ensure_project_namespace(PROJECT)
+
+        assert PROJECT in fake.namespaces
+        assert fake.namespace_mounts == {(PROJECT, "kv")}
 
     async def test_a_key_in_a_sub_path_reads_back_by_its_path(
         self, connector: OpenBaoConnector, fake: FakeOpenBao
@@ -569,7 +639,7 @@ class TestCreateKeyIfAbsent:
         original = fake.handle
 
         def record(method: str, path: str, payload: dict[str, Any] | None) -> Any:
-            if path.startswith("kv/data/"):
+            if "/kv/data/" in path:
                 payloads.append(payload)
             return original(method, path, payload)
 

@@ -41,18 +41,19 @@ class TestAvailability:
 
 
 class TestProjectLink:
-    """The link on the project page lands on the project's own path in the OpenBao UI."""
+    """The link on the project page goes to the login step, which puts the member in the
+    namespace of their project without a login screen of OpenBao."""
 
     def _sections(self, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
         monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITH_OPENBAO)
         ctx = ProjectPageContext(project_data={"name": "demo", "services": ["vault"]}, can=lambda _action: True)
         return SERVICE.handle_ui(UIEvent.PROJECT_SECTIONS, ctx)
 
-    def test_the_url_is_the_route_the_ui_serves(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """One mount segment: OpenBao 2.7.2 answers ``/ui/vault/secrets/<mount>/list/<path>/``
-        and gives a 404 page on a doubled one (measured 07-12-2026 on the sandbox)."""
+    def test_the_url_is_the_login_step_with_the_project_on_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The project travels in the path, because that one segment is what tells the login
+        step which namespace to put the member in."""
         (section,) = self._sections(monkeypatch)
-        assert section.context["url"].endswith("/ui/vault/secrets/kv/list/projects/demo/")
+        assert section.context["url"].endswith("/zad/vault/demo")
 
     def test_without_the_list_right_there_is_no_link(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(settings, "CLUSTER_MANAGER", WITH_OPENBAO)

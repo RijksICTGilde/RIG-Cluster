@@ -41,8 +41,14 @@ spec:
                 name: openbao-wall
                 port:
                   number: 80
-          # De UI en haar assets.
+          # De UI en haar assets. /ui/vault/auth valt hieronder; de wall stuurt dat pad
+          # door naar de inlogstap in plaats van naar OpenBao.
           - path: /ui
+            pathType: Prefix
+            backend: *wall
+          # De inlogstap, met het project als segment erachter. Hier wijst de knop "Vault
+          # openen" op de projectpagina naartoe.
+          - path: /zad/vault
             pathType: Prefix
             backend: *wall
           # Het kale adres, zodat de doorverwijzing naar /ui/ werkt. Exact, dus niets

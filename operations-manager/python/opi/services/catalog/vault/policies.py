@@ -8,7 +8,7 @@ next provision.
 
 from __future__ import annotations
 
-from opi.connectors.openbao import KV_MOUNT
+from opi.connectors.openbao import KV_MOUNT, project_namespace
 from opi.core.authz.actions import Action
 from opi.core.authz.engine import Role, effective_roles, rule_for
 from opi.utils.naming import SHARED_VAULT_SECRET_NAME
@@ -122,22 +122,38 @@ def _capabilities_for(role: Role, table: dict[Action, tuple[str, ...]]) -> tuple
     return tuple(found)
 
 
+#: What the UI of OpenBao reads to draw a page, per path the capability it needs. Without
+#: these three the screen still works, but it loads with a 403 in the browser console for
+#: each of them (measured on 2.7.2, RC-562 A5).
+_UI_READ_PATHS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("sys/capabilities-self", ("update",)),
+    ("sys/internal/ui/resultant-acl", ("read",)),
+    (f"{KV_MOUNT}/config", ("read",)),
+)
+
+
 def generate_policy(project: str, role: Role) -> str:
     """The HCL of one role's policy on one project's vault.
 
+    The policy itself stays in ROOT and carries the project's namespace in its PATHS. That
+    is what lets one login on one auth mount give access inside a namespace: an identity
+    group lives in one namespace and cannot have an entity from another as a member
+    (measured on 2.7.2, RC-562 A3).
+
     Empty when the role opens nothing, which is what ``human_roles`` already filters on.
     """
+    namespace = project_namespace(project)
     metadata = _capabilities_for(role, _METADATA_CAPABILITIES)
     data = _capabilities_for(role, _DATA_CAPABILITIES)
     blocks = [f"# Gegenereerd uit opi/core/authz/rules.py voor rol '{role.value}'. Niet met de hand wijzigen.\n"]
     if metadata:
-        # Two blocks: listing the project's own path needs the capability on that path
-        # itself, and everything under it needs the wildcard. Deliberately no list on
-        # "kv/metadata/projects": that would show the names of every other project.
-        blocks.append(_rule(f"{KV_MOUNT}/metadata/projects/{project}", ("list",)))
-        blocks.append(_rule(f"{KV_MOUNT}/metadata/projects/{project}/*", metadata))
+        # Two blocks: listing the mount itself needs the capability on that path, and
+        # everything under it needs the wildcard.
+        blocks.append(_rule(f"{namespace}/{KV_MOUNT}/metadata", ("list",)))
+        blocks.append(_rule(f"{namespace}/{KV_MOUNT}/metadata/*", metadata))
+        blocks.extend(_rule(f"{namespace}/{path}", capabilities) for path, capabilities in _UI_READ_PATHS)
     if data:
-        blocks.append(_rule(f"{KV_MOUNT}/data/projects/{project}/*", data))
+        blocks.append(_rule(f"{namespace}/{KV_MOUNT}/data/*", data))
     return "\n".join(blocks)
 
 
@@ -148,8 +164,9 @@ def generate_pod_policy(project: str, deployment: str) -> str:
     ``subkeys`` path next to the data path is what lets the init container ask which keys a
     secret holds; it answers the names with a ``null`` for every value.
     """
+    namespace = project_namespace(project)
     blocks = [f"# Gegenereerd voor de pods van deployment '{deployment}'. Niet met de hand wijzigen.\n"]
     for secret in (SHARED_VAULT_SECRET_NAME, deployment):
-        blocks.append(_rule(f"{KV_MOUNT}/data/projects/{project}/{secret}", ("read",)))
-        blocks.append(_rule(f"{KV_MOUNT}/subkeys/projects/{project}/{secret}", ("read",)))
+        blocks.append(_rule(f"{namespace}/{KV_MOUNT}/data/{secret}", ("read",)))
+        blocks.append(_rule(f"{namespace}/{KV_MOUNT}/subkeys/{secret}", ("read",)))
     return "\n".join(blocks)

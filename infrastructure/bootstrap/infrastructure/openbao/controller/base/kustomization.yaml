@@ -8,5 +8,8 @@ resources:
   - service.yaml
   - service-headless.yaml
   - wall-deployment.yaml
+  - login-deployment.yaml
+  - login-service.yaml
+  - login-networkpolicy.yaml
   - wall-service.yaml
   - ingress.yaml

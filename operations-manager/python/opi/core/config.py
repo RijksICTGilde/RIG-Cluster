@@ -452,9 +452,15 @@ class Settings(BaseSettings):
     # every other image the platform runs, and the same version as the component itself.
     OPENBAO_IMAGE: str = "openbao/openbao:2.7.2"
 
-    # Lifetime of a token OpenBao hands out, for a person as well as for a pod. Short, so a
-    # member who leaves the project file loses access within this window.
+    # Lifetime of a token OpenBao hands out to a POD. Short, so a member who leaves the
+    # project file loses access within this window.
     OPENBAO_TOKEN_TTL: str = "1h"  # noqa: S105  # the lifetime of a token, not a secret
+    # Lifetime of a token OpenBao hands out to a PERSON. Equal to --cookie-expire on the
+    # authorization wall in front of the UI, because the UI does not renew a token after a
+    # page load (measured on 2.7.2, RC-562 B4): a shorter one would leave a member on an
+    # expired-token banner while the wall still lets them through. The two are pinned
+    # together by tests/test_vault_human_token_ttl.py.
+    OPENBAO_HUMAN_TOKEN_TTL: str = "10h"  # noqa: S105  # the lifetime of a token, not a secret
 
     # Database configuration
     DATABASE_HOST: str = "postgresql.kind"

@@ -79,6 +79,9 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     # docs/operations/openbao.md).
     "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn/network-policies/openbao-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn-staging/network-policies/openbao-networkpolicy.yaml": None,
+    # In the base of the same component, but along the same path as the two above: not on
+    # production while clusters/odcn keeps the openbao overlay commented out.
+    "infrastructure/bootstrap/infrastructure/openbao/controller/base/login-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/vault/config/overlays/odcn/network-policies/vault-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/pgadmin/config/overlays/odcn/network-policies/pgadmin-networkpolicy.yaml": None,
     # Alleen de sandbox-overlay van de mailrelay.

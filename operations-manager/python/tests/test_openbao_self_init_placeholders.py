@@ -126,10 +126,23 @@ class TestOpiMayLayDownAKeyButNeverOverwriteOne:
         return config_hcl.split('acl/zad-operations-manager"', 1)[1]
 
     def test_opi_may_create_a_key_but_never_update_one(self) -> None:
-        capabilities = _capabilities(self._policy(), "kv/data/projects/*")
+        capabilities = _capabilities(self._policy(), "zad/+/kv/data/*")
         assert "create" in capabilities
         assert "update" not in capabilities
 
     def test_opi_still_reads_and_deletes_for_the_export_on_delete(self) -> None:
-        capabilities = _capabilities(self._policy(), "kv/data/projects/*")
+        capabilities = _capabilities(self._policy(), "zad/+/kv/data/*")
         assert {"read", "delete"} <= set(capabilities)
+
+    def test_opi_may_not_write_in_the_layout_the_keys_are_moving_out_of(self) -> None:
+        """The two paths in root are there for the one-off move only: read it, write it in
+        the namespace, remove it there. Never a create, so OPI cannot put anything back."""
+        capabilities = _capabilities(self._policy(), "kv/data/projects/*")
+        assert set(capabilities) == {"read", "delete"}
+
+    def test_opi_reaches_nothing_outside_the_parent_namespace_of_the_projects(self) -> None:
+        """Every project path carries zad/, so the root, the parent itself and any other
+        namespace stay out of reach (measured on 2.7.2, RC-562 A-extra)."""
+        policy = self._policy()
+        assert _capabilities(policy, "sys/namespaces/*") == []
+        assert _capabilities(policy, "zad/sys/namespaces/*") != []
