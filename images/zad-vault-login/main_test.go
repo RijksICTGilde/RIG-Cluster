@@ -83,6 +83,21 @@ func storageKeyOf(t *testing.T, body string) string {
 	return unquoted
 }
 
+func TestTheStorageOfAnEarlierLoginIsClearedBeforeTheTokenIsPlanted(t *testing.T) {
+	stub, _ := openBaoStub(t, http.StatusOK)
+	srv := newServer(t, stub.URL)
+
+	body := get(srv, "/zad/vault/p1", map[string]string{"Authorization": authorized}).Body.String()
+
+	plant := strings.Index(body, "localStorage.setItem(")
+	for _, clear := range []string{"localStorage.clear();", "sessionStorage.clear();"} {
+		at := strings.Index(body, clear)
+		if at < 0 || at > plant {
+			t.Errorf("%s staat niet voor het planten van het token", clear)
+		}
+	}
+}
+
 func TestLoginPlantsTheTokenAndGoesToTheProjectNamespace(t *testing.T) {
 	stub, received := openBaoStub(t, http.StatusOK)
 	srv := newServer(t, stub.URL)

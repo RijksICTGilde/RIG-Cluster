@@ -26,7 +26,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: login-step
-          image: ghcr.io/minbzk/base-images/zad-vault-login:2026.12.09
+          image: ghcr.io/minbzk/base-images/zad-vault-login:2026.12.09-1
           env:
             # Zonder namespace: de inlogstap staat in dezelfde namespace als OpenBao, en de
             # CMP zet die namespace per cluster. Zelfde afweging als de upstream van de wall.

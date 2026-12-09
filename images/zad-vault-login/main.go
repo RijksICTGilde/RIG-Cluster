@@ -127,13 +127,17 @@ type server struct {
 	fail *template.Template
 }
 
-// pageHTML plants the token and goes on. Everything it inserts is JSON-encoded by the
-// template, and the only script that may run is this one: the CSP names its nonce.
+// pageHTML plants the token and goes on. It clears the storage of the UI first: a token left
+// by an earlier login would otherwise win over the new one. Everything it inserts is
+// JSON-encoded by the template, and the only script that may run is this one: the CSP names
+// its nonce.
 const pageHTML = `<!doctype html>
 <html lang="nl">
 <head><meta charset="utf-8"><title>Vault openen</title></head>
 <body><p>Een moment, we openen de vault van je project.</p>
 <script nonce="{{ .Nonce }}">
+localStorage.clear();
+sessionStorage.clear();
 localStorage.setItem({{ .Key }}, {{ .Data }});
 location.replace({{ .Target }});
 </script>
