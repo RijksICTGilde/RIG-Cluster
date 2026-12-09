@@ -1715,39 +1715,34 @@ tasks:
       eigen regelnummer geeft.
     vars:
       IMAGE: zad-web-application-firewall:smoke
-      CONF_IMAGE: zad-web-application-firewall:smoke-conf
       CONTAINER: zad-waf-smoke
       ECHO: zad-waf-smoke-echo
-      ECHO_IMAGE: zad-waf-smoke-echo:smoke
-      PYTHON_IMAGE: python:3.14-alpine
+      ECHO_IMAGE: python:3.14-alpine
     cmds:
       - defer: |
           docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
           exit 0
       - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
       - |
-        docker buildx build --load -t {{.CONF_IMAGE}} -f - operations-manager/python/manifests/waf <<EOF
-        FROM {{.IMAGE}}
-        COPY access-log-blocked-only.conf /etc/nginx/conf.d/zad-rate-limit.conf
-        COPY log-only-blocked.conf /opt/owasp-crs/plugins/zad-log-only-blocked-after.conf
-        EOF
-      - |
-        docker buildx build --load -t {{.ECHO_IMAGE}} -f - images/web-application-firewall <<EOF
-        FROM {{.PYTHON_IMAGE}}
-        COPY smoke-echo.py /smoke-echo.py
-        CMD ["python", "/smoke-echo.py"]
-        EOF
-      - |
         set -eu
         dir=images/web-application-firewall
         for engine in DetectionOnly On; do
           marker="ZADMARK$(date +%s)$$"
           docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1 || true
-          docker run -d --name {{.ECHO}} {{.ECHO_IMAGE}} >/dev/null
-          docker run -d --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
+          # docker cp into a created container: a bind mount does not work from a session that
+          # talks to the host's daemon, and a build FROM a local image not with every builder.
+          docker create --name {{.ECHO}} {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
+          docker cp "$dir/smoke-echo.py" {{.ECHO}}:/smoke-echo.py >/dev/null
+          docker start {{.ECHO}} >/dev/null
+          docker create --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
             -e BACKEND=http://127.0.0.1:9000 -e MODSEC_RULE_ENGINE="$engine" \
             -e MODSEC_AUDIT_LOG_PARTS=AHZ -e ACCESSLOG=/dev/null \
-            -e MODSEC_ARGUMENTS_LIMIT=10000 {{.CONF_IMAGE}} >/dev/null
+            -e MODSEC_ARGUMENTS_LIMIT=10000 {{.IMAGE}} >/dev/null
+          docker cp operations-manager/python/manifests/waf/access-log-blocked-only.conf \
+            {{.CONTAINER}}:/etc/nginx/conf.d/zad-rate-limit.conf >/dev/null
+          docker cp operations-manager/python/manifests/waf/log-only-blocked.conf \
+            {{.CONTAINER}}:/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf >/dev/null
+          docker start {{.CONTAINER}} >/dev/null
           docker cp "$dir/smoke-requests.sh" {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
           docker cp "$dir/smoke-transparency.sh" {{.CONTAINER}}:/tmp/smoke-transparency.sh >/dev/null
           tries=0
@@ -1773,7 +1768,7 @@ tasks:
           docker exec {{.CONTAINER}} curl -s -o /dev/null 'http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E'
           sleep 1
           lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((after + 1))")"
-          if [ "$(echo "$lines" | wc -l)" != 1 ]; then
+          if [ "$(echo "$lines" | wc -l | tr -d " ")" != 1 ]; then
             echo "$engine: een aanval gaf $(echo "$lines" | wc -l) logregels in plaats van een" >&2
             echo "$lines" | cut -c1-300 >&2
             exit 1
@@ -1793,7 +1788,7 @@ tasks:
             http://127.0.0.1:8080/)"
           sleep 1
           lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((before + 1))")"
-          if [ "$(echo "$lines" | wc -l)" != 2 ]; then
+          if [ "$(echo "$lines" | wc -l | tr -d " ")" != 2 ]; then
             echo "$engine: twee blokkades van het image gaven $(echo "$lines" | wc -l) logregels" >&2
             echo "$lines" | cut -c1-300 >&2
             exit 1

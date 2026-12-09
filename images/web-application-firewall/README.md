@@ -31,15 +31,15 @@ Daarnaast merkt de applicatie niet dat de WAF er is. Upstream pikt paden in, lui
 | headers met een underscore weggegooid, 400 boven 8 kB aan headers | doorgelaten, buffers van 64 kB |
 | `Server: nginx`, CORS-headers erbij en op elke 403 `Content-Type: text/html` | de headers van de applicatie |
 
-Wat bij een sidecar hoort en dus blijft: de applicatie ziet `127.0.0.1` als peer, ModSecurity leest de body voordat het verzoek doorgaat, en in `block` antwoordt een treffer met een 403.
+Wat bij een sidecar hoort en dus blijft: de applicatie ziet `127.0.0.1` als peer, ModSecurity leest de body voordat het verzoek doorgaat, en in `block` antwoordt een treffer met een 403. Die 403 is platte tekst met een referentie, `$request_id`, die ook de `unique_id` van de auditregel is: een bezoeker die geblokkeerd wordt, kan de referentie melden. De pagina is een named location (`@zad_forbidden`), dus hij neemt geen pad van de applicatie, en een 403 van de applicatie zelf komt ongewijzigd door.
 
 De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start. Een initcontainer die ze kopieert is niet nodig.
 
 `task test-web-application-firewall` bouwt het image en draait het in `detect` en `block`, onder uid 1001 in groep 0, voor een echo-app (`smoke-echo.py`):
 
 - **Log** (`smoke-requests.sh`): een marker in een formulierveld, een JSON-veld, een multipart-veld, een cookie, `Authorization`, een eigen header, de referer en de querystring, plus kapotte JSON en XML. Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en veldnaam meer in de log komt.
-- **Transparant** (`smoke-transparency.sh`): elk verzoek uit de tabel gaat rechtstreeks en via de WAF naar de app. Faalt als de app iets anders ontvangt, de client iets anders terugkrijgt, de WAF op meer dan zijn eigen poort luistert, of een aanval in `block` geen 403 krijgt.
-- **Alleen wat telt in de log**: de twee conf-bestanden uit `operations-manager/python/manifests/waf/` gaan in het image mee, zoals de sidecar ze mount. Faalt als tien verzoeken die geen treffer hebben een logregel geven, of als een aanval niet precies een auditregel met `949110` geeft.
+- **Transparant** (`smoke-transparency.sh`): elk verzoek uit de tabel gaat rechtstreeks en via de WAF naar de app. Faalt als de app iets anders ontvangt, de client iets anders terugkrijgt, de WAF op meer dan zijn eigen poort luistert, of een aanval in `block` geen 403 met platte tekst en een referentie krijgt die als `unique_id` in de log staat.
+- **Alleen wat telt in de log**: de twee conf-bestanden uit `operations-manager/python/manifests/waf/` gaan met `docker cp` de container in, op de paden waar de sidecar ze mount. Faalt als tien verzoeken die geen treffer hebben een logregel geven, of als een aanval niet precies een auditregel met `949110` geeft.
 
 `task publish-web-application-firewall` draait die toets eerst.
 
