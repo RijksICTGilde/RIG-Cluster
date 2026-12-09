@@ -39,6 +39,7 @@ De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals Open
 
 - **Log** (`smoke-requests.sh`): een marker in een formulierveld, een JSON-veld, een multipart-veld, een cookie, `Authorization`, een eigen header, de referer en de querystring, plus kapotte JSON en XML. Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en veldnaam meer in de log komt.
 - **Transparant** (`smoke-transparency.sh`): elk verzoek uit de tabel gaat rechtstreeks en via de WAF naar de app. Faalt als de app iets anders ontvangt, de client iets anders terugkrijgt, de WAF op meer dan zijn eigen poort luistert, of een aanval in `block` geen 403 krijgt.
+- **Alleen wat telt in de log**: de twee conf-bestanden uit `operations-manager/python/manifests/waf/` gaan in het image mee, zoals de sidecar ze mount. Faalt als tien verzoeken die geen treffer hebben een logregel geven, of als een aanval niet precies een auditregel met `949110` geeft.
 
 `task publish-web-application-firewall` draait die toets eerst.
 

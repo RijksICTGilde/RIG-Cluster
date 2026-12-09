@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from opi.services.catalog.base import ConfigLayer, ManifestContext, ManifestContribution, Service
@@ -15,6 +16,9 @@ if TYPE_CHECKING:
     from opi.forms.editables.editable import Editable
     from opi.forms.layout import LayoutChild
     from opi.forms.visualizers.visualizer import EditableVisualizer
+
+#: The conf files the sidecar template includes into the ConfigMap, so part of its revision.
+WAF_CONF_DIR = Path(__file__).resolve().parents[4] / "manifests" / "waf"
 
 #: The port the sidecar listens on, and with that the port the Service and the route target.
 WAF_PORT = 8095
@@ -190,9 +194,12 @@ class WebApplicationFirewallService(Service):
 
 
 def config_revision(sidecar_config: dict[str, Any]) -> str:
-    """Short digest of what ends up in the sidecar's ConfigMap.
+    """Short digest of what ends up in the sidecar's ConfigMap: the config of the component
+    and the conf files the template includes.
 
     Deterministic, so an unchanged config renders an unchanged Deployment.
     """
-    payload = json.dumps(sidecar_config, sort_keys=True).encode()
-    return hashlib.sha256(payload).hexdigest()[:12]
+    digest = hashlib.sha256(json.dumps(sidecar_config, sort_keys=True).encode())
+    for conf in sorted(WAF_CONF_DIR.glob("*.conf")):
+        digest.update(conf.read_bytes())
+    return digest.hexdigest()[:12]

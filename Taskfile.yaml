@@ -1707,35 +1707,105 @@ tasks:
       Transparant: elk verzoek gaat rechtstreeks en via de WAF naar de app (smoke-transparency.sh).
       Faalt als de app iets anders ontvangt of de client iets anders terugkrijgt, als de WAF op
       meer dan zijn eigen poort luistert, of als een aanval in block geen 403 krijgt.
+
+      Alleen wat telt in de log: de conf-bestanden uit operations-manager/python/manifests/waf/
+      gaan mee zoals de sidecar ze mount. Faalt als een verzoek dat geen regel blokkeert een
+      logregel geeft, als een aanval niet precies een auditregel met 949110 geeft, of als een
+      blokkade van het image zelf (kapotte JSON, te veel argumenten) geen auditregel met zijn
+      eigen regelnummer geeft.
     vars:
       IMAGE: zad-web-application-firewall:smoke
+      CONF_IMAGE: zad-web-application-firewall:smoke-conf
       CONTAINER: zad-waf-smoke
       ECHO: zad-waf-smoke-echo
-      ECHO_IMAGE: python:3.14-alpine
+      ECHO_IMAGE: zad-waf-smoke-echo:smoke
+      PYTHON_IMAGE: python:3.14-alpine
     cmds:
       - defer: |
           docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
           exit 0
       - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
       - |
+        docker buildx build --load -t {{.CONF_IMAGE}} -f - operations-manager/python/manifests/waf <<EOF
+        FROM {{.IMAGE}}
+        COPY access-log-blocked-only.conf /etc/nginx/conf.d/zad-rate-limit.conf
+        COPY log-only-blocked.conf /opt/owasp-crs/plugins/zad-log-only-blocked-after.conf
+        EOF
+      - |
+        docker buildx build --load -t {{.ECHO_IMAGE}} -f - images/web-application-firewall <<EOF
+        FROM {{.PYTHON_IMAGE}}
+        COPY smoke-echo.py /smoke-echo.py
+        CMD ["python", "/smoke-echo.py"]
+        EOF
+      - |
         set -eu
         dir=images/web-application-firewall
         for engine in DetectionOnly On; do
           marker="ZADMARK$(date +%s)$$"
           docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1 || true
-          docker run -d --name {{.ECHO}} -v "$PWD/$dir/smoke-echo.py:/smoke-echo.py:ro" \
-            {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
+          docker run -d --name {{.ECHO}} {{.ECHO_IMAGE}} >/dev/null
           docker run -d --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
             -e BACKEND=http://127.0.0.1:9000 -e MODSEC_RULE_ENGINE="$engine" \
-            -e MODSEC_AUDIT_LOG_PARTS=AHZ -e MODSEC_AUDIT_LOG_RELEVANT_STATUS='^5' {{.IMAGE}} >/dev/null
+            -e MODSEC_AUDIT_LOG_PARTS=AHZ -e ACCESSLOG=/dev/null \
+            -e MODSEC_ARGUMENTS_LIMIT=10000 {{.CONF_IMAGE}} >/dev/null
+          docker cp "$dir/smoke-requests.sh" {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
+          docker cp "$dir/smoke-transparency.sh" {{.CONTAINER}}:/tmp/smoke-transparency.sh >/dev/null
           tries=0
           until docker exec {{.CONTAINER}} curl -s -o /dev/null http://127.0.0.1:8080/ 2>&1; do
             tries=$((tries + 1))
             if [ "$tries" -ge 30 ]; then docker logs {{.CONTAINER}} >&2; echo "$engine: de WAF komt niet op" >&2; exit 1; fi
             sleep 1
           done
-          docker cp "$dir/smoke-requests.sh" {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
-          docker cp "$dir/smoke-transparency.sh" {{.CONTAINER}}:/tmp/smoke-transparency.sh >/dev/null
+          # Een treffer onder de drempel (920350 op een IP als Host) mag niets opleveren.
+          before="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            docker exec {{.CONTAINER}} curl -s -o /dev/null -H 'Host: 10.0.0.1' http://127.0.0.1:8080/
+          done
+          sleep 1
+          after="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          if [ "$before" != "$after" ]; then
+            echo "$engine: tien verzoeken zonder blokkade gaven $((after - before)) logregels" >&2
+            docker logs {{.CONTAINER}} 2>&1 | tail -n "$((after - before))" | cut -c1-300 >&2
+            exit 1
+          fi
+          echo "$engine: geen logregel voor een verzoek dat geen regel blokkeert"
+          # Een aanval: precies een auditregel, met de blokkadescore en de regels die bijdroegen.
+          docker exec {{.CONTAINER}} curl -s -o /dev/null 'http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E'
+          sleep 1
+          lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((after + 1))")"
+          if [ "$(echo "$lines" | wc -l)" != 1 ]; then
+            echo "$engine: een aanval gaf $(echo "$lines" | wc -l) logregels in plaats van een" >&2
+            echo "$lines" | cut -c1-300 >&2
+            exit 1
+          fi
+          for rule in 949110 941100; do
+            echo "$lines" | grep -q "\"ruleId\":\"$rule\"" || { echo "$engine: regel $rule staat niet in de auditregel" >&2; exit 1; }
+          done
+          echo "$engine: een aanval geeft een auditregel met 949110 en de regels die bijdroegen"
+          # Een blokkade van het image zelf raakt geen anomaly score, en moet toch in de log
+          # staan: het regelnummer is wat disabled-rules nodig heeft.
+          docker exec {{.CONTAINER}} sh -c 'awk "BEGIN{s=\"\";for(i=0;i<10100;i++){s=s \"a\" i \"=1&\"} print s}" > /tmp/zad-args'
+          before="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          json_code="$(docker exec {{.CONTAINER}} curl -s -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/json' --data '{broken' http://127.0.0.1:8080/)"
+          args_code="$(docker exec {{.CONTAINER}} curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @/tmp/zad-args \
+            http://127.0.0.1:8080/)"
+          sleep 1
+          lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((before + 1))")"
+          if [ "$(echo "$lines" | wc -l)" != 2 ]; then
+            echo "$engine: twee blokkades van het image gaven $(echo "$lines" | wc -l) logregels" >&2
+            echo "$lines" | cut -c1-300 >&2
+            exit 1
+          fi
+          for rule in 200002 200007; do
+            echo "$lines" | grep -q "\"ruleId\":\"$rule\"" || { echo "$engine: regel $rule staat niet in de log" >&2; exit 1; }
+          done
+          if [ "$engine" = "On" ] && { [ "$json_code" != "400" ] || [ "$args_code" != "400" ]; }; then
+            echo "$engine: het image weert deze verzoeken niet meer met een 400 ($json_code, $args_code)" >&2
+            exit 1
+          fi
+          echo "$engine: een blokkade van het image geeft een auditregel met zijn regelnummer"
           echo "$engine: $(docker exec {{.CONTAINER}} sh /tmp/smoke-requests.sh "$marker")"
           docker exec {{.CONTAINER}} sh /tmp/smoke-transparency.sh "$engine"
           echo "$engine: voor de app alsof de WAF er niet is"

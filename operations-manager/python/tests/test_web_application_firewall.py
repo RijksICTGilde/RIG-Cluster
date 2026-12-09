@@ -19,8 +19,12 @@ from opi.forms.widgets.lotc import LOTCWidgetAdapter
 from opi.generation.manifests import render_template
 from opi.manager.project.manifests.contributions import apply_manifest_contributions
 from opi.services.catalog.base import ManifestContext, ManifestContribution
-from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT, WAF_PORT
-from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES, WebApplicationFirewallConfig
+from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT, WAF_CONF_DIR, WAF_PORT, config_revision
+from opi.services.catalog.web_application_firewall.config_model import (
+    ALLOWED_RULE_RANGES,
+    RATE_LIMIT_CHOICES,
+    WebApplicationFirewallConfig,
+)
 from opi.services.catalog.web_application_firewall.editables import (
     WAF_DISABLED_RULES_EDITABLE,
     WAF_RATE_LIMIT_EDITABLE,
@@ -39,6 +43,13 @@ WALL = ServiceType.AUTHORIZATION_WALL.value
 WAF = ServiceType.WEB_APPLICATION_FIREWALL.value
 APP_PORT = 8080
 WALL_PORT = 4180
+
+#: Our own ModSecurity rule that turns the audit log off where nothing blocks. Outside
+#: the CRS ranges and outside what disabled-rules accepts, so a tenant cannot switch it back on.
+AUDIT_OFF_RULE_ID = 10001
+
+#: The request-limit rules of the image that deny, so the ones that mark a block of their own.
+IMAGE_DENY_RULE_IDS = (200002, 200003, 200004, 200005, 200007)
 
 WALL_CONTRIBUTION = ManifestContribution(front_port=WALL_PORT, sidecars=["authorization-wall"])
 WAF_CONTRIBUTION = ManifestContribution(front_port=WAF_PORT, sidecars=["web-application-firewall"])
@@ -145,6 +156,17 @@ def test_the_revision_changes_with_the_config_and_only_with_it() -> None:
     other = _waf_contribution({"rate-limit": 6}).template_vars["web_application_firewall"]["revision"]
     assert first == same
     assert first != other
+
+
+def test_the_revision_changes_with_a_conf_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two of the three ConfigMap keys come from manifests/waf/, so a change there must roll the
+    pod too: the sidecar reads the files at startup only."""
+    config = {"port": WAF_PORT, "rate_limit": 5}
+    first = config_revision(config)
+    for conf in sorted(WAF_CONF_DIR.glob("*.conf")):
+        (tmp_path / conf.name).write_text(conf.read_text() + "\n# changed\n")
+    monkeypatch.setattr("opi.services.catalog.web_application_firewall.WAF_CONF_DIR", tmp_path)
+    assert config_revision(config) != first
 
 
 # ---------------------------------------------------------------------------
@@ -264,6 +286,7 @@ def test_the_firewall_brings_no_init_container_of_its_own() -> None:
     assert [(m["mountPath"], m.get("subPath")) for m in sidecar["volumeMounts"]] == [
         ("/etc/nginx/conf.d/zad-rate-limit.conf", "rate-limit.conf"),
         ("/opt/owasp-crs/plugins/zad-disabled-rules-after.conf", "disabled-rules.conf"),
+        ("/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf", "log-only-blocked.conf"),
         ("/var/cache/nginx", None),
     ]
     assert sidecar["securityContext"]["readOnlyRootFilesystem"] is False
@@ -296,15 +319,23 @@ def test_no_text_promises_a_request_value_in_the_log(doc: Path) -> None:
 
 def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
     """The image default ABIJDEFHZ logs the request headers (part B) and the response headers
-    (part F), so the session cookie, the Authorization header and Set-Cookie, and its
-    relevant-status default fires on every 4xx of the application itself."""
-    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
-    sidecar = next(
-        c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "web-application-firewall"
-    )
-    env = {e["name"]: e["value"] for e in sidecar["env"]}
+    (part F), so the session cookie, the Authorization header and Set-Cookie would end up in
+    the log."""
+    env = _waf_env()
     assert env["MODSEC_AUDIT_LOG_PARTS"] == "AHZ"
-    assert env["MODSEC_AUDIT_LOG_RELEVANT_STATUS"] == "^5"
+
+
+def test_the_access_log_of_the_image_is_off() -> None:
+    """The image logs every request; only the requests the rate limit rejects are of interest,
+    and that line comes from the access_log in rate-limit.conf.
+
+    MODSEC_AUDIT_LOG_RELEVANT_STATUS is gone with it: under the anomaly threshold the phase-5
+    rule turns the audit engine off, over it the record is written anyway, so the status
+    decided nothing any more, and a 5xx of the application is not the firewall's business.
+    """
+    env = _waf_env()
+    assert env["ACCESSLOG"] == "/dev/null"
+    assert "MODSEC_AUDIT_LOG_RELEVANT_STATUS" not in env
 
 
 def test_the_sidecar_sets_no_header_env_of_the_image_any_more() -> None:
@@ -367,6 +398,14 @@ def test_the_waker_gets_the_port_the_firewall_fronts() -> None:
     assert _variables([WALL, WAF])["service_port"] == WAF_PORT
 
 
+def _waf_env() -> dict[str, str]:
+    deployment = yaml.safe_load(render_template("deployment.yaml.jinja", _variables([WAF])))
+    sidecar = next(
+        c for c in deployment["spec"]["template"]["spec"]["containers"] if c["name"] == "web-application-firewall"
+    )
+    return {e["name"]: e["value"] for e in sidecar["env"]}
+
+
 def _waf_configmap(waf_config: dict[str, Any] | None) -> dict[str, Any]:
     variables = _variables([WAF], waf_config=waf_config)
     return yaml.safe_load(
@@ -400,6 +439,44 @@ def test_block_enforces_the_rate_limit() -> None:
 def test_rate_limit_zero_renders_no_zone() -> None:
     data = _waf_configmap({"rate-limit": 0})["data"]["rate-limit.conf"]
     assert "limit_req_zone" not in data
+
+
+@pytest.mark.parametrize("mode", ["block", "detect"])
+@pytest.mark.parametrize("rate_limit", [0, 20])
+def test_only_a_rate_limited_request_reaches_the_access_log(mode: str, rate_limit: int) -> None:
+    """Without a rate limit $limit_req_status is empty, so the map yields 0 and nothing is
+    logged; with one, only a REJECTED (in detect REJECTED_DRY_RUN) gives a line."""
+    data = _waf_configmap({"mode": mode, "rate-limit": rate_limit})["data"]["rate-limit.conf"]
+    assert "map $limit_req_status $zad_rate_limited {" in data
+    assert "~^REJECTED  1;" in data
+    assert "access_log /dev/stdout main if=$zad_rate_limited;" in data
+
+
+def test_a_request_no_rule_blocked_leaves_no_audit_record() -> None:
+    """RelevantOnly writes a record for every CRS hit, also under the anomaly threshold. The
+    rule in phase 5 turns the audit engine off when neither score reaches its threshold."""
+    data = _waf_configmap(None)["data"]["log-only-blocked.conf"]
+    assert f"id:{AUDIT_OFF_RULE_ID},phase:5,pass,nolog,chain" in data
+    assert "ctl:auditEngine=Off" in data
+    assert "TX:BLOCKING_INBOUND_ANOMALY_SCORE" in data
+    assert "TX:BLOCKING_OUTBOUND_ANOMALY_SCORE" in data
+
+
+def test_a_block_of_the_image_itself_keeps_its_audit_record() -> None:
+    """The request-limit rules of the image deny without touching an anomaly score, so the
+    third link of the chain lets their record through. SecRuleUpdateActionById replaces the
+    disruptive action, so every line restates the deny the rule has."""
+    data = _waf_configmap(None)["data"]["log-only-blocked.conf"]
+    for rule_id in IMAGE_DENY_RULE_IDS:
+        status = "" if rule_id in (200004, 200005) else ",status:400"
+        assert f'SecRuleUpdateActionById {rule_id} "deny{status},setvar:tx.zad_blocked=1"' in data
+    assert '&TX:ZAD_BLOCKED "@eq 0"' in data
+
+
+def test_the_audit_off_rule_is_outside_what_disabled_rules_accepts() -> None:
+    """A tenant that could switch the rule off would get the noise back for its component."""
+    assert not any(low <= AUDIT_OFF_RULE_ID <= high for low, high in ALLOWED_RULE_RANGES)
+    assert all(any(low <= r <= high for low, high in ALLOWED_RULE_RANGES) for r in IMAGE_DENY_RULE_IDS)
 
 
 # ---------------------------------------------------------------------------

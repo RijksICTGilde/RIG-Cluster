@@ -39,9 +39,10 @@
             {# Parts: A (method/path/status), H (rule IDs), Z (stats). #}
             - name: MODSEC_AUDIT_LOG_PARTS
               value: "AHZ"
-            {# Log only 5xx responses, not 4xx from the app. #}
-            - name: MODSEC_AUDIT_LOG_RELEVANT_STATUS
-              value: "^5"
+            {# The image logs every request; access-log-blocked-only.conf logs only the
+               requests the rate limit rejects. #}
+            - name: ACCESSLOG
+              value: "/dev/null"
             {# Config revision: changes trigger pod replacement. #}
             - name: ZAD_WAF_CONFIG_REVISION
               value: {{ web_application_firewall.revision | tojson }}
@@ -57,6 +58,10 @@
             - name: waf-conf
               mountPath: /opt/owasp-crs/plugins/zad-disabled-rules-after.conf
               subPath: disabled-rules.conf
+              readOnly: true
+            - name: waf-conf
+              mountPath: /opt/owasp-crs/plugins/zad-log-only-blocked-after.conf
+              subPath: log-only-blocked.conf
               readOnly: true
             - name: waf-cache
               mountPath: /var/cache/nginx
@@ -115,6 +120,7 @@ metadata:
 {% endfor %}
 data:
   rate-limit.conf: |
+{% filter indent(4, first=True) %}{% include 'waf/access-log-blocked-only.conf' %}{% endfilter %}
 {% if web_application_firewall.rate_limit %}
     # De sleutel is het MEEST RECHTSE adres in X-Forwarded-For: dat is het adres dat de
     # router er zelf bij zette. Het linkse kiest de client zelf. Een verzoek zonder die
@@ -145,4 +151,6 @@ data:
 {% else %}
     # Geen uitgezette regels.
 {% endif %}
+  log-only-blocked.conf: |
+{% filter indent(4, first=True) %}{% include 'waf/log-only-blocked.conf' %}{% endfilter %}
 {% endif %}

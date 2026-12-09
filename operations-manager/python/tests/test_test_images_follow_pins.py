@@ -41,6 +41,8 @@ EXEMPT: dict[str, str] = {
     "code.overheid.nl/robbert.uittenbroek/zad-deployment-demo:0a611d9d": "testdata: een image-verwijzing in een projectbestand, er start niets",
     "zad-web-application-firewall:smoke": "built by task test-web-application-firewall itself, to test it before it is published",
     "python:3.14-alpine": "tool of the measurement (the echo application behind the WAF), not a service the platform deploys",
+    "zad-web-application-firewall:smoke-conf": "built by task test-web-application-firewall itself, from the smoke image plus the conf files the sidecar mounts",
+    "zad-waf-smoke-echo:smoke": "built by task test-web-application-firewall itself, from python:3.14-alpine plus the echo script",
 }
 
 
