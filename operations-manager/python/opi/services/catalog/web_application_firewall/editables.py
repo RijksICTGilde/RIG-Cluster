@@ -7,6 +7,7 @@ from opi.forms.editables.editable import SERVICE_VIRTUALIZE, Editable
 from opi.forms.editables.validators import ModelFieldValidator
 from opi.services.catalog.web_application_firewall.config_model import (
     ALLOWED_RULE_RANGES,
+    RATE_LIMIT_CHOICES,
     WebApplicationFirewallConfig,
 )
 
@@ -27,7 +28,7 @@ WAF_DISABLED_RULES_EDITABLE = Editable(
     validator=ModelFieldValidator(
         WebApplicationFirewallConfig,
         "disabled_rules",
-        f"Geef regelnummers in het bereik {_RULE_RANGES_TEXT}, gescheiden door komma's.",
+        f"Geef regelnummers in het bereik {_RULE_RANGES_TEXT}.",
     ),
     remove_when_none=True,
     depends_on="components[*]/services",
@@ -37,11 +38,12 @@ WAF_DISABLED_RULES_EDITABLE = Editable(
 
 WAF_RATE_LIMIT_EDITABLE = Editable(
     yaml_path="components[*]/services{web-application-firewall}/config/rate-limit",
+    values_provider="WafRateLimitOptionsProvider",
     converter=IntegerConverter(),
     validator=ModelFieldValidator(
         WebApplicationFirewallConfig,
         "rate_limit",
-        "Geef een geheel getal van 0 tot en met 10000.",
+        f"Geef een geheel getal van 0 tot en met {RATE_LIMIT_CHOICES[-1]}.",
     ),
     remove_when_none=True,
     depends_on="components[*]/services",

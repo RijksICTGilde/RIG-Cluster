@@ -15,8 +15,8 @@ Je pod krijgt een extra container die vooraan staat. Staat er ook een authorizat
 Drie instellingen, per component:
 
 - **Modus.** `block` (standaard) antwoordt op een treffer met een 403. `detect` logt de treffer en laat het verzoek door. Weigert de firewall legitiem verkeer, zet dan het regelnummer uit de log bij de uitgezette regels, of zet tijdelijk `detect` aan om eerst te zien wat er op je eigen verkeer valt.
-- **Uitgezette regels.** Regelnummers die voor dit component niet gelden. Elke treffer noemt zijn nummer in de log, dus een false positive los je op door dat nummer hier te zetten. Alleen nummers in de CRS-reeks (900000 tot en met 999999) en de verzoeklimieten van het image (200000 tot en met 200099).
-- **Verzoeken per seconde.** Hoeveel verzoeken een bezoeker per seconde mag doen, geteld per IP-adres. Standaard 20, `0` zet het uit. Verkeer van andere componenten en de controles van Kubernetes tellen niet mee: die komen niet via de router binnen.
+- **Uitgezette regels.** Regelnummers die voor dit component niet gelden, gescheiden door komma's of spaties. Elke treffer noemt zijn nummer in de log, dus een false positive los je op door dat nummer hier te zetten. Alleen nummers in de CRS-reeks (900000 tot en met 999999) en de verzoeklimieten van het image (200000 tot en met 200099).
+- **Verzoeken per seconde.** Hoeveel verzoeken een bezoeker per seconde mag doen, geteld per IP-adres. Kies 0 (geen begrenzing), 20 (standaard), 50 of 100. Verkeer van andere componenten en de controles van Kubernetes tellen niet mee: die komen niet via de router binnen.
 
 ## Waar je op moet letten
 

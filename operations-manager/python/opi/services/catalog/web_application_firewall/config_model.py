@@ -8,9 +8,11 @@ is absent.
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Field
+
+from opi.utils.integers import integers_in
 
 #: The rule ids that may be switched off: the CRS rules, plus the request-limit rules of
 #: the image itself. The bound is the guard that keeps ``disabled-rules`` from carrying
@@ -29,6 +31,14 @@ def _in_rule_range(rule_id: int) -> int:
 
 CrsRuleId = Annotated[int, AfterValidator(_in_rule_range)]
 
+#: The choices the form offers for ``rate-limit``; the API takes any whole number up to the last.
+RATE_LIMIT_CHOICES = (0, 20, 50, 100)
+
+
+def _rule_ids_from_text(value: Any) -> Any:  # noqa: ANN401  # typed text or a JSON list
+    """Every number in the input, however it is separated; input without one fails as it is."""
+    return integers_in(value) or value
+
 
 class WebApplicationFirewallConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
@@ -40,23 +50,24 @@ class WebApplicationFirewallConfig(BaseModel):
             "Left out means block."
         ),
     )
-    disabled_rules: list[CrsRuleId] | None = Field(
+    disabled_rules: Annotated[list[CrsRuleId] | None, BeforeValidator(_rule_ids_from_text)] = Field(
         default=None,
         alias="disabled-rules",
         description=(
             "CRS rule ids switched off for this component, the way out of a false positive: every hit "
             "names its rule id in the audit log. Only the CRS range (900000-999999) and the "
             "request-limit rules of the image (200000-200099), because the numbers are rendered into "
-            "SecRuleRemoveById."
+            "SecRuleRemoveById. A rule id may be sent as a string, and the list as one string "
+            "separated by commas or spaces."
         ),
     )
     rate_limit: int | None = Field(
         default=None,
         ge=0,
-        le=10000,
+        le=RATE_LIMIT_CHOICES[-1],
         alias="rate-limit",
         description=(
-            "Requests per second per client IP, 20 when left out; 0 switches rate limiting off. "
+            "Requests per second per client IP, 0 to 100, 20 when left out; 0 switches rate limiting off. "
             "In detect mode an exceeded limit is only logged."
         ),
     )

@@ -10,11 +10,21 @@ from typing import Any
 
 import pytest
 import yaml
+from opi.forms.editables.engine import validate_field
+from opi.forms.editables.reindex import materialize_wildcard_visualizer
+from opi.forms.visualizers.bridge import editable_to_form_field
+from opi.forms.visualizers.providers import WafRateLimitOptionsProvider
+from opi.forms.widgets.lotc import LOTCWidgetAdapter
 from opi.generation.manifests import render_template
 from opi.manager.project.manifests.contributions import apply_manifest_contributions
 from opi.services.catalog.base import ManifestContext, ManifestContribution
 from opi.services.catalog.web_application_firewall import WAF_PORT
-from opi.services.catalog.web_application_firewall.config_model import WebApplicationFirewallConfig
+from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES, WebApplicationFirewallConfig
+from opi.services.catalog.web_application_firewall.editables import (
+    WAF_DISABLED_RULES_EDITABLE,
+    WAF_RATE_LIMIT_EDITABLE,
+)
+from opi.services.catalog.web_application_firewall.visualizers import WAF_RATE_LIMIT
 from opi.services.project_validation import ProjectIntegrityError, validate_project_structure
 from opi.services.registry import component_fronting_services, fronting_service_ports, get_service
 from opi.services.services_enums import ServiceType
@@ -412,10 +422,47 @@ def test_both_allowed_ranges_are_accepted() -> None:
     assert config.disabled_rules == [900000, 999999, 200000, 200099]
 
 
-@pytest.mark.parametrize("rate_limit", [-1, 10001, "veel"], ids=["negative", "too-high", "text"])
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "920440, 911100",
+        "920440 911100",
+        " 920440 ,, 911100 ;\n",
+        '"920440","911100"',
+        ["920440", 911100],
+        "920440, 920440, 911100",
+    ],
+    ids=["commas", "spaces", "messy", "quoted", "json-strings", "duplicate"],
+)
+def test_rule_ids_are_read_however_they_are_typed(typed: Any) -> None:
+    """The API (the model) and the form (validator, then converter) read the same list."""
+    assert WebApplicationFirewallConfig(**{"disabled-rules": typed}).disabled_rules == [920440, 911100]
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, typed) == []
+    assert WAF_DISABLED_RULES_EDITABLE.converter.write(typed) == [920440, 911100]
+
+
+@pytest.mark.parametrize("typed", ["geen getal", "920440, 42"], ids=["no-number", "out-of-range"])
+def test_the_form_refuses_what_the_api_refuses(typed: str) -> None:
+    with pytest.raises(ValidationError):
+        WebApplicationFirewallConfig(**{"disabled-rules": typed})
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, typed)
+
+
+@pytest.mark.parametrize("rate_limit", [-1, 101, "veel"], ids=["negative", "too-high", "text"])
 def test_an_impossible_rate_limit_is_refused(rate_limit: Any) -> None:
     with pytest.raises(ValidationError):
         WebApplicationFirewallConfig(**{"rate-limit": rate_limit})
+    assert validate_field(WAF_RATE_LIMIT_EDITABLE, rate_limit)
+
+
+@pytest.mark.parametrize("rate_limit", [0, 30, 100])
+def test_the_api_takes_any_rate_limit_up_to_a_hundred(rate_limit: int) -> None:
+    assert WebApplicationFirewallConfig(**{"rate-limit": rate_limit}).rate_limit == rate_limit
+
+
+def test_the_form_offers_the_rate_limit_choices_with_empty_as_twenty() -> None:
+    options = WafRateLimitOptionsProvider().get_options()
+    assert sorted(int(o["value"] or 20) for o in options) == list(RATE_LIMIT_CHOICES)
 
 
 def test_an_unknown_mode_is_refused() -> None:
@@ -494,3 +541,15 @@ async def test_the_guards_also_refuse_a_write_straight_to_the_project_file() -> 
     project_data["services"] = ["publish-on-web", WAF]
     with pytest.raises(ProjectIntegrityError, match="passthrough"):
         await validate_project_structure(project_data)
+
+
+@pytest.mark.parametrize(("stored", "selected"), [(None, ""), (50, "50"), (30, "30")])
+def test_the_rate_limit_select_shows_the_stored_value(stored: int | None, selected: str) -> None:
+    """A value the API set outside the choices stays selected, so saving the form keeps it."""
+    config = {} if stored is None else {"rate-limit": stored}
+    project = {"components": [{"name": "app", "services": [{"reference": WAF, "config": config}]}]}
+    field = editable_to_form_field(materialize_wildcard_visualizer(WAF_RATE_LIMIT, 0), project)
+    html = LOTCWidgetAdapter().render_select(field)
+    assert [line for line in html.splitlines() if " selected" in line] == [
+        next(line for line in html.splitlines() if f'<option value="{selected}"' in line)
+    ]

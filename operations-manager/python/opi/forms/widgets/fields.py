@@ -64,6 +64,12 @@ class FieldWidgetAdapter(WidgetAdapter):
         else:
             value_str = str(raw_value) if raw_value is not None else ""
 
+        # A stored value the list does not offer gets its own option: without one the browser
+        # selects the first option, and saving the form writes that instead.
+        if value_str and value_str not in {str(o.get("value", "")) for o in options}:
+            options.append({"value": value_str, "label": value_str})
+            field.options = options
+
         return self._render_template(
             "select.html.j2",
             {"field": field, "options_json": options_json, "value_str": value_str},

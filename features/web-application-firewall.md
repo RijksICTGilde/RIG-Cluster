@@ -51,8 +51,8 @@ components:
 | Veld | Standaard | Wat het doet |
 |---|---|---|
 | `mode` | `block` | `block` antwoordt met een 403, `detect` logt een treffer en laat het verzoek door |
-| `disabled-rules` | leeg | CRS-regelnummers die voor dit component niet gelden; de uitweg uit een false positive |
-| `rate-limit` | 20 | verzoeken per seconde per client-IP; `0` zet de begrenzing uit |
+| `disabled-rules` | leeg | CRS-regelnummers die voor dit component niet gelden; de uitweg uit een false positive. Gescheiden door komma's, spaties of iets anders: elk getal telt, dubbele vallen weg. In de API mag het ook een string per nummer of één string zijn; opgeslagen wordt altijd een lijst gehele getallen |
+| `rate-limit` | 20 | verzoeken per seconde per client-IP, 0 tot en met 100; `0` zet de begrenzing uit. Het formulier biedt 0, 20, 50 en 100; een andere waarde uit de API blijft daar gekozen staan |
 
 De firewall weert vanaf het begin. Weigert hij legitiem verkeer, lees dan de treffer in de log van de container `web-application-firewall` en zet het regelnummer in `disabled-rules`. Wie eerst wil zien wat er op het eigen verkeer valt, zet tijdelijk `detect` aan.
 

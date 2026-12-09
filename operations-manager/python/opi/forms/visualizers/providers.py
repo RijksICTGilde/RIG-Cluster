@@ -2269,6 +2269,21 @@ class WafModeOptionsProvider:
         ]
 
 
+class WafRateLimitOptionsProvider:
+    """Requests per second the form offers for the web-application-firewall; empty means 20."""
+
+    # The list is fixed: every project gets these choices.
+    options_source: ClassVar[OptionsSource | None] = None
+
+    def get_options(self) -> list[dict[str, Any]]:
+        return [
+            {"value": "0", "label": "Geen begrenzing"},
+            {"value": "", "label": "20 per seconde (standaard)"},
+            {"value": "50", "label": "50 per seconde"},
+            {"value": "100", "label": "100 per seconde"},
+        ]
+
+
 class InviteApplicationUrlOptionsProvider:
     """Where the success button of an invitation points: a public URL of this project.
 
@@ -2406,6 +2421,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "ImageRegistryOptionsProvider": ImageRegistryOptionsProvider,
     "HealthCheckSchemeOptionsProvider": HealthCheckSchemeOptionsProvider,
     "WafModeOptionsProvider": WafModeOptionsProvider,
+    "WafRateLimitOptionsProvider": WafRateLimitOptionsProvider,
     "InviteLanguageOptionsProvider": InviteLanguageOptionsProvider,
     "InviteAuthMethodOptionsProvider": InviteAuthMethodOptionsProvider,
     "InviteApplicationUrlOptionsProvider": InviteApplicationUrlOptionsProvider,

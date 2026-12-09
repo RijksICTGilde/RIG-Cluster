@@ -29,7 +29,7 @@ WAF_DISABLED_RULES = EditableVisualizer(
     widget=WidgetType.TEXT,
     label="Uitgezette regels",
     description=(
-        "Regelnummers die voor dit component niet gelden, gescheiden door komma's. Elke treffer "
+        "Regelnummers die voor dit component niet gelden, gescheiden door komma's of spaties. Elke treffer "
         "in de log noemt zijn regelnummer: zie je er een op verkeer dat gewoon mag, zet dat "
         "nummer hier."
     ),
@@ -37,10 +37,10 @@ WAF_DISABLED_RULES = EditableVisualizer(
 
 WAF_RATE_LIMIT = EditableVisualizer(
     editable=WAF_RATE_LIMIT_EDITABLE,
-    widget=WidgetType.TEXT,
+    widget=WidgetType.SELECT,
     label="Verzoeken per seconde",
     description=(
-        "Hoeveel verzoeken per seconde een bezoeker mag doen, geteld per IP-adres. Leeg laten "
-        "gebruikt 20; 0 zet de begrenzing uit. Verkeer van andere componenten telt niet mee."
+        "Hoeveel verzoeken per seconde een bezoeker mag doen, geteld per IP-adres. Verkeer van "
+        "andere componenten telt niet mee."
     ),
 )
