@@ -43,12 +43,13 @@ def test_the_login_step_exchanges_on_the_mount_and_role_opi_writes() -> None:
 
 def test_the_wall_sends_the_two_paths_of_the_login_step_to_the_login_step() -> None:
     """The button on the project page and the one the UI uses after an expiry. Anything the
-    wall does not list here goes to OpenBao, which answers its own 404. The first has no
-    trailing slash, so the bare path reaches the explanation of the login step too."""
+    wall does not list here goes to OpenBao, which answers its own 404. oauth2-proxy treats a
+    path with a trailing slash as a prefix and one without as an exact match, so the login
+    path is listed both ways."""
     upstreams = [arg for arg in _container("wall-deployment.yaml")["args"] if arg.startswith("--upstream=")]
     login_step = [arg for arg in upstreams if "openbao-login" in arg]
 
-    assert [arg.split("openbao-login", 1)[1] for arg in login_step] == [VAULT_LOGIN_PATH, "/ui/vault/auth"]
+    assert [arg.split("openbao-login", 1)[1] for arg in login_step] == [f"{VAULT_LOGIN_PATH}/", VAULT_LOGIN_PATH, "/ui/vault/auth"]
     # The catch-all last: oauth2-proxy answers on the most specific path, and a wall that
     # lost these two would silently serve OpenBao's login screen again.
     assert "openbao-login" not in upstreams[-1]

@@ -35,10 +35,12 @@ spec:
             - --oidc-issuer-url=$(OIDC_ISSUER_URL)
             - --client-id=$(OIDC_CLIENT_ID)
             # De inlogstap EERST: oauth2-proxy registreert zijn upstreams in de volgorde
-            # van deze lijst, dus een specifiek pad moet voor de wortel staan. /zad/vault
-            # is de knop op de projectpagina (zonder slash, zodat ook het kale pad de
-            # uitlegpagina krijgt), /ui/vault/auth is waar de UI een lid met een verlopen
-            # token naartoe stuurt.
+            # van deze lijst, dus een specifiek pad moet voor de wortel staan. Een pad met
+            # een slash aan het eind is een prefix, zonder slash een exacte match: /zad/vault/
+            # is de knop op de projectpagina, /zad/vault het kale pad dat de uitlegpagina
+            # krijgt, /ui/vault/auth is waar de UI een lid met een verlopen token naartoe
+            # stuurt.
+            - --upstream=http://openbao-login/zad/vault/
             - --upstream=http://openbao-login/zad/vault
             - --upstream=http://openbao-login/ui/vault/auth
             # Zonder namespace: de wall staat in dezelfde namespace als OpenBao, en de
