@@ -19,9 +19,15 @@
     <nldd-container padding="16" layout="column" gap="12">
         <nldd-rich-text>
             <p>
-                Je kunt secrets van dit project beheren in deze vault. Je rol in het project bepaalt
-                wat je daar mag: viewers zien alleen de namen, developers en ops lezen en
-                wijzigen ook de waarden.
+                Je kunt secrets van dit project beheren in deze vault. In het secret
+                <strong>alle-deployments</strong> zet je wat elke deployment krijgt, en in het secret
+                met de naam van een deployment wat alleen die deployment krijgt. Staat een sleutel in
+                beide, dan wint die van de deployment. Elke sleutel komt als bestand in de pods van
+                de componenten die de vault hebben aangevinkt.
+            </p>
+            <p>
+                Je rol in het project bepaalt wat je in de vault mag: viewers zien alleen de namen,
+                developers en ops lezen en wijzigen ook de waarden.
             </p>
         </nldd-rich-text>
         {# nldd-button renders its label from `text`; it does not render children. #}

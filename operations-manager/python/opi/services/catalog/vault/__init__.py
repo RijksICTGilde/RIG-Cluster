@@ -1,14 +1,15 @@
 """Vault service: a per-project password store in OpenBao.
 
 Teams store external secrets and read them via the UI (OIDC behind a wall) or pods (JWT, init
-container as files). OPI writes policies and roles but cannot read values. The keys belong to
-a deployment; which of its components may read them is a per-component tick.
+container as files). OPI lays down two empty secrets per deployment and writes the policies
+and roles; what goes in them is the team's. Which components read them is a per-component
+tick.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import ClassVar
 
 from opi.connectors.openbao import KV_MOUNT
 from opi.core.authz.actions import Action
@@ -25,23 +26,17 @@ from opi.services.catalog.base import (
     ProvisionContext,
     Service,
     VolumeMountSpec,
-    config_path,
 )
 from opi.services.catalog.events import on
-from opi.services.catalog.vault.actions import vault_actions
-from opi.services.catalog.vault.config_model import VaultDeploymentConfig
 from opi.services.catalog.vault.endpoint import vault_endpoint
 from opi.services.catalog.vault.policies import JWT_MOUNT, pod_role_name
-from opi.services.project import Project
-from opi.services.services import ServiceDefinition, service_entry_config, service_entry_name
+from opi.services.services import ServiceDefinition
 from opi.services.services_enums import ActionEvent, CleanupStrategy, ManagerKey, ServiceType, UIEvent
-from opi.utils.naming import generate_network_policy_name, generate_unique_name
-
-if TYPE_CHECKING:
-    from pydantic import BaseModel
-
-    from opi.forms.editables.editable import Editable
-    from opi.forms.visualizers.sections import FormSection
+from opi.utils.naming import (
+    SHARED_VAULT_SECRET_NAME,
+    generate_network_policy_name,
+    generate_unique_name,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -63,36 +58,6 @@ SECRETS_WRITE_PATH = "/vault/secrets"
 SECRETS_DIR_ENV_VAR = "VAULT_SECRETS_DIR"
 
 
-def deployment_keys(deployment: dict[str, Any]) -> list[str]:
-    """The key names this deployment mounts, in the order the project file holds them.
-
-    THE reader of the field: the manifest contribution, the NetworkPolicy and the detail
-    page all ask this, so "does this deployment use the vault" is one question with one
-    answer.
-    """
-    for entry in deployment.get("services", []) or []:
-        if service_entry_name(entry) != ServiceType.VAULT.value:
-            continue
-        config = service_entry_config(entry)
-        keys = config.get("keys") if isinstance(config, dict) else None
-        return [str(key) for key in keys] if isinstance(keys, list) else []
-    return []
-
-
-def project_keys(project_data: dict[str, Any], cluster: str) -> list[str]:
-    """Every key name this project mounts on *cluster*, sorted and without repeats.
-
-    The vault path of a key holds no deployment segment, so the union over the deployments
-    of one cluster is the set of keys that exists in that cluster's vault. Every cluster has
-    its own OpenBao, so a deployment elsewhere keeps its keys elsewhere.
-    """
-    found: set[str] = set()
-    for deployment in project_data.get("deployments", []) or []:
-        if isinstance(deployment, dict) and deployment.get("cluster") == cluster:
-            found.update(deployment_keys(deployment))
-    return sorted(found)
-
-
 class VaultService(Service):
     service_type = ServiceType.VAULT
     definition = ServiceDefinition(
@@ -110,13 +75,10 @@ class VaultService(Service):
         # Policies, groups, entities and the login role are server side, and they are
         # recreatable, so they go the moment the service does.
         cleanup_strategy=CleanupStrategy.IMMEDIATE,
-        actions_provider=vault_actions,
     )
-    config_model = VaultDeploymentConfig
-    config_schema_version = "1.0"
     cleanup_manager_key = ManagerKey.VAULT
     # The vault belongs to the project, not to a deployment, so deleting the project is what
-    # exports and wipes it; the per-deployment removal above only stops mounting its keys.
+    # exports and wipes it; the per-deployment removal above only stops mounting its secrets.
     project_cleanup_manager_key = ManagerKey.VAULT
     # After keycloak (50): the entities are keyed on the email of a member of the platform
     # realm, so the realm side has to be in place first.
@@ -140,55 +102,6 @@ class VaultService(Service):
         """
         return vault_endpoint(cluster) is not None
 
-    def config_model_for(self, layer: ConfigLayer) -> type[BaseModel] | None:
-        return VaultDeploymentConfig if layer is ConfigLayer.DEPLOYMENT else None
-
-    def config_api_fields(self, layer: ConfigLayer) -> list[str]:
-        return self.config_model_field_names(layer) if layer is ConfigLayer.DEPLOYMENT else []
-
-    def config_editables(self, layer: ConfigLayer) -> list[Editable]:
-        if layer is not ConfigLayer.DEPLOYMENT:
-            return []
-        from opi.services.catalog.vault.editables import VAULT_DEPLOYMENT_EDITABLES
-
-        return list(VAULT_DEPLOYMENT_EDITABLES)
-
-    def config_form_section(self, layer: ConfigLayer) -> FormSection | None:
-        if layer is ConfigLayer.DEPLOYMENT:
-            return self._deployment_form_section()
-        return super().config_form_section(layer)
-
-    def _deployment_form_section(self, deployment_index: int | None = None) -> FormSection:
-        """The key list of ONE deployment; without an index it describes the layer."""
-        from opi.forms.editables.reindex import materialize_wildcard_visualizer
-        from opi.forms.layout import Fieldset, Sequence
-        from opi.forms.visualizers.sections import FormSection
-        from opi.services.catalog.vault.visualizers import VAULT_DEPLOYMENT_VISUALIZERS
-
-        index = 0 if deployment_index is None else deployment_index
-        visualizers = [materialize_wildcard_visualizer(field, index) for field in VAULT_DEPLOYMENT_VISUALIZERS]
-        suffix = "" if deployment_index is None else f"-{deployment_index}"
-        keys_path = config_path(ConfigLayer.DEPLOYMENT, self.service_type, "config", "keys").replace(
-            "deployments[*]", f"deployments[{index}]"
-        )
-        return FormSection(
-            section_id=f"vault-deployment-config{suffix}",
-            title="Sleutels uit de vault",
-            icon="sleutel",
-            description=(
-                "De sleutels die de pods van deze deployment als bestand lezen. De waarden zet je "
-                "zelf in de vault; staat een sleutel daar nog niet, dan meldt de pod dat bij het "
-                "starten en start hij niet."
-            ),
-            post_save_action="process_project",
-            editables=visualizers,
-            layout=[Fieldset(legend="Sleutels", children=[Sequence(field_name=keys_path)])],
-        )
-
-    def deployment_form_section(self, deployment_index: int) -> FormSection:
-        """The key list materialized for one deployment; the modal flow's single step."""
-        return self._deployment_form_section(deployment_index)
-
     async def provision(self, ctx: ProvisionContext) -> None:
         manager = await ctx.get_manager(ManagerKey.VAULT)
         await manager.create_resources_for_project(ctx.project_data)
@@ -208,25 +121,19 @@ class VaultService(Service):
         return ["de OIDC-login en de wall-client staan klaar"]
 
     def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribution:
-        """Init container and subPath mount per key (never the directory itself, as that
-        hides the service-account token). Nothing when the deployment names no keys.
+        """The init container that fetches the secrets, and the read-only mount it writes in.
+
+        The framework only asks this for a component that ticked the service, so there is no
+        selection to read here.
         """
-        deployment = Project(ctx.project_data).find("deployments", name=ctx.deployment_name) or {}
-        keys = deployment_keys(deployment)
         endpoint = vault_endpoint(ctx.cluster)
-        if not keys or endpoint is None:
+        if endpoint is None:
             return ManifestContribution()
         project = str(ctx.project_data.get("name", ""))
         return ManifestContribution(
             init_containers=[INIT_CONTAINER_NAME],
             volume_mounts=[
-                VolumeMountSpec(
-                    name=SECRETS_VOLUME_NAME,
-                    mount_path=f"{settings.OPENBAO_SECRETS_PATH}/{key}",
-                    read_only=True,
-                    sub_path=key,
-                )
-                for key in keys
+                VolumeMountSpec(name=SECRETS_VOLUME_NAME, mount_path=settings.OPENBAO_SECRETS_PATH, read_only=True)
             ],
             env_vars={SECRETS_DIR_ENV_VAR: settings.OPENBAO_SECRETS_PATH},
             template_vars={
@@ -234,11 +141,11 @@ class VaultService(Service):
                     "address": endpoint.address,
                     "image": settings.OPENBAO_IMAGE,
                     "jwt_mount": JWT_MOUNT,
-                    # Not "keys": in Jinja ``vault.keys`` finds the dict method first.
-                    "key_names": keys,
                     "kv_mount": KV_MOUNT,
                     "kv_path": f"projects/{project}",
-                    "role": pod_role_name(project),
+                    "role": pod_role_name(project, ctx.deployment_name),
+                    # The deployment's own secret last, so a key in both wins from there.
+                    "secret_names": [SHARED_VAULT_SECRET_NAME, ctx.deployment_name],
                     "secrets_path": SECRETS_WRITE_PATH,
                     "secrets_volume": SECRETS_VOLUME_NAME,
                     "token_audience": settings.OPENBAO_TOKEN_AUDIENCE,
@@ -253,11 +160,10 @@ class VaultService(Service):
 
         The ingress side sits with OpenBao itself (the platform component). Without a rule
         here a pod resolves OpenBao and then hangs on connect. The prune keys on the
-        filename, so unticking a component or dropping the last key takes the policy away.
+        filename, so unticking a component takes the policy away.
         """
-        keys = deployment_keys(ctx.deployment)
         endpoint = vault_endpoint(ctx.cluster)
-        if not keys or endpoint is None:
+        if endpoint is None:
             return []
 
         deployment_name = ctx.deployment["name"]

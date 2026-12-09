@@ -19,7 +19,6 @@ from opi.manager.backup.base import get_backup_bucket_name
 from opi.manager.vault_manager import (
     FOLDER_MARKER_KEY,
     OIDC_CLIENT_ID,
-    PLACEHOLDER_FIELD,
     WALL_CLIENT_ID,
     VaultManager,
     _entity_name,
@@ -33,11 +32,13 @@ from opi.services.catalog.vault.policies import (
     OIDC_MOUNT,
     OPERATIONS_MANAGER_ROLE,
     group_name,
+    legacy_pod_role_name,
     pod_policy_name,
     pod_role_name,
     policy_name,
 )
 from opi.services.services_enums import ServiceType
+from opi.utils.naming import SHARED_VAULT_SECRET_NAME
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -68,6 +69,7 @@ class FakeConnector:
         self.jwt_roles: dict[str, dict[str, Any]] = {}
         self.deleted_jwt_roles: list[str] = []
         self.deleted_project_keys: list[str] = []
+        self.deleted_keys: list[str] = []
         self.entities: dict[str, str] = {}
         self.aliases: list[tuple[str, str, str]] = []
         self.keys: dict[str, dict[str, Any]] = {}
@@ -135,6 +137,11 @@ class FakeConnector:
 
     async def read_key(self, project: str, key: str) -> dict[str, Any]:
         return self.keys[key]
+
+    async def delete_key(self, project: str, key: str) -> None:
+        self.calls.append("delete_key")
+        self.deleted_keys.append(key)
+        self.keys.pop(key, None)
 
     async def delete_project_keys(self, project: str) -> None:
         self.calls.append("delete_project_keys")
@@ -347,37 +354,37 @@ class TestPodSubjects:
     def test_a_deployment_on_this_cluster_contributes_its_subject(self) -> None:
         data = {
             "name": "sample",
-            "deployments": [{"cluster": "sandboxed-local", "namespace": "sample"}],
+            "deployments": [{"name": "main", "cluster": "sandboxed-local", "namespace": "sample"}],
         }
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
             subjects = _pod_subjects(data)
-        assert subjects == {"system:serviceaccount:rig-sample:sample-sa"}
+        assert subjects == {"main": "system:serviceaccount:rig-sample:sample-sa"}
 
     def test_a_deployment_on_another_cluster_is_not_this_clusters_problem(self) -> None:
-        data = {"name": "sample", "deployments": [{"cluster": "odcn-production", "namespace": "sample"}]}
+        data = {"name": "sample", "deployments": [{"name": "main", "cluster": "odcn-production", "namespace": "x"}]}
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            assert _pod_subjects(data) == set()
+            assert _pod_subjects(data) == {}
 
     def test_a_deployment_without_a_namespace_contributes_nothing(self) -> None:
-        data = {"name": "sample", "deployments": [{"cluster": "sandboxed-local"}]}
+        data = {"name": "sample", "deployments": [{"name": "main", "cluster": "sandboxed-local"}]}
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            assert _pod_subjects(data) == set()
+            assert _pod_subjects(data) == {}
 
     def test_two_deployments_on_this_cluster_give_one_subject_each(self) -> None:
         """One project, two deployments on the manager's cluster: one subject per namespace,
-        both carrying the one project service account."""
+        both carrying the one project service account, and each under its own name."""
         data = {
             "name": "sample",
             "deployments": [
-                {"cluster": "sandboxed-local", "namespace": "one"},
-                {"cluster": "sandboxed-local", "namespace": "two"},
+                {"name": "one", "cluster": "sandboxed-local", "namespace": "one"},
+                {"name": "two", "cluster": "sandboxed-local", "namespace": "two"},
             ],
         }
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
             subjects = _pod_subjects(data)
         assert subjects == {
-            "system:serviceaccount:rig-one:sample-sa",
-            "system:serviceaccount:rig-two:sample-sa",
+            "one": "system:serviceaccount:rig-one:sample-sa",
+            "two": "system:serviceaccount:rig-two:sample-sa",
         }
 
 
@@ -403,10 +410,10 @@ class TestTheLoginScreenOffersOneMethod:
         assert connector.auth_tunings == {OIDC_MOUNT: {"listing_visibility": "unauth"}}
 
 
-class TestTheKeysOfAProjectAreLaidDown:
-    """RC-557: OpenBao knows no prefix that holds nothing, so a project whose keys have no
-    value yet would land on a 404 and a member would have to type a path. Each key is laid
-    down with a placeholder, and a value that is already there is never touched.
+class TestTheSecretsOfAProjectAreLaidDown:
+    """OpenBao knows no prefix that holds nothing, so without these the project's folder
+    would land on a 404 and a member would have to type a path. One shared secret plus one
+    per deployment of this cluster, and what a team put in one is never touched.
     """
 
     @pytest.fixture(autouse=True)
@@ -414,95 +421,158 @@ class TestTheKeysOfAProjectAreLaidDown:
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
             yield
 
-    def _with_keys(self, *keys: str) -> dict[str, Any]:
-        return _project(
-            deployments=[
-                {
-                    "name": "dep",
-                    "cluster": CLUSTER,
-                    "namespace": "sample",
-                    "services": [{"name": ServiceType.VAULT.value, "config": {"keys": list(keys)}}],
-                }
-            ]
-        )
+    def _with_deployments(self, *names: str, cluster: str = CLUSTER) -> dict[str, Any]:
+        return _project(deployments=[{"name": name, "cluster": cluster, "namespace": name} for name in names])
 
-    async def test_every_key_of_the_project_is_laid_down(self, manager: VaultManager, connector: FakeConnector) -> None:
-        results: dict[str, Any] = {"operations": []}
-
-        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY", "TLS_CERT"), "sample", results)
-
-        assert sorted(connector.created_keys) == ["STRIPE_KEY", "TLS_CERT"]
-
-    async def test_the_placeholder_carries_no_value_field(
+    async def test_the_shared_secret_and_one_per_deployment(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """``value`` is the field the init container reads, so a placeholder must not have
-        one: the pod then reports the key as not yet filled instead of starting on a value
-        that means nothing."""
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY"), "sample", results)
+        await manager._ensure_secrets(connector, self._with_deployments("main", "test"), results)
 
-        assert "value" not in connector.created_keys["STRIPE_KEY"]
-        assert PLACEHOLDER_FIELD in connector.created_keys["STRIPE_KEY"]
+        assert sorted(connector.created_keys) == [SHARED_VAULT_SECRET_NAME, "main", "test"]
 
-    async def test_a_deployment_on_another_cluster_is_not_laid_down_here(
+    async def test_a_new_secret_is_empty(self, manager: VaultManager, connector: FakeConnector) -> None:
+        """An empty secret is accepted and lists in the folder (measured on OpenBao 2.7.2,
+        08-12-2026), so the team adds its first key without a placeholder in the way."""
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+
+        assert connector.created_keys["main"] == {}
+
+    async def test_a_deployment_on_another_cluster_gets_no_secret_here(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """Every cluster has its own OpenBao, so its keys are laid down by its own OPI."""
-        project = self._with_keys("STRIPE_KEY")
-        project["deployments"][0]["cluster"] = "odcn-production"
+        """Every cluster has its own OpenBao, so its secrets are laid down by its own OPI."""
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, project, "sample", results)
+        await manager._ensure_secrets(connector, self._with_deployments("main", cluster="odcn-production"), results)
 
-        assert "STRIPE_KEY" not in connector.created_keys
+        assert sorted(connector.created_keys) == [SHARED_VAULT_SECRET_NAME]
 
-    async def test_a_key_that_already_has_a_value_is_left_alone(
+    async def test_a_secret_the_team_filled_is_left_alone(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        connector.keys["STRIPE_KEY"] = {"value": "the-team-put-this-here"}
+        connector.keys["main"] = {"API_KEY": "the-team-put-this-here"}
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY"), "sample", results)
+        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
 
-        assert connector.created_keys == {}
-        assert connector.keys["STRIPE_KEY"] == {"value": "the-team-put-this-here"}
+        assert "main" not in connector.created_keys
+        assert connector.keys["main"] == {"API_KEY": "the-team-put-this-here"}
 
-    async def test_a_project_without_keys_still_gets_its_folder(
+    async def test_the_folder_marker_of_the_previous_release_is_removed(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """Without the marker the folder does not exist: the project page link is a 404 and
-        "Create secret" has no folder to start in (measured 08-12-2026 on the sandbox)."""
+        """The two secrets keep the folder in existence, so the marker has nothing left to do."""
+        connector.keys[FOLDER_MARKER_KEY] = {"uitleg": "..."}
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, _project(), "sample", results)
+        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
 
-        assert list(connector.created_keys) == [FOLDER_MARKER_KEY]
-        assert "value" not in connector.created_keys[FOLDER_MARKER_KEY]
+        assert connector.deleted_keys == [FOLDER_MARKER_KEY]
 
-    async def test_a_folder_that_holds_anything_gets_no_marker(
+    async def test_a_secret_of_a_deployment_that_is_gone_is_reported_as_stale(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        connector.keys["MADE_IN_THE_UI"] = {"value": "the-team-put-this-here"}
+        """Its data stays (that is the team's), but its login has to go, and the caller
+        needs the name for that."""
+        connector.keys["weg"] = {"API_KEY": "x"}
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, _project(), "sample", results)
+        stale = await manager._ensure_secrets(connector, self._with_deployments("main"), results)
 
-        assert connector.created_keys == {}
+        assert stale == {"weg"}
+        assert "weg" not in connector.deleted_keys
 
-    async def test_a_key_that_is_already_there_is_not_written_at_all(
+    async def test_a_secret_name_that_is_no_deployment_name_is_not_reported_as_stale(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """The names that are there are read first, so an existing key costs no write: with a
-        ``create``-only policy that write would be refused anyway."""
-        connector.keys["STRIPE_KEY"] = {"value": "the-team-put-this-here"}
+        """A member names a secret themselves, and the caller turns a stale name into a role
+        and a policy to delete, so a name no deployment could carry may not get there."""
+        connector.keys["Niet Goed"] = {"API_KEY": "x"}
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_keys_exist(connector, self._with_keys("STRIPE_KEY", "TLS_CERT"), "sample", results)
+        stale = await manager._ensure_secrets(connector, self._with_deployments("main"), results)
 
-        assert connector.calls.count("create_key_if_absent") == 1
-        assert sorted(connector.created_keys) == ["TLS_CERT"]
+        assert stale == set()
+
+
+class TestTheKeysOfThePreviousLayoutMove:
+    """Before this release every key was a secret of its own with a field ``value``. They
+    move into the shared secret, with the one write that creates it: OPI may create a secret
+    but not update one.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _this_cluster(self) -> Iterator[None]:
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            yield
+
+    async def test_an_old_key_lands_in_the_shared_secret_and_is_removed(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        connector.keys["DEMO_KEY"] = {"value": "geheim"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, _project(), results)
+
+        assert connector.created_keys[SHARED_VAULT_SECRET_NAME] == {"DEMO_KEY": "geheim"}
+        assert connector.deleted_keys == ["DEMO_KEY"]
+
+    async def test_the_old_key_is_only_removed_after_the_new_one_is_there(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """The other order would lose the value if the write failed in between."""
+        connector.keys["DEMO_KEY"] = {"value": "geheim"}
+        order: list[str] = []
+        original_create = connector.create_key_if_absent
+        original_delete = connector.delete_key
+
+        async def _create(project: str, key: str, data: dict[str, str]) -> bool:
+            order.append(f"create {key}")
+            return await original_create(project, key, data)
+
+        async def _delete(project: str, key: str) -> None:
+            order.append(f"delete {key}")
+            await original_delete(project, key)
+
+        connector.create_key_if_absent = _create  # type: ignore[method-assign]
+        connector.delete_key = _delete  # type: ignore[method-assign]
+
+        await manager._ensure_secrets(connector, _project(), {"operations": []})
+
+        assert order.index(f"create {SHARED_VAULT_SECRET_NAME}") < order.index("delete DEMO_KEY")
+
+    async def test_a_shared_secret_that_already_exists_keeps_the_old_keys(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Merging would need ``update``, which OPI does not have; the hand step is in the
+        runbook, so nothing is lost silently."""
+        connector.keys[SHARED_VAULT_SECRET_NAME] = {"ANDERS": "x"}
+        connector.keys["DEMO_KEY"] = {"value": "geheim"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, _project(), results)
+
+        assert connector.keys["DEMO_KEY"] == {"value": "geheim"}
+        assert connector.deleted_keys == []
+        assert any("draaiboek" in operation for operation in results["operations"])
+
+    async def test_a_key_without_a_value_field_is_left_where_it_is(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """A placeholder of the previous release carries no value, so there is nothing to move."""
+        connector.keys["DEMO_KEY"] = {"zad-nog-in-te-vullen": "..."}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, _project(), results)
+
+        assert SHARED_VAULT_SECRET_NAME in connector.created_keys
+        assert connector.created_keys[SHARED_VAULT_SECRET_NAME] == {}
+        assert connector.deleted_keys == []
 
 
 class TestEntityName:
@@ -627,30 +697,65 @@ class TestEnsureHumanAccess:
 
 
 class TestEnsurePodAccess:
-    async def test_a_project_with_a_deployment_gets_a_jwt_role_bound_on_its_subject(
+    async def test_every_deployment_gets_its_own_role_and_policy(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        data = _project(deployments=[{"cluster": "sandboxed-local", "namespace": "sample"}])
+        data = _project(
+            deployments=[
+                {"name": "main", "cluster": CLUSTER, "namespace": "sample"},
+                {"name": "test", "cluster": CLUSTER, "namespace": "sample-test"},
+            ]
+        )
         results: dict[str, Any] = {"operations": []}
 
-        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            await manager._ensure_pod_access(connector, data, "sample", results)
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), results)
 
-        role = connector.jwt_roles[pod_role_name("sample")]
+        role = connector.jwt_roles[pod_role_name("sample", "main")]
         assert role["bound_claims"] == {"sub": ["system:serviceaccount:rig-sample:sample-sa"]}
-        assert pod_policy_name("sample") in connector.policies
+        assert role["token_policies"] == [pod_policy_name("sample", "main")]
+        assert pod_role_name("sample", "test") in connector.jwt_roles
 
-    async def test_a_project_with_no_deployments_on_this_cluster_has_its_role_removed(
+    async def test_the_policy_of_one_deployment_does_not_open_another(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """Removing the last deployment must take the login away, not leave a stale role."""
+        data = _project(
+            deployments=[
+                {"name": "main", "cluster": CLUSTER, "namespace": "sample"},
+                {"name": "test", "cluster": CLUSTER, "namespace": "sample-test"},
+            ]
+        )
+
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
+
+        policy = connector.policies[pod_policy_name("sample", "main")]
+        assert "projects/sample/main" in policy
+        assert f"projects/sample/{SHARED_VAULT_SECRET_NAME}" in policy
+        assert "projects/sample/test" not in policy
+
+    async def test_the_project_wide_role_of_the_previous_release_is_removed(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """It opened the whole folder, so leaving it behind would keep one deployment able
+        to read another's secret."""
+        data = _project(deployments=[{"name": "main", "cluster": CLUSTER, "namespace": "sample"}])
+
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
+
+        assert legacy_pod_role_name("sample") in connector.deleted_jwt_roles
+
+    async def test_a_deployment_that_is_gone_loses_its_login(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Removing or renaming a deployment must take the login away, not leave a stale role."""
         data = _project(deployments=[])
-        results: dict[str, Any] = {"operations": []}
 
-        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            await manager._ensure_pod_access(connector, data, "sample", results)
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, {"weg"}, {"operations": []})
 
-        assert pod_role_name("sample") in connector.deleted_jwt_roles
+        assert pod_role_name("sample", "weg") in connector.deleted_jwt_roles
         assert "put_jwt_role" not in connector.calls
 
     async def test_no_cluster_configured_raises_not_configured(
@@ -661,7 +766,7 @@ class TestEnsurePodAccess:
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "local"),
             pytest.raises(OpenBaoNotConfiguredError),
         ):
-            await manager._ensure_pod_access(connector, data, "sample", {"operations": []})
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
 
 
 class TestDeleteResourcesForProject:
@@ -708,14 +813,19 @@ class TestDeleteResourcesForProject:
 
         assert connector.calls == []
 
-    async def test_every_human_role_and_the_pod_role_are_removed(
+    async def test_every_human_role_and_every_pod_role_are_removed(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        with patch.object(manager, "_export_keys", AsyncMock(return_value=0)):
-            await manager.delete_resources_for_project(_project())
+        data = _project(deployments=[{"name": "main", "cluster": CLUSTER, "namespace": "sample"}])
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch.object(manager, "_export_keys", AsyncMock(return_value=0)),
+        ):
+            await manager.delete_resources_for_project(data)
 
-        assert pod_role_name("sample") in connector.deleted_jwt_roles
-        assert pod_policy_name("sample") in connector.deleted_policies
+        assert pod_role_name("sample", "main") in connector.deleted_jwt_roles
+        assert pod_policy_name("sample", "main") in connector.deleted_policies
+        assert legacy_pod_role_name("sample") in connector.deleted_jwt_roles
         assert group_name("sample", _role("viewer")) in connector.deleted_groups
         assert policy_name("sample", _role("viewer")) in connector.deleted_policies
 

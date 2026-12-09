@@ -52,6 +52,10 @@ ENDPOINT_URL_OR_HOST_PORT = (
 #: than it takes to refuse text with newlines and quotes.
 KOPIA_SNAPSHOT_ID = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 
+#: What a name that becomes part of a Kubernetes resource name may look like (a deployment,
+#: a component, a PVC). ``KubernetesNameValidator`` is the form guard that reads it.
+KUBERNETES_NAME_PATTERN = r"^[a-z]([-a-z0-9]*[a-z0-9])?$"
+
 #: A project name: a lowercase letter first, then lowercase letters, digits and dashes.
 #: ``validate_project_name`` in ``opi/utils/project_names.py`` is the guard that reads it.
 PROJECT_NAME = r"^[a-z][a-z0-9-]*\Z"

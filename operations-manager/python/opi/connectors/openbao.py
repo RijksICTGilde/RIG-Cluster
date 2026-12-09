@@ -431,13 +431,18 @@ class OpenBaoConnector:
     async def read_key(self, project: str, key: str) -> dict[str, Any] | None:
         """The values of one key, or None when it does not exist.
 
-        The ONE method that reads a value, and it exists for the export that precedes
-        deleting a project (besluit 8). OPI's own policy opens this on nothing else.
+        One of the two paths that read a value: the export that precedes deleting a project
+        (besluit 8), and the one-off move of the keys of the previous layout into the shared
+        secret. OPI's own policy opens this on nothing else.
         """
         found = await self._request("GET", f"{data_path(project)}/{key}", allow_missing=True)
         return None if found is None else dict((found.get("data") or {}).get("data") or {})
 
+    async def delete_key(self, project: str, key: str) -> None:
+        """Remove one key of this project, metadata and every version with it."""
+        await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)
+
     async def delete_project_keys(self, project: str) -> None:
         """Remove every key of this project: sub-paths, metadata and all versions included."""
         for key in await self.list_keys(project):
-            await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)
+            await self.delete_key(project, key)

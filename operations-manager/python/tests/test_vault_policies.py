@@ -19,12 +19,17 @@ from opi.services.catalog.vault.policies import (
     generate_policy,
     group_name,
     human_roles,
+    legacy_pod_policy_name,
+    legacy_pod_role_name,
     pod_policy_name,
+    pod_role_name,
     policy_name,
     roles_with,
 )
+from opi.utils.naming import SHARED_VAULT_SECRET_NAME
 
 PROJECT = "sample"
+DEPLOYMENT = "main"
 
 
 def _capabilities(policy: str, path: str) -> list[str]:
@@ -85,13 +90,23 @@ class TestTheCiRolesGetInNowhere:
 
 class TestThePodPolicy:
     def test_a_pod_reads_and_does_not_write(self) -> None:
-        assert _data(generate_pod_policy(PROJECT)) == ["read"]
+        policy = generate_pod_policy(PROJECT, DEPLOYMENT)
+        assert _capabilities(policy, f"kv/data/projects/{PROJECT}/{DEPLOYMENT}") == ["read"]
+        assert _capabilities(policy, f"kv/data/projects/{PROJECT}/{SHARED_VAULT_SECRET_NAME}") == ["read"]
 
-    def test_a_pod_cannot_reach_the_keys_of_a_deployment(self) -> None:
-        """That path is phase 3. An explicit deny, because OpenBao picks the most specific
-        path: without this rule the ``read`` above would cover it too, and phase 3 would
-        become a migration instead of an addition."""
-        assert _capabilities(generate_pod_policy(PROJECT), f"kv/data/projects/{PROJECT}/deployments/*") == ["deny"]
+    def test_a_pod_also_reads_the_names_of_its_own_two_secrets(self) -> None:
+        """The init container asks ``kv/subkeys`` which keys a secret holds, and that is a
+        path of its own."""
+        policy = generate_pod_policy(PROJECT, DEPLOYMENT)
+        assert _capabilities(policy, f"kv/subkeys/projects/{PROJECT}/{DEPLOYMENT}") == ["read"]
+        assert _capabilities(policy, f"kv/subkeys/projects/{PROJECT}/{SHARED_VAULT_SECRET_NAME}") == ["read"]
+
+    def test_a_pod_cannot_reach_the_secret_of_another_deployment(self) -> None:
+        """Two exact paths and no wildcard, so there is nothing to deny: anything the policy
+        does not name is refused."""
+        policy = generate_pod_policy(PROJECT, DEPLOYMENT)
+        assert "ander" not in policy
+        assert f"kv/data/projects/{PROJECT}/*" not in policy
 
 
 class TestTheNames:
@@ -101,8 +116,18 @@ class TestTheNames:
         for role in human_roles():
             assert policy_name(PROJECT, role).startswith("zad-")
             assert group_name(PROJECT, role).startswith("zad-")
-        assert pod_policy_name(PROJECT).startswith("zad-")
+        assert pod_policy_name(PROJECT, DEPLOYMENT).startswith("zad-")
+        assert pod_role_name(PROJECT, DEPLOYMENT).startswith("zad-")
 
     def test_the_name_carries_the_project(self) -> None:
         """Two projects may never land on the same policy."""
         assert policy_name("one", Role.VIEWER) != policy_name("two", Role.VIEWER)
+
+    def test_a_project_with_a_dash_does_not_land_on_another_pod_name(self) -> None:
+        """A project name and a deployment name are both lowercase letters, digits and
+        dashes, so a dash between them would let project ``foo`` deployment ``bar`` and
+        project ``foo-bar`` share a role, and provisioning one would delete the other's."""
+        assert pod_role_name("foo", "bar") != legacy_pod_role_name("foo-bar")
+        assert pod_policy_name("foo", "bar") != legacy_pod_policy_name("foo-bar")
+        assert pod_role_name("foo", "bar") != pod_role_name("foo-bar", "bar")
+        assert pod_policy_name("foo", "bar") != pod_policy_name("foo-bar", "bar")

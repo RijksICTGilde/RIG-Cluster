@@ -70,6 +70,7 @@ SCHEMA_VERSIONS: tuple[SchemaVersion, ...] = tuple(
         "2.19",
         "2.20",
         "2.21",
+        "2.22",
     )
 )
 
@@ -1593,7 +1594,7 @@ def deployment_shutdown(project_data: dict[str, Any]) -> bool:
     return False
 
 
-#: The service the 2.21 step ticks on components. A constant rather than an import from the
+#: The service the 2.21 and 2.22 steps work on. A constant rather than an import from the
 #: catalogue: a migration step needs a name, not a service package.
 VAULT_SERVICE = "vault"
 
@@ -1744,6 +1745,37 @@ def approve_existing_storage_above_the_free_size(project_data: dict[str, Any]) -
     return changed
 
 
+def vault_keys_out_of_the_deployment(project_data: dict[str, Any]) -> bool:
+    """Drop the vault's ``keys`` field from every deployment (v2.21 -> 2.22).
+
+    A deployment no longer names its keys: a pod reads everything in the shared secret and
+    in its own, so the field had nothing left to say. The entry goes with it when it holds
+    nothing else, because the vault carries no deployment config at all any more.
+    """
+    changed = False
+    for deployment in project_data.get("deployments") or []:
+        if not isinstance(deployment, dict):
+            continue
+        entries = deployment.get("services") or []
+        kept = []
+        for entry in entries:
+            if service_entry_name(entry) != VAULT_SERVICE:
+                kept.append(entry)
+                continue
+            config = service_entry_config(entry)
+            if isinstance(config, dict) and "keys" in config:
+                del config["keys"]
+                changed = True
+            if isinstance(entry, dict) and not config:
+                # Nothing left on the entry but its own name, so the whole entry goes.
+                changed = True
+                continue
+            kept.append(entry)
+        if kept != entries:
+            deployment["services"] = kept
+    return changed
+
+
 #: The migration chain as data: (version this step produces, step). ``migrate_to_latest``
 #: runs every step whose version is newer than the file's. Declaring it here rather than
 #: as a run of ``if version < X`` lines is what lets the schema check compare the chain
@@ -1770,6 +1802,7 @@ MIGRATION_STEPS: tuple[tuple[SchemaVersion, Callable[[dict[str, Any]], bool]], .
     (parse_schema_version("2.19"), approve_existing_storage_above_the_free_size),
     (parse_schema_version("2.20"), deployment_shutdown),
     (parse_schema_version("2.21"), vault_per_component),
+    (parse_schema_version("2.22"), vault_keys_out_of_the_deployment),
 )
 
 # The v1 -> v2 step is the odd one out (it replaces the dict rather than mutating it) and

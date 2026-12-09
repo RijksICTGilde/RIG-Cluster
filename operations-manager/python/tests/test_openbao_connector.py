@@ -508,6 +508,18 @@ class TestKeys:
         fake.kv[f"{PROJECT}/stripe-key"] = {"value": "secret"}
         assert await connector.read_key(PROJECT, "stripe-key") == {"value": "secret"}
 
+    async def test_delete_key_removes_metadata_and_every_version(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        fake.kv[f"{PROJECT}/stripe-key"] = {"value": "v"}
+        await connector.delete_key(PROJECT, "stripe-key")
+        assert await connector.list_keys(PROJECT) == []
+
+    async def test_deleting_a_key_that_never_existed_does_not_raise(
+        self, connector: OpenBaoConnector, fake: FakeOpenBao
+    ) -> None:
+        await connector.delete_key(PROJECT, "does-not-exist")
+
     async def test_delete_project_keys_removes_every_key_found(
         self, connector: OpenBaoConnector, fake: FakeOpenBao
     ) -> None:

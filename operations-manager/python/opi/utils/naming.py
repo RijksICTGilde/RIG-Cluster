@@ -856,9 +856,15 @@ def generate_keycloak_client_id(project_name: str, deployment_name: str, compone
 #: collide with one.
 PROJECT_LEVEL_DIR = "_project"
 
+#: The vault secret every deployment of a project reads, next to the one per deployment.
+#: Here and not in the vault package, because the reserved name below needs it and
+#: ``opi/utils`` may not import the service catalog.
+SHARED_VAULT_SECRET_NAME = "alle-deployments"  # noqa: S105  # the name of a secret, not a secret
+
 #: Deployment names the platform uses itself. ``project`` collides with the ArgoCD
-#: application of the project level (``{project}-project``).
-RESERVED_DEPLOYMENT_NAMES: frozenset[str] = frozenset({"project"})
+#: application of the project level (``{project}-project``), and the shared vault secret
+#: would collide with the secret of a deployment of that name.
+RESERVED_DEPLOYMENT_NAMES: frozenset[str] = frozenset({"project", SHARED_VAULT_SECRET_NAME})
 
 
 def generate_project_service_account_name(project_name: str) -> str:

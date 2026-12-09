@@ -331,19 +331,11 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
-        "/api/v2/projects/{project_name}/services/vault/config/deployment/{deployment_name}",
-    ): Action.SERVICE_CONFIGURE,
-    (
-        "DELETE",
         "/api/v2/projects/{project_name}/services/web-application-firewall/config/component/{component_name}",
     ): Action.SERVICE_CONFIGURE,
     (
         "PUT",
         "/api/v2/projects/{project_name}/services/web-application-firewall/config/component/{component_name}",
-    ): Action.SERVICE_CONFIGURE,
-    (
-        "PUT",
-        "/api/v2/projects/{project_name}/services/vault/config/deployment/{deployment_name}",
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",

@@ -11,6 +11,7 @@ from __future__ import annotations
 from opi.connectors.openbao import KV_MOUNT
 from opi.core.authz.actions import Action
 from opi.core.authz.engine import Role, effective_roles, rule_for
+from opi.utils.naming import SHARED_VAULT_SECRET_NAME
 
 #: Name of the OIDC auth mount people log in on, and of the JWT mount a pod logs in on.
 #: Two mounts and not one: they are two different token issuers, and a mount carries one.
@@ -38,11 +39,6 @@ _METADATA_CAPABILITIES: dict[Action, tuple[str, ...]] = {
 #: one that is already there and a reader can diff two of them.
 _CAPABILITY_ORDER = ("list", "read", "create", "update", "patch", "delete", "deny")
 
-#: Keys under this segment belong to one deployment and are phase 3. A pod of the project
-#: may not read them, so its policy denies the subtree explicitly: OpenBao matches the most
-#: specific path, so a deny on the deeper path beats the read on the wider one.
-DEPLOYMENTS_SEGMENT = "deployments"
-
 
 def policy_name(project: str, role: Role) -> str:
     """The policy of one role on one project.
@@ -58,13 +54,34 @@ def group_name(project: str, role: Role) -> str:
     return f"zad-project-{project}-{role.value}"
 
 
-def pod_policy_name(project: str) -> str:
-    """The policy the pods of one project log in under."""
+#: What separates the project from the deployment in a pod name. An underscore and not a
+#: dash: both names are made of lowercase letters, digits and dashes, so with a dash project
+#: ``foo`` deployment ``bar`` and project ``foo-bar`` land on the same name, and provisioning
+#: one project would then delete the live role of the other.
+_POD_NAME_SEPARATOR = "_"
+
+
+def pod_policy_name(project: str, deployment: str) -> str:
+    """The policy the pods of one deployment log in under."""
+    return f"zad-project-{project}{_POD_NAME_SEPARATOR}{deployment}-pods"
+
+
+def pod_role_name(project: str, deployment: str) -> str:
+    """The JWT role the pods of one deployment log in under."""
+    return f"zad-project-{project}{_POD_NAME_SEPARATOR}{deployment}"
+
+
+def legacy_pod_policy_name(project: str) -> str:
+    """The project-wide pod policy of the release before this one.
+
+    Still named here because it has to be REMOVED: it grants read on the whole project
+    folder, so leaving it behind would keep one deployment able to read another's secret.
+    """
     return f"zad-project-{project}-pods"
 
 
-def pod_role_name(project: str) -> str:
-    """The JWT role the pods of one project log in under."""
+def legacy_pod_role_name(project: str) -> str:
+    """The project-wide pod role of the release before this one. See above."""
     return f"zad-project-{project}"
 
 
@@ -124,17 +141,15 @@ def generate_policy(project: str, role: Role) -> str:
     return "\n".join(blocks)
 
 
-def generate_pod_policy(project: str) -> str:
-    """The HCL the pods of *project* log in under: read, and nothing else.
+def generate_pod_policy(project: str, deployment: str) -> str:
+    """The HCL the pods of one deployment log in under: read on its own two secrets.
 
-    Reading only, and not under ``deployments/``: that subtree is per deployment and is
-    phase 3, and a pod of this project reading another deployment's keys would make
-    phase 3 a migration instead of an addition.
+    Two paths and no wildcard, so a pod cannot reach the secret of another deployment. The
+    ``subkeys`` path next to the data path is what lets the init container ask which keys a
+    secret holds; it answers the names with a ``null`` for every value.
     """
-    return "\n".join(
-        [
-            f"# Gegenereerd voor de pods van project '{project}'. Niet met de hand wijzigen.\n",
-            _rule(f"{KV_MOUNT}/data/projects/{project}/*", ("read",)),
-            _rule(f"{KV_MOUNT}/data/projects/{project}/{DEPLOYMENTS_SEGMENT}/*", ("deny",)),
-        ]
-    )
+    blocks = [f"# Gegenereerd voor de pods van deployment '{deployment}'. Niet met de hand wijzigen.\n"]
+    for secret in (SHARED_VAULT_SECRET_NAME, deployment):
+        blocks.append(_rule(f"{KV_MOUNT}/data/projects/{project}/{secret}", ("read",)))
+        blocks.append(_rule(f"{KV_MOUNT}/subkeys/projects/{project}/{secret}", ("read",)))
+    return "\n".join(blocks)

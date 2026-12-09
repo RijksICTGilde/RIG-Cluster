@@ -690,8 +690,8 @@ BUITEN_DE_SWEEP: dict[str, str] = {
     "init-web-application-firewall.yaml.jinja": "include uit deployment.yaml.jinja (vraagt section en de "
     "context van de ouder). Draagt geen gebruikerswaarde: alleen de naam van de ConfigMap, via tojson",
     "init-vault.yaml.jinja": "include uit deployment.yaml.jinja (vraagt section en de context van de ouder), "
-    "volledig via tojson. De enige gebruikerswaarde is de lijst sleutelnamen, en die is bovendien "
-    "gebonden aan KUBERNETES_NAME_PATTERN in het configmodel en in de editable, dus een naam kan geen "
+    "volledig via tojson. De gebruikerswaarden zijn de project- en deploymentnaam, en die zijn bovendien "
+    "gebonden aan PROJECT_NAME en KUBERNETES_NAME_PATTERN (project_validation.py), dus een naam kan geen "
     "aanhalingsteken of regeleinde dragen",
 }
 

@@ -14,11 +14,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from opi.core.config import settings
 from opi.manager.project.manifests.contributions import collect_manifest_contributions
 from opi.services.catalog.base import ManifestContext
-from opi.services.catalog.vault import INIT_CONTAINER_NAME, project_keys
+from opi.services.catalog.vault import INIT_CONTAINER_NAME
 from opi.services.registry import get_service
-from opi.services.schema_migration import migrate_to_latest, vault_per_component
+from opi.services.schema_migration import migrate_to_latest, vault_keys_out_of_the_deployment, vault_per_component
 from opi.services.services_enums import ServiceType
 
 CLUSTER = "sandboxed-local"
@@ -26,6 +27,7 @@ VAULT = ServiceType.VAULT.value
 
 
 def _project(ticked: tuple[str, ...], keys: tuple[str, ...] = ("STRIPE_KEY",)) -> dict[str, Any]:
+    """A vault project, with *keys* in the deployment's config as a 2.21 file still has."""
     return {
         "name": "sample",
         "services": [VAULT],
@@ -61,13 +63,13 @@ def _contributions(project: dict[str, Any], component: str) -> list[Any]:
 
 
 def _vault_parts(project: dict[str, Any], component: str) -> tuple[list[str], list[str], dict[str, str]]:
-    """The init containers, the mounted key names and the env vars of one component."""
+    """The init containers, the mount paths and the env vars of one component."""
     init: list[str] = []
     mounts: list[str] = []
     env: dict[str, str] = {}
     for contribution in _contributions(project, component):
         init.extend(contribution.init_containers)
-        mounts.extend(mount.sub_path or "" for mount in contribution.volume_mounts)
+        mounts.extend(mount.mount_path for mount in contribution.volume_mounts)
         env.update(contribution.env_vars)
     return init, mounts, env
 
@@ -84,10 +86,10 @@ class TestAComponentWithoutTheTickGetsNothing:
 
 
 class TestAComponentWithTheTickGetsAllThree:
-    def test_the_init_container_and_the_key_mount(self) -> None:
+    def test_the_init_container_and_the_secrets_mount(self) -> None:
         init, mounts, env = _vault_parts(_project(ticked=("app",)), "app")
         assert init == [INIT_CONTAINER_NAME]
-        assert mounts == ["STRIPE_KEY"]
+        assert mounts == [settings.OPENBAO_SECRETS_PATH]
         assert env
 
     def test_both_ticked_components_get_it(self) -> None:
@@ -95,26 +97,44 @@ class TestAComponentWithTheTickGetsAllThree:
         for component in ("app", "worker"):
             init, mounts, _ = _vault_parts(project, component)
             assert init == [INIT_CONTAINER_NAME]
-            assert mounts == ["STRIPE_KEY"]
+            assert mounts == [settings.OPENBAO_SECRETS_PATH]
 
 
-class TestTheKeysStayWithTheDeployment:
-    """One list of keys for the whole deployment, so every ticked component reads the same
-    files and the tick is the only per-component question."""
+class TestTheKeysAreNoLongerInTheProjectFile:
+    """RC-561: a pod reads everything in the shared secret and in its own, so the key list
+    had nothing left to say and the migration takes it out."""
 
-    def test_the_key_list_is_the_deployments_own(self) -> None:
-        project = _project(ticked=("app",), keys=("STRIPE_KEY", "TLS_CERT"))
-        _, mounts, _ = _vault_parts(project, "app")
-        assert mounts == ["STRIPE_KEY", "TLS_CERT"]
+    def test_the_migration_drops_the_field_and_the_entry(self) -> None:
+        project = _project(ticked=("app",))
+        project["schema-version"] = "2.21"
 
-    def test_the_project_knows_every_key_it_holds(self) -> None:
-        project = _project(ticked=(), keys=("TLS_CERT", "STRIPE_KEY"))
-        assert project_keys(project, CLUSTER) == ["STRIPE_KEY", "TLS_CERT"]
+        migrated, changed = migrate_to_latest(project)
 
-    def test_a_deployment_on_another_cluster_keeps_its_keys_there(self) -> None:
-        """Every cluster has its own OpenBao, so OPI lays down only the keys of its own."""
-        project = _project(ticked=(), keys=("TLS_CERT",))
-        assert project_keys(project, "odcn-production") == []
+        assert changed is True
+        assert migrated["deployments"][0]["services"] == []
+
+    def test_a_ticked_component_still_gets_the_init_container_afterwards(self) -> None:
+        project = _project(ticked=("app",))
+        project["schema-version"] = "2.21"
+
+        migrated, _ = migrate_to_latest(project)
+
+        init, mounts, _ = _vault_parts(migrated, "app")
+        assert init == [INIT_CONTAINER_NAME]
+        assert mounts == [settings.OPENBAO_SECRETS_PATH]
+
+    def test_a_second_run_changes_nothing(self) -> None:
+        project = _project(ticked=("app",))
+        vault_keys_out_of_the_deployment(project)
+
+        assert vault_keys_out_of_the_deployment(project) is False
+
+    def test_another_services_entry_on_the_deployment_is_left_alone(self) -> None:
+        project = _project(ticked=("app",))
+        project["deployments"][0]["services"].append({"name": "keycloak", "config": {"template": "x"}})
+
+        assert vault_keys_out_of_the_deployment(project) is True
+        assert [entry["name"] for entry in project["deployments"][0]["services"]] == ["keycloak"]
 
 
 class TestTheTickIsOfferedAndStartsOff:
@@ -181,7 +201,7 @@ class TestTheMigrationKeepsTodaysBehaviour:
         assert vault_per_component(project) is True
         assert project["components"][0]["services"] == [VAULT]
 
-    def test_the_chain_reaches_it_and_the_keys_keep_working(self) -> None:
+    def test_the_chain_reaches_it_and_the_component_keeps_reading(self) -> None:
         """Through ``migrate_to_latest``, which is the only way a stored file gets here."""
         project = _project(ticked=())
         project["schema-version"] = "2.20"
@@ -191,7 +211,7 @@ class TestTheMigrationKeepsTodaysBehaviour:
         assert changed is True
         init, mounts, _ = _vault_parts(migrated, "app")
         assert init == [INIT_CONTAINER_NAME]
-        assert mounts == ["STRIPE_KEY"]
+        assert mounts == [settings.OPENBAO_SECRETS_PATH]
 
 
 class TestTheApiBindsOnlyTheNamedComponents:

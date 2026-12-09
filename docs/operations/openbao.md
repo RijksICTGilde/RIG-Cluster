@@ -158,8 +158,11 @@ Gemeten met 2.7.2 (03-12-2026):
 Het blok draait EEN keer, dus een wijziging erin bereikt een cluster dat al
 geinitialiseerd is niet. Komt er een recht bij in de policy `zad-operations-manager`, dan
 is dat per bestaand cluster een stap met de hand. Sinds RC-557 hoort `create` op
-`kv/data/projects/*` erbij: daarmee zet OPI elke sleutel uit een projectbestand klaar, zodat
-het pad van een project bestaat en de UI er geen 404 geeft.
+`kv/data/projects/*` erbij: daarmee zet OPI de secrets van een project klaar, zodat de map
+van een project bestaat en de UI er geen 404 geeft. RC-561 veranderde WAT OPI klaarzet (een
+leeg secret `alle-deployments` en een leeg secret per deployment, in plaats van een
+placeholder per sleutel) en vraagt geen nieuw recht: `create`, `read` en `delete` op
+`kv/data/projects/*` en `list`, `read` en `delete` op `kv/metadata/projects/*` stonden er al.
 
 In de OpenBao-pod zelf kan dat niet: het root-token van de initialisatie bestaat niet meer.
 De enige weg is het token van OPI, dat `zad-*`-policies mag schrijven. Lees de policy dus uit
@@ -179,9 +182,8 @@ asyncio.run(main())
 
 Staat `create` er niet bij op de regel `kv/data/projects/*`, voeg het dan toe en schrijf de
 policy op dezelfde manier terug met `write_policy`, met de HCL uit de ConfigMap als bron. Het
-teken dat de stap nog niet gezet is: een project waarin nog geen sleutel een waarde heeft,
-geeft in de UI nog steeds een 404 op zijn eigen pad. Verder blijft de vault werken zoals hij
-werkte.
+teken dat de stap nog niet gezet is: de map van een project is in de UI nog steeds een 404.
+Verder blijft de vault werken zoals hij werkte.
 
 Gemeten (08-12-2026, sandbox): met alleen `create` weigert OpenBao een schrijfactie op een
 sleutel die al bestaat met een 403, want dat is voor hem een UPDATE. Die grens is dus door de
@@ -190,6 +192,31 @@ ACL afgedwongen en niet alleen door de check-and-set die OPI meestuurt.
 Het audit device hoeft niet aangezet te worden: het staat declaratief in dezelfde
 configuratie (`audit "file" "to-stdout"`), en OpenBao 2.7.2 weigert `bao audit enable` juist
 met de melding dat het declaratief moet. De auditregels komen dus in de gewone log van de pod.
+
+### Sleutels van de oude opzet die blijven staan
+
+Tot RC-561 was elke sleutel een eigen secret (`projects/<p>/<SLEUTEL>`) met de waarde in een
+veld `value`. Bij de eerste verwerking na die release verhuist OPI die sleutels naar het
+secret `alle-deployments`, en verwijdert het de oude pas als de nieuwe er staat.
+
+Dat lukt alleen als `alle-deployments` nog niet bestond, want OPI mag een secret aanmaken en
+niet bijwerken. Bestond het al (iemand maakte het zelf aan, of een eerdere ronde liep half),
+dan blijven de oude sleutels staan en zegt de log van OPI hoeveel het zijn:
+
+```
+Vault van project '<project>': N sleutel(s) in de oude opzet, maar 'alle-deployments' bestaat al
+```
+
+Dan is het een stap met de hand, en die hoort bij iemand die de vault van dat project mag
+lezen en schrijven (`developer` of `ops` in het project), niet bij OPI:
+
+1. open de projectmap in de vault-UI;
+2. open elk secret met een naam in hoofdletters en kopieer de waarde uit het veld `value`
+   naar een regel met diezelfde naam in `alle-deployments`;
+3. verwijder het oude secret (Delete secret, inclusief alle versies).
+
+Een oud secret dat alleen een veld `zad-nog-in-te-vullen` heeft, is een placeholder van
+RC-557 zonder waarde: die kan zonder meer weg.
 
 ## Break-glass: er is geen root-token
 

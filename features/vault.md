@@ -4,10 +4,11 @@ Een project zet de dienst `vault` aan en krijgt een eigen kluis in OpenBao: een 
 het team zelf secrets bewaart, terugvindt en met elkaar deelt. Externe API-keys,
 wachtwoorden van andere partijen, waarden die nergens in een repository horen.
 
-**ZAD regelt wie erbij mag, niet wat erin staat.** OPI schrijft de policies, de identity
-groups, de entities en de login-roles. Het heeft geen `read` op `kv/data` en geeft nooit een
-waarde door aan iets anders. Eén uitzondering, en die staat verderop: het verwijderen van
-een project.
+**ZAD regelt wie erbij mag en zet de secrets klaar, niet wat erin staat.** OPI schrijft de
+policies, de identity groups, de entities en de login-roles, en maakt per project twee
+soorten LEGE secrets aan. Het geeft nooit een waarde door aan iets anders. Twee
+uitzonderingen, en die staan verderop: het verwijderen van een project, en de eenmalige
+verhuizing van de sleutels van de vorige opzet.
 
 Dit is **geen vervanging van de omgevingsvariabelen** van een component. Die blijven
 precies zoals ze waren; de vault staat ernaast.
@@ -55,52 +56,88 @@ zonder handwerk of project.
 Een API of CLI van buiten het cluster is er niet. De ingress laat alleen de paden door die
 de UI nodig heeft.
 
-### Een leeg projectpad bestaat toch
+### Twee secrets per deployment, door OPI klaargezet
 
-OpenBao kent geen pad dat niets bevat, dus een project waarin nog geen sleutel een waarde
-had, landde op "404 Not Found" en moest zelf een pad typen. Daarom zet OPI bij elke
-verwerking elke sleutel uit het projectbestand klaar: met KV-v2 check-and-set op versie 0,
-dus alleen als er nog niets staat. Een waarde die het team erin heeft gezet, raakt OPI
-nooit aan, en lezen doet het nog steeds niet.
+In de map van een project staan altijd, aangemaakt door OPI:
 
-Wat er dan staat is een **placeholder zonder veld `value`**: alleen een veld
-`zad-nog-in-te-vullen` met de uitleg dat de waarde in een veld `value` hoort. Dat is met
-opzet, want `value` is wat de init container leest: zolang de placeholder er staat, krijgt
-de pod geen bruikbare waarde maar meldt de init container dat die sleutel nog geen waarde
-heeft en start de pod niet, precies zoals bij een sleutel die er helemaal niet is. De
-gebruiker ziet het pad van zijn project met zijn sleutels erin, en vult de waarde in zonder
-een pad te typen.
+- `alle-deployments`: de key-values die elke deployment van het project krijgt;
+- `<deployment>`: de key-values die alleen die ene deployment krijgt, één secret per
+  deployment op dit cluster.
 
-Een project dat nog geen enkele sleutel opgeeft en een lege map heeft, krijgt een item
-`LEESMIJ` met een veld `uitleg`. Daarmee bestaat de map, opent de knop op de projectpagina
-het overzicht, en maakt de gebruiker daar secrets aan met "Create secret". Zodra er iets
-anders in de map staat, mag `LEESMIJ` weg; OPI zet hem alleen terug als de map weer leeg is.
+De gebruiker opent een secret, voegt een regel toe (`API_KEY` met de waarde erachter) en
+slaat op. Geen pad typen, geen vaste veldnaam, en niets opgeven in ZAD. Staat dezelfde key
+in beide secrets, dan wint die van de deployment.
+
+De naam `alle-deployments` staat als constante in `opi/utils/naming.py`
+(`SHARED_VAULT_SECRET_NAME`), op één plek, zodat hij te wijzigen is. Daar staat hij ook
+omdat hij een **gereserveerde deploymentnaam** is: een deployment met die naam zou hetzelfde
+pad opeisen, dus `RESERVED_DEPLOYMENT_NAMES` weigert hem, met dezelfde melding als
+`project`.
+
+OpenBao kent geen pad dat niets bevat, en zonder map geeft de knop op de projectpagina een
+404 en heeft "Create secret" geen plek om te beginnen. Daarom maakt OPI de secrets bij elke
+verwerking aan, **leeg** en met KV-v2 check-and-set op versie 0, dus alleen als er nog niets
+staat. Een leeg secret (`data: {}`) wordt door OpenBao 2.7.2 aangenomen, is terug te lezen
+en staat in de lijst van de map (gemeten 08-12-2026), dus er is geen placeholder-veld meer
+nodig; de `LEESMIJ` en de placeholders van RC-557 zijn weg, en OPI haalt een `LEESMIJ` die
+er nog staat op.
 
 Hier hoort `create` op `kv/data/projects/*` bij in de policy van OPI, en dat is `create`
-zonder `update`. Dat is niet alleen netjes: een schrijfactie op een sleutel die al bestaat is
-voor OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2, 08-12-2026).
-De grens "OPI overschrijft nooit een waarde" wordt dus door de ACL afgedwongen, en de
-check-and-set die OPI meestuurt is de tweede laag eronder.
+zonder `update`. Dat is niet alleen netjes: een schrijfactie op een secret dat al bestaat is
+voor OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2,
+08-12-2026). De grens "OPI overschrijft nooit een waarde" wordt dus door de ACL
+afgedwongen, en de check-and-set die OPI meestuurt is de tweede laag eronder.
 
 Die policy komt uit de zelf-initialisatie van OpenBao, en die draait maar EEN keer, dus op een
 cluster dat al geinitialiseerd was is dit een stap met de hand (`docs/operations/openbao.md`,
 "Een bestaand cluster bijwerken"). Tot die stap gezet is, zet OPI niets klaar en geeft een leeg
 projectpad nog steeds een 404; verder blijft de vault werken zoals hij werkte.
 
+### Van de oude opzet naar deze
+
+Tot RC-561 was elke sleutel een eigen secret (`projects/<p>/<SLEUTEL>`) met de waarde in een
+veld `value`, en moest de sleutel ook in ZAD bij de deployment staan. Bij de eerste
+verwerking na deze release verhuist OPI die sleutels naar `alle-deployments`: het leest hun
+`value` en zet ze als velden in het secret dat het dan aanmaakt, en verwijdert de oude
+sleutels pas daarna.
+
+Dat gaat in één schrijfactie, want OPI mag een secret aanmaken en niet bijwerken. Bestaat
+`alle-deployments` al, dan kan OPI de velden er niet bij zetten en blijven de oude sleutels
+staan; het logt dat met het AANTAL (nooit de namen) en de stap met de hand staat in
+`docs/operations/openbao.md`. Een oude sleutel zonder veld `value`, zoals een placeholder
+van RC-557, blijft ook staan: daar is geen waarde om te verhuizen, en hem weghalen zou een
+secret weggooien dat OPI niet alleen toebehoort.
+
 ### Pods: een init container die bestanden schrijft
 
-Per deployment geeft een project op welke sleutels de pods mogen lezen. Elk component dat de
-vault aanvinkt, krijgt dan een init container die:
+Elk component dat de vault aanvinkt, krijgt een init container die:
 
 1. inlogt met het projected service-account-token van de pod (audience uit de instellingen,
    standaard `openbao`), op de JWT-mount;
-2. per sleutel de waarde ophaalt en als bestand wegschrijft, één bestand per sleutel;
+2. per secret opvraagt welke keys erin staan en elke key als bestand wegschrijft, eerst die
+   van `alle-deployments` en daarna die van de eigen deployment, zodat een key die in beide
+   staat de waarde van de deployment krijgt;
 3. in een `emptyDir` met `medium: Memory`, dus in geheugen en nooit op een schijf;
-4. waarna de applicatiecontainer elk van die bestanden **alleen-lezen** mount, op
-   `/run/secrets/<SLEUTEL>`.
+4. waarna de applicatiecontainer die map **alleen-lezen** mount, op `/run/secrets`.
 
 Geen sidecar per pod, geen waarden in een Kubernetes Secret, en geen waarde die door OPI
 heen gaat.
+
+Die `emptyDir` staat op `sizeLimit: 1Mi`, en dat is het plafond voor alles wat in de twee
+secrets samen staat: daarboven zet de kubelet de pod eruit. Een grens op het AANTAL sleutels
+is er niet.
+
+**De namen komen uit `kv/subkeys`, niet uit de data.** Dat endpoint geeft de keys van een
+secret met `null` als waarde, dus de init container kan de namen uitlezen zonder de waarden
+door een parser te halen; daar hoort een eigen `read` op `kv/subkeys/...` bij in de
+pod-policy. In het antwoord staat ook een metadata-blok met `"custom_metadata": null`, dus
+alleen het blok `subkeys` wordt gelezen (gemeten op OpenBao 2.7.2, 08-12-2026, met de
+rendering van het echte sjabloon tegen een echte OpenBao).
+
+**Een keynaam moet een bestandsnaam kunnen zijn.** De gebruiker typt hem in de vault zelf,
+dus de init container is de enige plek die hem kan weigeren: een naam met iets anders dan
+letters, cijfers, `_`, `.` of `-`, of een naam die met `.` of `-` begint, wordt overgeslagen
+met een regel in de log. Zo kan geen naam uit de map stappen of `kubernetes.io` raken.
 
 ### `/run/secrets`, net als bij Docker en Compose
 
@@ -120,8 +157,8 @@ secrets:
 
 Daarnaast krijgt de applicatiecontainer **`VAULT_SECRETS_DIR=/run/secrets`**, zodat de map
 ook uit de omgeving te lezen is en later kan verhuizen zonder dat een applicatie breekt. Die
-variabele staat alleen in een deployment die minstens één sleutel noemt. Het pad komt uit
-één instelling (`OPENBAO_SECRETS_PATH`), en dat is ook wat de mounts gebruiken.
+variabele staat alleen bij een component dat de vault heeft aangevinkt. Het pad komt uit
+één instelling (`OPENBAO_SECRETS_PATH`), en dat is ook wat de mount gebruikt.
 
 Dat is de enige variabele die de dienst zet. `VAULT_ADDR`, `VAULT_TOKEN` en de andere namen
 die een Vault- of OpenBao-client zelf leest, zet ZAD nooit: de applicatie praat niet met de
@@ -132,12 +169,26 @@ variabelen van een dienst worden OVER die van het component heen gelegd
 (`apply_manifest_contributions`). Dat is de bestaande regel voor elke dienst, en die is hier
 niet veranderd.
 
-**Elke sleutel wordt los gemount, nooit de map zelf.** Kubernetes zet het
-service-account-token van de pod op `/var/run/secrets/kubernetes.io/serviceaccount`, en in
-de meeste images is `/var/run` een symlink naar `/run`. Een volume op `/run/secrets` zou die
-map dus leegmaken, en dan breekt elke applicatie die met de Kubernetes-API praat. Daarom
-krijgt elke sleutel een eigen `subPath`-mount, en wordt er nooit iets op `/run/secrets` zelf
-of onder `/run/secrets/kubernetes.io` gemount.
+**De map wordt als geheel gemount.** Tot RC-561 kreeg elke sleutel een eigen
+`subPath`-mount, maar een `subPath` moet de naam noemen, en welke keys in de twee secrets
+staan weet OPI niet: het leest de vault niet. Dus mount de applicatiecontainer de map zelf,
+alleen-lezen.
+
+Kubernetes zet het service-account-token van de pod op
+`/var/run/secrets/kubernetes.io/serviceaccount`, en in de meeste images is `/var/run` een
+symlink naar `/run`. Die mount is dus genest in onze mount, en de container runtime kan er
+geen map voor aanmaken omdat onze mount alleen-lezen is: de pod kwam daardoor niet verder dan
+
+```
+error mounting ... to rootfs at "/var/run/secrets/kubernetes.io/serviceaccount":
+create mountpoint ...: read-only file system
+```
+
+(gemeten op de sandbox, 08-12-2026, met het echte image van het proefproject). Daarom maakt
+de init container `kubernetes.io/serviceaccount` in de map aan voordat de
+applicatiecontainer start; die mount landt daar dan op, en het token is in de pod leesbaar
+(ook gemeten). ZAD mount zelf nooit iets onder `/run/secrets/kubernetes.io`, en een key met de
+naam `kubernetes.io` slaat de init container over.
 
 **Een waarde met meerdere regels werkt gewoon**, want het is een bestand en geen
 omgevingsvariabele. Een certificaat in de sleutel `TLS_CERT` wijs je zo aan:
@@ -150,16 +201,12 @@ SSL_CERT_FILE=/run/secrets/TLS_CERT
 vault één keer, bij het starten. Verandert iemand een waarde in de vault, dan zien de
 draaiende pods de oude waarde tot er een nieuwe uitrol of een herstart komt.
 
-**Een sleutel heeft een veld `value`.** Dat is de afspraak: de init container leest
-`-field=value`, en dan is de inhoud van het bestand exact de waarde. Staat er geen veld
-`value`, dan meldt de pod dat bij het starten met de naam van de sleutel (nooit de waarde)
-en start hij niet.
-
 **Wachten is normaal, falen is dat niet.** Is OpenBao even niet bereikbaar, of geeft het een
 tijdelijke fout, dan wacht de init container met backoff en blijft hij draaien: de pod staat
 op `Init:0/1` en niet in `CrashLoopBackOff`, en de draaiende versie van de applicatie merkt
-er niets van. Alleen een definitief antwoord is een fout: geen recht, een sleutel die niet
-bestaat, of een sleutel zonder waarde.
+er niets van. Alleen een definitief antwoord is een fout: geen recht, of een key waarvan de
+waarde geen gewone tekenreeks is. Een secret dat nog niet bestaat is geen fout: dan zijn er
+geen keys.
 
 Daar hoort een generieke regel bij die met deze taak is toegevoegd: de opruimpas die een
 kapot component uitzet (`/api/resources/{project}/sanitize`) telt een pod waarvan een init
@@ -230,13 +277,20 @@ projectbestand gaat, verliest zijn toegang dus binnen een uur.
 
 ## Per component aan te zetten
 
-De sleutels horen bij de **deployment**, op een plek beheerd, maar wie ze mag lezen is een
-vinkje per **component**: in het component-modaal, bij Diensten, en standaard uit. Alleen een
-component met dat vinkje krijgt de init container, de mounts en de NetworkPolicy naar
-OpenBao; een component zonder vinkje krijgt niets van de vault. Bij OpenBao komt hij ook
-niet: de NetworkPolicy naar OpenBao is er alleen voor de aangevinkte componenten. De
-pod-role zelf is per project, op de service account van de namespace, dus de grens tussen
-componenten is de NetworkPolicy en niet de role.
+Wie de sleutels mag lezen is een vinkje per **component**: in het component-modaal, bij
+Diensten, en standaard uit. Alleen een component met dat vinkje krijgt de init container, de
+mount en de NetworkPolicy naar OpenBao; een component zonder vinkje krijgt niets van de
+vault. Bij OpenBao komt hij ook niet: de NetworkPolicy naar OpenBao is er alleen voor de
+aangevinkte componenten. De grens tussen componenten van één deployment is dus de
+NetworkPolicy en niet de role.
+
+De pod-role is per DEPLOYMENT, maar de BINDING scheidt de deployments niet: elke deployment
+van een project draait in dezelfde namespace op dezelfde service account, dus de `sub`
+waarop de roles binden is voor alle deployments van een project gelijk. Wat ze scheidt is de
+policy op de role (twee exacte paden, zonder wildcard) plus het feit dat alleen de init
+container een token met audience `openbao` gemount krijgt; de applicatiecontainer heeft er
+geen, en de service account van een project heeft geen RBAC om er een te vragen. De binding
+scheidt wel de PROJECTEN: een ander project heeft een andere namespace en service account.
 
 Via de API betekent `components` dus ook echt alleen die componenten:
 
@@ -250,57 +304,38 @@ niemand iets weg.
 
 ## Wat een project instelt
 
-Op deploymentniveau, bij de deployment op de projectpagina ("Sleutels uit de vault"), of via
-de API:
+Niets. De vault draagt geen config in het projectbestand: er is geen lijst sleutels meer om
+op te geven, want een pod krijgt alles wat in `alle-deployments` en in het secret van zijn
+eigen deployment staat. Het enige dat een project kiest, is de dienst aanzetten en hem
+aanvinken bij de componenten die hem nodig hebben.
 
-```
-PUT /api/v2/projects/{project}/services/vault/config/deployment/{deployment}
-{ "keys": ["STRIPE_KEY", "TLS_CERT"] }
-```
+Tot RC-561 stond er een veld `keys` op de deployment. De migratie naar schemaversie 2.22
+haalt dat veld weg, en met het veld de hele service-entry op de deployment als er niets
+anders in stond (`vault_keys_out_of_the_deployment` in `opi/services/schema_migration.py`).
 
-In het projectbestand:
-
-```yaml
-deployments:
-  - name: productie
-    services:
-      - name: vault
-        config:
-          keys:
-            - STRIPE_KEY
-```
-
-Een sleutelnaam is een omgevingsvariabelenaam in hoofdletters: hij begint met een hoofdletter
-of een underscore en bevat verder alleen hoofdletters, cijfers en underscores
-(`UPPERCASE_ENV_VAR_NAME_PATTERN`), hoogstens 63 tekens, hoogstens 25 per deployment, en elke
-naam hoogstens één keer. Zowel als vault-pad als als bestandsnaam veilig, en hij sluit
-`/`, `..` en `.` uit, dus geen botsing met `kubernetes.io`.
-
-Schrijven gaat via dezelfde poort als de rest van de deployment-config van een dienst:
-`service.configure`, dus `developer` op een project zonder productie en `ops` op een project
-met productie. Dat geldt op elke schrijfweg (formulier, API, YAML-upload, reprocess), want
-ze lopen allemaal door `validate_service_configs` en het publicatiepad in `project_manager`.
-
-Een sleutel die nog niet in de vault staat, blokkeert het opslaan **niet**: de vault is van
-het team en niet van ZAD. De pod meldt het bij het starten.
+Een sleutel toevoegen gaat dus alleen in de vault zelf, en dat vraagt `vault.write`, dus
+`developer` of `ops`. Er is geen weg via ZAD meer, en dat is de bedoeling: de inhoud van de
+vault is van het team.
 
 ## Paden in de vault
 
 ```
-kv/projects/<project>/...                     de project-vault (deze release)
-kv/projects/<project>/deployments/<d>/...      per deployment (nog niet gebouwd)
-kv/groups/<groep>/...                          per groep (nog niet gebouwd)
+kv/projects/<project>/alle-deployments    elke deployment van het project leest dit
+kv/projects/<project>/<deployment>        alleen die deployment leest dit
+kv/groups/<groep>/...                     per groep (nog niet gebouwd)
 ```
 
-Een pod leest alleen de sleutels direct onder `kv/projects/<project>/`, en zijn policy
-WEIGERT `deployments/` expliciet. Daardoor hoeft een latere vault-per-deployment niets te
-verhuizen.
+Een pod van een deployment leest precies die twee secrets, en niets anders: zijn policy
+noemt de twee paden exact, zonder wildcard, dus ook het secret van een andere deployment van
+hetzelfde project is voor hem dicht. Mensen houden hun rollen op de HELE projectmap, want
+een team deelt zijn kluis.
 
 ## Een project verwijderen
 
 Dit hangt aan het verwijderen van het PROJECT (`delete_project`), niet aan het uitvinken van
-de dienst: de vault hoort bij het project, dus een deployment die weggaat stopt alleen met het
-mounten van zijn sleutels. Het opruimen loopt via de generieke haak
+de dienst: de vault hoort bij het project, dus een deployment die weggaat verliest alleen
+zijn login (de role en de policy, bij de volgende verwerking) en houdt zijn secret, want dat
+is data van het team. Het opruimen loopt via de generieke haak
 `project_cleanup_manager_key` en gebeurt vóór de deployments, want hier verlaat data het
 platform: mislukt het, dan stopt het verwijderen (tenzij force) en blijft het projectbestand
 staan voor een volgende poging.
@@ -310,7 +345,8 @@ Dan gebeurt er, in deze orde:
 1. de sleutels van het project worden geëxporteerd naar de back-upbestemming, als één JSON
    onder `vault-export/<project>/<tijdstempel>.json` in de back-upbucket van dat project. Die
    bucket wordt zo nodig eerst aangemaakt: een project met alleen de vault heeft er nog geen;
-2. daarna worden de data, de policies, de groepen en de login-role verwijderd. De export
+2. daarna worden de data, de policies, de groepen en de login-roles van elke deployment
+   verwijderd. De export
    en het wissen lopen RECURSIEF: een lid mag een sleutel in een subpad zetten (de policy van
    een schrijvende rol eindigt op `*`, en dat matcht ook een `/`), en zo'n sleutel mag niet
    achterblijven voor een volgend project met dezelfde naam.
@@ -360,8 +396,9 @@ zetten. Aanzetten op een cluster gaat in één draaiboek,
 
 ## Wat er niet is
 
-- nog geen vault per deployment of per groep: de sleutels zijn van het project, en het
-  vinkje per component bepaalt alleen wie ze leest;
+- nog geen vault per groep;
+- geen secret per component: de componenten van één deployment lezen dezelfde bestanden, en
+  het vinkje bepaalt alleen welke componenten dat doen;
 - geen inlog zonder klik: na Keycloak staat er nog een knop in OpenBao zelf, zie hierboven;
 - geen API of CLI van buiten het cluster;
 - geen dynamic secrets;
