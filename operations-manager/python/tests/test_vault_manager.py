@@ -20,12 +20,14 @@ from opi.manager.vault_manager import (
     FOLDER_MARKER_KEY,
     OIDC_CLIENT_ID,
     WALL_CLIENT_ID,
+    WALL_DEPLOYMENT_NAME,
     VaultManager,
     _entity_name,
     _members_by_role,
     _pod_subjects,
     _remove_clients_from_platform_realm,
     _write_wall_secret,
+    _write_wall_signin_configmap,
 )
 from opi.services.catalog.vault.policies import (
     JWT_MOUNT,
@@ -68,7 +70,11 @@ class FakeConnector:
         self.deleted_policies: list[str] = []
         self.jwt_roles: dict[str, dict[str, Any]] = {}
         self.deleted_jwt_roles: list[str] = []
-        self.deleted_project_keys: list[str] = []
+        self.deleted_namespaces: list[str] = []
+        self.namespaces: set[str] = set()
+        #: Keys still under the prefix in root, and what the move out of it did with them.
+        self.legacy_keys: dict[str, dict[str, Any]] = {}
+        self.deleted_legacy_keys: list[str] = []
         self.deleted_keys: list[str] = []
         self.entities: dict[str, str] = {}
         self.aliases: list[tuple[str, str, str]] = []
@@ -143,9 +149,29 @@ class FakeConnector:
         self.deleted_keys.append(key)
         self.keys.pop(key, None)
 
-    async def delete_project_keys(self, project: str) -> None:
-        self.calls.append("delete_project_keys")
-        self.deleted_project_keys.append(project)
+    async def ensure_namespace_parent(self) -> None:
+        self.calls.append("ensure_namespace_parent")
+
+    async def ensure_project_namespace(self, project: str) -> None:
+        self.calls.append("ensure_project_namespace")
+        self.namespaces.add(project)
+
+    async def delete_project_namespace(self, project: str) -> None:
+        self.calls.append("delete_project_namespace")
+        self.deleted_namespaces.append(project)
+        self.namespaces.discard(project)
+        self.keys.clear()
+
+    async def list_legacy_keys(self, project: str) -> list[str]:
+        return sorted(self.legacy_keys)
+
+    async def read_legacy_key(self, project: str, key: str) -> dict[str, Any] | None:
+        return self.legacy_keys.get(key)
+
+    async def delete_legacy_key(self, project: str, key: str) -> None:
+        self.calls.append("delete_legacy_key")
+        self.deleted_legacy_keys.append(key)
+        self.legacy_keys.pop(key, None)
 
 
 @pytest.fixture
@@ -199,6 +225,7 @@ class TestEnsurePlatformSetup:
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
 
@@ -216,6 +243,7 @@ class TestEnsurePlatformSetup:
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
             await manager._ensure_platform_setup(connector)
@@ -253,6 +281,7 @@ class TestEnsurePlatformSetup:
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", other_discovery_url),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
             patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
@@ -274,6 +303,7 @@ class TestEnsurePlatformSetup:
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager._write_wall_secret", write_wall_secret),
+            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
             patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
@@ -299,6 +329,27 @@ class TestWriteWallSecret:
 
         assert "OIDC_ISSUER_URL" in captured["content"]
         assert "https://keycloak.test/realms/operations-manager" in captured["content"]
+
+
+class TestWriteWallSigninConfigmap:
+    """The wall of the vault has no project, unlike the one of a project's own authwall or
+    db console, which both pass one. ``project is defined`` in the template is what makes
+    that difference survive rendering instead of an UndefinedError."""
+
+    async def test_renders_without_a_project_and_names_the_wall(self) -> None:
+        captured: dict[str, str] = {}
+
+        async def _capture(file_path: str, **_: Any) -> None:
+            captured["content"] = Path(file_path).read_text()
+
+        with patch("opi.manager.vault_manager.KubectlConnector") as kubectl_cls:
+            kubectl_cls.return_value.apply_manifest = AsyncMock(side_effect=_capture)
+            await _write_wall_signin_configmap("rig-system")
+
+        content = captured["content"]
+        assert f'name: "{WALL_DEPLOYMENT_NAME}-oauth2-signin"' in content
+        assert 'namespace: "rig-system"' in content
+        assert "project:" not in content
 
 
 class TestRemoveClientsFromPlatformRealm:
@@ -404,6 +455,7 @@ class TestTheLoginScreenOffersOneMethod:
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
             patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+            patch("opi.manager.vault_manager._write_wall_signin_configmap", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
 
@@ -463,16 +515,44 @@ class TestTheSecretsOfAProjectAreLaidDown:
         assert "main" not in connector.created_keys
         assert connector.keys["main"] == {"API_KEY": "the-team-put-this-here"}
 
-    async def test_the_folder_marker_of_the_previous_release_is_removed(
+    async def test_the_folder_marker_of_the_previous_release_is_removed_and_not_moved(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """The two secrets keep the folder in existence, so the marker has nothing left to do."""
-        connector.keys[FOLDER_MARKER_KEY] = {"uitleg": "..."}
+        """A project's namespace holds its own kv engine, which exists while it is empty, so
+        the marker has nothing left to do and carries nothing of the team's."""
+        connector.legacy_keys[FOLDER_MARKER_KEY] = {"uitleg": "..."}
+
+        await manager._migrate_to_namespace(connector, "sample", {"operations": []})
+
+        assert connector.deleted_legacy_keys == [FOLDER_MARKER_KEY]
+        assert connector.keys == {}
+
+    async def test_a_real_legacy_secret_is_moved_into_the_namespace_and_removed_from_root(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        connector.legacy_keys["main"] = {"API_KEY": "the-team-put-this-here"}
         results: dict[str, Any] = {"operations": []}
 
-        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+        await manager._migrate_to_namespace(connector, "sample", results)
 
-        assert connector.deleted_keys == [FOLDER_MARKER_KEY]
+        assert connector.keys["main"] == {"API_KEY": "the-team-put-this-here"}
+        assert connector.deleted_legacy_keys == ["main"]
+        assert any("1 secret(s) verplaatst" in line for line in results["operations"])
+
+    async def test_a_legacy_secret_the_namespace_already_has_stays_in_root(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """OPI may create but not update, so a key already written in the new namespace
+        blocks the move; the old one has to stay rather than be dropped silently."""
+        connector.keys["main"] = {"API_KEY": "written-in-the-namespace-already"}
+        connector.legacy_keys["main"] = {"API_KEY": "stale-value-in-root"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._migrate_to_namespace(connector, "sample", results)
+
+        assert connector.deleted_legacy_keys == []
+        assert connector.legacy_keys["main"] == {"API_KEY": "stale-value-in-root"}
+        assert any("1 secret(s) niet verplaatst" in line for line in results["operations"])
 
     async def test_a_secret_of_a_deployment_that_is_gone_is_reported_as_stale(
         self, manager: VaultManager, connector: FakeConnector
@@ -730,9 +810,9 @@ class TestEnsurePodAccess:
             await manager._ensure_pod_access(connector, data, set(), {"operations": []})
 
         policy = connector.policies[pod_policy_name("sample", "main")]
-        assert "projects/sample/main" in policy
-        assert f"projects/sample/{SHARED_VAULT_SECRET_NAME}" in policy
-        assert "projects/sample/test" not in policy
+        assert "zad/sample/kv/data/main" in policy
+        assert f"zad/sample/kv/data/{SHARED_VAULT_SECRET_NAME}" in policy
+        assert "zad/sample/kv/data/test" not in policy
 
     async def test_the_project_wide_role_of_the_previous_release_is_removed(
         self, manager: VaultManager, connector: FakeConnector
@@ -797,7 +877,7 @@ class TestDeleteResourcesForProject:
         async def _delete(project: str) -> None:
             events.append("delete")
 
-        connector.delete_project_keys = _delete  # type: ignore[method-assign]
+        connector.delete_project_namespace = _delete  # type: ignore[method-assign]
         with patch.object(manager, "_export_keys", AsyncMock(side_effect=_export)):
             await manager.delete_resources_for_project(_project())
 
@@ -812,6 +892,18 @@ class TestDeleteResourcesForProject:
             await manager.delete_resources_for_project(_project())
 
         assert connector.calls == []
+
+    async def test_a_key_still_in_the_old_root_prefix_is_removed_too(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """A project deleted before its first processing on this release never migrated, so
+        the wipe has to take the old prefix in root along, not only the namespace."""
+        connector.legacy_keys["stripe-key"] = {"value": "s"}
+
+        with patch.object(manager, "_export_keys", AsyncMock(return_value=1)):
+            await manager.delete_resources_for_project(_project())
+
+        assert connector.deleted_legacy_keys == ["stripe-key"]
 
     async def test_every_human_role_and_every_pod_role_are_removed(
         self, manager: VaultManager, connector: FakeConnector

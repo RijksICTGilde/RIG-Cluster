@@ -71,7 +71,7 @@ VAULT_VARS: dict[str, Any] = {
     "image": "openbao/openbao:2.7.2",
     "jwt_mount": "jwt",
     "kv_mount": "kv",
-    "kv_path": "projects/sample",
+    "namespace": "zad/sample",
     "role": "zad-project-sample-dep",
     "secret_names": [SHARED_VAULT_SECRET_NAME, "dep"],
     "secrets_path": SECRETS_WRITE_PATH,
@@ -263,7 +263,8 @@ case "$1" in
     for arg in "$@"; do
       case "$arg" in
         -field=*) key="${arg#-field=}" ;;
-        projects/*) path="$arg" ;;
+        -*|kv|get) ;;
+        *) path="$arg" ;;
       esac
     done
     cat "$FAKE_DIR/${path##*/}/$key"
@@ -308,7 +309,7 @@ def _run_init_script(
     env["JWT_MOUNT"] = "jwt"
     env["ROLE"] = "zad-project-sample-dep"
     env["KV_MOUNT"] = "kv"
-    env["KV_PATH"] = "projects/sample"
+    env["NAMESPACE"] = "zad/sample"
     env["SECRETS"] = f"{SHARED_VAULT_SECRET_NAME} dep"
     env["SECRETS_PATH"] = str(secrets_dir)
     env["TOKEN_FILE"] = str(token_dir / "token")

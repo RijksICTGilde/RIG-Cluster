@@ -49,7 +49,8 @@ data:
     # van zijn opslag, met een root-token dat het daarna zelf intrekt. Op een opslag die
     # al geinitialiseerd is draait het blok niet, dus een herstart verandert niets.
     #
-    # Wat hier staat is het platform zelf: de kv-mount, de JWT-login en het recht van OPI.
+    # Wat hier staat is het platform zelf: de kv-mount, de ouder-namespace van de
+    # projecten, de JWT-login en het recht van OPI.
     # Alles wat per PROJECT is (policies, groepen, entities, de role van een project, de
     # OIDC-koppeling met Keycloak) doet OPI, want dat volgt uit een projectbestand.
     #
@@ -66,6 +67,15 @@ data:
             version = "2"
           }
         }
+      }
+
+      # De ouder-namespace van alle projecten. Elk project krijgt er een namespace onder,
+      # en dat is wat de policy hieronder met EEN regel per soort pad kan dekken: een + in
+      # een policy-pad is een wildcard voor een heel segment, en dat werkt alleen als het
+      # project een eigen segment IS.
+      request "namespace_zad" {
+        operation = "update"
+        path      = "sys/namespaces/zad"
       }
 
       request "enable_jwt" {
@@ -104,14 +114,32 @@ data:
             path "sys/mounts"                    { capabilities = ["read"] }
             path "sys/mounts/kv"                 { capabilities = ["create", "update", "read", "sudo"] }
             path "sys/health"                    { capabilities = ["read"] }
+            # De ouder-namespace van alle projecten, en ALLEEN die ene in de root: een cluster
+            # dat al geinitialiseerd was heeft hem niet uit dit blok gekregen, en dan legt OPI
+            # hem bij het opstarten aan. Geen delete: die zou de kluis van elk project in een
+            # keer meenemen.
+            path "sys/namespaces/zad"            { capabilities = ["create", "update", "read"] }
+            # De namespace van een project, met zijn eigen kv-mount en zijn eigen policies.
+            # Alles onder zad/ en niets daarbuiten: de ouder-namespace zelf, de root en elke
+            # andere namespace blijven buiten bereik (gemeten op 2.7.2, RC-562 A-extra).
+            path "zad/sys/namespaces/*"          { capabilities = ["create", "read", "update", "delete", "list"] }
+            path "zad/+/sys/mounts/*"            { capabilities = ["create", "read", "update", "delete", "list"] }
+            path "zad/+/sys/policies/acl/*"      { capabilities = ["create", "read", "update", "delete", "list"] }
             # De uitzondering op "OPI leest geen waarden": bij het VERWIJDEREN van een project
             # wordt de inhoud geexporteerd naar de back-upbestemming en daarna gewist.
             #
             # create en geen update: OPI zet per project een leeg secret alle-deployments en
-            # een leeg secret per deployment klaar, zodat de map van een project bestaat. Het
-            # schrijft met check-and-set op versie 0, dus wat er al staat blijft staan.
+            # een leeg secret per deployment klaar. Het schrijft met check-and-set op versie 0,
+            # dus wat er al staat blijft staan, en OpenBao weigert een schrijfactie op een
+            # bestaande sleutel met een 403 omdat dat voor hem een UPDATE is.
+            path "zad/+/kv/data/*"               { capabilities = ["create", "read", "delete"] }
+            path "zad/+/kv/metadata/*"           { capabilities = ["list", "read", "delete"] }
+            path "zad/+/kv/metadata"             { capabilities = ["list"] }
+            # De vorige opzet, een prefix in de root. Deze twee regels staan er ALLEEN voor de
+            # eenmalige verhuizing naar de namespaces, en kunnen eruit zodra elk cluster die
+            # heeft gedaan; zie docs/operations/openbao.md.
             path "kv/metadata/projects/*"        { capabilities = ["list", "read", "delete"] }
-            path "kv/data/projects/*"            { capabilities = ["create", "read", "delete"] }
+            path "kv/data/projects/*"            { capabilities = ["read", "delete"] }
           HCL
         }
       }

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 from typing import ClassVar
 
-from opi.connectors.openbao import KV_MOUNT
+from opi.connectors.openbao import KV_MOUNT, project_namespace
 from opi.core.authz.actions import Action
 from opi.core.config import settings
 from opi.services.catalog.base import (
@@ -56,6 +56,12 @@ SECRETS_WRITE_PATH = "/vault/secrets"
 
 #: Env var naming where the app finds its keys. Not VAULT_ADDR or VAULT_TOKEN.
 SECRETS_DIR_ENV_VAR = "VAULT_SECRETS_DIR"
+
+#: Where the login step answers, with the project as the segment after it. It exchanges the
+#: token of the wall for a vault token and puts the member straight in the namespace of
+#: their project, so nobody sees a login screen of OpenBao. The ingress of the component
+#: routes this path there, so this prefix and that manifest have to agree.
+VAULT_LOGIN_PATH = "/zad/vault"
 
 
 class VaultService(Service):
@@ -142,7 +148,7 @@ class VaultService(Service):
                     "image": settings.OPENBAO_IMAGE,
                     "jwt_mount": JWT_MOUNT,
                     "kv_mount": KV_MOUNT,
-                    "kv_path": f"projects/{project}",
+                    "namespace": project_namespace(project),
                     "role": pod_role_name(project, ctx.deployment_name),
                     # The deployment's own secret last, so a key in both wins from there.
                     "secret_names": [SHARED_VAULT_SECRET_NAME, ctx.deployment_name],
@@ -205,9 +211,7 @@ class VaultService(Service):
         return [
             DetailPageSection(
                 template="vault/section-detail.html.j2",
-                context={
-                    "url": f"{endpoint.ui_url}/ui/vault/secrets/{KV_MOUNT}/list/projects/{project}/",
-                },
+                context={"url": f"{endpoint.ui_url}{VAULT_LOGIN_PATH}/{project}"},
             )
         ]
 

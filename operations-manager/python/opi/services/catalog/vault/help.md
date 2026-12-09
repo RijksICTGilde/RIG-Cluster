@@ -21,7 +21,7 @@ Wie uit het projectbestand gaat, verliest de toegang na een uur (zo lang duurt e
 
 ## Zo kom je erbij
 
-Op de projectpagina staat een knop naar je project-vault. Je logt in met hetzelfde account als in ZAD. Je ziet alleen het pad van je eigen project.
+Op de projectpagina staat de knop "Vault openen". Je logt in met hetzelfde account als in ZAD, en daarna sta je meteen in de kluis van je project: geen inlogscherm, geen keuze en geen pad om te typen. Je ziet alleen je eigen project. Een werkdag lang hoef je niet opnieuw in te loggen.
 
 ## Je applicatie laten lezen
 
@@ -44,6 +44,6 @@ Pods halen de sleutels zelf op bij het starten. Is de vault even niet bereikbaar
 
 ## Wat wordt er ingesteld?
 
-Je project krijgt een eigen pad in de vault met de twee soorten secrets erin, en elke rol een eigen set rechten. De aangevinkte componenten krijgen een init-container die de sleutels ophaalt. Een pod leest alleen `alle-deployments` en het secret van zijn eigen deployment, en niets van een andere deployment.
+Je project krijgt een eigen kluis in de vault met de twee soorten secrets erin, en elke rol een eigen set rechten. De aangevinkte componenten krijgen een init-container die de sleutels ophaalt. Een pod leest alleen `alle-deployments` en het secret van zijn eigen deployment, en niets van een andere deployment.
 
 Verwijder je het project, eerst export naar de back-upbestemming, daarna wissen. De export gebeurt niet vanzelf; vraag een beheerder als je het eerder weg wilt.

@@ -1867,6 +1867,18 @@ tasks:
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
           PLATFORMS: linux/amd64,linux/arm64
 
+  publish-vault-login:
+    desc: "Build and publish the zad-vault-login (vault login step) image to GitHub Container Registry"
+    deps: [requirements-check]
+    cmds:
+      - task: docker-build-and-push
+        vars:
+          BUILD_CONTEXT: images/zad-vault-login
+          DOCKERFILE_PATH: Dockerfile
+          IMAGE_NAME: zad-vault-login
+          REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          PLATFORMS: linux/amd64,linux/arm64
+
   build-job-test-image:
     desc: "Build and load the tiny job-test image into kind (for testing the job runner)"
     cmds:

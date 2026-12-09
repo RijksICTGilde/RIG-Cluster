@@ -26,10 +26,14 @@
                 sleep 5
               done
               export VAULT_TOKEN="$token"
+              {# Pas NA het inloggen: de auth-mount staat in de root van OpenBao, de map van
+                 het project is een namespace eronder, en de CLI leest deze variabele voor
+                 elk commando. #}
+              export VAULT_NAMESPACE="$NAMESPACE"
               for secret in $SECRETS; do
                 {# subkeys geeft de NAMEN met null als waarde, dus hier staat nooit inhoud
                    van een sleutel in de uitvoer die we parsen. #}
-                until names=$(bao read -format=json "$KV_MOUNT/subkeys/$KV_PATH/$secret" 2>&1); do
+                until names=$(bao read -format=json "$KV_MOUNT/subkeys/$secret" 2>&1); do
                   case "$names" in
                     *"No value found"*) names=""; break ;;
                     *"permission denied"*|*"Code: 403"*)
@@ -54,7 +58,7 @@
                       continue ;;
                   esac
                   {# Waarde rechtstreeks naar bestand; $(...) zou afsluitende newline van meerregelige waarden wegstrippen. #}
-                  until output=$(bao kv get -mount="$KV_MOUNT" -field="$key" "$KV_PATH/$secret" 2>&1 >"$SECRETS_PATH/$key"); do
+                  until output=$(bao kv get -mount="$KV_MOUNT" -field="$key" "$secret" 2>&1 >"$SECRETS_PATH/$key"); do
                     case "$output" in
                       *"permission denied"*|*"preflight capability check"*)
                         echo "vault-init: geen recht op sleutel '$key'" >&2; exit 1 ;;
@@ -76,8 +80,10 @@
               value: {{ vault.role | tojson }}
             - name: KV_MOUNT
               value: {{ vault.kv_mount | tojson }}
-            - name: KV_PATH
-              value: {{ vault.kv_path | tojson }}
+            {# De map van het project IS zijn namespace, dus elk kv-pad hierboven is
+               relatief aan de kv-mount daarin. #}
+            - name: NAMESPACE
+              value: {{ vault.namespace | tojson }}
             - name: SECRETS
               {# Het secret van de deployment staat achteraan, dus een sleutel die in beide
                  staat wordt overschreven door die van de deployment. #}

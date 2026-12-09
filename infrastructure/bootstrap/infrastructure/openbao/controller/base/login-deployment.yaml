@@ -1,0 +1,75 @@
+# De inlogstap voor de vault van een project, achter de wall. De wall heeft de bezoeker al
+# aangemeld bij Keycloak en stuurt het id-token mee; deze pod wisselt dat bij OpenBao in en
+# zet de gebruiker meteen in de namespace van zijn project, zonder inlogscherm van OpenBao.
+#
+# Een eigen Deployment en niet een onderdeel van OPI: OPI heeft geen toegang tot de waarden
+# in een vault en hoort geen tokens van gebruikers te zien. Zie images/zad-vault-login.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbao-login
+  namespace: rig-system
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: openbao-login
+  template:
+    metadata:
+      labels:
+        app: openbao-login
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: login-step
+          image: ghcr.io/minbzk/base-images/zad-vault-login:2026.12.09
+          env:
+            # Zonder namespace: de inlogstap staat in dezelfde namespace als OpenBao, en de
+            # CMP zet die namespace per cluster. Zelfde afweging als de upstream van de wall.
+            - name: OPENBAO_ADDR
+              value: http://openbao:8200
+            # De auth-mount en de rol maakt OPI aan bij het opstarten; zie OIDC_MOUNT en
+            # WALL_ROLE in opi/manager/vault_manager.py.
+            - name: OPENBAO_AUTH_MOUNT
+              value: oidc
+            - name: OPENBAO_ROLE
+              value: zad-wall
+            # Het portaal, voor de pagina die een bezoeker zonder project krijgt. Per
+            # cluster, dus de overlay patcht hem.
+            - name: ZAD_URL
+              value: https://zad.sandbox.rijksapp.dev
+          ports:
+            - containerPort: 8080
+              name: http
+          resources:
+            requests:
+              memory: 16Mi
+              cpu: 10m
+            limits:
+              memory: 64Mi
+              cpu: 100m
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 30

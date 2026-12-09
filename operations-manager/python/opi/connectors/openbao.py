@@ -6,6 +6,7 @@ Never reads vault values; ZAD arranges access, teams decide content. No value or
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -29,12 +30,31 @@ OPENBAO_CONNECT_RETRY_SECONDS = 30.0
 #: been through a quorum.
 OPENBAO_REQUEST_TIMEOUT_SECONDS = 30.0
 
-#: Mount path of the kv v2 engine that holds every project's keys.
+#: Mount path of the kv v2 engine, which every project has its own of inside its namespace.
 KV_MOUNT = "kv"
+
+#: Namespace every project's namespace sits under, so one management policy with ``+`` as a
+#: wildcard covers every project and OPI reaches nothing in root. Laid down by OpenBao's
+#: self-initialization (the initialize block in its ConfigMap), so this name and that block
+#: have to say the same thing.
+NAMESPACE_PARENT = "zad"
 
 #: What kv v2 answers a check-and-set write whose version does not match, which for
 #: ``cas=0`` means the key is already there.
 CAS_MISMATCH = "check-and-set parameter did not match the current version"
+
+#: What ``sys/mounts`` answers when the engine is already mounted there. A 400 and not a
+#: 409, and reading the mount back first is no alternative: an absent mount answers 400 too
+#: (measured on 2.7.2, 09-12-2026).
+MOUNT_IN_USE = "path is already in use"
+
+#: How long deleting a namespace may take. OpenBao answers the DELETE with
+#: ``{"status":"in-progress"}`` and clears the contents behind it, so the wipe of a project
+#: is only done when the namespace is gone.
+NAMESPACE_DELETE_TIMEOUT_SECONDS = 60.0
+
+#: How often that is checked.
+NAMESPACE_DELETE_POLL_SECONDS = 0.5
 
 #: Margin on a token's lifetime: a token is renewed this many seconds before it expires,
 #: so a call cannot start on a token that dies while it is in flight.
@@ -85,13 +105,36 @@ def quoted_path(path: str) -> str:
     return "/".join(quote(segment, safe="") for segment in segments)
 
 
+def project_namespace(project: str) -> str:
+    """The OpenBao namespace of one project.
+
+    A namespace and not a path prefix: it is a real boundary, so two projects whose names
+    differ only in a separator cannot reach into each other, and an empty one still exists.
+    """
+    return f"{NAMESPACE_PARENT}/{project}"
+
+
 def metadata_path(project: str) -> str:
     """The kv metadata path of one project's keys. Names, never values."""
-    return f"{KV_MOUNT}/metadata/projects/{project}"
+    return f"{project_namespace(project)}/{KV_MOUNT}/metadata"
 
 
 def data_path(project: str) -> str:
     """The kv data path of one project's keys."""
+    return f"{project_namespace(project)}/{KV_MOUNT}/data"
+
+
+def legacy_metadata_path(project: str) -> str:
+    """Where a project's key NAMES sat before the namespaces: a prefix in root.
+
+    Named here because the keys have to be MOVED out of it; see
+    ``VaultManager._migrate_to_namespace``.
+    """
+    return f"{KV_MOUNT}/metadata/projects/{project}"
+
+
+def legacy_data_path(project: str) -> str:
+    """Where a project's key VALUES sat before the namespaces. See above."""
     return f"{KV_MOUNT}/data/projects/{project}"
 
 
@@ -272,6 +315,50 @@ class OpenBaoConnector:
         found = await self._request("GET", f"auth/{mount}/config", allow_missing=True)
         return None if found is None else dict(found.get("data") or {})
 
+    # The namespace of a project, and the kv engine inside it
+
+    async def ensure_namespace_parent(self) -> None:
+        """The namespace the namespace of every project hangs under, created when absent.
+
+        The only namespace OPI may touch in root, and only create and read: removing it would
+        take the vault of every project in one call.
+        """
+        await self._request("POST", f"sys/namespaces/{NAMESPACE_PARENT}")
+
+    async def ensure_project_namespace(self, project: str) -> None:
+        """The namespace of *project* with its own kv v2 engine, created when absent.
+
+        Both calls are replay-safe. Creating a namespace that is already there answers the
+        same record with the same uuid and leaves its contents alone, and a mount that is
+        already there answers ``MOUNT_IN_USE`` (both measured on 2.7.2, 09-12-2026).
+        """
+        await self._request("POST", f"{NAMESPACE_PARENT}/sys/namespaces/{project}")
+        try:
+            await self._request(
+                "POST",
+                f"{project_namespace(project)}/sys/mounts/{KV_MOUNT}",
+                {"type": "kv", "options": {"version": "2"}},
+            )
+        except OpenBaoError as error:
+            if MOUNT_IN_USE not in str(error):
+                raise
+
+    async def delete_project_namespace(self, project: str) -> None:
+        """Remove the namespace of *project*, and wait until it is gone.
+
+        That takes everything in it: the kv engine, the secrets and every version of them
+        (measured on 2.7.2). Waiting is the point: OpenBao answers the DELETE with
+        ``in-progress`` and clears the contents behind it, so returning early would report a
+        wipe that has not happened.
+        """
+        path = f"{NAMESPACE_PARENT}/sys/namespaces/{project}"
+        await self._request("DELETE", path, allow_missing=True)
+        deadline = time.monotonic() + NAMESPACE_DELETE_TIMEOUT_SECONDS
+        while await self._request("GET", path, allow_missing=True) is not None:
+            if time.monotonic() >= deadline:
+                raise OpenBaoError(f"namespace '{project_namespace(project)}' is na het verwijderen niet verdwenen")
+            await asyncio.sleep(NAMESPACE_DELETE_POLL_SECONDS)
+
     # Policies
 
     async def write_policy(self, name: str, policy: str) -> None:
@@ -435,14 +522,28 @@ class OpenBaoConnector:
         (besluit 8), and the one-off move of the keys of the previous layout into the shared
         secret. OPI's own policy opens this on nothing else.
         """
-        found = await self._request("GET", f"{data_path(project)}/{key}", allow_missing=True)
+        return await self._read_at(f"{data_path(project)}/{key}")
+
+    async def _read_at(self, path: str) -> dict[str, Any] | None:
+        """The values a kv v2 data path holds, or None when there is nothing there."""
+        found = await self._request("GET", path, allow_missing=True)
         return None if found is None else dict((found.get("data") or {}).get("data") or {})
 
     async def delete_key(self, project: str, key: str) -> None:
         """Remove one key of this project, metadata and every version with it."""
         await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)
 
-    async def delete_project_keys(self, project: str) -> None:
-        """Remove every key of this project: sub-paths, metadata and all versions included."""
-        for key in await self.list_keys(project):
-            await self.delete_key(project, key)
+    # The keys of the layout before the namespaces, in root. Only the move out of it reads
+    # these; see ``VaultManager._migrate_to_namespace``.
+
+    async def list_legacy_keys(self, project: str) -> list[str]:
+        """Every key this project still has under the prefix in root."""
+        return await self._list_keys_under(legacy_metadata_path(project), "")
+
+    async def read_legacy_key(self, project: str, key: str) -> dict[str, Any] | None:
+        """The values of one key under the prefix in root."""
+        return await self._read_at(f"{legacy_data_path(project)}/{key}")
+
+    async def delete_legacy_key(self, project: str, key: str) -> None:
+        """Remove one key under the prefix in root, every version with it."""
+        await self._request("DELETE", f"{legacy_metadata_path(project)}/{key}", allow_missing=True)

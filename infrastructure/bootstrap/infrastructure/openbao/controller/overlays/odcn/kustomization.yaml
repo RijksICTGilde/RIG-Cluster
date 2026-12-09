@@ -36,6 +36,14 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/env/5/value
         value: https://vault.rijksapps.nl
+  # Het portaal waar de inlogstap naar verwijst als iemand zonder project binnenkomt.
+  - target:
+      kind: Deployment
+      name: openbao-login
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3/value
+        value: https://zad.rijksapps.nl
   # De issuer die OpenShift in een serviceaccount-token zet, voor de zelf-initialisatie.
   # Kind schrijft er .cluster.local achter, en een JWT-mount weigert op een string die
   # niet exact klopt.
@@ -71,6 +79,8 @@ patches:
 images:
   - name: openbao/openbao
     newName: rcr.rijksapps.nl/dockerhub-rig/openbao/openbao
+  - name: ghcr.io/minbzk/base-images/zad-vault-login
+    newName: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-vault-login
   - name: quay.io/oauth2-proxy/oauth2-proxy
     newName: rcr.rijksapps.nl/quay-rig/oauth2-proxy/oauth2-proxy
   - name: registry.k8s.io/kubectl

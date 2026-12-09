@@ -134,7 +134,10 @@ metadata:
   namespace: {{ namespace | tojson }}
   labels:
     app: {{ name | tojson }}
+{# De wall van een platformcomponent heeft geen project; die van een deployment wel. #}
+{% if project is defined %}
     project: {{ project.name | tojson }}
+{% endif %}
     component: application
 {% for k, v in (extra_labels or {}).items() %}
     {{ k }}: {{ v | tojson }}

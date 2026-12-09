@@ -12,6 +12,7 @@ it, which shows up here instead of in a vault that shows more than it should.
 from __future__ import annotations
 
 import pytest
+from opi.connectors.openbao import project_namespace
 from opi.core.authz.actions import Action
 from opi.core.authz.engine import Role
 from opi.services.catalog.vault.policies import (
@@ -44,11 +45,11 @@ def _capabilities(policy: str, path: str) -> list[str]:
 
 
 def _metadata(policy: str) -> list[str]:
-    return _capabilities(policy, f"kv/metadata/projects/{PROJECT}/*")
+    return _capabilities(policy, f"{project_namespace(PROJECT)}/kv/metadata/*")
 
 
 def _data(policy: str) -> list[str]:
-    return _capabilities(policy, f"kv/data/projects/{PROJECT}/*")
+    return _capabilities(policy, f"{project_namespace(PROJECT)}/kv/data/*")
 
 
 class TestTheTableOfBesluit3:
@@ -69,10 +70,24 @@ class TestTheTableOfBesluit3:
         assert "list" in _metadata(policy)
         assert _data(policy) == []
 
-    def test_no_role_may_see_the_list_of_projects(self) -> None:
-        """A ``list`` on kv/metadata/projects would give the names of every other project."""
+    def test_no_role_reaches_outside_the_namespace_of_its_own_project(self) -> None:
+        """Every path in the policy carries the namespace of this project, so there is no
+        path that names another project and none that names the root or the parent."""
+        prefix = f'path "{project_namespace(PROJECT)}/'
         for role in human_roles():
-            assert _capabilities(generate_policy(PROJECT, role), "kv/metadata/projects") == []
+            for block in generate_policy(PROJECT, role).split("path ")[1:]:
+                assert f"path {block}".startswith(prefix), block
+
+    @pytest.mark.parametrize("role", [Role.VIEWER, Role.DEVELOPER, Role.OPS, Role.ADMIN])
+    def test_a_role_that_sees_the_names_also_gets_the_three_paths_the_ui_reads(self, role: Role) -> None:
+        """Without these three the UI still works, but every page loads with a 403 in the
+        browser console for each of them (measured on 2.7.2, RC-562 A5)."""
+        namespace = project_namespace(PROJECT)
+        policy = generate_policy(PROJECT, role)
+
+        assert _capabilities(policy, f"{namespace}/sys/capabilities-self") == ["update"]
+        assert _capabilities(policy, f"{namespace}/sys/internal/ui/resultant-acl") == ["read"]
+        assert _capabilities(policy, f"{namespace}/kv/config") == ["read"]
 
 
 class TestTheCiRolesGetInNowhere:
@@ -91,22 +106,22 @@ class TestTheCiRolesGetInNowhere:
 class TestThePodPolicy:
     def test_a_pod_reads_and_does_not_write(self) -> None:
         policy = generate_pod_policy(PROJECT, DEPLOYMENT)
-        assert _capabilities(policy, f"kv/data/projects/{PROJECT}/{DEPLOYMENT}") == ["read"]
-        assert _capabilities(policy, f"kv/data/projects/{PROJECT}/{SHARED_VAULT_SECRET_NAME}") == ["read"]
+        assert _capabilities(policy, f"{project_namespace(PROJECT)}/kv/data/{DEPLOYMENT}") == ["read"]
+        assert _capabilities(policy, f"{project_namespace(PROJECT)}/kv/data/{SHARED_VAULT_SECRET_NAME}") == ["read"]
 
     def test_a_pod_also_reads_the_names_of_its_own_two_secrets(self) -> None:
         """The init container asks ``kv/subkeys`` which keys a secret holds, and that is a
         path of its own."""
         policy = generate_pod_policy(PROJECT, DEPLOYMENT)
-        assert _capabilities(policy, f"kv/subkeys/projects/{PROJECT}/{DEPLOYMENT}") == ["read"]
-        assert _capabilities(policy, f"kv/subkeys/projects/{PROJECT}/{SHARED_VAULT_SECRET_NAME}") == ["read"]
+        assert _capabilities(policy, f"{project_namespace(PROJECT)}/kv/subkeys/{DEPLOYMENT}") == ["read"]
+        assert _capabilities(policy, f"{project_namespace(PROJECT)}/kv/subkeys/{SHARED_VAULT_SECRET_NAME}") == ["read"]
 
     def test_a_pod_cannot_reach_the_secret_of_another_deployment(self) -> None:
         """Two exact paths and no wildcard, so there is nothing to deny: anything the policy
         does not name is refused."""
         policy = generate_pod_policy(PROJECT, DEPLOYMENT)
         assert "ander" not in policy
-        assert f"kv/data/projects/{PROJECT}/*" not in policy
+        assert f"{project_namespace(PROJECT)}/kv/data/*" not in policy
 
 
 class TestTheNames:
