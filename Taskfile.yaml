@@ -1818,6 +1818,10 @@ tasks:
           fi
           echo "$logs" | grep -q '"ruleId":"942' || { echo "$engine: geen SQLi-treffer met regelnummer in de log" >&2; exit 1; }
           echo "$logs" | grep -q '"data":"ARGS:password"' || { echo "$engine: de veldnaam staat niet meer in de log" >&2; exit 1; }
+          if [ "$engine" = On ]; then
+            reference="$(docker exec {{.CONTAINER}} cat /tmp/reference)"
+            echo "$logs" | grep -q "\"unique_id\":\"$reference\"" || { echo "$engine: de referentie van de 403 staat niet als unique_id in de log" >&2; exit 1; }
+          fi
           echo "$engine: geen verzoekwaarde in $(echo "$logs" | wc -l | tr -d ' ') logregels"
         done
 

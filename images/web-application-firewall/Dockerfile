@@ -81,6 +81,8 @@ RUN set -eux; \
     : > "$tpl/includes/location_common.conf.template"; \
     awk '/^server \{/{n++} n<2' "$server" > /tmp/server && cat /tmp/server > "$server" && rm /tmp/server; \
     sed -i -e '/more_set_headers/d' -e '/include includes\/cors.conf;/d' "$server"; \
+    sed -i 's|^    include includes/location_common.conf;|    error_page 403 @zad_forbidden;\n    location @zad_forbidden {\n        default_type text/plain;\n        return 403 "403 Forbidden\\nReferentie: $request_id\\n";\n    }|' "$server"; \
+    echo 'modsecurity_transaction_id "$request_id";' >> "$tpl/conf.d/modsecurity.conf.template"; \
     rm "$tpl/includes/cors.conf.template"; \
     sed -i -e 's/^proxy_set_header Host .*/proxy_set_header Host $http_host;/' \
         -e '/^proxy_set_header Proxy /d' -e '/REAL_IP_PROXY_HEADER/d' \
@@ -91,7 +93,8 @@ RUN set -eux; \
     printf '%s\n' 'underscores_in_headers on;' 'ignore_invalid_headers off;' 'large_client_header_buffers 4 64k;' \
         > "$tpl/conf.d/zad-transparent.conf.template"; \
     if [ "$(grep -c 'listen ' "$server")" != 1 ]; then echo "the WAF listens on more than its own port" >&2; exit 1; fi; \
-    if grep -rnE 'location ' "$tpl" | grep -v 'location / {'; then echo "the WAF claims a path of the application" >&2; exit 1; fi; \
+    if grep -rnE 'location ' "$tpl" | grep -vE 'location (/|@zad_forbidden) \{'; then echo "the WAF claims a path of the application" >&2; exit 1; fi; \
+    if ! grep -q 'error_page 403 @zad_forbidden;' "$server" || grep -rq 'proxy_intercept_errors' "$tpl"; then echo "the 403 page is missing or replaces the application's own errors" >&2; exit 1; fi; \
     if grep -rn 'more_set_headers' "$tpl"; then echo "the WAF sets a response header" >&2; exit 1; fi; \
     if grep -nE 'proxy_add_x_forwarded_for|REAL_IP_PROXY_HEADER|PROXY_HOST_HEADER|NGINX_X_FORWARDED|Proxy ""' "$proxy"; then echo "the WAF changes a request header" >&2; exit 1; fi; \
     chgrp -R 0 /etc/nginx /etc/modsecurity.d /opt/owasp-crs /var/cache/nginx; \

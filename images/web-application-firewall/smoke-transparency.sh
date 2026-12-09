@@ -48,10 +48,16 @@ if [ "$ports" != "8080 9000 " ]; then
     failed=1
 fi
 
-attack="$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E')"
-if [ "$ENGINE" = On ] && [ "$attack" != 403 ]; then
-    echo "$ENGINE: an attack got $attack, expected 403" >&2
-    failed=1
+attack="$(curl -si 'http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E' | tr -d '\r')"
+if [ "$ENGINE" = On ]; then
+    status="$(echo "$attack" | head -1 | cut -d' ' -f2)"
+    reference="$(echo "$attack" | sed -n 's/^Referentie: \([0-9a-f]\{32\}\)$/\1/p')"
+    if [ "$status" != 403 ] || ! echo "$attack" | grep -qi '^content-type: text/plain' || [ -z "$reference" ]; then
+        echo "$ENGINE: an attack got $status without a plain-text page and its reference, expected 403" >&2
+        failed=1
+    fi
+    # The reference must be the unique_id of the audit log line, so a visitor's report finds the hit.
+    echo "$reference" > /tmp/reference
 fi
 
 exit $failed
