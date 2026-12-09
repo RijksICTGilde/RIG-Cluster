@@ -205,6 +205,29 @@ func TestEveryAnswerCarriesTheSecurityHeaders(t *testing.T) {
 		if !strings.HasPrefix(header.Get("Content-Security-Policy"), "default-src 'none'") {
 			t.Errorf("%s: CSP is %q", target, header.Get("Content-Security-Policy"))
 		}
+		if !strings.HasSuffix(header.Get("Content-Security-Policy"), "; frame-ancestors 'none'") {
+			t.Errorf("%s: frame-ancestors ontbreekt in %q", target, header.Get("Content-Security-Policy"))
+		}
+		if header.Get("X-Frame-Options") != "DENY" {
+			t.Errorf("%s: X-Frame-Options is %q", target, header.Get("X-Frame-Options"))
+		}
+	}
+}
+
+func TestTheLoginPathWithoutItsSlashGetsTheExplanation(t *testing.T) {
+	stub, _ := openBaoStub(t, http.StatusOK)
+	srv := newServer(t, stub.URL)
+	request := httptest.NewRequest(http.MethodGet, "/zad/vault", nil)
+	request.Header.Set("Authorization", authorized)
+	recorder := httptest.NewRecorder()
+
+	srv.routes().ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status is %d, verwacht de uitlegpagina met 400", recorder.Code)
+	}
+	if !strings.Contains(recorder.Body.String(), "We weten niet welke vault je wilt openen") {
+		t.Error("de uitlegpagina ontbreekt")
 	}
 }
 
@@ -230,7 +253,8 @@ func nonceOf(t *testing.T, csp string) string {
 	if !found {
 		t.Fatalf("geen nonce in %q", csp)
 	}
-	return strings.TrimSuffix(after, "'")
+	nonce, _, _ := strings.Cut(after, "'")
+	return nonce
 }
 
 func TestOnlyAGetOpensTheVault(t *testing.T) {

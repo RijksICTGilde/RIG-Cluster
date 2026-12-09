@@ -1870,6 +1870,10 @@ tasks:
   publish-vault-login:
     desc: "Build and publish the zad-vault-login (vault login step) image to GitHub Container Registry"
     deps: [requirements-check]
+    vars:
+      # De tag die het manifest pint; verhoog hem daar voor een nieuwe versie.
+      VAULT_LOGIN_TAG:
+        sh: "sed -n 's#.*image: ghcr.io/minbzk/base-images/zad-vault-login:##p' infrastructure/bootstrap/infrastructure/openbao/controller/base/login-deployment.yaml"
     cmds:
       - task: docker-build-and-push
         vars:
@@ -1877,6 +1881,8 @@ tasks:
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: zad-vault-login
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.VAULT_LOGIN_TAG}}'
+          EXTRA_TAG: latest
           PLATFORMS: linux/amd64,linux/arm64
 
   build-job-test-image:

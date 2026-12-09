@@ -160,14 +160,21 @@ func main() {
 		log.Fatalf("zad-vault-login: %v", err)
 	}
 	srv := &server{cfg: cfg, page: mustPage(), fail: mustFail()}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.Handle(loginPath, srv)
-	mux.Handle(reauthPath, srv)
 	addr := fmt.Sprintf(":%d", cfg.port)
 	log.Printf("zad-vault-login luistert op %s", addr)
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Addr: addr, Handler: srv.routes(), ReadHeaderTimeout: 10 * time.Second}
 	log.Fatal(server.ListenAndServe())
+}
+
+// routes also takes the login path without its trailing slash, so a member who drops it
+// gets the explanation instead of a redirect or a 404.
+func (s *server) routes() *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.Handle(loginPath, s)
+	mux.Handle(strings.TrimSuffix(loginPath, "/"), s)
+	mux.Handle(reauthPath, s)
+	return mux
 }
 
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -356,11 +363,13 @@ func (s *server) refuse(w http.ResponseWriter, status int, title, message string
 }
 
 // secureHeaders are on every answer: the page carries a token, so it must not be stored, not
-// be sniffed into another type, not leak its URL and not load anything of its own.
+// be sniffed into another type, not leak its URL, not load anything of its own and not be
+// framed.
 func (s *server) secureHeaders(w http.ResponseWriter, csp string) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", csp)
+	w.Header().Set("Content-Security-Policy", csp+"; frame-ancestors 'none'")
+	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }

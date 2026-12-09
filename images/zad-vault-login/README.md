@@ -76,3 +76,5 @@ docker build -t zad-vault-login:test images/zad-vault-login/
 # Bouwen en publiceren naar GHCR
 task publish-vault-login
 ```
+
+De task publiceert onder de tag die `login-deployment.yaml` pint, plus `latest`. Verhoog voor een nieuwe versie eerst de tag in dat manifest, anders overschrijf je de versie die de clusters al draaien.
