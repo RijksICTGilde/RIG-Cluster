@@ -22,6 +22,8 @@ __pycache__/
 /operations-manager/python/.env.secrets
 /operations-manager/python/.env.*.secrets
 /.env-taskfile-current
+# zadctl login writes the SSO token to the directory it runs in
+.env.zadctl
 /.sandbox-mode
 /.sandbox-sso
 

@@ -238,5 +238,6 @@ verklaringen op die routes zorgen dat een pijplijn daarmee kan wat zijn rol belo
 ## Zie ook
 
 - `features/leden-en-api-tokens.md`: leden, service accounts en tokens.
+- `features/deployment-herstarten.md`: `deployment.restart`, en de step-up daarop op productie.
 - `features/otap-markering.md`: de markering `environment` op een deployment.
 - `features/otp-op-de-zad-gebruiker.md`: de 2-factor achter de step-up.

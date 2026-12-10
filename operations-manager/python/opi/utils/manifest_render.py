@@ -11,6 +11,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, Template
 
 from opi.core.config import settings
+from opi.core.platform_images import platform_image
 from opi.utils.yaml_util import dump_yaml_double_quoted_scalar
 
 
@@ -39,6 +40,9 @@ def yaml_scalar(value: object) -> str:
 #: ``StrictUndefined``) registers them from here instead of retyping the list.
 MANIFEST_FILTERS: dict[str, Any] = {"yaml_scalar": yaml_scalar}
 
+#: Templates access platform images through the `image` global to stay visible to Renovate.
+MANIFEST_GLOBALS: dict[str, Any] = {"image": platform_image}
+
 
 @functools.cache
 def manifest_environment() -> Environment:
@@ -56,6 +60,7 @@ def manifest_environment() -> Environment:
         autoescape=False,  # noqa: S701  # output is YAML, escaping goes through yaml_scalar
     )
     env.filters.update(MANIFEST_FILTERS)
+    env.globals.update(MANIFEST_GLOBALS)
     return env
 
 

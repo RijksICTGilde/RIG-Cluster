@@ -1,0 +1,3 @@
+# De init-container draait OpenBao's eigen image om zijn `bao` CLI te hebben, in dezelfde
+# versie als de server zelf (infrastructure/bootstrap/infrastructure/openbao).
+openbao: openbao/openbao:2.7.2

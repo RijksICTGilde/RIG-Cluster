@@ -6,6 +6,7 @@ Focuses on: async correctness, command construction, edge cases in deployment pr
 import ast
 import inspect
 import pathlib
+from typing import ClassVar
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -536,3 +537,112 @@ class TestSaveAndCommitProjectValidation:
 
         git.build_commit.assert_not_awaited()
         git.push_changes.assert_not_awaited()
+
+
+class TestUnmarkProvisionedDeployment:
+    """RC-552 B6-B7: a deployment that is provisioned again drops its own marks, and only
+    the ones whose resource this project file claims again."""
+
+    PROJECT: ClassVar[dict] = {
+        "name": "myproject",
+        "deployments": [
+            {"name": "main", "cluster": "local", "namespace": "myproject", "services": []},
+        ],
+    }
+    DEPLOYMENT: ClassVar[dict] = PROJECT["deployments"][0]
+
+    def _mark(self, resource_type: str, resource_name: str) -> dict:
+        return {"resource_type": resource_type, "resource_name": resource_name}
+
+    @pytest.mark.asyncio
+    async def test_a_mark_whose_resource_is_expected_again_is_unmarked(self) -> None:
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        service.get_marks_for_deployment = AsyncMock(return_value=[self._mark("namespace", "local-myproject")])
+
+        with (
+            patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)),
+            patch(
+                "opi.manager.project_manager.build_expected_resources",
+                return_value={"namespace": {("local-myproject", "local")}},
+            ),
+        ):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        service.unmark_resource.assert_awaited_once_with("namespace", "local-myproject", "local")
+
+    @pytest.mark.asyncio
+    async def test_a_mark_not_in_the_expected_set_is_left(self) -> None:
+        """A mark whose resource this project file does not claim (anymore) is left for the
+        reconciliation, not dropped here."""
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        service.get_marks_for_deployment = AsyncMock(return_value=[self._mark("namespace", "local-myproject")])
+
+        with (
+            patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)),
+            patch("opi.manager.project_manager.build_expected_resources", return_value={"namespace": set()}),
+        ):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        service.unmark_resource.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_marks_are_scoped_to_this_deployment(self) -> None:
+        """Only the marks of this (project, deployment, cluster) are even fetched - a mark
+        of another deployment is never touched here."""
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        service.get_marks_for_deployment = AsyncMock(return_value=[])
+
+        with (
+            patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)),
+            patch("opi.manager.project_manager.build_expected_resources", return_value={}),
+        ):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        service.get_marks_for_deployment.assert_awaited_once_with("myproject", "main", "local")
+        service.unmark_resource.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_no_marking_service_does_nothing(self) -> None:
+        pm = ProjectManager.__new__(ProjectManager)
+
+        with patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=None)):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+    @pytest.mark.asyncio
+    async def test_an_unmarked_resource_gets_an_audit_row(self) -> None:
+        """RC-554: the unmark during provisioning gets the same audit row as the
+        reconciliation's own unmark, with the actor of this provisioning run."""
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        mark = self._mark("namespace", "local-myproject")
+        service.get_marks_for_deployment = AsyncMock(return_value=[mark])
+
+        with (
+            patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)),
+            patch(
+                "opi.manager.project_manager.build_expected_resources",
+                return_value={"namespace": {("local-myproject", "local")}},
+            ),
+            patch("opi.manager.project_manager.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        record_mock.assert_awaited_once_with(mark, "unmarked")
+
+    @pytest.mark.asyncio
+    async def test_an_unreachable_marks_database_does_not_raise(self) -> None:
+        """Provisioning must not fail because the marks database is down; the reconciliation
+        drops the mark later instead."""
+        from sqlalchemy.exc import SQLAlchemyError
+
+        pm = ProjectManager.__new__(ProjectManager)
+        service = AsyncMock()
+        service.get_marks_for_deployment = AsyncMock(side_effect=SQLAlchemyError("no connection"))
+
+        with patch("opi.manager.project_manager.marking_service", AsyncMock(return_value=service)):
+            await pm._unmark_provisioned_deployment(self.PROJECT, self.DEPLOYMENT)
+
+        service.unmark_resource.assert_not_called()

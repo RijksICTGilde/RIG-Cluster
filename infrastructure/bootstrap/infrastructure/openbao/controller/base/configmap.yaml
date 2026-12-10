@@ -49,25 +49,15 @@ data:
     # van zijn opslag, met een root-token dat het daarna zelf intrekt. Op een opslag die
     # al geinitialiseerd is draait het blok niet, dus een herstart verandert niets.
     #
-    # Wat hier staat is het platform zelf: de kv-mount, de JWT-login en het recht van OPI.
-    # Alles wat per PROJECT is (policies, groepen, entities, de role van een project, de
-    # OIDC-koppeling met Keycloak) doet OPI, want dat volgt uit een projectbestand.
+    # Daarom staat hier ALLEEN de login waarmee de bootstrap-stap binnenkomt: de JWT-mount
+    # met zijn config, en een policy en een role voor het serviceaccount van die stap. Alle
+    # andere platforminstellingen staan in bootstrap-configmap.yaml en worden bij elke sync
+    # opnieuw toegepast, want een wijziging hier bereikt een bestaand cluster nooit.
     #
     # Een verzoek dat faalt laat OpenBao afbreken met "refusing to unseal", en ook een
     # volgende start weigert dan. Daarom wacht de container tot de jwks-proxy antwoordt
     # voordat de server start: config_jwt haalt die URL meteen op en faalt zonder.
     initialize "platform" {
-      request "mount_kv" {
-        operation = "update"
-        path      = "sys/mounts/kv"
-        data = {
-          type = "kv"
-          options = {
-            version = "2"
-          }
-        }
-      }
-
       request "enable_jwt" {
         operation = "update"
         path      = "sys/auth/jwt"
@@ -85,45 +75,37 @@ data:
         }
       }
 
-      # Het recht van OPI. Dit bestand is de bron; docs/operations/openbao.md verwijst erheen.
-      request "policy_operations_manager" {
+      # Het recht van de bootstrap-stap: precies de paden die hij schrijft en niets anders.
+      # Zonder het prefix zad-, want OPI mag elke zad-policy herschrijven en zou zich
+      # daarmee anders zelf meer kunnen geven.
+      request "policy_bootstrap" {
         operation = "update"
-        path      = "sys/policies/acl/zad-operations-manager"
+        path      = "sys/policies/acl/openbao-bootstrap"
         data = {
           policy = <<-HCL
-            # Alleen policies met het prefix zad-: OPI kan geen policy over iets anders schrijven.
-            path "sys/policies/acl/zad-*"        { capabilities = ["create", "update", "read", "delete", "list"] }
-            # De identity-kant: entities, hun aliases en de groepen die de policies dragen.
-            path "identity/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
-            # De twee auth-mounts en hun roles, plus het aanzetten van de OIDC-mount.
-            path "auth/jwt/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
-            path "auth/oidc/*"                   { capabilities = ["create", "update", "read", "delete", "list"] }
-            path "sys/auth"                      { capabilities = ["read"] }
-            # sudo nodig: root-protected pad bij OpenBao (403 zonder sudo, gemeten 01-12-2026).
-            path "sys/auth/*"                    { capabilities = ["create", "update", "read", "sudo"] }
-            path "sys/mounts"                    { capabilities = ["read"] }
-            path "sys/mounts/kv"                 { capabilities = ["create", "update", "read", "sudo"] }
-            path "sys/health"                    { capabilities = ["read"] }
-            # De uitzondering op "OPI leest geen waarden": bij het VERWIJDEREN van een project
-            # wordt de inhoud geexporteerd naar de back-upbestemming en daarna gewist.
-            path "kv/metadata/projects/*"        { capabilities = ["list", "read", "delete"] }
-            path "kv/data/projects/*"            { capabilities = ["read", "delete"] }
+            # De config van de JWT-mount, zodat een gewijzigde issuer een bestaand cluster bereikt.
+            path "auth/jwt/config"                         { capabilities = ["create", "update"] }
+            # De login-role van OPI, gebonden op het subject van de OPI-pod.
+            path "auth/jwt/role/zad-operations-manager"    { capabilities = ["create", "update"] }
+            # De beheerpolicy van OPI, de bron ervan staat in bootstrap-configmap.yaml.
+            path "sys/policies/acl/zad-operations-manager" { capabilities = ["create", "update"] }
+            # De ouder-namespace van alle projecten. Geen delete: die zou de kluis van elk
+            # project in een keer meenemen.
+            path "sys/namespaces/zad"                      { capabilities = ["create", "update"] }
           HCL
         }
       }
 
-      # De login van OPI zelf: hetzelfde soort serviceaccount-token als een pod van een
-      # project gebruikt, gebonden op het subject van OPI.
-      request "role_operations_manager" {
+      request "role_bootstrap" {
         operation = "update"
-        path      = "auth/jwt/role/zad-operations-manager"
+        path      = "auth/jwt/role/openbao-bootstrap"
         data = {
           role_type               = "jwt"
           user_claim              = "sub"
           bound_audiences         = ["openbao"]
           bound_issuer            = "TOKEN_ISSUER_PLACEHOLDER"
-          bound_subject           = "OPI_SUBJECT_PLACEHOLDER"
-          token_policies          = ["zad-operations-manager"]
+          bound_subject           = "BOOTSTRAP_SUBJECT_PLACEHOLDER"
+          token_policies          = ["openbao-bootstrap"]
           token_ttl               = "1h"
           token_max_ttl           = "1h"
           token_no_default_policy = true

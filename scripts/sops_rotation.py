@@ -51,6 +51,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The argo half of the final check lives with the round that writes those files, so the two
 # cannot drift apart on what a repository secret is.
 from argo_rotation import check_repository_secrets  # type: ignore[reportMissingImports]
+from database_rotation import (  # type: ignore[reportMissingImports]
+    database_still_on_old_key,
+    report as report_database,
+    rotate_database,
+)
 from key_rotation import (  # type: ignore[reportMissingImports]
     ConversionError,
     FinalCheck,
@@ -725,6 +730,12 @@ def build_parser() -> argparse.ArgumentParser:
         " decrypts to it any more, which is the real 'the old PAT is dead' assertion",
     )
     parser.add_argument(
+        "--database",
+        action="store_true",
+        help="also walk OPI's own database: the three encrypted columns sit on the PLATFORM"
+        " recipient too. Needs the DATABASE_* settings of the cluster, usually over a port-forward",
+    )
+    parser.add_argument(
         "--argo-applications",
         help="clone of zad-argo-user-applications: its ArgoCD repository secrets are SOPS files"
         " on the PLATFORM recipient, and the plugin renders them with the secret step 5 replaces",
@@ -733,7 +744,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def note_places_left_out(
-    projects: Path | None, argo: Path | None, pat: str | None, current_pat: str | None = None
+    projects: Path | None,
+    argo: Path | None,
+    pat: str | None,
+    current_pat: str | None = None,
+    *,
+    database: bool = False,
 ) -> None:
     """Which of the places the final check does not walk, because its flag was left off."""
     if projects is None:
@@ -744,6 +760,9 @@ def note_places_left_out(
     elif projects is None:
         print("NOTE the ArgoCD repository secrets are only held against their project files")
         print("when --projects is given too; they are DERIVED from those files.")
+    if not database:
+        print("NOTE without --database the fifth place is not walked: the encrypted columns in")
+        print("OPI's own database (a second factor, a certificate key, an ACME account).")
     if pat is None:
         print("NOTE without --pat-new-file this is a check on the KEY only. A field can sit on")
         print("the new key and still carry the withdrawn token; that half is not measured here.")
@@ -775,6 +794,27 @@ def note_argo_left_out_of_the_record(argo: Path | None) -> None:
     if argo is None:
         print("NOTE without --argo-applications this run leaves the ArgoCD repository secrets")
         print("out of the conversion AND out of the fingerprint it records.")
+
+
+async def run_database_round(old_private: str, new_private: str, new_public: str, *, dry_run: bool) -> bool:
+    """The fifth place, converted and reported. False when a value came out wrong."""
+    database = await rotate_database(old_private, new_private, new_public, dry_run=dry_run)
+    report_database(database, dry_run=dry_run)
+    return database.clean
+
+
+async def database_round_alone(
+    old_private: str, new_private: str, new_public: str, *, dry_run: bool, assume_yes: bool
+) -> int:
+    """The fifth place when the file half has nothing left to do.
+
+    A repeated step 2 lands here: every file already sits on the new key while the database
+    may not, and the database is not part of the plan that said so.
+    """
+    if not dry_run and not assume_yes and input("\nRun the database round? [no]: ").strip().lower() not in YES_WORDS:
+        print("Nothing changed.")
+        return 0
+    return 0 if await run_database_round(old_private, new_private, new_public, dry_run=dry_run) else 1
 
 
 async def main(argv: list[str] | None = None) -> int:
@@ -866,7 +906,7 @@ async def main(argv: list[str] | None = None) -> int:
         return run_rename(old_path, new_path, yes=arguments.ja)
 
     if arguments.assert_old_key_dead or arguments.remove_old_key:
-        note_places_left_out(projects, argo, pat, current_pat)
+        note_places_left_out(projects, argo, pat, current_pat, database=arguments.database)
         fingerprints = [fingerprint_path, projects_fingerprint]
         expected = expected_count(fingerprints) if projects is not None else None
         check = await run_final_check(
@@ -884,7 +924,14 @@ async def main(argv: list[str] | None = None) -> int:
         )
         for line in check.lines():
             print(line)
-        if not check.clean:
+        database_clean = True
+        if arguments.database:
+            left = await database_still_on_old_key(old_private)
+            for where in left:
+                print(f"FAIL still opens with the old key: {where}", file=sys.stderr)
+            database_clean = not left
+            print(f"Database: {'CLEAN' if database_clean else 'NOT CLEAN'}")
+        if not check.clean or not database_clean:
             return 1
         if arguments.remove_old_key:
             if projects is None:
@@ -894,6 +941,10 @@ async def main(argv: list[str] | None = None) -> int:
             if argo is None:
                 print("REFUSED the old key does not go away without --argo-applications: the", file=sys.stderr)
                 print("ArgoCD repository secrets were not walked, and they sit on this key.", file=sys.stderr)
+                return 1
+            if not arguments.database:
+                print("REFUSED the old key does not go away without --database: the encrypted", file=sys.stderr)
+                print("columns in OPI's own database were not walked, and they sit on this key.", file=sys.stderr)
                 return 1
             if old_path.is_file():
                 old_path.unlink()
@@ -922,9 +973,15 @@ async def main(argv: list[str] | None = None) -> int:
         return 1
     if plan.total == 0:
         print("\nNothing to do: no field sits on the old key any more.")
-        return 0
+        if not arguments.database:
+            return 0
+        return await database_round_alone(
+            old_private, new_private, new_public, dry_run=arguments.dry_run, assume_yes=arguments.ja
+        )
 
     if arguments.dry_run:
+        if arguments.database:
+            await run_database_round(old_private, new_private, new_public, dry_run=True)
         print("\nDry run: nothing was changed.")
         return 0
 
@@ -952,6 +1009,10 @@ async def main(argv: list[str] | None = None) -> int:
 
     print("\nConverting...")
     await run_rotation(plan, old_private, new_private, old_public, new_public)
+
+    if arguments.database and not await run_database_round(old_private, new_private, new_public, dry_run=False):
+        print("\nSTOPPED the database round did not come out clean.", file=sys.stderr)
+        return 1
 
     print("\nChecking with the new key...")
     fingerprint_after, closed = await fingerprint_now(

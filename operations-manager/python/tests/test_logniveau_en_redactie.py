@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 AGE_SLEUTEL = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+# RC-540: the hybrid post-quantum key type, with its own PQ prefix.
+AGE_PQ_KEY = "AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
 # Middelste deel kort houden: secret-scan herkent een geldige JWT-header gevolgd door twee
 # delen van 10+ tekens als een kubeconfig-token (zie tests/test_logging_redact.py).
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.kort.handtekening"
@@ -97,6 +99,7 @@ class TestHetRedactiefilter:
             ("DSN: postgresql://u@host/db?password=geheimwachtwoord", "geheimwachtwoord"),
             ('Payload: {"password": "geheimwachtwoord"}', "geheimwachtwoord"),
             (f"Sleutelbestand bevat {AGE_SLEUTEL} op regel 3", AGE_SLEUTEL),
+            (f"Sleutelbestand bevat {AGE_PQ_KEY} op regel 3", AGE_PQ_KEY),
             # Basic hoort bij het schema: anders bleef de base64-credential naast het
             # merkteken staan en meldde de regel een redactie die niet gebeurd was.
             ("Request headers: {'Authorization': 'Basic dXNlcjpnZWhlaW0='}", "dXNlcjpnZWhlaW0="),

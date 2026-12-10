@@ -19,6 +19,13 @@
     "esbuild": "^0.28.2"
   },
   "dependencies": {
-    "js-yaml": "^4.3.2"
+    "chart.js": "4.5.1",
+    "chartjs-plugin-annotation": "3.1.0",
+    "htmx.org": "1.9.12",
+    "idiomorph": "0.3.0",
+    "js-yaml": "^4.3.2",
+    "mermaid": "10.9.8",
+    "redoc": "2.5.4",
+    "swagger-ui-dist": "5.33.3"
   }
 }

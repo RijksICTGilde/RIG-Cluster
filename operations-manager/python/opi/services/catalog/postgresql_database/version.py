@@ -1,16 +1,6 @@
-"""Which PostgreSQL major version a project's shared database runs on.
+"""PostgreSQL version choice: 17 or 18, locked once set.
 
-Each version has its own shared CNPG cluster, so the choice decides where the database,
-its role and its grants are created, and which host ends up in the tenant secret. A
-project file that names no version is on 17: that is what every project had before the
-choice existed, which is why 17 is the default and not the newest.
-
-The version is fixed once the service is in the project file: moving over requires data
-migration (dump and restore). ``locked`` is what refuses the change, on every road into a
-project file.
-
-The version Literal itself is ``PostgresVersion`` in ``core.cluster_config``, next to the
-list of shared servers per cluster, because that is where the host per version is read.
+For shared: picks the cluster. For dedicated: picks the image. See ``features/postgresql-versie-kiezen.md``.
 """
 
 from __future__ import annotations
@@ -25,6 +15,7 @@ from opi.core.cluster_config import (
 )
 from opi.services.catalog.base import ConfigLayer
 from opi.services.catalog.config_settings import ChoiceSetting
+from opi.services.project import Project
 from opi.services.services_enums import ServiceType
 
 #: Platform versions, oldest first. Cluster availability is per postgres_versions_on_cluster.
@@ -40,17 +31,6 @@ POSTGRES_VERSION: Final = ChoiceSetting(
         "De PostgreSQL-versie ligt vast zodra de database is toegevoegd. Overstappen gaat via een dump en restore."
     ),
 )
-
-
-def shared_database_stands(form_data: dict[str, Any]) -> bool:
-    """Whether the database already stood when this form opened.
-
-    Judged on ``existing_services``, the services as they were when the flow started (set by
-    ``router_detail_edit``): ``edit_mode`` cannot tell ADDING the service from editing it,
-    because every modal route renders with ``edit_mode=True``. Absent, as in the create
-    wizard, means the database is being added.
-    """
-    return ServiceType.POSTGRESQL_DATABASE.value in (form_data.get("existing_services") or [])
 
 
 def project_clusters(project_data: dict[str, Any]) -> list[str]:
@@ -71,16 +51,37 @@ def project_clusters(project_data: dict[str, Any]) -> list[str]:
 
 
 def validate_postgres_version(project_data: dict[str, Any]) -> list[str]:
-    """Whether every cluster this project targets runs the version its database asks for.
+    """Whether every cluster runs the version a shared database asks for.
 
-    The refusal that counts, on every road into a project file: the wizard hides the option
-    on a cluster without it, but the API and a hand-edited file pass no form field at all.
+    Not checked for a dedicated cluster: it needs no shared server.
     """
-    from opi.services.postgres_scope import postgres_version
+    from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
 
+    if project_uses_dedicated_postgres(project_data):
+        return []
     version = postgres_version(project_data)
     return [
         f"PostgreSQL {version} is op cluster '{cluster}' nog niet beschikbaar"
         for cluster in project_clusters(project_data)
         if version not in postgres_versions_on_cluster(cluster)
+    ]
+
+
+def validate_dedicated_postgres_image(project_data: dict[str, Any]) -> list[str]:
+    """For a dedicated cluster with both ``image`` and ``version``: check if they agree on major."""
+    from opi.services.catalog.shared.postgres import postgres_image_major
+    from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
+
+    if not project_uses_dedicated_postgres(project_data):
+        return []
+    config = Project(project_data).service_config(ServiceType.POSTGRESQL_DATABASE.value)
+    if not isinstance(config, dict) or not config.get("image") or not config.get("version"):
+        return []
+    major = postgres_image_major(str(config["image"]))
+    version = postgres_version(project_data)
+    if major is None or major == version:
+        return []
+    return [
+        f"image '{config['image']}' is PostgreSQL {major}, en version staat op {version}: "
+        f"laat image weg, of noem dezelfde versie"
     ]

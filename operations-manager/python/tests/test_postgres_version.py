@@ -22,7 +22,11 @@ from opi.forms.visualizers.bridge import editable_to_form_field
 from opi.forms.visualizers.providers import PostgresVersionOptionsProvider
 from opi.services.catalog.config_settings import SettingError, check_setting_changes
 from opi.services.catalog.postgresql_database.config_model import PostgresqlDatabaseProjectConfig
-from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION, validate_postgres_version
+from opi.services.catalog.postgresql_database.version import (
+    POSTGRES_VERSION,
+    validate_dedicated_postgres_image,
+    validate_postgres_version,
+)
 from opi.services.catalog.postgresql_database.visualizers import POSTGRES_VERSION_FIELD
 from opi.services.postgres_scope import postgres_version
 from opi.services.project_schema import ProjectIntegrityError
@@ -66,10 +70,10 @@ class TestTheModel:
         with pytest.raises(ValueError, match="version"):
             PostgresqlDatabaseProjectConfig.model_validate({"version": "16"})
 
-    def test_a_dedicated_cluster_takes_no_version(self) -> None:
-        """The version follows from ``image`` there, so the field is not its own."""
-        with pytest.raises(ValueError, match="version"):
-            PostgresqlDatabaseProjectConfig.model_validate({"scope": "project", "version": "18", "image": "x"})
+    def test_a_dedicated_cluster_takes_a_version_too(self) -> None:
+        """It decides the image of that cluster (RC-550)."""
+        model = PostgresqlDatabaseProjectConfig.model_validate({"scope": "project", "version": "18"})
+        assert model.root.version == "18"
 
     def test_a_project_without_the_service_answers_the_default(self) -> None:
         assert postgres_version(_project(service=False)) == "17"
@@ -203,10 +207,41 @@ class TestTheWizardField:
         options = PostgresVersionOptionsProvider(yaml_data=_project() | {"existing_services": [DATABASE]}).get_options()
         assert [option["value"] for option in options] == ["17"]
 
-    def test_a_dedicated_cluster_gets_no_version_field(self) -> None:
-        """Nothing to offer, so ``hidden_without_options`` keeps the field off the screen."""
-        dedicated = _project({"scope": "project", "image": "ghcr.io/x:1"})
-        assert PostgresVersionOptionsProvider(yaml_data=dedicated).get_options() == []
+    def test_a_dedicated_cluster_gets_every_platform_version(self) -> None:
+        """Its own cluster needs no shared server, so the availability per cluster says nothing."""
+        dedicated = _project({"scope": "project"})
+        options = PostgresVersionOptionsProvider(yaml_data=dedicated).get_options()
+        assert [option["value"] for option in options] == ["18", "17"]
+
+
+class TestTheImageMustAgreeWithTheVersion:
+    """``validate_dedicated_postgres_image`` (RC-550 besluit 3): only for a cluster of its
+    own, and only when the project file names both ``image`` and ``version``."""
+
+    def test_no_image_has_nothing_to_contradict(self) -> None:
+        assert validate_dedicated_postgres_image(_project({"scope": "project", "version": "18"})) == []
+
+    def test_an_image_without_a_version_has_nothing_to_contradict(self) -> None:
+        assert validate_dedicated_postgres_image(_project({"scope": "project", "image": "ghcr.io/x/custom:1"})) == []
+
+    def test_a_matching_image_passes(self) -> None:
+        config = {"scope": "project", "version": "18", "image": "ghcr.io/cloudnative-pg/postgresql:18"}
+        assert validate_dedicated_postgres_image(_project(config)) == []
+
+    def test_a_contradicting_image_is_refused(self) -> None:
+        config = {"scope": "project", "version": "18", "image": "ghcr.io/cloudnative-pg/postgresql:17"}
+        errors = validate_dedicated_postgres_image(_project(config))
+        assert len(errors) == 1
+        assert "18" in errors[0]
+        assert "17" in errors[0]
+
+    def test_an_unreadable_tag_wins_without_being_judged(self) -> None:
+        config = {"scope": "project", "version": "18", "image": "myregistry.example/custom-pg:stable"}
+        assert validate_dedicated_postgres_image(_project(config)) == []
+
+    def test_a_shared_database_is_never_judged(self) -> None:
+        """A shared database has no ``image`` field, but the function must not assume that."""
+        assert validate_dedicated_postgres_image(_project({"version": "18"})) == []
 
 
 class TestWhichServer:

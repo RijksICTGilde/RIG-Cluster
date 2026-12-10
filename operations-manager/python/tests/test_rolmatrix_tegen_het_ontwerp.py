@@ -56,6 +56,9 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
     # rij 4 en 5: deployment verwijderen
     ("deployment.delete", "non-production"): ("", "v", "v", "", "v", ""),
     ("deployment.delete", "production"): ("", "", "v s", "", "", ""),
+    # no row in the design: restarting (RC-571), on the scopes of deleting.
+    ("deployment.restart", "non-production"): ("", "v", "v", "", "v", ""),
+    ("deployment.restart", "production"): ("", "", "v s", "", "", ""),
     # rij 6 en 7: image vervangen
     **{
         (naam, scope): cellen

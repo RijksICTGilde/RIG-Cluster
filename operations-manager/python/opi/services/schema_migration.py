@@ -69,6 +69,8 @@ SCHEMA_VERSIONS: tuple[SchemaVersion, ...] = tuple(
         "2.18",
         "2.19",
         "2.20",
+        "2.21",
+        "2.22",
     )
 )
 
@@ -1592,6 +1594,60 @@ def deployment_shutdown(project_data: dict[str, Any]) -> bool:
     return False
 
 
+#: The service the 2.21 and 2.22 steps work on. A constant rather than an import from the
+#: catalogue: a migration step needs a name, not a service package.
+VAULT_SERVICE = "vault"
+
+
+def vault_per_component(project_data: dict[str, Any]) -> bool:
+    """Tick the vault on the components it already served (v2.20 -> 2.21).
+
+    Until this version every component of a deployment that named keys got the init
+    container and the mount, because the vault had no per-component tick. Now it has one, and
+    an unticked component gets nothing, so the components that were already being served are
+    ticked here and nobody loses a key.
+
+    Idempotent: a component that already carries the service is left alone.
+    """
+    if VAULT_SERVICE not in [service_entry_name(entry) for entry in project_data.get("services") or []]:
+        return False
+
+    served: set[str] = set()
+    for deployment in project_data.get("deployments") or []:
+        if not isinstance(deployment, dict):
+            continue
+        for entry in deployment.get("services") or []:
+            if service_entry_name(entry) != VAULT_SERVICE:
+                continue
+            config = service_entry_config(entry)
+            if not (isinstance(config, dict) and config.get("keys")):
+                continue
+            served.update(
+                str(component["reference"])
+                for component in deployment.get("components") or []
+                if isinstance(component, dict) and component.get("reference")
+            )
+
+    changed = False
+    for component in project_data.get("components") or []:
+        if not isinstance(component, dict) or component.get("name") not in served:
+            continue
+        # ``or []`` like every other read here: the step runs before schema validation, so
+        # an empty ``services:`` arrives as None.
+        services = component.get("services") or []
+        if VAULT_SERVICE in [service_entry_name(entry) for entry in services]:
+            continue
+        services.append(VAULT_SERVICE)
+        component["services"] = services
+        changed = True
+    if changed:
+        logger.info(
+            "Ticked the vault on the components of project '%s' that already read its keys",
+            project_data.get("name", "unknown"),
+        )
+    return changed
+
+
 def _encrypt_plain_value(holder: dict[str, Any], field: str, public_key: str | None, where: str) -> bool:
     """Replace one ``plain:`` value with its encrypted form; says whether it changed."""
     value = holder.get(field)
@@ -1689,6 +1745,37 @@ def approve_existing_storage_above_the_free_size(project_data: dict[str, Any]) -
     return changed
 
 
+def vault_keys_out_of_the_deployment(project_data: dict[str, Any]) -> bool:
+    """Drop the vault's ``keys`` field from every deployment (v2.21 -> 2.22).
+
+    A deployment no longer names its keys: a pod reads everything in the shared secret and
+    in its own, so the field had nothing left to say. The entry goes with it when it holds
+    nothing else, because the vault carries no deployment config at all any more.
+    """
+    changed = False
+    for deployment in project_data.get("deployments") or []:
+        if not isinstance(deployment, dict):
+            continue
+        entries = deployment.get("services") or []
+        kept = []
+        for entry in entries:
+            if service_entry_name(entry) != VAULT_SERVICE:
+                kept.append(entry)
+                continue
+            config = service_entry_config(entry)
+            if isinstance(config, dict) and "keys" in config:
+                del config["keys"]
+                changed = True
+            if isinstance(entry, dict) and not config:
+                # Nothing left on the entry but its own name, so the whole entry goes.
+                changed = True
+                continue
+            kept.append(entry)
+        if kept != entries:
+            deployment["services"] = kept
+    return changed
+
+
 #: The migration chain as data: (version this step produces, step). ``migrate_to_latest``
 #: runs every step whose version is newer than the file's. Declaring it here rather than
 #: as a run of ``if version < X`` lines is what lets the schema check compare the chain
@@ -1714,6 +1801,8 @@ MIGRATION_STEPS: tuple[tuple[SchemaVersion, Callable[[dict[str, Any]], bool]], .
     (parse_schema_version("2.18"), encrypt_plain_secrets),
     (parse_schema_version("2.19"), approve_existing_storage_above_the_free_size),
     (parse_schema_version("2.20"), deployment_shutdown),
+    (parse_schema_version("2.21"), vault_per_component),
+    (parse_schema_version("2.22"), vault_keys_out_of_the_deployment),
 )
 
 # The v1 -> v2 step is the odd one out (it replaces the dict rather than mutating it) and

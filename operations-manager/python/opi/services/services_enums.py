@@ -10,6 +10,8 @@ class ServiceType(Enum):
     AUTHORIZATION_WALL = "authorization-wall"
     METRICS_SCRAPER = "metrics-scraper"
     HEALTH_CHECK = "health-check"
+    # nginx + ModSecurity + the OWASP Core Rule Set as a sidecar in front of the pod
+    WEB_APPLICATION_FIREWALL = "web-application-firewall"
 
     # Storage services
     PERSISTENT_STORAGE = "persistent-storage"
@@ -136,6 +138,8 @@ class HookLevel(Enum):
     PROJECT = "project"
     DEPLOYMENT = "deployment"
     COMPONENT = "component"
+    #: The cluster this OPI manages: an event that fires once, for no project at all.
+    CLUSTER = "cluster"
 
 
 class ActionEvent(Enum):
@@ -163,10 +167,16 @@ class ActionEvent(Enum):
     exception. Without it every state needs its own ``if`` in ``project_manager``, which
     is how a component disabled for anything other than an image-pull error stayed
     switched off after its image was fixed (RC-37).
+
+    ``PLATFORM_STARTUP`` is the one event that belongs to no project: it fires when OPI
+    starts, for the cluster it manages, so a service can install the platform side of
+    itself (RC-556). There is no ``project_data``, so the no-commit rule above has nothing
+    to apply to; a handler still writes no project file.
     """
 
     AFTER_SYNC = "after-sync"
     REDEPLOY = "redeploy"
+    PLATFORM_STARTUP = "platform-startup"
 
     @property
     def level(self) -> HookLevel:
@@ -212,6 +222,7 @@ ServiceEvent = ActionEvent | UIEvent
 _EVENT_LEVELS: dict[ServiceEvent, HookLevel] = {
     ActionEvent.AFTER_SYNC: HookLevel.DEPLOYMENT,
     ActionEvent.REDEPLOY: HookLevel.COMPONENT,
+    ActionEvent.PLATFORM_STARTUP: HookLevel.CLUSTER,
     UIEvent.PROJECT_SECTIONS: HookLevel.PROJECT,
     UIEvent.DEPLOYMENT_SECTIONS: HookLevel.DEPLOYMENT,
     UIEvent.DEPLOYMENT_STATE: HookLevel.DEPLOYMENT,

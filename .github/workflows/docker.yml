@@ -49,6 +49,7 @@ env:
     fulcio.sigstore.dev:443
     ghcr.io:443
     github.com:443
+    index.crates.io:443
     index.docker.io:443
     mirror.gcr.io:443
     motd.ubuntu.com:443
@@ -67,6 +68,8 @@ env:
     results-receiver.actions.githubusercontent.com:443
     security.debian.org:80
     security.ubuntu.com:80
+    static.crates.io:443
+    static.rust-lang.org:443
     tuf-repo-cdn.sigstore.dev:443
 
 concurrency:

@@ -16,6 +16,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [E-mail versturen (send-email)](send-email.md)
 - [Een applicatie uitzetten en weer aanzetten](applicatie-uitzetten.md)
 - [Een container die niet start, is niet gecrasht](startfout-is-geen-crash.md)
+- [Een deployment herstarten](deployment-herstarten.md)
 - [Een dienst beschrijven via de API](service-describe-api.md)
 - [Een dienst vervangen door een opvolger](dienst-vervangen-door-een-opvolger.md)
 - [Een dienst zegt zelf of je hem per component aanvinkt](dienst-per-component-aanvinken.md)
@@ -220,10 +221,12 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Shared Resource Warning: ACME HTTP Network Policy](shared-resource-warning-acme-network-policy.md)
 - [Uploads: een plafond, een spill naar schijf en een slot](uploads-plafond-en-slot.md)
 - [User Admin CRUD](user-admin-crud.md)
+- [Web Application Firewall](web-application-firewall.md)
 
 ## Geheimen en sleutels
 
 - [AGE-ontsleuteling in het proces](age-ontsleuteling-in-proces.md)
+- [Post-quantum AGE-sleutels (hybride ML-KEM-768 + X25519)](age-post-quantum.md)
 - [De SOPS-sleutel en een GitHub-token roteren](sops-sleutel-roteren.md)
 - [Vault per project (vault)](vault.md)
 - [Een projectsleutel vervangen](projectsleutel-vervangen.md)

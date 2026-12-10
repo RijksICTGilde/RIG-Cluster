@@ -4,10 +4,10 @@ Een project zet de dienst `vault` aan en krijgt een eigen kluis in OpenBao: een 
 het team zelf secrets bewaart, terugvindt en met elkaar deelt. Externe API-keys,
 wachtwoorden van andere partijen, waarden die nergens in een repository horen.
 
-**ZAD regelt wie erbij mag, niet wat erin staat.** OPI schrijft de policies, de identity
-groups, de entities en de login-roles. Het heeft geen `read` op `kv/data` en geeft nooit een
-waarde door aan iets anders. Eén uitzondering, en die staat verderop: het verwijderen van
-een project.
+**ZAD regelt wie erbij mag en zet de secrets klaar, niet wat erin staat.** OPI schrijft de
+policies, de identity groups, de entities en de login-roles, en maakt per project twee
+soorten LEGE secrets aan. Het geeft nooit een waarde door aan iets anders. Een
+uitzondering, en die staat verderop: het verwijderen van een project.
 
 Dit is **geen vervanging van de omgevingsvariabelen** van een component. Die blijven
 precies zoals ze waren; de vault staat ernaast.
@@ -15,41 +15,168 @@ precies zoals ze waren; de vault staat ernaast.
 Het beheer van het component zelf (zelf-initialisatie, seal, snapshots, de login van OPI)
 staat in `docs/operations/openbao.md`.
 
+**Waarom OpenBao en niet HashiCorp Vault.** HashiCorp heeft Vault in augustus 2023 van de
+MPL 2.0 naar de Business Source License (BSL 1.1) gezet. Die is geen open source meer, en
+verbiedt een product dat concurreert met de betaalde diensten van HashiCorp; elk project
+een eigen vault als dienst aanbieden zit daar op zijn minst dichtbij. Dat past niet bij
+"open, tenzij". OpenBao is de fork van Vault 1.14 onder de Linux Foundation, onder MPL 2.0,
+met dezelfde API, dezelfde UI en een CLI die `bao` heet in plaats van `vault`. Clients en
+SDK's voor Vault werken ertegen, dus een app die Vault verwacht merkt het verschil niet.
+Daarom heet de dienst in ZAD gewoon "Vault".
+
 ## Twee wegen naar binnen, en ze zijn met opzet verschillend
 
-### Mensen: de OpenBao-UI achter een Authorization Wall
+### Mensen: de OpenBao-UI achter een Authorization Wall, met een inlogstap ervoor
 
-Op de projectpagina staat een knop naar de vault van het project. Die gaat rechtstreeks
-naar het pad van dat project: niemand mag de namen van andere projecten zien, dus van boven
-af navigeren levert niets op.
+Op de projectpagina staat de knop "Vault openen". Die gaat naar de **inlogstap**
+(`/zad/vault/<project>`), en wie daarop klikt staat daarna in de vault van zijn project: hij
+ziet `alle-deployments` en het secret van elke deployment, en hoeft geen inlogmethode te
+kiezen, geen pad te typen en geen namespace op te geven. Heeft hij nog geen sessie, dan komt
+Keycloak ertussen en niets anders.
 
-Inloggen gaat met OIDC tegen **het realm waar ZAD zelf op inlogt**, hetzelfde account als
-waarmee iemand in ZAD zit. Dat realm staat nergens als naam in de code of in een manifest:
-OPI leidt het af uit zijn eigen `OIDC_DISCOVERY_URL` (vandaag het realm
-`operations-manager`), maakt daar de twee clients aan, en schrijft de issuer in het Secret
-`openbao-wall-oidc`. Ontbreekt die instelling, of noemt hij geen realm, dan weigert de
-verwerking van een vault-project met die reden.
+Hoe dat werkt, van buiten naar binnen:
 
-Voor OpenBao staat een wall (oauth2-proxy) als eigen Deployment. Elke gebruiker van dat
-realm mag langs die wall; wat iemand ziet, bepalen de policies.
+1. Voor OpenBao staat een wall (oauth2-proxy) als eigen Deployment. Elke gebruiker van het
+   realm waar ZAD zelf op inlogt mag langs die wall; wat iemand ziet, bepalen de policies.
+   De wall draagt `--skip-provider-button=true`, dus zonder sessie gaat de bezoeker meteen
+   door naar Keycloak in plaats van naar een tussenscherm.
+2. De wall stuurt het id-token van Keycloak als `Authorization: Bearer` naar zijn upstream
+   (`--pass-authorization-header`). Een token dat een client zelf meestuurt komt er niet
+   langs: `--skip-auth-strip-headers` staat aan en de wall overschrijft die header.
+3. Twee paden gaan bij de wall niet naar OpenBao maar naar de inlogstap
+   (`images/zad-vault-login`): `/zad/vault/<project>` en `/ui/vault/auth`. Die wisselt het
+   id-token server-side bij OpenBao in op de jwt-rol van de wall, en antwoordt EEN pagina die
+   het token neerzet waar de UI van OpenBao het bewaart en doorstuurt naar de namespace van
+   het project. Het token staat dus alleen in de body van het antwoord aan de ingelogde
+   bezoeker, nooit in een URL en nooit in een log.
+4. Die rol zit op **dezelfde** auth-mount als de interactieve OIDC-login, want de
+   entity-alias van een lid hangt aan de accessor van die mount plus zijn e-mailadres. Zo
+   dragen beide manieren van inloggen zijn groepspolicies, en is er geen tweede
+   identity-opzet (gemeten op 2.7.2, 09-12-2026).
+
+Het inlogscherm van OpenBao zelf komt hiermee niet meer in beeld. Dat is het hele punt: dat
+scherm bood methodes die voor ZAD niet werken, en de enige andere manier om de UI een token
+aan te reiken is een wrapped token in de URL (`?wrapped_token=`), wat een token in een
+adresbalk en in een access-log betekent. Zie de meting in de PR van RC-557.
+
+Inloggen gaat tegen **het realm waar ZAD zelf op inlogt**, hetzelfde account als waarmee
+iemand in ZAD zit. Dat realm staat nergens als naam in de code of in een manifest: OPI leidt
+het af uit zijn eigen `OIDC_DISCOVERY_URL` (vandaag het realm `operations-manager`), maakt
+daar de twee clients aan, en schrijft de issuer in het Secret `openbao-wall-oidc`. Ontbreekt
+die instelling, of noemt hij geen realm, dan weigert de verwerking van een vault-project met
+die reden.
+
+De inlogkaart en de foutpagina van de wall komen uit **hetzelfde sjabloon** als de
+authorization wall van een project (`manifests/sidecar-authorization-wall.yaml.jinja`), maar
+als gegenereerd bestand in de bootstrap (`wall-signin-configmap.yaml`), niet uit OPI. Zo
+start de wall ook als OPI niet draait; `task render-vault-wall-signin` werkt het bestand bij
+en een toets geeft rood bij een verschil. Zonder sessie zie je ze niet, want de wall stuurt
+dan meteen door; na een fout of na het uitloggen wel.
+
+Het Secret `openbao-wall-oidc` blijft wel van OPI: clients in Keycloak zijn het werk van OPI.
+Dat is daarmee het enige dat de wall nog van OPI nodig heeft.
+
+### Een werkdag binnen blijven
+
+Het token van een mens krijgt de levensduur van het koekje van de wall (nu 10 uur,
+`OPENBAO_HUMAN_TOKEN_TTL` naast `--cookie-expire`, met een toets die de twee aan elkaar
+pint). Dat is geen luxe: de UI van OpenBao verlengt een token NIET na een paginalading
+(gemeten op 2.7.2, RC-562 B4), dus een korter token zet een lid op een verlopen-banner
+terwijl de wall hem gewoon doorlaat. Dat was precies de klacht die deze opzet weghaalt.
+
+Verloopt het token toch, dan is de knop "Reauthenticate" van de UI genoeg: die navigeert
+naar `/ui/vault/auth`, en dat pad gaat naar de inlogstap. Een inlogscherm komt er dus ook
+dan niet aan te pas.
 
 Een API of CLI van buiten het cluster is er niet. De ingress laat alleen de paden door die
-de UI nodig heeft.
+de UI, de inlogstap en de wall nodig hebben.
+
+### Een namespace per project
+
+Elk project met de vault heeft zijn eigen **OpenBao-namespace**, `zad/<project>`, met daarin
+zijn eigen KV-v2-mount `kv`. Dat is een echte grens en geen prefix: twee projecten wier naam
+alleen in een scheidingsteken verschilt kunnen niet bij elkaar komen, een lege kluis bestaat
+(de mount IS de map), en de UI opent meteen in het juiste project zonder dat iemand een
+namespace typt. Namen van andere namespaces ziet een lid niet: het endpoint waar de
+namespace-kiezer uit leest, filtert op de ACL van het token.
+
+De **identity blijft in de root**: de entities, de groepen en de auth-mounts staan waar ze
+stonden. Alleen de PADEN in de policies dragen `zad/<project>/` ervoor. Dat is niet een
+keuze maar de enige vorm die werkt: de identity store van OpenBao is per namespace, dus een
+groep IN een namespace kan geen entity uit de root als lid hebben (gemeten op 2.7.2,
+RC-562 A3). Met de policy in de root houden OPI, de mensen en de pods allemaal hun ENE login.
+
+De projecten hangen onder een ouder-namespace `zad/` en niet plat naast elkaar, omdat een
+`+` in een policy-pad een wildcard is voor precies een segment. Alleen in die vorm dekt EEN
+beheerpolicy van OPI alle projecten EN houdt hij `create` zonder `update` op de data; met
+platte namen zou het enige dekkende pad `zad-*` zijn, en dat kan `kv/data` niet van
+`sys/mounts` onderscheiden.
+
+### Twee secrets per deployment, door OPI klaargezet
+
+In de map van een project staan altijd, aangemaakt door OPI:
+
+- `alle-deployments`: de key-values die elke deployment van het project krijgt;
+- `<deployment>`: de key-values die alleen die ene deployment krijgt, één secret per
+  deployment op dit cluster.
+
+De gebruiker opent een secret, voegt een regel toe (`API_KEY` met de waarde erachter) en
+slaat op. Geen pad typen, geen vaste veldnaam, en niets opgeven in ZAD. Staat dezelfde key
+in beide secrets, dan wint die van de deployment.
+
+De naam `alle-deployments` staat als constante in `opi/utils/naming.py`
+(`SHARED_VAULT_SECRET_NAME`), op één plek, zodat hij te wijzigen is. Daar staat hij ook
+omdat hij een **gereserveerde deploymentnaam** is: een deployment met die naam zou hetzelfde
+pad opeisen, dus `RESERVED_DEPLOYMENT_NAMES` weigert hem, met dezelfde melding als
+`project`.
+
+OPI maakt die twee bij elke verwerking aan, **leeg** en met KV-v2 check-and-set op versie 0,
+dus alleen als er nog niets staat. Een leeg secret (`data: {}`) wordt door OpenBao 2.7.2
+aangenomen, is terug te lezen en staat in de lijst (gemeten 08-12-2026), dus er is geen
+placeholder-veld nodig. Een lege MAP hoeft niet meer klaargezet te worden: de kv-mount in de
+namespace van het project bestaat ook als er nog geen secret in staat, en de UI toont dan het
+scherm met "Create secret".
+
+Hier hoort `create` op `zad/+/kv/data/*` bij in de policy van OPI, en dat is `create` zonder
+`update`. Dat is niet alleen netjes: een schrijfactie op een secret dat al bestaat is voor
+OpenBao een UPDATE, dus de ACL weigert hem met een 403 (gemeten op 2.7.2, 08-12-2026). De
+grens "OPI overschrijft nooit een waarde" wordt dus door de ACL afgedwongen, en de
+check-and-set die OPI meestuurt is de tweede laag eronder.
+
+Die policy wordt bij elke sync opnieuw toegepast door een eigen stap naast OpenBao, dus een
+wijziging erin bereikt ook een cluster dat al geinitialiseerd was, zonder handwerk. Zie
+`docs/operations/openbao.md`, "De instellingen bij elke sync".
 
 ### Pods: een init container die bestanden schrijft
 
-Per deployment geeft een project op welke sleutels de pods mogen lezen. Elke pod krijgt dan
-een init container die:
+Elk component dat de vault aanvinkt, krijgt een init container die:
 
 1. inlogt met het projected service-account-token van de pod (audience uit de instellingen,
    standaard `openbao`), op de JWT-mount;
-2. per sleutel de waarde ophaalt en als bestand wegschrijft, één bestand per sleutel;
+2. per secret opvraagt welke keys erin staan en elke key als bestand wegschrijft, eerst die
+   van `alle-deployments` en daarna die van de eigen deployment, zodat een key die in beide
+   staat de waarde van de deployment krijgt;
 3. in een `emptyDir` met `medium: Memory`, dus in geheugen en nooit op een schijf;
-4. waarna de applicatiecontainer elk van die bestanden **alleen-lezen** mount, op
-   `/run/secrets/<SLEUTEL>`.
+4. waarna de applicatiecontainer die map **alleen-lezen** mount, op `/run/secrets`.
 
 Geen sidecar per pod, geen waarden in een Kubernetes Secret, en geen waarde die door OPI
 heen gaat.
+
+Die `emptyDir` staat op `sizeLimit: 1Mi`, en dat is het plafond voor alles wat in de twee
+secrets samen staat: daarboven zet de kubelet de pod eruit. Een grens op het AANTAL sleutels
+is er niet.
+
+**De namen komen uit `kv/subkeys`, niet uit de data.** Dat endpoint geeft de keys van een
+secret met `null` als waarde, dus de init container kan de namen uitlezen zonder de waarden
+door een parser te halen; daar hoort een eigen `read` op `kv/subkeys/...` bij in de
+pod-policy. In het antwoord staat ook een metadata-blok met `"custom_metadata": null`, dus
+alleen het blok `subkeys` wordt gelezen (gemeten op OpenBao 2.7.2, 08-12-2026, met de
+rendering van het echte sjabloon tegen een echte OpenBao).
+
+**Een keynaam moet een bestandsnaam kunnen zijn.** De gebruiker typt hem in de vault zelf,
+dus de init container is de enige plek die hem kan weigeren: een naam met iets anders dan
+letters, cijfers, `_`, `.` of `-`, of een naam die met `.` of `-` begint, wordt overgeslagen
+met een regel in de log. Zo kan geen naam uit de map stappen of `kubernetes.io` raken.
 
 ### `/run/secrets`, net als bij Docker en Compose
 
@@ -69,8 +196,8 @@ secrets:
 
 Daarnaast krijgt de applicatiecontainer **`VAULT_SECRETS_DIR=/run/secrets`**, zodat de map
 ook uit de omgeving te lezen is en later kan verhuizen zonder dat een applicatie breekt. Die
-variabele staat alleen in een deployment die minstens één sleutel noemt. Het pad komt uit
-één instelling (`OPENBAO_SECRETS_PATH`), en dat is ook wat de mounts gebruiken.
+variabele staat alleen bij een component dat de vault heeft aangevinkt. Het pad komt uit
+één instelling (`OPENBAO_SECRETS_PATH`), en dat is ook wat de mount gebruikt.
 
 Dat is de enige variabele die de dienst zet. `VAULT_ADDR`, `VAULT_TOKEN` en de andere namen
 die een Vault- of OpenBao-client zelf leest, zet ZAD nooit: de applicatie praat niet met de
@@ -81,12 +208,26 @@ variabelen van een dienst worden OVER die van het component heen gelegd
 (`apply_manifest_contributions`). Dat is de bestaande regel voor elke dienst, en die is hier
 niet veranderd.
 
-**Elke sleutel wordt los gemount, nooit de map zelf.** Kubernetes zet het
-service-account-token van de pod op `/var/run/secrets/kubernetes.io/serviceaccount`, en in
-de meeste images is `/var/run` een symlink naar `/run`. Een volume op `/run/secrets` zou die
-map dus leegmaken, en dan breekt elke applicatie die met de Kubernetes-API praat. Daarom
-krijgt elke sleutel een eigen `subPath`-mount, en wordt er nooit iets op `/run/secrets` zelf
-of onder `/run/secrets/kubernetes.io` gemount.
+**De map wordt als geheel gemount.** Tot RC-561 kreeg elke sleutel een eigen
+`subPath`-mount, maar een `subPath` moet de naam noemen, en welke keys in de twee secrets
+staan weet OPI niet: het leest de vault niet. Dus mount de applicatiecontainer de map zelf,
+alleen-lezen.
+
+Kubernetes zet het service-account-token van de pod op
+`/var/run/secrets/kubernetes.io/serviceaccount`, en in de meeste images is `/var/run` een
+symlink naar `/run`. Die mount is dus genest in onze mount, en de container runtime kan er
+geen map voor aanmaken omdat onze mount alleen-lezen is: de pod kwam daardoor niet verder dan
+
+```
+error mounting ... to rootfs at "/var/run/secrets/kubernetes.io/serviceaccount":
+create mountpoint ...: read-only file system
+```
+
+(gemeten op de sandbox, 08-12-2026, met het echte image van het proefproject). Daarom maakt
+de init container `kubernetes.io/serviceaccount` in de map aan voordat de
+applicatiecontainer start; die mount landt daar dan op, en het token is in de pod leesbaar
+(ook gemeten). ZAD mount zelf nooit iets onder `/run/secrets/kubernetes.io`, en een key met de
+naam `kubernetes.io` slaat de init container over.
 
 **Een waarde met meerdere regels werkt gewoon**, want het is een bestand en geen
 omgevingsvariabele. Een certificaat in de sleutel `TLS_CERT` wijs je zo aan:
@@ -97,18 +238,18 @@ SSL_CERT_FILE=/run/secrets/TLS_CERT
 
 **Een gewijzigde waarde komt pas na een herstart in de pod.** De init container leest de
 vault één keer, bij het starten. Verandert iemand een waarde in de vault, dan zien de
-draaiende pods de oude waarde tot er een nieuwe uitrol of een herstart komt.
-
-**Een sleutel heeft een veld `value`.** Dat is de afspraak: de init container leest
-`-field=value`, en dan is de inhoud van het bestand exact de waarde. Staat er geen veld
-`value`, dan meldt de pod dat bij het starten met de naam van de sleutel (nooit de waarde)
-en start hij niet.
+draaiende pods de oude waarde tot er een nieuwe uitrol of een herstart komt. "Project
+verwerken" helpt daar niet bij: een verwerking rolt alleen uit als de manifests veranderen,
+en een wijziging in de vault verandert ze niet. ZAD heeft daar nog geen knop voor; op een
+sandbox gaat het met
+`kubectl -n rig-<project> rollout restart deployment/<deployment>-<component>`.
 
 **Wachten is normaal, falen is dat niet.** Is OpenBao even niet bereikbaar, of geeft het een
 tijdelijke fout, dan wacht de init container met backoff en blijft hij draaien: de pod staat
 op `Init:0/1` en niet in `CrashLoopBackOff`, en de draaiende versie van de applicatie merkt
-er niets van. Alleen een definitief antwoord is een fout: geen recht, of een sleutel die
-niet bestaat.
+er niets van. Alleen een definitief antwoord is een fout: geen recht, of een key waarvan de
+waarde geen gewone tekenreeks is. Een secret dat nog niet bestaat is geen fout: dan zijn er
+geen keys.
 
 Daar hoort een generieke regel bij die met deze taak is toegevoegd: de opruimpas die een
 kapot component uitzet (`/api/resources/{project}/sanitize`) telt een pod waarvan een init
@@ -174,62 +315,81 @@ Omdat die naam een padsegment bij OpenBao wordt, ligt de vorm van het adres vast
 `..`, geen `?`. Daaronder codeert de connector elk padsegment en weigert hij een pad met een
 puntsegment, zodat geen enkele aanroeper met het token van OPI buiten zijn pad kan stappen.
 
-Een token van OpenBao is **een uur** geldig (`OPENBAO_TOKEN_TTL`). Een lid dat uit het
-projectbestand gaat, verliest zijn toegang dus binnen een uur.
+Het token van een mens is **tien uur** geldig (`OPENBAO_HUMAN_TOKEN_TTL`, zie "Een werkdag
+binnen blijven"), dat van een pod **een uur** (`OPENBAO_TOKEN_TTL`). Een lid dat uit het
+projectbestand gaat, krijgt na de eerstvolgende verwerking bij een nieuwe inlog geen rechten
+meer; een token dat hij al had, blijft nog hooguit tien uur geldig.
+
+**Alleen `users` telt.** De groepen worden gevuld uit de leden in het projectbestand, en
+uit niets anders. Een platformbeheerder die een project in ZAD opent zonder er lid van te
+zijn, komt langs de wall maar krijgt in de vault alleen de policy `default`. De UI
+meldt dan "Not authorized" met `preflight capability check returned 403 ... path "kv/"`. Dat
+is de bedoeling: beheer van het platform geeft geen toegang tot de secrets van een team.
+
+## Per component aan te zetten
+
+Wie de sleutels mag lezen is een vinkje per **component**: in het component-modaal, bij
+Diensten, en standaard uit. Alleen een component met dat vinkje krijgt de init container, de
+mount en de NetworkPolicy naar OpenBao; een component zonder vinkje krijgt niets van de
+vault. Bij OpenBao komt hij ook niet: de NetworkPolicy naar OpenBao is er alleen voor de
+aangevinkte componenten. De grens tussen componenten van één deployment is dus de
+NetworkPolicy en niet de role.
+
+De pod-role is per DEPLOYMENT, maar de BINDING scheidt de deployments niet: elke deployment
+van een project draait in dezelfde namespace op dezelfde service account, dus de `sub`
+waarop de roles binden is voor alle deployments van een project gelijk. Wat ze scheidt is de
+policy op de role (twee exacte paden, zonder wildcard) plus het feit dat alleen de init
+container een token met audience `openbao` gemount krijgt; de applicatiecontainer heeft er
+geen, en de service account van een project heeft geen RBAC om er een te vragen. De binding
+scheidt wel de PROJECTEN: een ander project heeft een andere namespace en service account.
+
+Via de API betekent `components` dus ook echt alleen die componenten:
+
+```
+POST /api/v2/projects/{project}/services   { "service": "vault", "components": ["app"] }
+```
+
+Projecten die de vault al hadden voordat dit vinkje bestond, zijn bij de migratie naar
+schemaversie 2.21 aangevinkt op de componenten waarop ze al draaiden, dus er valt bij
+niemand iets weg.
 
 ## Wat een project instelt
 
-Op deploymentniveau, bij de deployment op de projectpagina ("Sleutels uit de vault"), of via
-de API:
+Niets. De vault draagt geen config in het projectbestand: er is geen lijst sleutels meer om
+op te geven, want een pod krijgt alles wat in `alle-deployments` en in het secret van zijn
+eigen deployment staat. Het enige dat een project kiest, is de dienst aanzetten en hem
+aanvinken bij de componenten die hem nodig hebben.
 
-```
-PUT /api/v2/projects/{project}/services/vault/config/deployment/{deployment}
-{ "keys": ["STRIPE_KEY", "TLS_CERT"] }
-```
+Tot RC-561 stond er een veld `keys` op de deployment. De migratie naar schemaversie 2.22
+haalt dat veld weg, en met het veld de hele service-entry op de deployment als er niets
+anders in stond (`vault_keys_out_of_the_deployment` in `opi/services/schema_migration.py`).
 
-In het projectbestand:
-
-```yaml
-deployments:
-  - name: productie
-    services:
-      - name: vault
-        config:
-          keys:
-            - STRIPE_KEY
-```
-
-Een sleutelnaam is een omgevingsvariabelenaam in hoofdletters: hij begint met een hoofdletter
-of een underscore en bevat verder alleen hoofdletters, cijfers en underscores
-(`UPPERCASE_ENV_VAR_NAME_PATTERN`), hoogstens 63 tekens, hoogstens 25 per deployment, en elke
-naam hoogstens één keer. Zowel als vault-pad als als bestandsnaam veilig, en hij sluit
-`/`, `..` en `.` uit, dus geen botsing met `kubernetes.io`.
-
-Schrijven gaat via dezelfde poort als de rest van de deployment-config van een dienst:
-`service.configure`, dus `developer` op een project zonder productie en `ops` op een project
-met productie. Dat geldt op elke schrijfweg (formulier, API, YAML-upload, reprocess), want
-ze lopen allemaal door `validate_service_configs` en het publicatiepad in `project_manager`.
-
-Een sleutel die nog niet in de vault staat, blokkeert het opslaan **niet**: de vault is van
-het team en niet van ZAD. De pod meldt het bij het starten.
+Een sleutel toevoegen gaat dus alleen in de vault zelf, en dat vraagt `vault.write`, dus
+`developer` of `ops`. Er is geen weg via ZAD meer, en dat is de bedoeling: de inhoud van de
+vault is van het team.
 
 ## Paden in de vault
 
 ```
-kv/projects/<project>/...                     de project-vault (deze release)
-kv/projects/<project>/deployments/<d>/...      per deployment (nog niet gebouwd)
-kv/groups/<groep>/...                          per groep (nog niet gebouwd)
+zad/<project>/kv/alle-deployments    elke deployment van het project leest dit
+zad/<project>/kv/<deployment>        alleen die deployment leest dit
 ```
 
-Een pod leest alleen de sleutels direct onder `kv/projects/<project>/`, en zijn policy
-WEIGERT `deployments/` expliciet. Daardoor hoeft een latere vault-per-deployment niets te
-verhuizen.
+`zad/<project>` is de namespace, `kv` de mount erin. In de API staat de namespace vooraan
+het pad (`zad/<project>/kv/data/alle-deployments`); de CLI en de init container geven hem
+mee als `VAULT_NAMESPACE` en noemen dan alleen nog het secret.
+
+Een pod van een deployment leest precies die twee secrets, en niets anders: zijn policy
+noemt de twee paden exact, zonder wildcard, dus ook het secret van een andere deployment van
+hetzelfde project is voor hem dicht. Mensen houden hun rollen op de HELE projectmap, want
+een team deelt zijn kluis.
 
 ## Een project verwijderen
 
 Dit hangt aan het verwijderen van het PROJECT (`delete_project`), niet aan het uitvinken van
-de dienst: de vault hoort bij het project, dus een deployment die weggaat stopt alleen met het
-mounten van zijn sleutels. Het opruimen loopt via de generieke haak
+de dienst: de vault hoort bij het project, dus een deployment die weggaat verliest alleen
+zijn login (de role en de policy, bij de volgende verwerking) en houdt zijn secret, want dat
+is data van het team. Het opruimen loopt via de generieke haak
 `project_cleanup_manager_key` en gebeurt vóór de deployments, want hier verlaat data het
 platform: mislukt het, dan stopt het verwijderen (tenzij force) en blijft het projectbestand
 staan voor een volgende poging.
@@ -239,12 +399,14 @@ Dan gebeurt er, in deze orde:
 1. de sleutels van het project worden geëxporteerd naar de back-upbestemming, als één JSON
    onder `vault-export/<project>/<tijdstempel>.json` in de back-upbucket van dat project. Die
    bucket wordt zo nodig eerst aangemaakt: een project met alleen de vault heeft er nog geen;
-2. daarna worden de data, de policies, de groepen en de login-role verwijderd. De export
-   en het wissen lopen RECURSIEF: een lid mag een sleutel in een subpad zetten (de policy van
-   een schrijvende rol eindigt op `*`, en dat matcht ook een `/`), en zo'n sleutel mag niet
-   achterblijven voor een volgend project met dezelfde naam.
+2. daarna gaat de **namespace** van het project weg, en daarmee zijn kv-mount, zijn secrets
+   en elke versie daarvan (gemeten op 2.7.2, RC-562 A6). Dat is EEN aanroep, en OPI wacht tot
+   de namespace echt verdwenen is: OpenBao antwoordt een verwijdering met `in-progress` en
+   ruimt erachter op. Een sleutel in een subpad kan zo niet gemist worden. Wat OPI zelf in de
+   root neerzette, ruimt het daarna op: de policies, de groepen en de login-roles van elke
+   deployment.
 
-De export gaat eerst, en een mislukte export stopt het wissen: data weg zonder kopie is het
+Het lijstje hierboven is ook de ORDE: de export gaat eerst, en een mislukte export stopt het wissen: data weg zonder kopie is het
 enige dat niemand kan repareren. Dit is de bewuste uitzondering op "OPI leest geen waarden".
 
 **Die export verloopt NIET van zichzelf.** De enige lifecycle-regel die het platform op een
@@ -289,7 +451,9 @@ zetten. Aanzetten op een cluster gaat in één draaiboek,
 
 ## Wat er niet is
 
-- geen vault per component, en nog geen vault per deployment of per groep;
+- nog geen vault per groep;
+- geen secret per component: de componenten van één deployment lezen dezelfde bestanden, en
+  het vinkje bepaalt alleen welke componenten dat doen;
 - geen API of CLI van buiten het cluster;
 - geen dynamic secrets;
 - geen vault-waarden als omgevingsvariabele;

@@ -6,6 +6,7 @@ Never reads vault values; ZAD arranges access, teams decide content. No value or
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -29,8 +30,30 @@ OPENBAO_CONNECT_RETRY_SECONDS = 30.0
 #: been through a quorum.
 OPENBAO_REQUEST_TIMEOUT_SECONDS = 30.0
 
-#: Mount path of the kv v2 engine that holds every project's keys.
+#: Mount path of the kv v2 engine, which every project has its own of inside its namespace.
 KV_MOUNT = "kv"
+
+#: Namespace every project's namespace sits under, so one management policy with ``+`` as a
+#: wildcard covers every project and OPI reaches nothing in root. Laid down by the bootstrap
+#: step next to OpenBao, so this name and that step have to say the same thing.
+NAMESPACE_PARENT = "zad"
+
+#: What kv v2 answers a check-and-set write whose version does not match, which for
+#: ``cas=0`` means the key is already there.
+CAS_MISMATCH = "check-and-set parameter did not match the current version"
+
+#: What ``sys/mounts`` answers when the engine is already mounted there. A 400 and not a
+#: 409, and reading the mount back first is no alternative: an absent mount answers 400 too
+#: (measured on 2.7.2, 09-12-2026).
+MOUNT_IN_USE = "path is already in use"
+
+#: How long deleting a namespace may take. OpenBao answers the DELETE with
+#: ``{"status":"in-progress"}`` and clears the contents behind it, so the wipe of a project
+#: is only done when the namespace is gone.
+NAMESPACE_DELETE_TIMEOUT_SECONDS = 60.0
+
+#: How often that is checked.
+NAMESPACE_DELETE_POLL_SECONDS = 0.5
 
 #: Margin on a token's lifetime: a token is renewed this many seconds before it expires,
 #: so a call cannot start on a token that dies while it is in flight.
@@ -81,22 +104,31 @@ def quoted_path(path: str) -> str:
     return "/".join(quote(segment, safe="") for segment in segments)
 
 
+def project_namespace(project: str) -> str:
+    """The OpenBao namespace of one project.
+
+    A namespace and not a path prefix: it is a real boundary, so two projects whose names
+    differ only in a separator cannot reach into each other, and an empty one still exists.
+    """
+    return f"{NAMESPACE_PARENT}/{project}"
+
+
 def metadata_path(project: str) -> str:
     """The kv metadata path of one project's keys. Names, never values."""
-    return f"{KV_MOUNT}/metadata/projects/{project}"
+    return f"{project_namespace(project)}/{KV_MOUNT}/metadata"
 
 
 def data_path(project: str) -> str:
     """The kv data path of one project's keys."""
-    return f"{KV_MOUNT}/data/projects/{project}"
+    return f"{project_namespace(project)}/{KV_MOUNT}/data"
 
 
 @dataclass(frozen=True)
 class OpenBaoLogin:
     """How OPI gets a vault token: the JWT mount, the role on it, and the token it offers.
 
-    The three always travel together, and the role plus the mount are written by OpenBao's
-    own self-initialization.
+    The three always travel together, and the role plus the mount are written by the
+    bootstrap step next to OpenBao.
     """
 
     mount: str
@@ -241,8 +273,8 @@ class OpenBaoConnector:
             return False
         return bool(health and health.get("initialized") and not health.get("sealed"))
 
-    # The auth mounts. The kv engine is not here: OpenBao mounts it itself when it
-    # initializes, because OPI's own login already hangs off that initialization.
+    # The auth mounts. The kv engine is not here: a project has its own inside its namespace,
+    # and the JWT mount OPI logs in on is laid down by the bootstrap step next to OpenBao.
 
     async def ensure_auth_mount(self, mount: str, method: str) -> None:
         """Enable auth method *method* at *mount*, unless it is already there."""
@@ -255,10 +287,54 @@ class OpenBaoConnector:
         """Write the configuration of an auth mount. Replaces what is there."""
         await self._request("POST", f"auth/{mount}/config", config)
 
+    async def tune_auth_mount(self, mount: str, tuning: dict[str, Any]) -> None:
+        """Change the tunable settings of an auth mount, such as its listing visibility.
+
+        A separate call and not a field of ``ensure_auth_mount``: a mount that is already
+        there is never re-created, so its tuning would then never be applied.
+        """
+        await self._request("POST", f"sys/auth/{mount}/tune", tuning)
+
     async def read_auth_config(self, mount: str) -> dict[str, Any] | None:
         """The configuration of an auth mount, or None when the mount has none."""
         found = await self._request("GET", f"auth/{mount}/config", allow_missing=True)
         return None if found is None else dict(found.get("data") or {})
+
+    # The namespace of a project, and the kv engine inside it
+
+    async def ensure_project_namespace(self, project: str) -> None:
+        """The namespace of *project* with its own kv v2 engine, created when absent.
+
+        Both calls are replay-safe. Creating a namespace that is already there answers the
+        same record with the same uuid and leaves its contents alone, and a mount that is
+        already there answers ``MOUNT_IN_USE`` (both measured on 2.7.2, 09-12-2026).
+        """
+        await self._request("POST", f"{NAMESPACE_PARENT}/sys/namespaces/{project}")
+        try:
+            await self._request(
+                "POST",
+                f"{project_namespace(project)}/sys/mounts/{KV_MOUNT}",
+                {"type": "kv", "options": {"version": "2"}},
+            )
+        except OpenBaoError as error:
+            if MOUNT_IN_USE not in str(error):
+                raise
+
+    async def delete_project_namespace(self, project: str) -> None:
+        """Remove the namespace of *project*, and wait until it is gone.
+
+        That takes everything in it: the kv engine, the secrets and every version of them
+        (measured on 2.7.2). Waiting is the point: OpenBao answers the DELETE with
+        ``in-progress`` and clears the contents behind it, so returning early would report a
+        wipe that has not happened.
+        """
+        path = f"{NAMESPACE_PARENT}/sys/namespaces/{project}"
+        await self._request("DELETE", path, allow_missing=True)
+        deadline = time.monotonic() + NAMESPACE_DELETE_TIMEOUT_SECONDS
+        while await self._request("GET", path, allow_missing=True) is not None:
+            if time.monotonic() >= deadline:
+                raise OpenBaoError(f"namespace '{project_namespace(project)}' is na het verwijderen niet verdwenen")
+            await asyncio.sleep(NAMESPACE_DELETE_POLL_SECONDS)
 
     # Policies
 
@@ -391,16 +467,44 @@ class OpenBaoConnector:
                 keys.append(f"{prefix}{name}")
         return keys
 
+    async def create_key_if_absent(self, project: str, key: str, data: dict[str, str]) -> bool:
+        """Write *key* only when the project has nothing there yet; says whether it wrote.
+
+        Two guards, and the ACL is the stronger one. A write to a path that already holds
+        something is an UPDATE to OpenBao, and OPI's policy grants only ``create`` on the key
+        paths, so OpenBao refuses it with a 403 (measured on 2.7.2, 08-12-2026). The
+        check-and-set on version 0 says the same thing engine-side and keeps holding if a
+        later policy ever adds ``update``. Either way nothing can replace a value a team put
+        there, and OPI needs no ``read`` for it.
+
+        So a refusal here means "already there" and not "something is wrong". A cluster whose
+        policy has no ``create`` at all answers the same way and lays nothing down; the sign
+        of that is a project whose empty path still gives a 404, and the step for it is in
+        ``docs/operations/openbao.md``.
+        """
+        try:
+            await self._request("POST", f"{data_path(project)}/{key}", {"options": {"cas": 0}, "data": data})
+        except OpenBaoPermissionDeniedError:
+            return False
+        except OpenBaoError as error:
+            if CAS_MISMATCH in str(error):
+                return False
+            raise
+        return True
+
     async def read_key(self, project: str, key: str) -> dict[str, Any] | None:
         """The values of one key, or None when it does not exist.
 
-        The ONE method that reads a value, and it exists for the export that precedes
-        deleting a project (besluit 8). OPI's own policy opens this on nothing else.
+        The only path that reads a value: the export that precedes deleting a project
+        (besluit 8). OPI's own policy opens this on nothing else.
         """
-        found = await self._request("GET", f"{data_path(project)}/{key}", allow_missing=True)
+        return await self._read_at(f"{data_path(project)}/{key}")
+
+    async def _read_at(self, path: str) -> dict[str, Any] | None:
+        """The values a kv v2 data path holds, or None when there is nothing there."""
+        found = await self._request("GET", path, allow_missing=True)
         return None if found is None else dict((found.get("data") or {}).get("data") or {})
 
-    async def delete_project_keys(self, project: str) -> None:
-        """Remove every key of this project: sub-paths, metadata and all versions included."""
-        for key in await self.list_keys(project):
-            await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)
+    async def delete_key(self, project: str, key: str) -> None:
+        """Remove one key of this project, metadata and every version with it."""
+        await self._request("DELETE", f"{metadata_path(project)}/{key}", allow_missing=True)

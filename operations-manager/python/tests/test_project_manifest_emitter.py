@@ -112,6 +112,18 @@ class TestDeMapNaam:
         with pytest.raises(ProjectIntegrityError, match="gereserveerde"):
             asyncio.run(validate_project_structure(data))
 
+    def test_a_deployment_named_after_the_shared_vault_secret_is_refused(self) -> None:
+        """RC-561: that name is the shared vault secret too, so it would collide."""
+        data = {
+            "name": "demo",
+            "components": [{"name": "web"}],
+            "deployments": [
+                {"name": "alle-deployments", "cluster": "odcn-production", "namespace": "demo", "components": []}
+            ],
+        }
+        with pytest.raises(ProjectIntegrityError, match="gereserveerde"):
+            asyncio.run(validate_project_structure(data))
+
     def test_een_gewone_deploymentnaam_mag_gewoon(self) -> None:
         data = {
             "name": "demo",

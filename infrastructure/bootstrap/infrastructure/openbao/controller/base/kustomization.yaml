@@ -4,9 +4,16 @@ kind: Kustomization
 resources:
   - serviceaccount.yaml
   - configmap.yaml
+  - bootstrap-serviceaccount.yaml
+  - bootstrap-configmap.yaml
+  - bootstrap-deployment.yaml
   - statefulset.yaml
   - service.yaml
   - service-headless.yaml
   - wall-deployment.yaml
+  - login-deployment.yaml
+  - login-service.yaml
+  - login-networkpolicy.yaml
   - wall-service.yaml
+  - wall-signin-configmap.yaml
   - ingress.yaml

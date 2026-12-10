@@ -29,6 +29,7 @@ class Action(StrEnum):
     DEPLOYMENT_READ = "deployment.read"
     DEPLOYMENT_WRITE = "deployment.write"
     DEPLOYMENT_DELETE = "deployment.delete"
+    DEPLOYMENT_RESTART = "deployment.restart"
     DEPLOYMENT_REFRESH = "deployment.refresh"
     DEPLOYMENT_IMAGE_REPLACE = "deployment.image-replace"
     DEPLOYMENT_DOMAIN_SET = "deployment.domain-set"

@@ -15,8 +15,9 @@ Wat waar staat:
 De overlays voor de twee ODCN-clusters bestaan, maar zijn niet aangezet, en er staat voor
 die clusters ook geen `openbao`-blok in de clusterconfiguratie. De dienst `vault` is daar
 dus niet beschikbaar; "Aanzetten op een cluster" hieronder is de hele weg erheen. OpenBao
-initialiseert zichzelf en OPI logt in met zijn eigen serviceaccount, dus er is geen token en
-geen `bao operator init` met de hand.
+initialiseert zichzelf, een eigen stap zet de platforminstellingen bij elke sync opnieuw, en
+OPI logt in met zijn eigen serviceaccount. Er is dus geen token, geen `bao operator init` en
+geen stap met de hand.
 
 De manifests staan in `infrastructure/bootstrap/infrastructure/openbao/`, met een overlay
 per cluster, en worden per cluster aangezet in
@@ -32,9 +33,21 @@ per cluster, en worden per cluster aangezet in
   stuurt het serviceaccount-token van de pod mee, dus `jwks_url` is
   `http://127.0.0.1:8001/openid/v1/jwks` en een sleutelrotatie van het cluster volgt
   vanzelf.
-- Een Deployment `openbao-wall` met oauth2-proxy, twee replica's, als enige weg van buiten.
+- Een Deployment `openbao-wall` met oauth2-proxy, twee replica's (op `sandboxed-local`
+  één), als enige weg van buiten.
   Bewust GEEN sidecar in de OpenBao-pods: een haperende sidecar haalt de OpenBao-pod uit de
   interne Service, en die Service is precies wat elke pod-start van een project nodig heeft.
+- Een Deployment `openbao-bootstrap` die de platforminstellingen toepast, met het image van
+  OpenBao zelf. Zie "De instellingen bij elke sync".
+- Een Deployment `openbao-login` met de inlogstap (`images/zad-vault-login`), achter die
+  wall. Twee paden gaan daar naartoe in plaats van naar OpenBao: `/zad/vault/<project>` (de
+  knop op de projectpagina) en `/ui/vault/auth` (waar de UI een lid met een verlopen token
+  naartoe stuurt). De wall geeft hem het id-token van Keycloak mee als
+  `Authorization: Bearer` (`--pass-authorization-header`), en hij wisselt dat bij OpenBao in
+  voor een vault-token. Zie `images/zad-vault-login/README.md` en `features/vault.md`.
+
+  De inlogstap draagt een NetworkPolicy: alleen de wall komt binnen, en hij gaat alleen naar
+  OpenBao en naar DNS.
 - Een Ingress met een toelatingslijst van paden. Wat er niet in staat, komt er niet in; de
   administratieve paden van OpenBao zelf (`/v1/sys/policies/`, `/v1/sys/mounts/`,
   `/v1/sys/auth/`, seal, raft) en de andere auth-mounts staan er dus niet op.
@@ -44,13 +57,26 @@ per cluster, en worden per cluster aangezet in
   - Leespaden van de UI krijgen een 401.
   - De wall dient aanmelding met doorstuur naar het realm van ZAD.
 
-  Gemeten (03-12-2026, sandbox, met het realm van ZAD): inloggen in de browser als de
-  lokale portaal-admin komt langs de wall, daarna met OIDC in OpenBao zelf, en de UI
-  laadt het pad van het project met zijn sleutels erin.
+  Gemeten (09-12-2026, sandbox, met het realm van ZAD): de knop "Vault openen" als de
+  lokale portaal-admin gaat langs Keycloak en de inlogstap, en de UI opent zonder
+  inlogscherm van OpenBao in de namespace van het project, met `alle-deployments` en het
+  secret van de deployment.
 
   De ingress draagt daarvoor `proxy-buffer-size: 16k` en `proxy-buffers-number: 4`: het
   sessiekoekje van de wall draagt het id-token, en zonder die twee geeft nginx een 502 op
   `/oauth2/callback` en komt de inlog nooit rond.
+
+  De UI opent in de namespace van een project: `/ui/vault/secrets/kv/list?namespace=zad/<project>`.
+  Dat is wat de inlogstap als doel neerzet, en wat de UI zelf uit het opgeslagen token haalt.
+
+  **Het formaat in `localStorage`** waarin de inlogstap het token neerzet, is intern aan de UI
+  van OpenBao (`ui/app/services/auth.js`: de naam `vault-<mount>` met een sneeuwpop en de
+  cluster-id erachter, de waarde een JSON met onder andere `userRootNamespace`, `token` en
+  `tokenExpirationEpoch`). Bij een nieuwe versie van OpenBao hoort dat OPNIEUW GEMETEN te
+  worden, voordat die versie uitgerold wordt: verandert het, dan opent de UI niet en ziet een
+  lid weer een inlogscherm. De toets
+  `TestLoginPlantsTheTokenAndGoesToTheProjectNamespace` in `images/zad-vault-login` legt vast
+  wat deze versie neerzet.
 
   Mist de UI daarna een pad, dan laadt het scherm half met een 404 in de browserconsole.
   Welk pad vraagt de browser op? Zet dat op de lijst: het gaat om een leespad dat de UI
@@ -105,6 +131,25 @@ draait er een StatefulSet die niet opengaat.
    gemeten op de sandbox) is niet gemeten; zonder genoeg buffer geeft `/oauth2/callback`
    een 502 en komt de inlog nooit rond.
 
+5. **OPI uitrollen, en verder niets.** De mensenkant van de vault zet OPI zelf neer zodra
+   hij opstart op een cluster met dit blok: de twee Keycloak-clients (`openbao` voor het
+   inloggen in OpenBao, `openbao-wall` voor de wall) in het realm van ZAD, de OIDC-mount in
+   OpenBao met de rol van de inlogstap erop, en het Secret `openbao-wall-oidc` dat de wall
+   leest. Daar is geen project voor nodig en geen handwerk; voor RC-556 kwam dit alleen
+   langs als er toevallig een project met de vault verwerkt werd, en tot die tijd gaf
+   `vault.<cluster>` een 503 omdat de wall zonder dat Secret niet start.
+
+   De inlogkaart van ZAD (de ConfigMap `openbao-wall-oauth2-signin`) komt NIET van OPI maar
+   uit git: `openbao/controller/base/wall-signin-configmap.yaml`, gegenereerd uit hetzelfde
+   sjabloon als de authorization wall van een project. De wall start daarmee ook als OPI
+   niet draait.
+
+   Antwoordt Keycloak of OpenBao nog niet, dan is dat geen fout maar een poging te vroeg:
+   OPI probeert het opnieuw met oplopende pauzes (tot een half uur in totaal) en gaat
+   ondertussen gewoon door met opstarten. In de log van `operations-manager` is dat te
+   volgen op "Platform setup"; lukt het binnen die tijd niet, dan staat er een regel
+   `Platform setup of vault did not succeed` en haalt een herstart van de pod het opnieuw.
+
 ## Zichzelf initialiseren
 
 Auto-unseal is niet auto-init, maar OpenBao kan het tweede ook zelf: het `initialize`-blok
@@ -112,13 +157,18 @@ in `infrastructure/bootstrap/infrastructure/openbao/controller/base/configmap.ya
 draait die verzoeken EEN keer, meteen nadat het zijn opslag heeft aangelegd, met een
 root-token dat het daarna zelf intrekt. Wat het aanlegt:
 
-- de kv-v2-mount op `kv/`;
 - de JWT-auth op `jwt/`, met `jwks_url` via de sidecar en de issuer van dit cluster;
-- de policy `zad-operations-manager`, het recht van OPI (de inhoud staat in dat bestand);
-- de jwt-role `zad-operations-manager`, gebonden op het subject van de OPI-pod.
+- de policy `openbao-bootstrap` en de jwt-role `openbao-bootstrap`, gebonden op het subject
+  van de pod `openbao-bootstrap`.
 
-Alles wat per PROJECT is (policies, groepen, entities, de role van een project, de
-OIDC-koppeling met Keycloak) doet OPI, want dat volgt uit een projectbestand.
+En niets meer: het blok draait EEN keer, dus alles wat erin staat bereikt een cluster dat al
+geinitialiseerd was nooit. Wat de bootstrap-stap daarna toepast, staat hieronder. Een toets
+(`tests/test_openbao_bootstrap_step.py`) faalt als dit blok meer zet dan die login.
+
+Alles wat per PROJECT is (policies, groepen, entities, de role van een project) doet OPI,
+want dat volgt uit een projectbestand. De OIDC-koppeling met Keycloak doet OPI ook, maar
+die hoort bij het cluster en staat er na het opstarten van OPI, zonder project (stap 5 van
+"Aanzetten op een cluster").
 
 Gemeten met 2.7.2 (03-12-2026):
 
@@ -136,6 +186,87 @@ Gemeten met 2.7.2 (03-12-2026):
 Het audit device hoeft niet aangezet te worden: het staat declaratief in dezelfde
 configuratie (`audit "file" "to-stdout"`), en OpenBao 2.7.2 weigert `bao audit enable` juist
 met de melding dat het declaratief moet. De auditregels komen dus in de gewone log van de pod.
+
+## De instellingen bij elke sync
+
+Het `initialize`-blok draait EEN keer, dus een wijziging erin bereikt een cluster dat al
+geinitialiseerd was nooit. Voor RC-567 was dat per release een stap met de hand (bij RC-561
+en RC-563 beide keren de nieuwe beheerpolicy van OPI), en zonder die stap stopte de
+opstartstap van OPI op `POST sys/namespaces/zad returned 403`.
+
+Daarom staan de platforminstellingen in EEN ConfigMap,
+`openbao/controller/base/bootstrap-configmap.yaml`, en past het Deployment
+`openbao-bootstrap` ze herhaaldelijk toe. Wat het zet:
+
+- de config van de JWT-mount (`jwks_url` via de sidecar, en de issuer van dit cluster);
+- de ouder-namespace `zad/`, waaronder elk project zijn eigen namespace krijgt;
+- de policy `zad-operations-manager`, het recht van OPI (de HCL staat in diezelfde
+  ConfigMap, en dat bestand IS de bron);
+- de jwt-role `zad-operations-manager`, gebonden op het subject van de OPI-pod.
+
+Hoe het loopt: de pod wacht tot `bao status` zegt dat OpenBao open is, logt in op de role
+`openbao-bootstrap` met het projected serviceaccount-token van zijn eigen pod, past toe, en
+wacht daarna op een wijziging in de gemounte ConfigMap. De kubelet werkt die mount na een
+sync binnen een minuut bij, en de stap past dan opnieuw toe. Een lege OpenBao komt alleen
+voor bij een nieuw cluster, waar de pod bij zijn start toepast, en na
+`task sandbox:reset-vault`, die de pod herstart. Een schrijfactie die faalt laat de pod
+stoppen met een foutcode, dus een probleem is zichtbaar als een CrashLoopBackOff en niet als
+stilte.
+
+**Een Deployment en geen PostSync-hook van Argo CD.** Een Job draait alleen bij een sync, en
+na `task sandbox:reset-vault` is er geen sync. Het image is dat van OpenBao zelf (`bao`-CLI), dus er komt geen nieuw
+image bij.
+
+**Wat de policy `openbao-bootstrap` mag**, staat in het `initialize`-blok, en dat is precies
+de vier paden hierboven: `auth/jwt/config`, `auth/jwt/role/zad-operations-manager`,
+`sys/policies/acl/zad-operations-manager` en `sys/namespaces/zad` (create en update, geen
+delete: die zou de kluis van elk project meenemen). De naam draagt GEEN prefix `zad-`, want
+OPI mag elke `zad-`-policy herschrijven en zou zich daarmee anders zelf meer kunnen geven.
+`tests/test_openbao_bootstrap_step.py` faalt als de paden in het script en die in de policy
+niet dezelfde verzameling zijn.
+
+Een wijziging in de beheerpolicy van OPI is daarmee: regel aanpassen, committen,
+`task sandbox:sync` (of een sync op het cluster), en binnen een minuut staat hij in OpenBao.
+
+### Een sandbox een verse start geven
+
+```bash
+task sandbox:reset-vault
+```
+
+Dat gooit de PVC van OpenBao weg en laat de pod opnieuw opkomen, zodat de zelf-initialisatie
+weer draait; daarna zet de bootstrap-stap alles goed en zet OPI bij de volgende verwerking
+per project lege secrets klaar.
+
+Twee dingen komen daarna niet vanzelf terug:
+
+- **De mensenkant.** De OIDC-mount en de rol van de inlogstap zet OPI bij zijn eigen start
+  neer (stap 5 van "Aanzetten op een cluster"), en de reset gooit ze weg. Herstart OPI
+  daarom na de reset. Draait OPI onder Skaffold, herstart dan Skaffold en niet de pod: een
+  `rollout restart` onder Skaffold zet een oud image terug.
+- **De namespace van een project.** `zad/<project>` staat er pas weer als OPI dat project
+  verwerkt. Tot die tijd geeft de UI een 404 op `sys/internal/ui/mounts/kv`. De taak weigert op elk ander clustertype dan
+`sandboxed-local`, in zijn `preconditions` EN in zijn commando's, want `task --force` slaat
+preconditions over en dit gooit de kluis van elk project weg.
+
+Dit is alleen voor een sandbox. Productie en staging hebben nog geen vault, en een bestaand
+cluster heeft dit niet nodig: de bootstrap-stap doet het.
+
+## Als een lid niet in de vault komt
+
+Lees eerst de auditlog van OpenBao: per verzoek staan daar de namespace, het pad, de fout en
+de policies van het token, zonder waarden.
+
+```bash
+kubectl -n <namespace> logs openbao-0 -c openbao --since=30m | grep '"type":"response"' | grep 'ui/mounts/kv'
+```
+
+| wat de UI zegt | wat het is |
+|---|---|
+| "Not authorized", `preflight capability check returned 403 ... path "kv/"` | Het token heeft alleen `default`: dit account staat niet in `users` van het project, of het project is na de teamwijziging nog niet verwerkt. Kijk in de auditlog welk account inlogde (`display_name`). |
+| een 404 op `sys/internal/ui/mounts/kv` | De namespace van het project bestaat niet: het project is sinds een reset nog niet verwerkt. |
+| "Your auth token expired" direct na het inloggen | Een oud token in de browser. De inlogstap ruimt de opslag op voordat hij het nieuwe token zet; ga via de knop "Vault openen" en niet via een bladwijzer op `/ui/vault/...`. |
+| `{"errors":[]}` op `/zad/vault/<project>` | Het pad gaat niet naar de inlogstap maar naar OpenBao: de upstreams van de wall missen `/zad/vault/` of `/zad/vault`. |
 
 ## Break-glass: er is geen root-token
 
@@ -178,11 +309,20 @@ audience `openbao` (`/var/run/secrets/zad/openbao/token`, `OPENBAO_TOKEN_FILE` i
 Het token dat OpenBao teruggeeft is een uur geldig; OPI bewaart het, vernieuwt het voor het
 verloopt, en logt opnieuw in als een aanroep een 403 geeft.
 
-Wat die role mag, staat in de policy `zad-operations-manager` in het `initialize`-blok van
-de ConfigMap. Let op de twee laatste regels daarin: dat IS leesrecht op de waarden onder
-`kv/data/projects/*`. Het is de bewuste uitzondering voor de export bij het verwijderen van
-een project, en het is detectie en geen preventie dat OPI er niets anders mee doet. Zie het
-risico-hoofdstuk in `features/vault.md`.
+Wat die role mag, staat in de policy `zad-operations-manager` in
+`openbao/controller/base/bootstrap-configmap.yaml`. Let op de regels op `zad/+/kv/data/*` en
+`zad/+/kv/metadata/*`: dat IS leesrecht op de waarden in de kluis van elk project. Het is de
+bewuste uitzondering voor de export bij het verwijderen van een project, en het is detectie
+en geen preventie dat OPI er niets anders mee doet. Zie het risico-hoofdstuk in
+`features/vault.md`.
+
+Buiten `zad/` reikt die policy niet: de root, de ouder-namespace zelf en elke andere
+namespace zijn dicht (gemeten op 2.7.2, RC-562). De root-kv-mount is er niet meer: elk
+project heeft zijn eigen kv-engine in zijn eigen namespace.
+
+Gemeten (08-12-2026, sandbox): met alleen `create` weigert OpenBao een schrijfactie op een
+sleutel die al bestaat met een 403, want dat is voor hem een UPDATE. Die grens is dus door
+de ACL afgedwongen en niet alleen door de check-and-set die OPI meestuurt.
 
 Een rolling update van OPI raakt dit niet: er is niets om terug te zetten. Een cluster met
 het `openbao`-blok waar OpenBao niet werkt, laat de verwerking van een vault-project falen
@@ -254,6 +394,9 @@ De versie staat op twee plekken, en ze horen gelijk te blijven: het image in
 `openbao/controller/base/statefulset.yaml` en `OPENBAO_IMAGE` in `opi/core/config.py` (het
 image van de init container die een pod zijn sleutels geeft). Werk ze samen bij, en kies een
 versie die minstens twee weken oud is.
+
+En meet bij een nieuwe versie het formaat in `localStorage` opnieuw, VOORDAT je hem uitrolt:
+daar leunt de inlogstap op, en het is intern aan de UI van OpenBao. Zie "Wat er draait".
 
 Een upgrade van OpenBao is een herstart van de ene pod, en dus een korte onderbreking. Met
 de statische seal komt hij zelf weer open; `bao status` zegt of hij geinitialiseerd en open

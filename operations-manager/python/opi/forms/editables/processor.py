@@ -7,7 +7,7 @@ import logging
 from typing import TYPE_CHECKING, Any, cast
 
 from opi.forms.editables.converters import keep_existing_ciphertext_if_unchanged
-from opi.forms.editables.editable import ContextAwareEditableValidator, WidgetType, apply_virtualize
+from opi.forms.editables.editable import ContextAwareEditableValidator, WidgetType, apply_virtualize, value_is_empty
 from opi.forms.editables.engine import apply_dependent_generators
 from opi.forms.editables.merge import deep_merge_into
 from opi.forms.editables.path import get_value, resolve_path
@@ -369,7 +369,7 @@ class EditableFormProcessor:
             existing = smart_get_value(data, path)
             value = _converter_write(editable.converter, value, data)
             value = keep_existing_ciphertext_if_unchanged(existing, value, data)
-        if not value and editable.remove_when_none:
+        if value_is_empty(value) and editable.remove_when_none:
             smart_delete_value(data, path)
             _prune_empty_ancestors(data, path)
         else:

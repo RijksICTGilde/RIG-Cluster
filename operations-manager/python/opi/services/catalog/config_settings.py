@@ -155,6 +155,9 @@ class ConfigSetting(ABC):
     #: rather than a flag, because what is behind the lock differs per field and the
     #: refusal has to say what the way forward is.
     locked: str | None = None
+    #: Why the bound is where it is, for a bound whose numbers do not explain themselves.
+    #: Appended to the refusal and to ``latitude()``; None leaves both as they are.
+    reason: str | None = None
 
     def __post_init__(self) -> None:
         if not self.path:
@@ -186,6 +189,11 @@ class ConfigSetting(ABC):
     def locked_sentence(self) -> str:
         """The lock as a trailing sentence for ``latitude()``, empty when the field moves freely."""
         return f" {self.locked}" if self.locked else ""
+
+    @property
+    def reason_sentence(self) -> str:
+        """The reason behind the bound as a trailing sentence, empty when there is none."""
+        return f" {self.reason}" if self.reason else ""
 
     @property
     def judges_changes(self) -> bool:
@@ -274,13 +282,16 @@ class IntegerSetting(ConfigSetting):
         if not isinstance(value, int):
             raise SettingError(f"'{self.path}' moet een geheel getal zijn; je gaf {value!r}.")
         if not self.minimum <= value <= self.maximum:
-            raise SettingError(f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}.")
+            raise SettingError(
+                f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}."
+                f"{self.reason_sentence}"
+            )
         return value
 
     def latitude(self) -> str:
         return (
             f"Een geheel getal van {self.minimum} tot en met {self.maximum}. "
-            f"{self.default_sentence}{self.locked_sentence}"
+            f"{self.default_sentence}{self.locked_sentence}{self.reason_sentence}"
         )
 
 
@@ -332,7 +343,10 @@ class QuantitySetting(ConfigSetting):
     def check(self, value: Any) -> str:  # noqa: ANN401  # a project-file value
         amount = self._parse(value)
         if not self._parse(self.minimum) <= amount <= self._parse(self.maximum):
-            raise SettingError(f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}.")
+            raise SettingError(
+                f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}."
+                f"{self.reason_sentence}"
+            )
         return value
 
     @property
@@ -351,7 +365,7 @@ class QuantitySetting(ConfigSetting):
     def latitude(self) -> str:
         room = f"Een hoeveelheid van {self.minimum} tot en met {self.maximum}. {self.default_sentence}"
         room = f"{room} Je kunt deze waarde later alleen verhogen." if self.grow_only else room
-        return f"{room}{self.locked_sentence}"
+        return f"{room}{self.locked_sentence}{self.reason_sentence}"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -374,11 +388,14 @@ class ChoiceSetting(ConfigSetting):
         if not isinstance(value, str) or value not in self.allowed:
             raise SettingError(
                 f"'{self.path}' moet een van deze waarden zijn: {', '.join(self.allowed)}; je gaf {value!r}."
+                f"{self.reason_sentence}"
             )
         return value
 
     def latitude(self) -> str:
-        return f"Een van: {', '.join(self.allowed)}. {self.default_sentence}{self.locked_sentence}"
+        return (
+            f"Een van: {', '.join(self.allowed)}. {self.default_sentence}{self.locked_sentence}{self.reason_sentence}"
+        )
 
 
 def wrong_layer_message(setting: ConfigSetting, layer: ConfigLayer) -> str:

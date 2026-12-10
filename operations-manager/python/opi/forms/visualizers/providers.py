@@ -21,11 +21,11 @@ from opi.services.catalog.postgresql_database.connection_limit import (
     CONNECTION_LIMIT_STEPS,
     project_connection_limit,
 )
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE, postgres_database_stands
 from opi.services.catalog.postgresql_database.version import (
     POSTGRES_VERSION,
     POSTGRES_VERSIONS,
     project_clusters,
-    shared_database_stands,
 )
 from opi.services.catalog.shared.noncurrent_versions import (
     MAX_NONCURRENT_VERSIONS,
@@ -36,6 +36,8 @@ from opi.services.catalog.shared.noncurrent_versions import (
     project_noncurrent_expire_days,
 )
 from opi.services.catalog.shared.storage import STORAGE_SIZES
+from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT
+from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES
 from opi.services.postgres_scope import postgres_scope
 from opi.services.project import Project
 from opi.services.project_environment import DEFAULT_ENVIRONMENT, ENVIRONMENT_LABELS, Omgeving
@@ -45,6 +47,7 @@ from opi.services.services_enums import ServiceKind, ServiceType
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 
 if TYPE_CHECKING:
+    from opi.services.catalog.base import Service
     from opi.services.catalog.config_settings import IntegerSetting
 
 logger = logging.getLogger(__name__)
@@ -470,10 +473,12 @@ class PostgresStorageSizeOptionsProvider(StorageSizeOptionsProvider):
 
     ``POSTGRES_STORAGE`` runs to 20Gi while the storage services now run to 50Gi, so the
     series is a subclass rather than the shared one: a select must not offer a size the
-    declaration refuses.
+    declaration refuses, and it must not stop below what the declaration allows either --
+    the series ended at 1Gi, so a project could not pick the 2Gi its own cluster needed
+    while the API accepted it and existing projects stand on 20Gi.
     """
 
-    SIZES: ClassVar[tuple[str, ...]] = ("50Mi", "100Mi", "250Mi", "500Mi", "1Gi")
+    SIZES: ClassVar[tuple[str, ...]] = ("50Mi", "100Mi", "250Mi", "500Mi", "1Gi", "2Gi", "5Gi", "10Gi", "20Gi")
 
 
 class StorageSizeOverrideOptionsProvider(StorageSizeOptionsProvider):
@@ -536,20 +541,9 @@ class DeploymentConnectionLimitOptionsProvider(ConnectionLimitOptionsProvider):
 
 
 class PostgresVersionOptionsProvider:
-    """The PostgreSQL versions this project may pick, newest first so the newest is preselected.
+    """PostgreSQL versions available to the project: all versions for dedicated, cluster-specific for shared.
 
-    Once the database STANDS it offers only the version that stands: the choice is fixed as
-    soon as the service is in the project file (``POSTGRES_VERSION.locked``), so a second
-    option there would be a refusal waiting to happen. A project file without the field
-    stands on the default, and that is what the one option then shows.
-
-    "Stands" is not ``edit_mode``: an existing project adds the database through a modal,
-    which renders with ``edit_mode=True``, and that choice is open. ``shared_database_stands``
-    reads the services as they were when the flow opened.
-
-    A cluster that runs no PostgreSQL 18 does not offer it, which is a convenience: the
-    refusal that counts is ``validate_postgres_version``, since the API and a hand-written
-    project file never pass a form field.
+    Read-only once the database stands (``postgres_database_stands``), so the saved version stays.
     """
 
     options_source: ClassVar[OptionsSource | None] = OptionsSource(
@@ -577,15 +571,47 @@ class PostgresVersionOptionsProvider:
         return tuple(v for v in POSTGRES_VERSIONS if all(v in versions for versions in offered))
 
     def get_options(self) -> list[dict[str, Any]]:
-        if postgres_scope(self.yaml_data) == "project":
-            # A dedicated cluster carries its version in its image, and the config model
-            # forbids the field there. Nothing to offer, so the field is not rendered
-            # (``hidden_without_options``).
-            return []
-        if shared_database_stands(self.yaml_data):
+        if postgres_database_stands(self.yaml_data):
             standing = self.current_value or POSTGRES_VERSION.default
             return [{"value": standing, "label": f"PostgreSQL {standing}"}]
-        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(self._available())]
+        offered = POSTGRES_VERSIONS if postgres_scope(self.yaml_data) == "project" else self._available()
+        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(offered)]
+
+
+class PostgresScopeOptionsProvider:
+    """Shared or dedicated: both options available, or only the standing one if the database exists."""
+
+    options_source: ClassVar[OptionsSource | None] = OptionsSource(
+        description=(
+            "De twee soorten database; staat de database er al, dan alleen de soort die er staat, want die ligt vast."
+        ),
+    )
+
+    _LABELS: ClassVar[dict[str, tuple[str, str]]] = {
+        "shared": (
+            "Gedeelde database",
+            "Een database op de gedeelde server van het platform: zuinig, meteen klaar en door het platform beheerd.",
+        ),
+        "project": (
+            "Eigen databasecluster",
+            "Een eigen PostgreSQL-cluster in de namespace van je project: eigen resources en opslag, "
+            "en het kost quotum van je tenant.",
+        ),
+    }
+
+    def __init__(self, current_value: str | None = None, yaml_data: dict[str, Any] | None = None) -> None:
+        self.current_value = current_value
+        self.yaml_data = yaml_data or {}
+
+    def _option(self, value: str) -> dict[str, Any]:
+        label, description = self._LABELS[value]
+        return {"value": value, "label": label, "description": description}
+
+    def get_options(self) -> list[dict[str, Any]]:
+        if postgres_database_stands(self.yaml_data):
+            standing = self.current_value or POSTGRES_SCOPE.default
+            return [self._option(standing)] if standing in self._LABELS else []
+        return [self._option(value) for value in POSTGRES_SCOPE.allowed]
 
 
 class MaxNoncurrentVersionsOptionsProvider(IntegerStepOptionsProvider):
@@ -1905,32 +1931,37 @@ class CrossDomainLocalComponentOptionsProvider:
         )
 
 
-WALL_PORT = 4180
+def _front_port_label(service: Service) -> str:
+    """The label of a fronting sidecar's port in a list of options.
 
-#: The label of the wall port in a list of options. Why 4180 is there belongs in the option
-#: itself and not in a help text under the field: it holds for one option and not for the
-#: field, and it is an edge case you only need to understand if you pick it.
-WALL_PORT_LABEL = f"{WALL_PORT} (via authorization wall)"
+    The explanation belongs in the option itself, not in a help text under the field.
+    """
+    return f"{service.front_port} (via {service.definition.name.lower()})"
 
 
-def _component_has_wall(component: dict[str, Any]) -> bool:
-    """Whether an authorization wall fronts this component."""
-    return any(
-        service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value for entry in component.get("services") or []
-    )
+def _component_front_port(component: dict[str, Any]) -> int | None:
+    """The port the OUTERMOST sidecar in front of this component listens on, or None.
+
+    That is the port another component actually reaches it on: a fronting sidecar moves the
+    Service to its own port, and the one with the highest ``manifest_order`` sits outermost.
+    """
+    from opi.services.registry import component_fronting_services
+
+    fronting = component_fronting_services(component)
+    return fronting[-1].front_port if fronting else None
 
 
 def _cross_domain_component_ports(component: dict[str, Any]) -> list[int]:
-    """The ports a component is reachable on: its inbound ports, plus 4180 behind the wall.
+    """The ports a component is reachable on: its inbound ports, plus the fronting one.
 
-    Same rule the precomputed union used, now per component: an authorization-wall fronts the
-    component with an oauth2-proxy on 4180, which is then the port the other side actually
-    reaches it on.
+    Same rule the precomputed union used, now per component: an authorization wall or a web
+    application firewall fronts the component with a sidecar on its own port, and that is
+    then the port the other side actually reaches it on.
     """
     ports = [port for port in (component.get("ports") or {}).get("inbound") or [] if isinstance(port, int)]
-    for entry in component.get("services") or []:
-        if service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value and WALL_PORT not in ports:
-            ports.append(WALL_PORT)
+    front_port = _component_front_port(component)
+    if front_port is not None and front_port not in ports:
+        ports.append(front_port)
     return ports
 
 
@@ -1950,7 +1981,8 @@ class CrossDomainPortOptionsProvider:
 
     options_source: ClassVar[OptionsSource | None] = OptionsSource(
         description=(
-            "De inkomende poorten van het ontvangende component, plus 4180 als daar een authorization-wall voor staat."
+            "De inkomende poorten van het ontvangende component, plus de poort van de sidecar die ervoor "
+            "staat (de authorization wall of de web application firewall)."
         ),
         endpoint="GET /api/v2/projects/{project_name}/components",
         path="components[].ports",
@@ -2014,26 +2046,30 @@ class CrossDomainPortOptionsProvider:
             empty_label=empty_label,
             choose_label="-- Kies een poort --",
             stale_suffix="(niet in de lijst)",
-            labels={str(WALL_PORT): WALL_PORT_LABEL} if self._wall_port_is_the_walls(ports) else None,
+            labels=self._front_port_labels(ports),
         )
 
-    def _wall_port_is_the_walls(self, ports: list[int]) -> bool:
-        """Whether 4180 is in this list because of the authorization wall.
+    def _front_port_labels(self, ports: list[int]) -> dict[str, str] | None:
+        """Label a port in this list that is there because a sidecar fronts the component.
 
-        A component may simply carry 4180 as an inbound port of its own, and then the label
-        "via authorization wall" is wrong, so only label it when a wall really fronts it.
+        A component may simply carry 4180 or 8095 as an inbound port of its own, and then
+        "via authorization wall" is wrong, so only label a port a fronting sidecar really
+        claims on one of the components in question.
         """
-        if WALL_PORT not in ports:
-            return False
+        from opi.services.registry import component_fronting_services
+
         source = self.yaml_data
         if _cross_domain_direction(self.yaml_path) == "outbound":
             peer = _cross_domain_peer_ref(self.row_data, self.yaml_path, self.yaml_data)
             source = _cross_domain_peer_project_data(self.yaml_data, peer.get("project")) or {}
-        return any(
-            _component_has_wall(component)
-            for component in source.get("components") or []
-            if isinstance(component, dict)
-        )
+        labels: dict[str, str] = {}
+        for component in source.get("components") or []:
+            if not isinstance(component, dict):
+                continue
+            for service in component_fronting_services(component):
+                if service.front_port in ports:
+                    labels[str(service.front_port)] = _front_port_label(service)
+        return labels or None
 
 
 def _peer_component_ports(project_data: dict[str, Any] | None, component_name: str | None) -> list[int]:
@@ -2221,6 +2257,32 @@ class HealthCheckSchemeOptionsProvider:
         ]
 
 
+class WafModeOptionsProvider:
+    """Modes of the web-application-firewall. The empty value means 'default': block."""
+
+    # The list is fixed: every project gets these choices.
+    options_source: ClassVar[OptionsSource | None] = None
+
+    def get_options(self) -> list[dict[str, Any]]:
+        return [
+            {"value": "", "label": "Standaard (block: weigeren met een 403)"},
+            {"value": "detect", "label": "Detect (alleen loggen)"},
+            {"value": "block", "label": "Block (weigeren met een 403)"},
+        ]
+
+
+class WafRateLimitOptionsProvider(IntegerStepOptionsProvider):
+    """Requests per second the form offers for the web-application-firewall.
+
+    The empty choice stores nothing, and the sidecar then renders its own default.
+    """
+
+    steps: ClassVar[tuple[int, ...]] = RATE_LIMIT_CHOICES
+
+    def empty_label(self) -> str:
+        return f"Standaard ({DEFAULT_RATE_LIMIT} per seconde)"
+
+
 class InviteApplicationUrlOptionsProvider:
     """Where the success button of an invitation points: a public URL of this project.
 
@@ -2316,6 +2378,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "StorageSizeOverrideOptionsProvider": StorageSizeOverrideOptionsProvider,
     "ConnectionLimitOptionsProvider": ConnectionLimitOptionsProvider,
     "PostgresVersionOptionsProvider": PostgresVersionOptionsProvider,
+    "PostgresScopeOptionsProvider": PostgresScopeOptionsProvider,
     "DeploymentConnectionLimitOptionsProvider": DeploymentConnectionLimitOptionsProvider,
     "MaxNoncurrentVersionsOptionsProvider": MaxNoncurrentVersionsOptionsProvider,
     "NoncurrentExpireDaysOptionsProvider": NoncurrentExpireDaysOptionsProvider,
@@ -2356,6 +2419,8 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "WakerComponentOptionsProvider": WakerComponentOptionsProvider,
     "ImageRegistryOptionsProvider": ImageRegistryOptionsProvider,
     "HealthCheckSchemeOptionsProvider": HealthCheckSchemeOptionsProvider,
+    "WafModeOptionsProvider": WafModeOptionsProvider,
+    "WafRateLimitOptionsProvider": WafRateLimitOptionsProvider,
     "InviteLanguageOptionsProvider": InviteLanguageOptionsProvider,
     "InviteAuthMethodOptionsProvider": InviteAuthMethodOptionsProvider,
     "InviteApplicationUrlOptionsProvider": InviteApplicationUrlOptionsProvider,

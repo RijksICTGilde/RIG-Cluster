@@ -80,6 +80,15 @@ De allowlists in `aanvalsproef/gitleaks.toml` hebben dezelfde eigenschap. gitlea
 geen reden en geen vervaldatum, dus die staan als `# reden:` en `# vervalt:` in het blok zelf,
 en dezelfde toets laat ze verlopen.
 
+De standaardregels van gitleaks kennen alleen `AGE-SECRET-KEY-1`, dus een post-quantum
+identity (`AGE-SECRET-KEY-PQ-1...`) viel erbuiten. Daarvoor staat er nu een eigen regel
+`zad-age-secret-key-pq` in dezelfde config: over de boom dekt `secret-scan` die vorm al, maar
+over de historie is gitleaks de enige laag en is elke nieuwe sleutel sinds RC-540 PQ. De
+testfixtures van de vendored pyrage (`vendor/pyrage/test/assets/`) dragen zes verzonnen
+SSH-privesleutels; die staan op de allowlist met `targetRules = ["private-key"]`, zodat alleen
+die ene regel daar zwijgt. `secret-scan` slaat dezelfde map over via
+`VENDORED_FIXTURE_DIRECTORIES`, en beide uitzonderingen gaan weg met de vendored bron zelf.
+
 Die lijst heeft twee helften. De eerste gaat over de boom, de tweede over de blobs die alleen
 nog in de historie staan: de ontwikkelsleutel van de oude lokale git-daemon, de AGE-sleutels
 van de eerste sandbox, een meegecommitte sandboxsessie, een ArgoCD-projecttoken uit de oude

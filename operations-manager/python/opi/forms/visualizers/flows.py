@@ -39,6 +39,7 @@ from opi.forms.visualizers.wizard_sections import (
     SERVICES_SECTION,
     SLEEP_MODE_CONFIG_SECTION,
     TEAM_SECTION,
+    build_component_services_section,
     build_deployment_wizard_section,
     build_domain_section,
     build_restore_new_deployment_sections,
@@ -173,28 +174,36 @@ MODAL_EDIT_COMPONENTS_FLOW = FormFlow(
     selectable=COMPONENTS_SELECTABLE,
 )
 
-MODAL_EDIT_SERVICES_FLOW = FormFlow(
-    flow_id="modal-edit-services",
-    title="Services beheren",
-    mode=FlowMode.WIZARD,
-    show_review=True,
-    sections=[
-        SERVICES_EDIT_SECTION,
-        IMAGE_REGISTRIES_CONFIG_SECTION,
-        KEYCLOAK_CONFIG_SECTION,
-        INVITE_CONFIG_SECTION,
-        POSTGRESQL_CONFIG_SECTION,
-        POSTGRESQL_SCHEMAS_SECTION,
-        AUTH_WALL_CONFIG_SECTION,
-        SLEEP_MODE_CONFIG_SECTION,
-        CROSS_DOMAIN_CONFIG_SECTION,
-        REDIS_CONFIG_SECTION,
-        MINIO_CONFIG_SECTION,
-        SEAWEEDFS_CONFIG_SECTION,
-        SEND_EMAIL_CONFIG_SECTION,
-        ATTACHMENTS_SECTION,
-    ],
-)
+
+def build_services_edit_flow(component_count: int = 0) -> FormFlow:
+    """The services modal, with a step per existing component to tick the services on."""
+    component_step = [build_component_services_section(component_count)] if component_count else []
+    return FormFlow(
+        flow_id="modal-edit-services",
+        title="Services beheren",
+        mode=FlowMode.WIZARD,
+        show_review=True,
+        sections=[
+            SERVICES_EDIT_SECTION,
+            *component_step,
+            IMAGE_REGISTRIES_CONFIG_SECTION,
+            KEYCLOAK_CONFIG_SECTION,
+            INVITE_CONFIG_SECTION,
+            POSTGRESQL_CONFIG_SECTION,
+            POSTGRESQL_SCHEMAS_SECTION,
+            AUTH_WALL_CONFIG_SECTION,
+            SLEEP_MODE_CONFIG_SECTION,
+            CROSS_DOMAIN_CONFIG_SECTION,
+            REDIS_CONFIG_SECTION,
+            MINIO_CONFIG_SECTION,
+            SEAWEEDFS_CONFIG_SECTION,
+            SEND_EMAIL_CONFIG_SECTION,
+            ATTACHMENTS_SECTION,
+        ],
+    )
+
+
+MODAL_EDIT_SERVICES_FLOW = build_services_edit_flow()
 
 MODAL_EDIT_ATTACHMENTS_FLOW = FormFlow(
     flow_id="modal-edit-attachments",
@@ -459,26 +468,6 @@ def build_cross_domain_deployment_flow(deployment_index: int) -> FormFlow:
     )
 
 
-def build_vault_deployment_flow(deployment_index: int) -> FormFlow:
-    """The per-deployment key list of the vault.
-
-    One step, owned by the service: which keys out of the project's vault the pods of THIS
-    deployment read as files.
-    """
-    from opi.services.registry import get_service
-    from opi.services.services_enums import ServiceType
-
-    section = get_service(ServiceType.VAULT).deployment_form_section(deployment_index)
-    return FormFlow(
-        flow_id=f"modal-edit-vault-deployment-{deployment_index}",
-        title="Sleutels uit de vault",
-        mode=FlowMode.WIZARD,
-        show_review=False,
-        sections=[section],
-        target=FlowTarget("deployments", deployment_index),
-    )
-
-
 def build_postgresql_deployment_flow(deployment_index: int) -> FormFlow:
     """The per-deployment database settings: the connection limit."""
     from opi.services.registry import get_service
@@ -651,11 +640,6 @@ INDEXED_FLOWS: tuple[IndexedFlow, ...] = (
         build=lambda index, _ctx: build_cross_domain_deployment_flow(index),
     ),
     IndexedFlow(
-        prefix="modal-edit-vault-deployment-",
-        list_key="deployments",
-        build=lambda index, _ctx: build_vault_deployment_flow(index),
-    ),
-    IndexedFlow(
         prefix="modal-edit-postgresql-deployment-",
         list_key="deployments",
         build=lambda index, _ctx: build_postgresql_deployment_flow(index),
@@ -700,6 +684,8 @@ def flow_context_from_base(flow_id: str, base_data: dict[str, Any] | None) -> di
     """
     if not base_data:
         return {}
+    if flow_id == MODAL_EDIT_SERVICES_FLOW.flow_id:
+        return _component_count_context(base_data)
     if flow_id == "modal-restore":
         # The new deployment index = total deployments - 1 (the appended empty slot)
         return {"deployment_index": len(base_data.get("deployments", [])) - 1}
@@ -717,6 +703,9 @@ def get_flow(flow_id: str, **context: Any) -> FormFlow:  # noqa: ANN401  # a pro
     ``context`` is forwarded to a dynamic flow builder; a deployment edit flow reads
     ``component_count`` from it. Raises ``KeyError`` for an unregistered flow_id.
     """
+    if flow_id == MODAL_EDIT_SERVICES_FLOW.flow_id and context.get("component_count"):
+        return build_services_edit_flow(context["component_count"])
+
     if flow_id in FLOW_REGISTRY:
         return FLOW_REGISTRY[flow_id]
 

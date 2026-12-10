@@ -91,9 +91,7 @@ BLOKKEN: dict[str, dict[str, Any]] = {
         ),
     },
     "vault/section-detail.html.j2": {
-        "section": _section(
-            {"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/kv/list/projects/p/", "token_ttl": "1h"}
-        ),
+        "section": _section({"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/list/projects/p/"}),
     },
     "vlam/section-detail.html.j2": {
         "section": _section(
@@ -367,3 +365,15 @@ def test_de_dialoog_kan_nog_versturen(geval: str, naam: str, context: dict[str, 
         f"<form> NIET in - geef de knop zelf een hx-post met hx-include, zoals de "
         f"consoledialoog doet."
     )
+
+
+def test_the_vault_button_carries_its_label() -> None:
+    """An ``<nldd-button>`` renders its label from ``text``, never from its children.
+
+    With the label as a child the Services info tab showed an empty grey square: the link
+    worked, there was nothing to read (measured 07-12-2026 on the sandbox).
+    """
+    html = _render("vault/section-detail.html.j2", BLOKKEN["vault/section-detail.html.j2"])
+
+    assert 'text="Vault openen"' in html
+    assert ">Vault openen</nldd-button>" not in html

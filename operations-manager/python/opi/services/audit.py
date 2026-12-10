@@ -76,7 +76,7 @@ def event_source() -> str:
     return f"urn:nld:oin:{settings.EVENT_SOURCE_OIN}:systeem:zad-{settings.CLUSTER_MANAGER}"
 
 
-def _subject(project: str | None, deployment: str | None) -> str | None:
+def subject_of(project: str | None, deployment: str | None) -> str | None:
     """``<project>`` or ``<project>/<deployment>``, never an email address."""
     if project is None:
         return None
@@ -142,9 +142,14 @@ async def record_action(
     task_id: uuid.UUID | None,
     origin: str | None,
     fields: dict[str, object] | None = None,
+    summary: str | None = None,
 ) -> None:
-    """Record one decision. Never raises: a broken audit holds up no rollout."""
-    subject = _subject(project, deployment)
+    """Record one decision. Never raises: a broken audit holds up no rollout.
+
+    ``summary`` replaces the generated line, for a writer whose action says nothing on its
+    own (the reconciliation purge).
+    """
+    subject = subject_of(project, deployment)
     data: dict[str, Any] = {
         "action": action,
         "resource_path": resource_path,
@@ -173,7 +178,7 @@ async def record_action(
         # Truncated to the column width, like summary and dedup_key: a value that does not
         # fit makes the INSERT fail, and then the whole audit line disappears quietly.
         origin=origin[:64] if origin else None,
-        summary=_summary(subject, action, allowed, cause, grant)[:255],
+        summary=(summary or _summary(subject, action, allowed, cause, grant))[:255],
         flow_id=get_flow_id(),
         task_id=task_id,
         dedup_key=_dedup_key(action, subject, allowed, cause),

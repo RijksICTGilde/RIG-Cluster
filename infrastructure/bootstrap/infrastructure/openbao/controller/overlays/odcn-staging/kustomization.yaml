@@ -36,16 +36,46 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/env/5/value
         value: https://vault.staging.rijksapp.dev
-  # De issuer die OpenShift in een serviceaccount-token zet, voor de zelf-initialisatie.
-  # Kind schrijft er .cluster.local achter, en een JWT-mount weigert op een string die
-  # niet exact klopt.
+  # Het portaal waar de inlogstap naar verwijst als iemand zonder project binnenkomt.
   - target:
-      kind: StatefulSet
-      name: openbao
+      kind: Deployment
+      name: openbao-login
     patch: |-
       - op: replace
-        path: /spec/template/spec/containers/0/env/6/value
-        value: https://kubernetes.default.svc
+        path: /spec/template/spec/containers/0/env/3/value
+        value: https://zad.staging.rijksapp.dev
+  # De issuer die OpenShift in een serviceaccount-token zet, voor de zelf-initialisatie en
+  # voor de bootstrap-stap. Kind schrijft er .cluster.local achter, en een JWT-mount weigert
+  # op een string die niet exact klopt. Op naam en niet op index: de env-lijst van deze twee
+  # verandert mee met de instellingen die de bootstrap-stap zet.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: openbao
+        namespace: rig-system
+      spec:
+        template:
+          spec:
+            containers:
+              - name: openbao
+                env:
+                  - name: TOKEN_ISSUER
+                    value: https://kubernetes.default.svc
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openbao-bootstrap
+        namespace: rig-system
+      spec:
+        template:
+          spec:
+            containers:
+              - name: bootstrap
+                env:
+                  - name: TOKEN_ISSUER
+                    value: https://kubernetes.default.svc
   # Geen vaste UID/GID: OpenShift kent er per namespace een toe uit de toegestane reeks.
   - target:
       kind: StatefulSet
@@ -57,6 +87,15 @@ patches:
         path: /spec/template/spec/securityContext/runAsGroup
       - op: remove
         path: /spec/template/spec/securityContext/fsGroup
+  # Dezelfde reden, voor de bootstrap-stap die hetzelfde image draait.
+  - target:
+      kind: Deployment
+      name: openbao-bootstrap
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsGroup
   # Op de volumeClaimTemplates van de StatefulSet: een PersistentVolumeClaim is daar
   # geen eigen resource, dus een patch op kind PersistentVolumeClaim raakt niets.
   - target:
@@ -71,6 +110,8 @@ patches:
 images:
   - name: openbao/openbao
     newName: rcr.rijksapps.nl/dockerhub-rig/openbao/openbao
+  - name: ghcr.io/minbzk/base-images/zad-vault-login
+    newName: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-vault-login
   - name: quay.io/oauth2-proxy/oauth2-proxy
     newName: rcr.rijksapps.nl/quay-rig/oauth2-proxy/oauth2-proxy
   - name: registry.k8s.io/kubectl

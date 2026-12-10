@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from opi.forms.editables.converters import EmptyToNoneConverter, IntegerListConverter
+from opi.forms.editables.converters import EmptyToNoneConverter, IntegerConverter, IntegerListConverter
 from opi.forms.editables.editable import Editable, WidgetType
 from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.validators import EmailValidator, SlugValidator
@@ -661,3 +661,41 @@ class TestSleepModeEmptyFieldsLeaveNoKeys:
         # The fields the user actually filled in are still written.
         assert config["enabled"] is True
         assert config["sleep-after-deploy"] == "4h"
+
+
+class TestRemoveWhenNoneOnANumber:
+    """A number is a value, 0 included; only emptiness drops the key.
+
+    Regression: the WAF rate limit offers 0 ("no limit"), and ``if not value`` deleted the
+    key, after which the reader fell back to its default of 20 per second.
+    """
+
+    def _editables(self):
+        return [
+            EditableVisualizer(
+                editable=Editable(yaml_path="limit", converter=IntegerConverter(), remove_when_none=True),
+                widget=WidgetType.NUMBER,
+                label="Limiet",
+            ),
+            EditableVisualizer(
+                editable=Editable(yaml_path="on", converter=EmptyToNoneConverter(), remove_when_none=True),
+                widget=WidgetType.CHECKBOX,
+                label="Aan",
+            ),
+        ]
+
+    async def test_zero_is_written_and_empty_is_removed(self):
+        result, errors = await EditableFormProcessor().process_json_submission(
+            {"limit": "0", "on": "on"}, self._editables(), {"limit": 20, "on": False}
+        )
+        assert errors == {}
+        assert result["limit"] == 0
+        assert result["on"] is True
+
+    async def test_an_empty_number_and_an_unticked_box_leave_no_key(self):
+        result, errors = await EditableFormProcessor().process_json_submission(
+            {"limit": "", "on": ""}, self._editables(), {"limit": 20, "on": True}
+        )
+        assert errors == {}
+        assert "limit" not in result
+        assert "on" not in result

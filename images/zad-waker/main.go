@@ -399,7 +399,12 @@ func (w *waker) handleStatus(rw http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-func (w *waker) handleWake(rw http.ResponseWriter, _ *http.Request) {
+func (w *waker) handleWake(rw http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		rw.Header().Set("Allow", http.MethodPost)
+		http.Error(rw, "waking requires POST", http.StatusMethodNotAllowed)
+		return
+	}
 	w.noteVisitor()
 	if w.cfg.mode == "manual" {
 		http.Error(rw, "waking is disabled in manual mode", http.StatusForbidden)

@@ -4,14 +4,16 @@ storage and registry)."""
 from __future__ import annotations
 
 from opi.forms.editables.editable import SERVICE_VIRTUALIZE, Editable
-from opi.forms.editables.validators import ConfigSettingValidator, RangeValidator
+from opi.forms.editables.validators import ConfigSettingValidator
 from opi.services.catalog.base import ConfigLayer, config_path
-from opi.services.catalog.shared.postgres_settings import POSTGRES_STORAGE
+from opi.services.catalog.shared.postgres_settings import POSTGRES_INSTANCES, POSTGRES_STORAGE
 from opi.services.services_enums import ServiceType
 
+# The bound is the declaration's, like storage below: a form that accepts 5 while the save
+# refuses anything above 1 is two rules.
 POSTGRESQL_INSTANCES_EDITABLE = Editable(
-    yaml_path=config_path(ConfigLayer.PROJECT, ServiceType.NAMESPACE_POSTGRESQL_DATABASE, "config", "instances"),
-    validator=RangeValidator(min_value=1, max_value=5),
+    yaml_path=POSTGRES_INSTANCES.yaml_path(ServiceType.NAMESPACE_POSTGRESQL_DATABASE, ConfigLayer.PROJECT),
+    validator=ConfigSettingValidator(POSTGRES_INSTANCES),
     virtualize=SERVICE_VIRTUALIZE,
 )
 

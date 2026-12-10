@@ -39,6 +39,7 @@ opi/services/catalog/keycloak/
 ├── variables.py           the env variables it hands to a deployment
 ├── visualizers.py         EditableVisualizer definitions (widgets, labels, help texts)
 ├── help.md                the long explanation behind the question mark (markdown)
+├── images.yaml            the container images this service deploys, one per line
 ├── section-detail.html.j2 its block on the project page
 └── keycloak.v1.0.json     generated JSON-schema fragment, committed and drift-locked
 ```
@@ -50,6 +51,22 @@ out. The measure is literal: copy the directory, rename it, and it works.
 
 Only `__init__.py` is required. A behaviour-only service is a few lines
 (`opi/services/catalog/redis/__init__.py`); keycloak and namespace-postgres use every file.
+A service that deploys a container image of its own declares it in `images.yaml`, a flat
+map of a short name to a full reference:
+
+```yaml
+oauth2-proxy: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+```
+
+That file is the ONE place the version lives. A manifest template reads it through the
+Jinja global `{{ image('oauth2-proxy') }}`, Python through `platform_image()`
+(`opi/core/platform_images.py`), and a setting that an overlay must be able to override
+takes its default from it (`OPENBAO_IMAGE` and friends in `opi/core/config.py`). A literal
+reference anywhere else is invisible to Renovate, and `TestPlatformImages` in
+`tests/test_image_layer_guard.py` refuses one. Images the platform deploys outside a
+service (the backup chain, the database console) sit in `catalog/platform/images.yaml`.
+See `features/renovate.md`.
+
 Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the config shape of
 the two storage services, and `storage_service.py` for the hooks that carry their size rule:
 a mixin both services bring in, like `BackupsPageMixin`).
@@ -1003,6 +1020,7 @@ contracts genuinely differ:
 |---|---|---|
 | `AFTER_SYNC` | `DeploymentObservationContext` | act on a just-synced deployment |
 | `REDEPLOY` | `RedeployContext` | clear the state you recorded about content that was just replaced |
+| `PLATFORM_STARTUP` | `PlatformStartupContext` | install the platform side of this service on the cluster, at every boot |
 
 ```python
 class SleepModeService(Service):
@@ -1069,6 +1087,30 @@ Three rules:
 Mutate `ctx.project_data` in place and never commit: the caller commits the rollout and
 every cleanup in one commit, so two services cannot race to two commits.
 
+### Installing the platform side of a service
+
+`provision` runs for a project. What a service needs on the cluster ITSELF, before and
+without any project, is `@on(ActionEvent.PLATFORM_STARTUP)`: it fires once per boot, for
+the cluster this OPI manages, and only for a service whose `available_on_cluster` says
+that cluster can deliver it. The vault installs its human side there (the Keycloak clients
+of its login and of its authorization wall, plus the Secret the wall reads); before RC-556
+only the project path did that, so the vault stood half installed, with a 503 on its URL,
+until somebody happened to process a project that used it.
+
+Three rules:
+
+- **Idempotent.** Every restart fires it again, so a handler creates what is missing and
+  leaves the rest alone.
+- **It may not hold up or fail the boot.** The runner
+  (`opi/services/platform_startup.py`) lives in a background task, retries each service
+  with backoff while it fails, and logs a lasting failure instead of raising it.
+- **A dependency that does not answer yet is not an answer.** Keycloak that is still
+  starting, a vault that is still sealed: retried, never read as "nothing to do here" and
+  never skipped silently.
+
+A service that keeps its own cache of "already done" for the project path keeps it (the
+project path stays a safety net), but the startup is where it normally happens.
+
 ## Provisioning and cleanup
 
 ```python
@@ -1110,14 +1152,15 @@ def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribut
     )
 ```
 
-`ManifestContribution` has five fields with two different merge semantics:
+`ManifestContribution` has six fields with three different merge semantics:
 
 | Field | Semantics |
 |---|---|
 | `env_from_secrets` | **Additive**, appended in `manifest_order` |
 | `env_vars` | **Additive** plain (non-secret) env vars, merged into the component's own set in `manifest_order` |
 | `sidecars` | **Additive**, appended in `manifest_order` |
-| `template_vars` | **Override**, `dict.update` on the template context (auth-wall moves `service_port` 8080 to 4180) |
+| `template_vars` | **Override**, `dict.update` on the template context (health-check moves `probe_scheme` from tcp to http) |
+| `front_port` | **Chains**: the `service_port` found becomes this sidecar's upstream in `sidecar_upstreams` and `service_port` moves to the front port, so several fronting sidecars (auth wall 4180, WAF 8095) stack in `manifest_order` with the highest outermost |
 | `secret_files` | `SecretFileSpec`s the shared writer turns into SOPS secret manifests |
 
 `env_vars` is a field of its own rather than a `template_vars` entry precisely because

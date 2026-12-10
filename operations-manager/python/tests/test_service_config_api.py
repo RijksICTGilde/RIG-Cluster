@@ -1140,9 +1140,11 @@ EXPECTED_API_TARGETS: dict[str, list[str]] = {
     # per deployment, so the sender and the budget are overridable there.
     "send-email": ["project", "deployment"],
     "sleep-mode": ["project"],
-    # RC-528: the deployment layer only, carrying a list of key names. What is IN the
-    # vault is not ZAD's, so there is no project layer.
-    "vault": ["deployment"],
+    # RC-561: no config layer at all. A pod reads everything in the shared secret and in
+    # its own, so there is nothing about the vault to configure in ZAD.
+    "vault": [],
+    # RC-558: per component, because a false positive belongs to one application.
+    "web-application-firewall": ["component"],
     "temp-storage": ["component", "deployment-component"],
     # RC-142: er valt niets te kiezen -- een endpoint, een variabele, een regel. Geen
     # configblok betekent geen configroute.

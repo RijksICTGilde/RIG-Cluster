@@ -19,7 +19,7 @@ from opi.forms.editables.enforcers import (
     extract_service_names,
 )
 from opi.forms.layout import COMPONENT_IMAGE_SLOT, Fieldset, LayoutElement, Sequence, TemplatePartial
-from opi.forms.visualizers.fields.components import COMPONENTS_SEQUENCE
+from opi.forms.visualizers.fields.components import COMPONENT_NAME, COMPONENT_SERVICES, COMPONENTS_SEQUENCE
 from opi.forms.visualizers.fields.config_display import AGE_PRIVATE_KEY, AGE_PUBLIC_KEY
 from opi.forms.visualizers.fields.deployments import (
     BACKUP_DEPLOYMENT_NAME,
@@ -48,13 +48,14 @@ from opi.forms.visualizers.fields.services import (
     SERVICES,
 )
 from opi.forms.visualizers.fields.team import USERS_SEQUENCE
+from opi.forms.visualizers.providers import FilteredServiceOptionsProvider
 from opi.forms.visualizers.sections import FormSection, SummaryItem
 from opi.forms.visualizers.visualizer import EditableVisualizer
 from opi.services import RestoreMode
-from opi.services.catalog.base import ConfigLayer
-from opi.services.registry import deployment_component_service_visualizers, get_service
+from opi.services.catalog.base import ConfigLayer, Service, offers_component_checkbox
+from opi.services.registry import component_service_notices, deployment_component_service_visualizers, get_service
 from opi.services.services import ServiceAdapter, service_entry_name
-from opi.services.services_enums import ServiceType
+from opi.services.services_enums import ServiceKind, ServiceType
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -70,7 +71,12 @@ def _extract_services(data: dict[str, Any]) -> list[str]:
     return []
 
 
-def _service_component_layouts(slot: str | None = None) -> list[Any]:
+def _component_contributors() -> list[Service]:
+    """Every service, in ``config_component_order``."""
+    return sorted((get_service(service_type) for service_type in ServiceType), key=lambda s: s.config_component_order)
+
+
+def _service_component_layouts(slot: str | None = None, contributors: list[Service] | None = None) -> list[Any]:
     """The per-component layout nodes each service hooks into the component form, in registry
     order. A component-level service (metrics-scraper and the like) owns its fieldset through
     ``config_component_layout()`` instead of it being hand-authored in COMPONENTS_SECTION.
@@ -79,14 +85,11 @@ def _service_component_layouts(slot: str | None = None) -> list[Any]:
     its slots (``COMPONENT_IMAGE_SLOT``) and a service marks a layout node for one by
     setting ``slot=`` on it; a node without a slot keeps landing at the bottom, which
     is what ``slot=None`` (the default) collects. One node belongs to exactly one
-    place, so the two calls together still yield every node exactly once.
+    place, so the two calls together still yield every node exactly once. *contributors*
+    narrows it to those services.
     """
-    contributors = sorted(
-        (get_service(service_type) for service_type in ServiceType),
-        key=lambda s: s.config_component_order,
-    )
     nodes: list[Any] = []
-    for service in contributors:
+    for service in contributors if contributors is not None else _component_contributors():
         nodes.extend(node for node in service.config_component_layout() if getattr(node, "slot", None) == slot)
     return nodes
 
@@ -99,8 +102,6 @@ def _service_component_notices() -> list[Any]:
     disappears by itself. Separate from ``_service_component_layouts()``, which is the hook
     for CONFIGURATION and counts towards ``config_layers()``.
     """
-    from opi.services.registry import component_service_notices
-
     return [notice.editable.yaml_path.rsplit("/", 1)[-1] for notice in component_service_notices()]
 
 
@@ -533,6 +534,60 @@ SERVICES_EDIT_SECTION = FormSection(
     post_save_action="process_project",
     post_merge=_strip_removed_services_from_components,
 )
+
+
+def _component_services_visible(data: dict[str, Any]) -> bool:
+    """Whether the per-component picker has anything to offer for the selected services.
+
+    Asked of the provider the picker itself renders from, so the step appears exactly when
+    there is a box to tick.
+    """
+    return bool(FilteredServiceOptionsProvider(_extract_services(data)).get_options())
+
+
+def build_component_services_section(component_count: int) -> FormSection:
+    """The services-modal step that ticks the project's services per existing component.
+
+    Per component: the selection plus the fields and notices those services hook into the
+    component form, so a ticked service shows its configuration right away. Indexed per
+    component (``components[N]/...``) rather than one sequence over ``components``: a bare
+    ``components`` editable owns the whole list, and this step carries only part of it.
+    """
+    from opi.forms.editables.reindex import materialize_wildcard_visualizer
+
+    ticked = [
+        service
+        for service in _component_contributors()
+        if offers_component_checkbox(service) and service.definition.kind is not ServiceKind.SYSTEM
+    ]
+    per_component = [
+        dataclasses.replace(COMPONENT_NAME, readonly=True),
+        dataclasses.replace(COMPONENT_SERVICES, description="Vink aan welke services dit component gebruikt."),
+        *(vis for service in ticked for vis in service.config_component_visualizers()),
+        *component_service_notices(),
+    ]
+    child_layout = [
+        Fieldset(legend="Component", children=["name", "services"]),
+        *_service_component_notices(),
+        *_service_component_layouts(contributors=ticked),
+    ]
+    editables: list[EditableVisualizer] = []
+    layout: list[LayoutElement | str] = []
+    for index in range(component_count):
+        editables.extend(materialize_wildcard_visualizer(vis, index) for vis in per_component)
+        layout.extend(_prefix_layout_children(child_layout, f"components[{index}]"))
+
+    return FormSection(
+        section_id="component-services",
+        title="Componenten",
+        icon="puzzel",
+        description="Kies per component welke services het gebruikt",
+        visible=_component_services_visible,
+        editables=editables,
+        layout=layout,
+        post_save_action="process_project",
+    )
+
 
 # The sections available for detail-page editing: the edit-specific ones and the config
 # sections.

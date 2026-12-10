@@ -53,4 +53,5 @@ patches:
       # hebben geen admission-herschrijving en geen toegang tot rcr.
       - op: replace
         path: /spec/imageName
+        # renovate: datasource=docker depName=ghcr.io/cloudnative-pg/postgresql
         value: rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:18.6

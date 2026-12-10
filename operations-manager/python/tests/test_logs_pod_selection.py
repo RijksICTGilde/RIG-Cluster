@@ -24,7 +24,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opi.api.logs_router import get_component_pods, resolve_component_pods
+from opi.api.logs_router import component_container_names, get_component_pods, resolve_component_pods
 from opi.api.logs_websocket_router import logs_websocket_router
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.config import settings
@@ -46,10 +46,13 @@ EIGEN_POD = "pr-114-profielservice-58cb9567c5-9t87d"
 POD_VAN_EEN_COLLEGA = "pr-114-betaalservice-77d9f8b4c-mmmmm"
 
 
-def _pod(name: str, app: str, *, ready: bool = True, restarts: int = 0) -> dict[str, Any]:
+def _pod(
+    name: str, app: str, *, ready: bool = True, restarts: int = 0, containers: list[str] | None = None
+) -> dict[str, Any]:
     return {
         "name": name,
         "app": app,
+        "containers": containers or ["app"],
         "pod_template_hash": "58cb9567c5",
         "deleting": False,
         "ready": ready,
@@ -220,6 +223,170 @@ async def test_endpoint_lists_the_pods_with_the_source_registry_image():
             "has_previous_attempt": True,
         }
     ]
+    assert payload["containers"] == ["app"]
+
+
+@pytest.mark.asyncio
+async def test_endpoint_lists_the_sidecars_the_log_panel_may_offer():
+    """RC-565: the container picker fills itself with whatever comes back here."""
+    import json
+
+    with (
+        patch("opi.api.logs_router.get_user_service") as user_service,
+        patch("opi.api.logs_router.is_user_authorized_for_project", return_value=True),
+        patch(
+            "opi.api.logs_router.resolve_component_pods",
+            AsyncMock(
+                return_value=[_pod(EIGEN_POD, "pr-114-profielservice", containers=["app", "web-application-firewall"])]
+            ),
+        ),
+    ):
+        user_service.return_value.is_email_allowed.return_value = True
+        response = await get_component_pods(
+            _request("lid@rijksoverheid.nl"), PROJECT, deployment=DEPLOYMENT, component=COMPONENT
+        )
+
+    payload = json.loads(response.body)
+    assert payload["containers"] == ["app", "web-application-firewall"]
+
+
+# ---------------------------------------------------------------------------
+# RC-565: ``/api/logs/{project}``, the API-key-authenticated route. The same
+# guard as on the WebSocket, but without an exception here: a container this
+# component may not read yields no result instead of an error, because this
+# route loops over every component of the project.
+# ---------------------------------------------------------------------------
+
+API_KEY = "test-api-key"
+
+
+class _ProjectStoreWithAPIKey:
+    def __init__(self, data: dict[str, Any]) -> None:
+        project = MagicMock()
+        project.name = PROJECT
+        project.api_key = API_KEY
+        project.filename = f"{PROJECT}.yaml"
+        project.data = data
+        self._project = project
+
+    def get(self, project_name: str) -> Any:
+        return self._project if project_name == PROJECT else None
+
+
+def _logs_rest_client(allowed_containers: list[str] | None, log_lines: list[str] | None = None) -> Any:
+    """A client on the API-key route, with the container guard mocked on its answer.
+
+    ``resolve_component_containers`` has its own tests (via ``resolve_component_pods`` and
+    ``component_container_names``); this only measures what the ROUTE does with what that
+    function returns.
+    """
+    from opi.api.logs_router import logs_router
+
+    data = {
+        "deployments": [
+            {
+                "name": DEPLOYMENT,
+                "cluster": settings.CLUSTER_MANAGER,
+                "namespace": PROJECT,
+                "components": [{"reference": COMPONENT}],
+            }
+        ]
+    }
+    store = _ProjectStoreWithAPIKey(data)
+    kubectl = MagicMock()
+    kubectl.get_deployment_logs = AsyncMock(return_value=log_lines or ["line"])
+
+    app = FastAPI()
+    app.include_router(logs_router)
+    return (
+        TestClient(app),
+        patch.multiple(
+            "opi.api.logs_router",
+            get_project_store=MagicMock(return_value=store),
+            KubectlConnector=MagicMock(return_value=kubectl),
+            get_prefixed_namespace=MagicMock(side_effect=lambda cluster, ns: f"rig-{ns}"),
+            resolve_component_containers=AsyncMock(return_value=allowed_containers),
+        ),
+        patch("opi.http.auth.endpoint_util.get_project_store", return_value=store),
+        kubectl,
+    )
+
+
+def test_a_container_this_component_does_not_have_yields_no_result_for_it():
+    """No error, simply no line: the route loops over components."""
+    import json
+
+    client, router_patch, authz_patch, kubectl = _logs_rest_client(allowed_containers=["app"])
+
+    with router_patch, authz_patch:
+        response = client.get(
+            f"/api/logs/{PROJECT}",
+            params={"deployment": DEPLOYMENT, "component": COMPONENT, "container": "authorization-wall"},
+            headers={"X-API-Key": API_KEY},
+        )
+
+    payload = json.loads(response.text)
+    assert payload["results"] == []
+    kubectl.get_deployment_logs.assert_not_called()
+
+
+def test_a_container_without_any_allowed_list_yields_no_result_either():
+    """``resolve_component_containers`` returns ``None`` when the component does not exist
+    or runs on another cluster; that must not read as "everything is allowed"."""
+    import json
+
+    client, router_patch, authz_patch, kubectl = _logs_rest_client(allowed_containers=None)
+
+    with router_patch, authz_patch:
+        response = client.get(
+            f"/api/logs/{PROJECT}",
+            params={"deployment": DEPLOYMENT, "component": COMPONENT, "container": "web-application-firewall"},
+            headers={"X-API-Key": API_KEY},
+        )
+
+    payload = json.loads(response.text)
+    assert payload["results"] == []
+    kubectl.get_deployment_logs.assert_not_called()
+
+
+def test_a_sidecar_container_that_belongs_to_the_component_reaches_kubectl():
+    import json
+
+    client, router_patch, authz_patch, kubectl = _logs_rest_client(
+        allowed_containers=["app", "web-application-firewall"], log_lines=["hit: rule 932"]
+    )
+
+    with router_patch, authz_patch:
+        response = client.get(
+            f"/api/logs/{PROJECT}",
+            params={"deployment": DEPLOYMENT, "component": COMPONENT, "container": "web-application-firewall"},
+            headers={"X-API-Key": API_KEY},
+        )
+
+    payload = json.loads(response.text)
+    (result,) = payload["results"]
+    assert result["container"] == "web-application-firewall"
+    assert result["lines"] == ["hit: rule 932"]
+    assert kubectl.get_deployment_logs.call_args.kwargs["container"] == "web-application-firewall"
+
+
+def test_the_default_container_is_never_checked_against_the_allowed_list():
+    """``app`` is always allowed: the guard only applies to a container someone ASKS for."""
+    import json
+
+    client, router_patch, authz_patch, kubectl = _logs_rest_client(allowed_containers=None)
+
+    with router_patch, authz_patch:
+        response = client.get(
+            f"/api/logs/{PROJECT}",
+            params={"deployment": DEPLOYMENT, "component": COMPONENT},
+            headers={"X-API-Key": API_KEY},
+        )
+
+    payload = json.loads(response.text)
+    (result,) = payload["results"]
+    assert result["container"] == "app"
+    kubectl.get_deployment_logs.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +495,9 @@ def _client(stream_start: Any, toegestane_pods: list[dict[str, Any]]) -> Any:
             resolve_component_pods=AsyncMock(return_value=toegestane_pods),
         ),
         patch.object(KubectlConnector, "stream_deployment_logs", stream_start),
+        # Not mocking out the container check itself: it DERIVES its list from these pods,
+        # and that is exactly what is measured here.
+        patch("opi.api.logs_router.resolve_component_pods", AsyncMock(return_value=toegestane_pods)),
     )
 
 
@@ -336,9 +506,9 @@ URL = f"/api/logs/stream/{PROJECT}?deployment={DEPLOYMENT}&component={COMPONENT}
 
 def test_a_pod_that_is_not_this_components_starts_no_process(stream_start: Any):
     """De naam van een pod van een collega wordt geweigerd voordat kubectl iets ziet."""
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(f"{URL}&pod={POD_VAN_EEN_COLLEGA}") as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&pod={POD_VAN_EEN_COLLEGA}") as ws:
         bericht = ws.receive_json()
 
     assert bericht["type"] == "error"
@@ -347,9 +517,9 @@ def test_a_pod_that_is_not_this_components_starts_no_process(stream_start: Any):
 
 
 def test_a_valid_pod_is_followed_by_name(stream_start: Any):
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(f"{URL}&pod={EIGEN_POD}") as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&pod={EIGEN_POD}") as ws:
         assert ws.receive_json()["status"] == "connected"
         assert ws.receive_json()["status"] == "streaming"
 
@@ -359,9 +529,9 @@ def test_a_valid_pod_is_followed_by_name(stream_start: Any):
 
 
 def test_the_previous_attempt_is_requested_when_asked_for(stream_start: Any):
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(f"{URL}&pod={EIGEN_POD}&previous=true") as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&pod={EIGEN_POD}&previous=true") as ws:
         assert ws.receive_json()["status"] == "connected"
         assert ws.receive_json()["status"] == "streaming"
 
@@ -370,9 +540,9 @@ def test_the_previous_attempt_is_requested_when_asked_for(stream_start: Any):
 
 def test_without_a_pod_the_label_selector_stays(stream_start: Any):
     """Het gedrag van vandaag blijft het gedrag van vandaag."""
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(URL) as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(URL) as ws:
         assert ws.receive_json()["status"] == "connected"
         assert ws.receive_json()["status"] == "streaming"
 
@@ -381,9 +551,9 @@ def test_without_a_pod_the_label_selector_stays(stream_start: Any):
 
 def test_a_switch_to_a_foreign_pod_is_refused_and_starts_no_process(stream_start: Any):
     """Dezelfde grendel op switch: anders is een geopende verbinding de omweg eromheen."""
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(URL) as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(URL) as ws:
         ws.receive_json()
         ws.receive_json()
         stream_start.reset_mock()
@@ -396,9 +566,9 @@ def test_a_switch_to_a_foreign_pod_is_refused_and_starts_no_process(stream_start
 
 
 def test_a_switch_to_an_own_pod_restarts_the_stream_on_that_pod(stream_start: Any):
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
+    client, auth, kubectl, pods_lookup = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice")])
 
-    with auth, kubectl, client.websocket_connect(URL) as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(URL) as ws:
         ws.receive_json()
         ws.receive_json()
         stream_start.reset_mock()
@@ -427,10 +597,12 @@ def test_the_previous_attempt_actually_delivers_its_lines(stream_start: Any):
     process.stdout = _stdout_met(
         [b"ERROR Migration checksum mismatch for migration 4\n", b"FATAL Flyway validation failed, shutting down\n"]
     )
-    client, auth, kubectl = _client(stream_start, [_pod(EIGEN_POD, "pr-114-profielservice", ready=False, restarts=5)])
+    client, auth, kubectl, pods_lookup = _client(
+        stream_start, [_pod(EIGEN_POD, "pr-114-profielservice", ready=False, restarts=5)]
+    )
 
     regels = []
-    with auth, kubectl, client.websocket_connect(f"{URL}&pod={EIGEN_POD}&previous=true") as ws:
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&pod={EIGEN_POD}&previous=true") as ws:
         while len(regels) < 2:
             bericht = ws.receive_json()
             if bericht["type"] == "log":
@@ -497,3 +669,105 @@ def test_a_platform_admin_with_a_fresh_step_up_can_open_the_log_stream(stream_st
         assert ws.receive_json()["status"] == "streaming"
 
     stream_start.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# RC-565: the container choice. Same guard as on the pod, and for the same
+# reason: ``kubectl logs -c <name>`` does not look at which component a
+# container belongs to, so a name from the client is looked up first.
+# ---------------------------------------------------------------------------
+
+POD_WITH_SIDECARS = [_pod(EIGEN_POD, "pr-114-profielservice", containers=["app", "web-application-firewall"])]
+
+
+def test_the_container_list_leads_with_the_application_container():
+    """Even without pods: a component scaled to zero keeps the choice it had."""
+    assert component_container_names(POD_WITH_SIDECARS) == ["app", "web-application-firewall"]
+    assert component_container_names([]) == ["app"]
+
+
+def test_the_log_of_the_authorization_wall_is_not_offered():
+    """Measured on oauth2-proxy v7.7.1: the log names the full request URI, query string
+    included.
+
+    That carries values from visitors, so the container cannot be chosen. It is withheld
+    here and not only in the picker, because the server decides what may be read.
+    """
+    pods = [_pod(EIGEN_POD, "pr-114-profielservice", containers=["app", "authorization-wall"])]
+    assert component_container_names(pods) == ["app"]
+
+
+def test_the_sidecar_log_is_followed_by_container_name(stream_start: Any):
+    client, auth, kubectl, pods_lookup = _client(stream_start, POD_WITH_SIDECARS)
+
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&container=web-application-firewall") as ws:
+        assert ws.receive_json()["status"] == "connected"
+        assert ws.receive_json()["status"] == "streaming"
+
+    assert stream_start.call_args.kwargs["container"] == "web-application-firewall"
+
+
+def test_a_container_this_component_does_not_have_starts_no_process(stream_start: Any):
+    """An unknown name, and the name of a sidecar this component does not carry."""
+    client, auth, kubectl, pods_lookup = _client(stream_start, POD_WITH_SIDECARS)
+
+    for name in ("does-not-exist", "authorization-wall"):
+        with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&container={name}") as ws:
+            message = ws.receive_json()
+
+        assert message["type"] == "error", name
+        assert message["message"] == "Resource not found"
+    stream_start.assert_not_called()
+
+
+def test_a_switch_to_a_container_of_another_component_is_refused(stream_start: Any):
+    """Same guard on switch: otherwise an open connection is the way around it."""
+    client, auth, kubectl, pods_lookup = _client(stream_start, POD_WITH_SIDECARS)
+
+    with auth, kubectl, pods_lookup, client.websocket_connect(URL) as ws:
+        ws.receive_json()
+        ws.receive_json()
+        stream_start.reset_mock()
+
+        ws.send_json({"action": "switch", "component": COMPONENT, "container": "authorization-wall"})
+        message = ws.receive_json()
+
+    assert message["type"] == "error"
+    stream_start.assert_not_called()
+
+
+def test_a_switch_to_an_own_container_restarts_the_stream_on_it(stream_start: Any):
+    client, auth, kubectl, pods_lookup = _client(stream_start, POD_WITH_SIDECARS)
+
+    with auth, kubectl, pods_lookup, client.websocket_connect(URL) as ws:
+        ws.receive_json()
+        ws.receive_json()
+        stream_start.reset_mock()
+
+        ws.send_json({"action": "switch", "component": COMPONENT, "container": "web-application-firewall"})
+        assert ws.receive_json()["status"] == "switching"
+        streamed = ws.receive_json()
+
+    assert streamed["container"] == "web-application-firewall"
+    assert stream_start.call_args.kwargs["container"] == "web-application-firewall"
+
+
+def test_a_component_switch_falls_back_to_the_application_container(stream_start: Any):
+    """A container belongs to ONE component, like a pod does: the new component's sidecars
+    can be different ones, so a switch without a container name goes back to app."""
+    client, auth, kubectl, pods_lookup = _client(stream_start, POD_WITH_SIDECARS)
+
+    with auth, kubectl, pods_lookup, client.websocket_connect(f"{URL}&container=web-application-firewall") as ws:
+        ws.receive_json()
+        ws.receive_json()
+        stream_start.reset_mock()
+
+        with patch(
+            "opi.api.logs_websocket_router.get_project_store",
+            MagicMock(return_value=_project_store([COMPONENT, "betaalservice"])),
+        ):
+            ws.send_json({"action": "switch", "component": "betaalservice"})
+            assert ws.receive_json()["status"] == "switching"
+            assert ws.receive_json()["status"] == "streaming"
+
+    assert stream_start.call_args.kwargs["container"] == "app"

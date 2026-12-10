@@ -68,7 +68,7 @@ async def _delete_mark(headers: dict[str, str]) -> Any:
 async def _confirm_orphans(headers: dict[str, str]) -> Any:
     request = _request(headers, "/api/v2/admin/orphans/confirm")
     request.json = AsyncMock(return_value={"items": [{"type": "postgresql_database", "name": "ghost_db"}]})
-    rapport = {"databases": [], "minio_buckets": [], "keycloak_clients": []}
+    rapport = {"databases": [], "minio_buckets": [], "keycloak_realms": [], "keycloak_clients": []}
     with (
         patch.object(admin_module, "get_project_store", _leeg_project_store),
         patch("opi.jobs.service_orphan_sweep.sweep", AsyncMock(return_value=rapport)),
@@ -109,7 +109,7 @@ def _leesroutes() -> dict[str, Aanroep]:
             )
 
     async def _orphans(headers: dict[str, str]) -> Any:
-        rapport = {"databases": [], "minio_buckets": [], "keycloak_clients": []}
+        rapport = {"databases": [], "minio_buckets": [], "keycloak_realms": [], "keycloak_clients": []}
         with (
             patch.object(admin_module, "get_project_store", _leeg_project_store),
             patch("opi.jobs.service_orphan_sweep.sweep", AsyncMock(return_value=rapport)),

@@ -22,6 +22,9 @@ vars:
   ARGOCD_REPO: '{{default (printf "%s/../../../argo-cd" .ROOT_DIR) .ARGOCD_REPO}}'
   ARGOCD_SRC: '{{default (printf "%s/../../../argo-cd-rig-3.5.6" .ROOT_DIR) .ARGOCD_SRC}}'
   BRANCH: '{{default "rig/ns-sync-3.5.6" .BRANCH}}'
+  # De upstream-tag waarop de patchtak staat. Een nieuwe upstream vraagt een nieuwe tak,
+  # dus deze komt alleen op het dashboard (dependencyDashboardApproval in renovate.json).
+  # renovate: datasource=github-tags depName=argoproj/argo-cd
   BASE_TAG: '{{default "v3.5.6" .BASE_TAG}}'
 
   IMAGE_NAME: '{{default "argocd-rig" .IMAGE_NAME}}'

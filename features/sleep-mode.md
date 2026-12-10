@@ -230,6 +230,10 @@ de twee `zadctl service sleep-mode`-commando's waren onbruikbaar.
   even onbereikbare OPI geen wekker blijvend uitschakelt.
   Alleen een status die ná de wek-call is opgehaald telt mee, anders zou een poll die al
   onderweg was elke bezoeker opnieuw laten wekken.
+- **Een open tab valt terug na een verlopen wek** (RC-555). In `confirm` toont de pagina de
+  knop opnieuw, in `auto` herlaadt ze.
+- **`POST /__zad/wake` neemt alleen POST aan** (RC-555). `405` voor andere methoden; voorkomt
+  onbedoelde wakes via `<img src>`-tags.
 - **De wekker vraagt alleen door als er iemand wacht.** Zie de volgende sectie; dat is de
   reden dat een slapende deployment niet 28.800 statusverzoeken per dag kost.
 

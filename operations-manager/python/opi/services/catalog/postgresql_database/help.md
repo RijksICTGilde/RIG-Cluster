@@ -10,14 +10,17 @@ Een PostgreSQL-database voor je project. Standaard krijg je een eigen database o
 
 ## Gedeeld of een eigen cluster?
 
-In de configuratie kies je bij **scope** tussen **shared** (een database op de gedeelde server, de standaard) en **project** (een eigen databasecluster voor je project). Kies een eigen cluster als je extensies, een eigen image of SUPERUSER-rechten nodig hebt, of gescheiden wilt staan van andere projecten. Dat is hetzelfde resultaat als de aparte service **Namespace PostgreSQL Database**. In alle andere gevallen is gedeeld eenvoudiger en zuiniger.
+Bij het toevoegen kies je bij **Soort database** tussen **Gedeelde database** (een database op de gedeelde server van het platform, de standaard) en **Eigen databasecluster** (een eigen PostgreSQL-cluster in de namespace van je project). Kies een eigen cluster als je extensies, een eigen image of SUPERUSER-rechten nodig hebt, of gescheiden wilt staan van andere projecten; het kost dan wel quotum van je tenant. In alle andere gevallen is gedeeld eenvoudiger en zuiniger. Dat is hetzelfde resultaat als de aparte service **Namespace PostgreSQL Database**.
+
+De keuze ligt vast zodra de database er staat: overstappen tussen gedeeld en een eigen cluster is een migratie, geen bewerking. Bij een eigen cluster kies je ook de opslag; die kun je later alleen verhogen. Een eigen cluster draait op dit platform met een instance.
 
 ## Welke PostgreSQL-versie?
 
-Bij een gedeelde database kies je bij het toevoegen de versie: **17** of **18**. Elke versie
-staat op zijn eigen gedeelde server. Een nieuwe database krijgt de nieuwste versie die je
-clusters aanbieden. Daarna ligt de keuze vast: datamigratie vereist dump en restore.
-Kies je een eigen cluster, dan volgt de versie uit je `image`. Zie `features/postgresql-versie-kiezen.md`.
+Bij het toevoegen kies je de versie: **17** of **18**. Bij een gedeelde database bepaalt dat
+op welke gedeelde server je database komt; bij een eigen cluster het image van dat cluster.
+Een nieuwe database krijgt de nieuwste versie die je clusters aanbieden. Daarna ligt de keuze
+vast: datamigratie vereist dump en restore. Noemt je projectbestand zelf een `image`, dan
+wint dat image. Zie `features/postgresql-versie-kiezen.md`.
 
 ## Wat wordt er ingesteld?
 

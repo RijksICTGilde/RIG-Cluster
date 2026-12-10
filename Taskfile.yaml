@@ -10,6 +10,9 @@ version: '3'
 dotenv: ['.env', '.env-taskfile-{{.CLUSTER_TYPE}}', '{{if not .CLUSTER_TYPE}}.env-taskfile-current{{end}}']
 
 vars:
+  # De node-image van het sandboxcluster; gelijk aan bootstrap/sandbox/kind-config.yaml,
+  # wat tests/test_test_images_follow_pins.py afdwingt.
+  # renovate: datasource=docker depName=kindest/node extractVersion=^v(?<version>.+)$
   KIND_VERSION: 1.32.0
   # Cluster configuration - can be overridden by .env-taskfile-current or environment variables
   KIND_CLUSTER_NAME: '{{default "rig-sandbox" .KIND_CLUSTER_NAME}}'
@@ -131,9 +134,20 @@ tasks:
       - sh: command -v rsync
         msg: |
           🚨 rsync is not installed! sandbox:sync needs it. Install with 'brew install rsync' on MacOS or 'apt-get install rsync' on Linux.
-      - sh: command -v age-keygen
+      # age 1.3+: post-quantum key type (age-keygen -pq)
+      - sh: |
+          command -v age-keygen >/dev/null || exit 1
+          HUIDIG=$(age-keygen --version 2>/dev/null | tr -d 'v ')
+          [ "$(printf '%s\n1.3.0\n' "$HUIDIG" | sort -V | head -1)" = "1.3.0" ]
         msg: |
-          🚨 age is not installed! Install with 'brew install age' on MacOS or 'apt-get install age' on Linux.
+          🚨 age 1.3 or newer is required (age-keygen -pq, the post-quantum key type)! Install with 'brew install age' on MacOS, or download from https://github.com/FiloSottile/age on Linux.
+      # cargo 1.94+: builds the vendored pyrage
+      - sh: |
+          command -v cargo >/dev/null || exit 1
+          HUIDIG=$(cargo --version 2>/dev/null | cut -d' ' -f2)
+          [ "$(printf '%s\n1.94.0\n' "$HUIDIG" | sort -V | head -1)" = "1.94.0" ]
+        msg: |
+          🚨 cargo 1.94 or newer is required (it builds the vendored pyrage)! Install with 'brew install rustup' on MacOS or from https://rustup.rs on Linux, then 'rustup default 1.94.0'.
       - sh: command -v gpg
         msg: |
           gpg is not installed! Install with 'brew install gnupg' on MacOS or 'apt-get install gnupg' on Linux.
@@ -368,7 +382,7 @@ tasks:
 
         # Generate a new age key directly to {{.KEY_FILE}}
         echo "🔐 Generating new AGE key for SOPS encryption..."
-        age-keygen -o {{.KEY_FILE}}
+        age-keygen -pq -o {{.KEY_FILE}}
 
         # Extract the public key
         PUBLIC_KEY=$(sed -n '2p' {{.KEY_FILE}} | sed 's/# public key: //')
@@ -952,7 +966,7 @@ tasks:
           exit 0
         fi
 
-        echo "📦 Installing CloudNativePG operator v1.30.2..."
+        echo "📦 Installing CloudNativePG operator..."
         {{.KUBECTL}} apply --server-side -f https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.2.yaml
 
         echo ""
@@ -1679,6 +1693,155 @@ tasks:
           IMAGE_TAG: '{{.MC_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
+  test-web-application-firewall:
+    desc: "Toets ons WAF-image: geen waarde uit een verzoek in de log, en voor de applicatie alsof hij er niet is"
+    summary: |
+      Bouwt het image voor het eigen platform en start het in beide modi met de env van de
+      sidecar, onder een uid buiten het image in groep 0 zoals OpenShift dat doet, voor een
+      echo-app (images/web-application-firewall/smoke-echo.py).
+
+      Log: verzoeken die CRS-regels raken met een marker in elk veld waar een verzoek een
+      waarde meedraagt (smoke-requests.sh). Faalt als de marker in een logregel staat, of als
+      er geen treffer met regelnummer en veldnaam meer in de log komt.
+
+      Transparant: elk verzoek gaat rechtstreeks en via de WAF naar de app (smoke-transparency.sh).
+      Faalt als de app iets anders ontvangt of de client iets anders terugkrijgt, als de WAF op
+      meer dan zijn eigen poort luistert, of als een aanval in block geen 403 krijgt.
+
+      Alleen wat telt in de log: de conf-bestanden uit operations-manager/python/manifests/waf/
+      gaan mee zoals de sidecar ze mount. Faalt als een verzoek dat geen regel blokkeert een
+      logregel geeft, als een aanval niet precies een auditregel met 949110 geeft, of als een
+      blokkade van het image zelf (kapotte JSON, te veel argumenten) geen auditregel met zijn
+      eigen regelnummer geeft.
+    vars:
+      IMAGE: zad-web-application-firewall:smoke
+      CONTAINER: zad-waf-smoke
+      ECHO: zad-waf-smoke-echo
+      ECHO_IMAGE: python:3.14-alpine
+    cmds:
+      - defer: |
+          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
+          exit 0
+      - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
+      - |
+        set -eu
+        dir=images/web-application-firewall
+        for engine in DetectionOnly On; do
+          marker="ZADMARK$(date +%s)$$"
+          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1 || true
+          # docker cp into a created container: a bind mount does not work from a session that
+          # talks to the host's daemon, and a build FROM a local image not with every builder.
+          docker create --name {{.ECHO}} {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
+          docker cp "$dir/smoke-echo.py" {{.ECHO}}:/smoke-echo.py >/dev/null
+          docker start {{.ECHO}} >/dev/null
+          docker create --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
+            -e BACKEND=http://127.0.0.1:9000 -e MODSEC_RULE_ENGINE="$engine" \
+            -e MODSEC_AUDIT_LOG_PARTS=AHZ -e ACCESSLOG=/dev/null \
+            -e MODSEC_ARGUMENTS_LIMIT=10000 {{.IMAGE}} >/dev/null
+          docker cp operations-manager/python/manifests/waf/access-log-blocked-only.conf \
+            {{.CONTAINER}}:/etc/nginx/conf.d/zad-rate-limit.conf >/dev/null
+          docker cp operations-manager/python/manifests/waf/log-only-blocked.conf \
+            {{.CONTAINER}}:/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf >/dev/null
+          docker start {{.CONTAINER}} >/dev/null
+          docker cp "$dir/smoke-requests.sh" {{.CONTAINER}}:/tmp/smoke-requests.sh >/dev/null
+          docker cp "$dir/smoke-transparency.sh" {{.CONTAINER}}:/tmp/smoke-transparency.sh >/dev/null
+          tries=0
+          until docker exec {{.CONTAINER}} curl -s -o /dev/null http://127.0.0.1:8080/ 2>&1; do
+            tries=$((tries + 1))
+            if [ "$tries" -ge 30 ]; then docker logs {{.CONTAINER}} >&2; echo "$engine: de WAF komt niet op" >&2; exit 1; fi
+            sleep 1
+          done
+          # Een treffer onder de drempel (920350 op een IP als Host) mag niets opleveren.
+          before="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          for _ in 1 2 3 4 5 6 7 8 9 10; do
+            docker exec {{.CONTAINER}} curl -s -o /dev/null -H 'Host: 10.0.0.1' http://127.0.0.1:8080/
+          done
+          sleep 1
+          after="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          if [ "$before" != "$after" ]; then
+            echo "$engine: tien verzoeken zonder blokkade gaven $((after - before)) logregels" >&2
+            docker logs {{.CONTAINER}} 2>&1 | tail -n "$((after - before))" | cut -c1-300 >&2
+            exit 1
+          fi
+          echo "$engine: geen logregel voor een verzoek dat geen regel blokkeert"
+          # Een aanval: precies een auditregel, met de blokkadescore en de regels die bijdroegen.
+          docker exec {{.CONTAINER}} curl -s -o /dev/null 'http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E'
+          sleep 1
+          lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((after + 1))")"
+          if [ "$(echo "$lines" | wc -l | tr -d " ")" != 1 ]; then
+            echo "$engine: een aanval gaf $(echo "$lines" | wc -l) logregels in plaats van een" >&2
+            echo "$lines" | cut -c1-300 >&2
+            exit 1
+          fi
+          for rule in 949110 941100; do
+            echo "$lines" | grep -q "\"ruleId\":\"$rule\"" || { echo "$engine: regel $rule staat niet in de auditregel" >&2; exit 1; }
+          done
+          echo "$engine: een aanval geeft een auditregel met 949110 en de regels die bijdroegen"
+          # Een blokkade van het image zelf raakt geen anomaly score, en moet toch in de log
+          # staan: het regelnummer is wat disabled-rules nodig heeft.
+          docker exec {{.CONTAINER}} sh -c 'awk "BEGIN{s=\"\";for(i=0;i<10100;i++){s=s \"a\" i \"=1&\"} print s}" > /tmp/zad-args'
+          before="$(docker logs {{.CONTAINER}} 2>&1 | wc -l)"
+          json_code="$(docker exec {{.CONTAINER}} curl -s -o /dev/null -w '%{http_code}' \
+            -H 'Content-Type: application/json' --data '{broken' http://127.0.0.1:8080/)"
+          args_code="$(docker exec {{.CONTAINER}} curl -s -o /dev/null -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/x-www-form-urlencoded' --data-binary @/tmp/zad-args \
+            http://127.0.0.1:8080/)"
+          sleep 1
+          lines="$(docker logs {{.CONTAINER}} 2>&1 | tail -n "+$((before + 1))")"
+          if [ "$(echo "$lines" | wc -l | tr -d " ")" != 2 ]; then
+            echo "$engine: twee blokkades van het image gaven $(echo "$lines" | wc -l) logregels" >&2
+            echo "$lines" | cut -c1-300 >&2
+            exit 1
+          fi
+          for rule in 200002 200007; do
+            echo "$lines" | grep -q "\"ruleId\":\"$rule\"" || { echo "$engine: regel $rule staat niet in de log" >&2; exit 1; }
+          done
+          if [ "$engine" = "On" ] && { [ "$json_code" != "400" ] || [ "$args_code" != "400" ]; }; then
+            echo "$engine: het image weert deze verzoeken niet meer met een 400 ($json_code, $args_code)" >&2
+            exit 1
+          fi
+          echo "$engine: een blokkade van het image geeft een auditregel met zijn regelnummer"
+          echo "$engine: $(docker exec {{.CONTAINER}} sh /tmp/smoke-requests.sh "$marker")"
+          docker exec {{.CONTAINER}} sh /tmp/smoke-transparency.sh "$engine"
+          echo "$engine: voor de app alsof de WAF er niet is"
+          sleep 1
+          logs="$(docker logs {{.CONTAINER}} 2>&1)"
+          if echo "$logs" | grep -qi "$marker"; then
+            echo "$engine: een verzoekwaarde staat in de log:" >&2
+            echo "$logs" | grep -i "$marker" | cut -c1-300 >&2
+            exit 1
+          fi
+          echo "$logs" | grep -q '"ruleId":"942' || { echo "$engine: geen SQLi-treffer met regelnummer in de log" >&2; exit 1; }
+          echo "$logs" | grep -q '"data":"ARGS:password"' || { echo "$engine: de veldnaam staat niet meer in de log" >&2; exit 1; }
+          if [ "$engine" = On ]; then
+            reference="$(docker exec {{.CONTAINER}} cat /tmp/reference)"
+            echo "$logs" | grep -q "\"unique_id\":\"$reference\"" || { echo "$engine: de referentie van de 403 staat niet als unique_id in de log" >&2; exit 1; }
+          fi
+          echo "$engine: geen verzoekwaarde in $(echo "$logs" | wc -l | tr -d ' ') logregels"
+        done
+
+  publish-web-application-firewall:
+    desc: "Bouw en publiceer ons OWASP CRS-image naar GHCR (zie images/web-application-firewall/README.md)"
+    deps: [requirements-check]
+    vars:
+      WAF_VERSION:
+        sh: sed -n 's/^ARG WAF_VERSION=//p' images/web-application-firewall/Dockerfile | head -1
+      IMAGE_VERSION:
+        sh: scripts/calver-tag.sh images/web-application-firewall
+    preconditions:
+      - sh: 'case "{{.IMAGE_VERSION}}" in *-dirty) exit 1;; esac'
+        msg: "images/web-application-firewall heeft niet-gecommitte wijzigingen; commit eerst, de tag noemt de commit"
+    cmds:
+      - task: test-web-application-firewall
+      - task: docker-build-and-push
+        vars:
+          BUILD_CONTEXT: images/web-application-firewall
+          DOCKERFILE_PATH: Dockerfile
+          IMAGE_NAME: web-application-firewall
+          REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.WAF_VERSION}}-zad-{{.IMAGE_VERSION}}'
+          PLATFORMS: linux/amd64,linux/arm64
+
   publish-haproxy-redirect:
     desc: "Build and publish the haproxy-redirect image to GitHub Container Registry"
     deps: [requirements-check]
@@ -1774,6 +1937,24 @@ tasks:
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: zad-waker
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          PLATFORMS: linux/amd64,linux/arm64
+
+  publish-vault-login:
+    desc: "Build and publish the zad-vault-login (vault login step) image to GitHub Container Registry"
+    deps: [requirements-check]
+    vars:
+      # De tag die het manifest pint; verhoog hem daar voor een nieuwe versie.
+      VAULT_LOGIN_TAG:
+        sh: "sed -n 's#.*image: ghcr.io/minbzk/base-images/zad-vault-login:##p' infrastructure/bootstrap/infrastructure/openbao/controller/base/login-deployment.yaml"
+    cmds:
+      - task: docker-build-and-push
+        vars:
+          BUILD_CONTEXT: images/zad-vault-login
+          DOCKERFILE_PATH: Dockerfile
+          IMAGE_NAME: zad-vault-login
+          REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.VAULT_LOGIN_TAG}}'
+          EXTRA_TAG: latest
           PLATFORMS: linux/amd64,linux/arm64
 
   build-job-test-image:
@@ -3748,6 +3929,12 @@ tasks:
       - uv run pytest tests/ -m "wide and not requires_infra and not e2e" -v
     silent: false
 
+  render-vault-wall-signin:
+    desc: "Werk de gegenereerde inlogkaart van de vault-wall bij uit het sjabloon"
+    dir: operations-manager/python
+    cmds:
+      - uv run python -m opi.tools.render_vault_wall_signin --write
+
   test-changed:
     desc: "Toetsen die bij je wijzigingen horen (BASE= andere tak, default origin/main)"
     dir: operations-manager/python
@@ -4155,6 +4342,7 @@ tasks:
     vars:
       CNI: '{{default "kindnet" .CNI}}'
       NETPOL_CLUSTER: '{{default "rig-netpol-meting" .NETPOL_CLUSTER}}'
+      # renovate: datasource=github-tags depName=projectcalico/calico
       CALICO_VERSION: '{{default "v3.28.2" .CALICO_VERSION}}'
     preconditions:
       - sh: command -v envsubst
@@ -4858,7 +5046,7 @@ tasks:
         mkdir -p security
 
         echo "Generating new AGE key for sandbox SOPS encryption..."
-        age-keygen -o security/sandbox-key.txt
+        age-keygen -pq -o security/sandbox-key.txt
 
         PUBLIC_KEY=$(sed -n '2p' security/sandbox-key.txt | sed 's/# public key: //')
 
@@ -5487,6 +5675,37 @@ tasks:
 
         echo ""
         echo "Forgejo initialized with rig-admin/admin1234 and 4 repositories"
+    silent: true
+
+  sandbox:reset-vault:
+    desc: "Maak OpenBao op de sandbox leeg, zodat de zelf-initialisatie opnieuw draait"
+    preconditions:
+      - sh: '[ "{{.CLUSTER_TYPE}}" = "sandboxed-local" ]'
+        msg: "Alleen op sandboxed-local (nu: '{{.CLUSTER_TYPE}}'). Deze taak gooit de hele vault weg."
+    cmds:
+      - |
+        # Ook hier en niet alleen in preconditions: `task --force` slaat die over, en deze
+        # taak gooit de kluis van elk project weg.
+        if [ "{{.CLUSTER_TYPE}}" != "sandboxed-local" ]; then
+          echo "Alleen op sandboxed-local (nu: '{{.CLUSTER_TYPE}}')." >&2
+          exit 1
+        fi
+
+        echo "OpenBao leegmaken in {{.RIG_NAMESPACE}}..."
+        # De PVC eerst, de pod daarna: zolang de pod het volume mount blijft de PVC
+        # Terminating, en de StatefulSet zet pod en een verse PVC daarna zelf terug.
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} delete pvc data-openbao-0 --ignore-not-found --wait=false
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} delete pod openbao-0 --ignore-not-found
+
+        echo "Wachten tot OpenBao opnieuw geinitialiseerd en open is..."
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} wait --for=condition=Ready pod/openbao-0 --timeout=300s
+
+        # De bootstrap-stap heeft een token van de oude opslag; opnieuw starten laat hem
+        # meteen opnieuw toepassen in plaats van pas na zijn eigen interval.
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} rollout restart deployment/openbao-bootstrap
+        {{.SANDBOX_KUBECTL}} -n {{.RIG_NAMESPACE}} rollout status deployment/openbao-bootstrap --timeout=300s
+
+        echo "Klaar. De platforminstellingen staan weer, zonder handwerk in OpenBao."
     silent: true
 
   sandbox:sync:

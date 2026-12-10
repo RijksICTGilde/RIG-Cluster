@@ -38,12 +38,16 @@ _PREVIOUS_ATTEMPT_MISSING_MARKER = "previous terminated container"
 #: Pause between two probes of the background connection recovery.
 _CONNECTION_PROBE_SECONDS = 30.0
 
-#: What a label failure says when trying again will not help.
-_PERMANENT_LABEL_MARKERS = ("not found", "unable to recognize", "no matches for kind")
+#: What a failed label or restart says when trying again will not help.
+_PERMANENT_FAILURE_MARKERS = ("not found", "unable to recognize", "no matches for kind")
 
 #: Budget for the Capsule webhook of a namespace that was just created: its admin
 #: RoleBinding takes about a second to propagate and denies the apply until it has.
 _LABEL_RETRY_SECONDS = 3.0
+
+#: Budget for a restart the API server refuses for the moment. Short, because a user is
+#: waiting in the dialog for the answer.
+_RESTART_RETRY_SECONDS = 10.0
 
 #: Types left out of the ArgoCD-ownership inventory. Events are never applied by ArgoCD,
 #: so they carry no ownership mark, but a busy namespace holds thousands of them.
@@ -126,12 +130,12 @@ class KubectlExecutionError(Exception):
     """A kubectl command exited non-zero."""
 
 
-def _label_failure_is_transient(error: BaseException) -> bool:
-    """Whether a failed label apply is worth another attempt."""
+def _kubectl_failure_is_transient(error: BaseException) -> bool:
+    """Whether a failed kubectl write is worth another attempt."""
     if not isinstance(error, KubectlExecutionError | KubectlConnectionError):
         return False
     message = str(error).lower()
-    return not any(marker in message for marker in _PERMANENT_LABEL_MARKERS)
+    return not any(marker in message for marker in _PERMANENT_FAILURE_MARKERS)
 
 
 def _event_last_seen(event: dict[str, Any]) -> str:
@@ -1085,13 +1089,41 @@ class KubectlConnector:
                 _label,
                 _LABEL_RETRY_SECONDS,
                 f"labels on {resource_type}/{resource_name}",
-                retry_on=_label_failure_is_transient,
+                retry_on=_kubectl_failure_is_transient,
             )
         except (KubectlExecutionError, KubectlConnectionError) as e:
             logger.error(f"Failed to apply labels to {resource_type}/{resource_name}: {e}")
             return False
 
         logger.info(f"Successfully applied labels {description} to {resource_type}/{resource_name}")
+        return True
+
+    async def restart_deployment(self, deployment_name: str, namespace: str) -> bool:
+        """Roll the pods of one Deployment, as ``kubectl rollout restart`` does.
+
+        A transient refusal of the API server is tried again within
+        ``_RESTART_RETRY_SECONDS``; False when it keeps failing, so a caller never reports
+        a restart that did not happen.
+        """
+        args = ["rollout", "restart", "deployment", deployment_name, "-n", namespace]
+
+        async def _restart() -> None:
+            _stdout, stderr, code = await self._run_kubectl_command(args)
+            if code != 0:
+                raise KubectlExecutionError(stderr)
+
+        try:
+            await retry_on_connect_error(
+                _restart,
+                _RESTART_RETRY_SECONDS,
+                f"rollout restart of deployment/{deployment_name} in {namespace}",
+                retry_on=_kubectl_failure_is_transient,
+            )
+        except (KubectlExecutionError, KubectlConnectionError) as e:
+            logger.error(f"Failed to restart deployment/{deployment_name} in {namespace}: {e}")
+            return False
+
+        logger.info(f"Restarted deployment/{deployment_name} in {namespace}")
         return True
 
     async def apply_annotation_to_resource(
@@ -1130,16 +1162,19 @@ class KubectlConnector:
             logger.error(f"Error applying annotation to {resource_type}/{resource_name}: {e}")
             return False
 
-    async def get_deployment_logs(self, deployment_name: str, namespace: str, lines: int = 100) -> list[str]:
+    async def get_deployment_logs(
+        self, deployment_name: str, namespace: str, container: str, lines: int = 100
+    ) -> list[str]:
         """The last ``lines`` log lines of every pod of a deployment, empty on any failure.
 
         Through a label selector and not ``deployment/``, so this needs only the pods and
-        pods/log permissions and not get on the deployment.
+        pods/log permissions and not get on the deployment. The caller names the container,
+        because a pod with sidecars has more than one and kubectl would pick for us.
         """
         logger.debug(f"Getting logs for deployment {deployment_name} in namespace {namespace}")
 
         try:
-            args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}"]
+            args = ["logs", "-l", f"app={deployment_name}", "-c", container, "-n", namespace, f"--tail={lines}"]
             stdout, stderr, code = await self._run_kubectl_command(args)
 
             if code != 0:
@@ -1150,7 +1185,17 @@ class KubectlConnector:
             # No lines at all means there is no running container (a CrashLoopBackOff), and
             # then the previous attempt is what the reader wants.
             if not log_lines:
-                prev_args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}", "--previous"]
+                prev_args = [
+                    "logs",
+                    "-l",
+                    f"app={deployment_name}",
+                    "-c",
+                    container,
+                    "-n",
+                    namespace,
+                    f"--tail={lines}",
+                    "--previous",
+                ]
                 prev_stdout, _, prev_code = await self._run_kubectl_command(prev_args)
                 if prev_code == 0 and prev_stdout.strip():
                     log_lines = ["[previous container logs]"] + [
@@ -1226,6 +1271,8 @@ class KubectlConnector:
                     "-f",
                     "-l",
                     f"app={deployment_name}",
+                    "-c",
+                    container,
                     "-n",
                     namespace,
                     f"--tail={lines}",
@@ -1389,8 +1436,9 @@ class KubectlConnector:
         decided in one place above this connector.
 
         One dict per pod with ``name``, ``app`` (the component's unique name),
-        ``pod_template_hash``, ``deleting``, and from the ``app`` container's status
-        ``ready``, ``image``, ``restart_count``, ``started_at`` and ``has_previous_attempt``.
+        ``pod_template_hash``, ``deleting``, ``containers`` (every container of the pod, in
+        spec order) and from the ``app`` container's status ``ready``, ``image``,
+        ``restart_count``, ``started_at`` and ``has_previous_attempt``.
         Best-effort like the rest of this connector: a failing command or unparsable output
         logs and yields an empty list, never raises.
         """
@@ -1433,6 +1481,11 @@ class KubectlConnector:
                 "app": labels.get("app", ""),
                 "pod_template_hash": labels.get("pod-template-hash", ""),
                 "deleting": bool(metadata.get("deletionTimestamp")),
+                "containers": [
+                    spec_container["name"]
+                    for spec_container in (item.get("spec", {}) or {}).get("containers", []) or []
+                    if spec_container.get("name")
+                ],
                 "ready": False,
                 "image": "",
                 "restart_count": 0,

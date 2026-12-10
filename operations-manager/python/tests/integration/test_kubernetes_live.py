@@ -437,6 +437,27 @@ async def test_get_deployment_status_without_a_name_lists_the_whole_namespace(
     assert {status["name"] for status in await connector.get_deployment_status(NAMESPACE)} == {workload}
 
 
+async def test_restart_deployment_rolls_the_pod_template(
+    connector: KubectlConnector, kubectl: Kubectl, workload: str
+) -> None:
+    before = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+
+    assert await connector.restart_deployment(workload, NAMESPACE) is True
+
+    after = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+    assert after.get("kubectl.kubernetes.io/restartedAt") != before.get("kubectl.kubernetes.io/restartedAt")
+
+
+async def test_restart_deployment_answers_false_for_a_deployment_that_is_not_there(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.restart_deployment(f"{PREFIX}-absent", NAMESPACE) is False
+
+
 async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
     connector: KubectlConnector, workload: str
 ) -> None:
@@ -450,7 +471,7 @@ async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
 async def test_get_deployment_logs_returns_the_lines_the_container_wrote(
     connector: KubectlConnector, workload: str
 ) -> None:
-    regels = await connector.get_deployment_logs(workload, NAMESPACE, lines=5)
+    regels = await connector.get_deployment_logs(workload, NAMESPACE, APPLICATION_CONTAINER_NAME, lines=5)
 
     assert any(regel.startswith("regel ") for regel in regels), regels
     assert len(regels) <= 5
@@ -460,7 +481,7 @@ async def test_get_deployment_logs_is_empty_for_a_deployment_that_is_not_there(
     connector: KubectlConnector, namespaces: tuple[str, str]
 ) -> None:
     namespace, _ = namespaces
-    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace) == []
+    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace, APPLICATION_CONTAINER_NAME) == []
 
 
 async def test_stream_deployment_logs_keeps_handing_over_new_lines(connector: KubectlConnector, workload: str) -> None:

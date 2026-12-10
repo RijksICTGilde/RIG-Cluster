@@ -132,6 +132,51 @@ persoonsgegeven) en voor een service account. Het gebeurtenissenontwerp liet die
 leeg voor de projectsleutel, omdat die geen persoon droeg; sinds schemaversie 2.12 heeft
 elk project tokens per rol en kent elke ingang zijn actor.
 
+## Rijen buiten een verzoek
+
+Niet elke rij komt van een HTTP-verzoek. De reconciliation schrijft er zelf, voor elke
+echte handeling op een resource die voor verwijdering gemarkeerd staat
+(`features/service-orphan-reconciliation.md`): de nachtelijke run ruimt een achterstand
+van honderden resources op, en daarvan bleef eerst alleen een logregel over, die na de
+logretentie weg is.
+
+Drie uitkomsten, in `data.fields.outcome`:
+
+| outcome | wanneer | `severity` |
+|---|---|---|
+| `purged` | de resource is echt verwijderd | `informational` |
+| `unmarked` | de mark is weggehaald omdat de resource weer in gebruik is | `informational` |
+| `refused` | de purge is geweigerd of mislukt | `actionable` |
+
+De rij draagt `action` `platform.cleanup`, `resource_path`
+`marked-for-deletion/<mark-id>`, en in `data.fields` het resourcetype, de resourcenaam,
+het mark-id, het moment van markeren, de grace period van die run, de leeftijd van de
+mark in dagen, de uitkomst en de herkomst van de mark (`orphans/confirm` of
+`deployment-removal`). Verder NIETS uit de metadata van de mark: die van een
+`backup_data`-mark draagt een Kopia-wachtwoord.
+
+De samenvatting is een regel die een mens zonder uitleg leest:
+
+```
+toond-zrj/pr-252: database toond_zrj_pr_252 verwijderd na grace period van 7 dagen (gemarkeerd op 16-11-2026)
+toond-zrj/pr-252: mark op bucket toond-zrj-pr-252 weggehaald, weer in gebruik
+toond-zrj/pr-252: verwijderen van database toond_zrj_pr_252 geweigerd (actieve verbindingen)
+bouwm-75c: realm bouwm-75c-odcn-production was al weg, achtergebleven admin en platform-client verwijderd
+```
+
+De actor is die van de run: `scheduler/reconciliation` 's nachts, en de platformbeheerder
+die `POST /api/v2/admin/reconciliation/trigger` of `cleanup/trigger` aanriep.
+
+Wat GEEN rij geeft: een dry-run, en de "probeer het volgende nacht opnieuw"-gevallen
+(een gedeelde PostgreSQL die niet antwoordde, een ArgoCD-app die nog bestaat, een
+namespace waarin nog marks staan). Die veranderen niets en zouden elke nacht dezelfde
+rij opleveren. Het markeren zelf krijgt ook geen eigen rij: de handeling
+`deployment.delete` staat al in de audit.
+
+De schrijver is `record_mark_outcome` (`opi/services/mark_audit.py`), die de velden en de
+samenvatting opbouwt en ze aan `record_action` geeft. Een eigen samenvatting kan daar via
+`summary=`; zonder dat argument blijft de gegenereerde regel staan.
+
 ## Wat je ziet
 
 Op de projectpagina een tabblad **Audit** (`/projects/<naam>/audit`), achter

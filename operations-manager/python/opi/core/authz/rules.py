@@ -100,6 +100,19 @@ rule(
     ],
 )
 
+# Restarting the pods: same scopes as deleting, but it interrupts the application.
+# It touches no git and no project file.
+rule(
+    Action.DEPLOYMENT_RESTART,
+    label="Deployment herstarten",
+    section=DEPLOYMENTS,
+    grants=[
+        Grant(Role.DEVELOPER, NON_PRODUCTION),
+        Grant(Role.DEVELOPER_CI, NON_PRODUCTION),
+        Grant(Role.OPS, PRODUCTION, requires=STEP_UP),
+    ],
+)
+
 for _action, _label, _section in (
     (Action.DEPLOYMENT_IMAGE_REPLACE, "Image vervangen", DEPLOYMENTS),
     (Action.IMAGE_PUSH, "Image pushen", DATA),

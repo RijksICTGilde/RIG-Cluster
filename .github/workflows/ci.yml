@@ -14,19 +14,22 @@ permissions:
 # Tijdelijk op audit: in block weigert harden-runner ook toegestane domeinen
 # (step-security/harden-runner#708). Terug naar block zodra dat is opgelost.
 env:
+  # renovate: datasource=docker depName=ghcr.io/astral-sh/uv
+  UV_VERSION: '0.13.1'
   HARDEN_ENDPOINTS: |
     *.actions.githubusercontent.com:443
-    *.blob.core.windows.net:443
     agent.api.stepsecurity.io:443
     api.adoptium.net:443
     api.github.com:443
     archive.ubuntu.com:80
     astral.sh:443
     azure.archive.ubuntu.com:80
+    *.blob.core.windows.net:443
     codeload.github.com:443
     esm.ubuntu.com:443
     files.pythonhosted.org:443
     github.com:443
+    index.crates.io:443
     motd.ubuntu.com:443
     objects.githubusercontent.com:443
     pypi.org:443
@@ -36,6 +39,8 @@ env:
     repo1.maven.org:443
     results-receiver.actions.githubusercontent.com:443
     security.ubuntu.com:80
+    static.crates.io:443
+    static.rust-lang.org:443
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -53,17 +58,24 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         working-directory: operations-manager/python
         run: uv sync --all-groups
       # De secret-scan-hook roept age-keygen aan om een sleutelvormige string op geldigheid te
       # toetsen, net als de secret-scan-job in security.yml.
-      - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
+      # Niet uit apt: daar staat 1.1, en `age-keygen -pq` (het hybride post-quantum
+      # sleuteltype) bestaat vanaf 1.3.
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'age'
       - uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
 
   # De suite in vier delen naast elkaar; de job `test` hieronder voegt de dekking samen
@@ -86,34 +98,25 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync --all-groups
       # test_create_project_api genereert een echt SOPS/AGE-sleutelpaar; dat vereist
       # de age-keygen binary op de runner.
-      - name: Install age
-        run: sudo apt-get update && sudo apt-get install -y age
-      # Vastgepind op versie en checksum omdat een release-tag muteerbaar is.
-      - name: Install sops
-        run: |
-          curl -fsSLo /tmp/sops https://github.com/getsops/sops/releases/download/v3.13.3/sops-v3.13.3.linux.amd64
-          echo "e5bec3346a873ae91d871550f3e698c1aad962aff462a080e40f25fde17fef6b  /tmp/sops" | sha256sum -c -
-          chmod +x /tmp/sops
-          sudo mv /tmp/sops /usr/local/bin/sops
-          sops --version --disable-version-check
-      # test_keycloak_eigen_image en test_sandbox_build_push renderen overlays met een
-      # echte kustomize; zonder de binary slaan die toetsen stil over. Dezelfde versie als
-      # images/cmp-kustomize-sops/Dockerfile, checksum er ook uit.
-      - name: Install kustomize
-        run: |
-          curl -fsSLo "$RUNNER_TEMP/kustomize.tar.gz" "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize/v5.8.3/kustomize_v5.8.3_linux_amd64.tar.gz"
-          echo "cb9e31198d3f63b44848bd0afc4c8efc56e6cfef9c93a4a39a211940e6decd61  $RUNNER_TEMP/kustomize.tar.gz" | sha256sum -c -
-          tar xz -C "$RUNNER_TEMP" -f "$RUNNER_TEMP/kustomize.tar.gz"
-          sudo install -m 0755 "$RUNNER_TEMP/kustomize" /usr/local/bin/kustomize
-          kustomize version
+      # Niet uit apt: daar staat 1.1, en `age-keygen -pq` (het hybride post-quantum
+      # sleuteltype) bestaat vanaf 1.3.
+      # kustomize: test_keycloak_eigen_image en test_sandbox_build_push renderen overlays
+      # met een echte kustomize; zonder de binary slaan die toetsen stil over.
+      - uses: ./.github/actions/install-tools
+        with:
+          tools: 'age sops kustomize'
       # LOTC_STRICT=1 laat de componentlaag een onbekende ATTRIBUUTWAARDE weigeren (een
       # iconnaam die nergens op uitkomt, een literal buiten een enum) in plaats van hem
       # stil te renderen. Hier en niet in de productie-image: in CI hoort zo'n aanroep
@@ -146,7 +149,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: coverage-*
@@ -198,10 +205,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
       # Toetst of elke ASVS-eis een oordeel heeft, of elke genoemde toets bestaat, en of het
@@ -223,10 +234,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
       # Toetst op gaten (score H zonder toets), drift en dekking. Zie features/biv-inventaris.md.
@@ -247,10 +262,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7
         with:
-          version: "latest"
+          version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.14"
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: "1.94.0"
+          cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: |
           uv sync --all-groups

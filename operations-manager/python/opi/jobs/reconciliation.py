@@ -23,164 +23,24 @@ from opi.connectors.minio_mc import MinioConnector, create_minio_connector
 from opi.connectors.seaweedfs_shell import SeaweedfsConnector, create_seaweedfs_connector
 from opi.core.config import settings
 from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.services.audit import subject_of
+from opi.services.expected_resources import build_expected_resources
+from opi.services.mark_audit import record_mark_outcome, set_run
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.services.project_store import get_project_store
-from opi.utils.naming import (
-    generate_backup_prefix,
-    generate_bucket_name,
-    generate_database_name,
-    generate_minio_policy_name,
-    generate_minio_username,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from opi.connectors.postgres import PostgresConnector
-    from opi.services.project_file_handler import ProjectFileHandler
+    from opi.manager.keycloak_manager import RealmCleanupResult
 
 logger = logging.getLogger(__name__)
 
 
-_LEGACY_DB_ALIASES = {"database", "postgresql"}
-_LEGACY_MINIO_ALIASES = {"minio", "object-storage"}
-
 #: The resource types of seaweedfs-storage, in the order they have to go: first the
 #: permission, then the identity, then the data.
 _SEAWEEDFS_RESOURCE_TYPES = ("seaweedfs_policy", "seaweedfs_user", "seaweedfs_bucket")
-
-
-def _deployment_level_service_names(deployment: dict[str, Any]) -> set[str]:
-    """Service names from the deployment-level ``services`` block.
-
-    Both v1 projects and migrated v2 files carry these entries (they also
-    hold the database generation metadata). Entries are plain strings,
-    ``{reference: name, ...}`` dicts, or ``{name: {config}}`` dicts.
-    """
-    from opi.services.services import service_entry_name
-
-    names: set[str] = set()
-    services = deployment.get("services")
-    if not isinstance(services, list):
-        return names
-    for svc in services:
-        name = service_entry_name(svc)
-        if name is not None:
-            names.add(name)
-    return names
-
-
-def _deployment_uses(
-    handler: ProjectFileHandler,
-    project_data: dict[str, Any],
-    deployment: dict[str, Any],
-    service_types: list[str],
-    legacy_aliases: set[str],
-) -> bool:
-    """Check service usage via BOTH the catalog resolution and the deployment-level block.
-
-    The expected set must err on the inclusive side: a service missed here makes
-    a live resource look orphaned. ``deployment_uses_service`` resolves the
-    schema-v2 truth (components/helm-charts/helmfiles); the deployment-level
-    block covers v1 files and migration leftovers that are still authoritative
-    for generation metadata.
-    """
-    if _deployment_level_service_names(deployment) & (set(service_types) | legacy_aliases):
-        return True
-    return handler.deployment_uses_service(project_data, deployment.get("name", ""), service_types)
-
-
-def _build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, set[tuple[str, str]]]:
-    """Build a set of expected (resource_name, cluster) tuples from project YAML definitions.
-
-    Uses (resource_name, cluster) tuples instead of bare resource names to avoid
-    false matches when two clusters have resources with the same generated name.
-
-    Services are resolved the same way the delete flow does it
-    (``ProjectFileHandler.deployment_uses_service``: catalog components,
-    helm-charts, helmfiles) plus the deployment-level services block, so the
-    expected set works for v1, v2 and v2.2 project files alike.
-
-    Args:
-        project_yamls: List of parsed project YAML dicts.
-
-    Returns:
-        Dict mapping resource_type to a set of (resource_name, cluster) tuples.
-    """
-    from opi.services.project_file_handler import ProjectFileHandler
-    from opi.services.services import ServiceType
-
-    handler = ProjectFileHandler()
-    db_types = [ServiceType.POSTGRESQL_DATABASE.value, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value]
-    minio_types = [ServiceType.MINIO_STORAGE.value]
-    # Separate types next to minio's: both services name their bucket, identity and policy
-    # with the same functions, so only the resource type says where one lives.
-    seaweedfs_types = [ServiceType.SEAWEEDFS_STORAGE.value]
-
-    # keycloak_client is intentionally absent: it is only ever marked through
-    # the orphan-sweep confirm endpoint, which re-validates against a fresh sweep
-    # before marking, so it relies on that gate rather than the purge-time unmark
-    # re-protection that the resource types below get. Per-realm enumeration of
-    # the clients a project legitimately owns has no cheap source here.
-    expected: dict[str, set[tuple[str, str]]] = {
-        "postgresql_database": set(),
-        "postgresql_user": set(),
-        "minio_bucket": set(),
-        "minio_user": set(),
-        "minio_policy": set(),
-        "seaweedfs_bucket": set(),
-        "seaweedfs_user": set(),
-        "seaweedfs_policy": set(),
-        "backup_data": set(),
-    }
-
-    for project in project_yamls:
-        project_name = project.get("name", "")
-        for deployment in project.get("deployments", []):
-            deployment_name = deployment.get("name", "")
-            cluster = deployment.get("cluster", "")
-
-            if _deployment_uses(handler, project, deployment, db_types, _LEGACY_DB_ALIASES):
-                # The database name carries the clone/restore generation suffix
-                # (_vN); the username never does (see DatabaseManager). The
-                # generation is stored under whichever DB service the deployment
-                # uses — central (POSTGRESQL_DATABASE) or in-namespace
-                # (NAMESPACE_POSTGRESQL_DATABASE) — so resolve against both,
-                # otherwise a cloned namespace-postgres DB resolves to its base
-                # name and its live _vN database falls out of the expected set.
-                generation = handler.get_deployment_service_generation(
-                    project, deployment_name, ServiceType.POSTGRESQL_DATABASE.value
-                )
-                if generation is None:
-                    generation = handler.get_deployment_service_generation(
-                        project, deployment_name, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value
-                    )
-                db_name = generate_database_name(project_name, deployment_name, generation)
-                expected["postgresql_database"].add((db_name, cluster))
-                expected["postgresql_user"].add((generate_database_name(project_name, deployment_name), cluster))
-
-            if _deployment_uses(handler, project, deployment, minio_types, _LEGACY_MINIO_ALIASES):
-                expected["minio_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))
-                expected["minio_user"].add((generate_minio_username(project_name, deployment_name), cluster))
-                expected["minio_policy"].add((generate_minio_policy_name(project_name, deployment_name), cluster))
-
-            if _deployment_uses(handler, project, deployment, seaweedfs_types, set()):
-                expected["seaweedfs_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))
-                expected["seaweedfs_user"].add((generate_minio_username(project_name, deployment_name), cluster))
-                expected["seaweedfs_policy"].add((generate_minio_policy_name(project_name, deployment_name), cluster))
-
-            # Must match the resource name the marking side writes.
-            base_namespace = deployment.get("namespace", "")
-            if base_namespace and cluster:
-                from opi.core.cluster_config import get_prefixed_namespace
-                from opi.manager.backup.base import get_backup_bucket_name
-
-                namespace = get_prefixed_namespace(cluster, base_namespace)
-                backup_bucket = get_backup_bucket_name(project_name, cluster)
-                backup_prefix = generate_backup_prefix(cluster, namespace)
-                expected["backup_data"].add((f"{backup_bucket}/{backup_prefix}", cluster))
-
-    return expected
 
 
 async def cleanup_project(
@@ -203,6 +63,7 @@ async def cleanup_project(
     """
     if grace_period_days is None:
         grace_period_days = settings.DELETION_GRACE_PERIOD_DAYS
+    set_run(grace_period_days, dry_run)
 
     service = MarkedForDeletionService()
 
@@ -223,7 +84,7 @@ async def cleanup_project(
     # resource is back in the project YAMLs must never be purged.
 
     all_projects = get_project_store().get_all()
-    expected = _build_expected_resources([p.data for p in all_projects if p.data])
+    expected = build_expected_resources([p.data for p in all_projects if p.data])
 
     await _purge_marks(project_expired, service, results, dry_run, expected=expected)
 
@@ -267,6 +128,7 @@ async def _purge_marks(
                 )
                 if not dry_run:
                     await service.delete_mark(mark["id"])
+                    await record_mark_outcome(mark, "unmarked")
                 results["unmarked"].append(
                     {"type": mark["resource_type"], "name": mark["resource_name"], "cluster": mark["cluster"]}
                 )
@@ -338,10 +200,15 @@ async def _purge_marks(
             for mark in (m for m in seaweedfs_marks if m["resource_type"] == resource_type):
                 await _purge_seaweedfs_resource(seaweedfs_conn, mark, service, results, dry_run)
 
-    # Keycloak clients (confirmed orphans from the service-orphan sweep)
+    # Keycloak clients and realms (confirmed orphans from the service-orphan sweep). The
+    # client first: deleting the realm takes its clients with it.
     keycloak_client_marks = [m for m in marks if m["resource_type"] == "keycloak_client"]
     for mark in keycloak_client_marks:
         await _purge_keycloak_client(mark, service, results, dry_run)
+
+    keycloak_realm_marks = [m for m in marks if m["resource_type"] == "keycloak_realm"]
+    for mark in keycloak_realm_marks:
+        await _purge_keycloak_realm(mark, service, results, dry_run)
 
     # Backup data (Kopia snapshots)
     for mark in backup_marks:
@@ -375,9 +242,10 @@ async def reconcile(
     """
     if grace_period_days is None:
         grace_period_days = settings.DELETION_GRACE_PERIOD_DAYS
+    set_run(grace_period_days, dry_run)
 
     service = MarkedForDeletionService()
-    expected = _build_expected_resources(project_yamls)
+    expected = build_expected_resources(project_yamls)
 
     results: dict[str, Any] = {
         "purged": [],
@@ -402,6 +270,7 @@ async def reconcile(
             )
             if not dry_run:
                 await service.unmark_resource(rtype, rname, cluster)
+                await record_mark_outcome(mark, "unmarked")
             results["unmarked"].append({"type": rtype, "name": rname, "cluster": cluster})
 
     expired_marks = await service.get_expired_marks(grace_period_days)
@@ -473,6 +342,7 @@ async def _purge_postgres_database(
             )
             logger.warning(msg)
             results.setdefault("refused", []).append({"type": "postgresql_database", "name": db_name, "reason": msg})
+            await record_mark_outcome(mark, "refused", cause="active-connections")
             return
 
         if dry_run:
@@ -480,12 +350,14 @@ async def _purge_postgres_database(
         else:
             await connector.delete_database(db_name)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged PostgreSQL database: %s", db_name)
         results["purged"].append({"type": "postgresql_database", "name": db_name})
     except Exception as e:
         error_msg = f"Failed to purge PostgreSQL database '{db_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_postgres_user(
@@ -503,12 +375,14 @@ async def _purge_postgres_user(
         else:
             await connector.delete_user(username)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged PostgreSQL user: %s", username)
         results["purged"].append({"type": "postgresql_user", "name": username})
     except Exception as e:
         error_msg = f"Failed to purge PostgreSQL user '{username}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_seaweedfs_resource(
@@ -536,12 +410,14 @@ async def _purge_seaweedfs_resource(
         else:
             await delete_resource(resource_name)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged %s: %s", resource_type, resource_name)
         results["purged"].append({"type": resource_type, "name": resource_name})
     except Exception as e:
         error_msg = f"Failed to purge {resource_type} '{resource_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_minio_bucket(
@@ -560,12 +436,14 @@ async def _purge_minio_bucket(
         else:
             await connector.delete_bucket(alias, bucket_name, force=True)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged MinIO bucket: %s", bucket_name)
         results["purged"].append({"type": "minio_bucket", "name": bucket_name})
     except Exception as e:
         error_msg = f"Failed to purge MinIO bucket '{bucket_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_minio_user(
@@ -584,12 +462,14 @@ async def _purge_minio_user(
         else:
             await connector.delete_user(alias, username)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged MinIO user: %s", username)
         results["purged"].append({"type": "minio_user", "name": username})
     except Exception as e:
         error_msg = f"Failed to purge MinIO user '{username}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_minio_policy(
@@ -608,12 +488,14 @@ async def _purge_minio_policy(
         else:
             await connector.remove_policy(alias, policy_name)
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info("Purged MinIO policy: %s", policy_name)
         results["purged"].append({"type": "minio_policy", "name": policy_name})
     except Exception as e:
         error_msg = f"Failed to purge MinIO policy '{policy_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_keycloak_client(
@@ -639,6 +521,7 @@ async def _purge_keycloak_client(
         error_msg = f"Keycloak client mark '{client_id}' has no realm in metadata - cannot delete"
         logger.warning(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
         return
 
     try:
@@ -658,11 +541,91 @@ async def _purge_keycloak_client(
         if not deleted:
             logger.info("Keycloak client '%s' already gone from realm '%s'", client_id, realm)
         await service.delete_mark(mark["id"])
+        await record_mark_outcome(mark, "purged")
         results["purged"].append({"type": "keycloak_client", "name": client_id, "realm": realm})
     except Exception as e:
         error_msg = f"Failed to purge Keycloak client '{client_id}' in realm '{realm}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
+
+
+#: The leftovers of a realm cleanup, in the order the summary names them.
+_REALM_LEFTOVER_NAMES = {
+    "keycloak_user_deletion": "admin",
+    "keycloak_platform_client_deletion": "platform-client",
+}
+
+
+def _realm_purge_summary(mark: dict, realm: str, result: RealmCleanupResult) -> str | None:
+    """The summary of a realm purge that only had leftovers left to remove, else None.
+
+    A realm that disappeared earlier left its project admin in master and its platform
+    client behind, and no report shows those: the sweep only looks at realms.
+    """
+    realm_absent = any(
+        op["type"] == "keycloak_realm_deletion" and op["status"] == "not_found" for op in result.operations
+    )
+    leftovers = [
+        _REALM_LEFTOVER_NAMES[op["type"]]
+        for op in result.operations
+        if op["type"] in _REALM_LEFTOVER_NAMES and op["status"] == "success"
+    ]
+    if not realm_absent or not leftovers:
+        return None
+    subject = subject_of(mark.get("project_name"), mark.get("deployment_name")) or "platform"
+    return f"{subject}: realm {realm} was al weg, achtergebleven {' en '.join(leftovers)} verwijderd"
+
+
+async def _purge_keycloak_realm(
+    mark: dict,
+    service: MarkedForDeletionService,
+    results: dict[str, list],
+    dry_run: bool,
+) -> None:
+    """Purge a Keycloak realm that was confirmed via the orphan sweep.
+
+    Removes the realm, its admin in the master realm and its platform client, through the
+    same function the project-deletion flow uses. Platform and system realms are refused
+    here as well, so a mark on one of them can never take it down.
+    """
+    from opi.jobs.service_orphan_sweep import SKIPPED_REALMS, SYSTEM_REALMS
+
+    realm = mark["resource_name"]
+    project_name = mark["project_name"]
+    cluster = mark["cluster"]
+
+    if realm in SKIPPED_REALMS or realm in SYSTEM_REALMS or realm == settings.KEYCLOAK_DEFAULT_REALM:
+        msg = f"Refusing to purge Keycloak realm '{realm}': platform or system realm"
+        logger.warning(msg)
+        results.setdefault("refused", []).append({"type": "keycloak_realm", "name": realm, "reason": msg})
+        await record_mark_outcome(mark, "refused", cause="system-realm")
+        return
+
+    if dry_run:
+        logger.info("[DRY RUN] Would purge Keycloak realm: %s (project %s)", realm, project_name)
+        results["purged"].append({"type": "keycloak_realm", "name": realm})
+        return
+
+    from opi.manager.keycloak_manager import delete_project_realm_resources
+    from opi.utils.naming import generate_project_admin_username
+
+    result = await delete_project_realm_resources(
+        project_name=project_name,
+        cluster=cluster,
+        realm_name=realm,
+        admin_username=generate_project_admin_username(project_name, cluster),
+        keycloak_host=settings.KEYCLOAK_URL,
+    )
+    results["errors"].extend(result.errors)
+    if result.errors:
+        await record_mark_outcome(mark, "refused", cause="error")
+        return
+
+    # A realm that is already gone reached the goal state, so the mark goes with it.
+    await service.delete_mark(mark["id"])
+    await record_mark_outcome(mark, "purged", summary=_realm_purge_summary(mark, realm, result))
+    results["purged"].append({"type": "keycloak_realm", "name": realm})
 
 
 async def _purge_backup_data(
@@ -703,6 +666,7 @@ async def _purge_backup_data(
         )
         logger.warning(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
         return
 
     try:
@@ -712,6 +676,7 @@ async def _purge_backup_data(
             error_msg = f"Kopia CLI not available - cannot purge backup data for '{resource_name}'"
             logger.warning(error_msg)
             results["errors"].append(error_msg)
+            await record_mark_outcome(mark, "refused", cause="error")
             return
 
         repo_config = KopiaRepositoryConfig(
@@ -731,6 +696,7 @@ async def _purge_backup_data(
             logger.info("No snapshots found for '%s' - marking as purged", resource_name)
             if not dry_run:
                 await service.delete_mark(mark["id"])
+                await record_mark_outcome(mark, "purged")
             results["purged"].append({"type": "backup_data", "name": resource_name, "snapshots_deleted": 0})
             return
 
@@ -767,6 +733,7 @@ async def _purge_backup_data(
 
         if deleted_count == len(snapshots):
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             logger.info(
                 "Purged all %d backup snapshot(s) for '%s'",
                 deleted_count,
@@ -785,6 +752,7 @@ async def _purge_backup_data(
         error_msg = f"Failed to purge backup data for '{resource_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_pvc(
@@ -821,6 +789,7 @@ async def _purge_pvc(
         )
         logger.warning(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
         return
 
     try:
@@ -836,6 +805,7 @@ async def _purge_pvc(
             error_msg = f"Project '{project_name}' not found - cannot purge PVC manifest '{resource_name}'"
             logger.warning(error_msg)
             results["errors"].append(error_msg)
+            await record_mark_outcome(mark, "refused", cause="error")
             return
 
         async with ProjectManager(project_file_relative_path=f"projects/{project.filename}") as pm:
@@ -874,6 +844,7 @@ async def _purge_pvc(
             )
 
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             if removed:
                 logger.info("Purged PVC manifest: %s (project=%s)", resource_name, project_name)
 
@@ -883,6 +854,7 @@ async def _purge_pvc(
         error_msg = f"Failed to purge PVC manifest '{resource_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_deployment_manifests(
@@ -948,6 +920,7 @@ async def _purge_deployment_manifests(
                 resource_name,
             )
             await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
             results["purged"].append({"type": "deployment_manifests", "name": resource_name})
             return
 
@@ -967,6 +940,7 @@ async def _purge_deployment_manifests(
                     project_name,
                 )
                 await service.delete_mark(mark["id"])
+                await record_mark_outcome(mark, "purged")
                 results["purged"].append({"type": "deployment_manifests", "name": resource_name})
                 return
 
@@ -993,12 +967,14 @@ async def _purge_deployment_manifests(
                 logger.info("Deployment manifests already removed: %s", deployment_folder_path)
 
         await service.delete_mark(mark["id"])
+        await record_mark_outcome(mark, "purged")
         results["purged"].append({"type": "deployment_manifests", "name": resource_name})
 
     except Exception as e:
         error_msg = f"Failed to purge deployment manifests '{resource_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
 
 
 async def _purge_namespace(
@@ -1042,6 +1018,7 @@ async def _purge_namespace(
             else:
                 logger.info("Namespace '%s' was not found (already deleted)", namespace)
                 await service.delete_mark(mark["id"])
+            await record_mark_outcome(mark, "purged")
 
         results["purged"].append({"type": "namespace", "name": namespace})
 
@@ -1049,3 +1026,4 @@ async def _purge_namespace(
         error_msg = f"Failed to purge namespace '{namespace}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")

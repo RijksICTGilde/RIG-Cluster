@@ -69,6 +69,7 @@ class StepUpAction(StrEnum):
 
     PROJECT_DELETE = "project-delete"
     DEPLOYMENT_DELETE = "deployment-delete"
+    DEPLOYMENT_RESTART = "deployment-restart"
     COMPONENT_DELETE = "component-delete"
     MARKING_SET = "marking-set"
     CLEANUP_START = "cleanup-start"
@@ -107,6 +108,7 @@ class StepUpAction(StrEnum):
 _PHRASE = {
     StepUpAction.PROJECT_DELETE: "dit project te verwijderen",
     StepUpAction.DEPLOYMENT_DELETE: "deze deployment te verwijderen",
+    StepUpAction.DEPLOYMENT_RESTART: "deze deployment te herstarten",
     StepUpAction.COMPONENT_DELETE: "dit component te verwijderen",
     StepUpAction.MARKING_SET: "de OTAP-markering te zetten of te verlagen",
     StepUpAction.CLEANUP_START: "de opruiming te starten",
@@ -136,6 +138,9 @@ _PHRASE = {
 _REASON = {
     StepUpAction.PROJECT_DELETE: "het project '{doelwit}' heeft een deployment op productie",
     StepUpAction.DEPLOYMENT_DELETE: "de deployment '{doelwit}' staat op productie",
+    StepUpAction.DEPLOYMENT_RESTART: (
+        "de deployment '{doelwit}' staat op productie, en een herstart onderbreekt de applicatie even"
+    ),
     StepUpAction.COMPONENT_DELETE: "het component '{doelwit}' wordt gebruikt door een deployment op productie",
     StepUpAction.MARKING_SET: (
         "de markering van een deployment in '{doelwit}' verandert, en wie hem kan verlagen omzeilt elke productieregel"

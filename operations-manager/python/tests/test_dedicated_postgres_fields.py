@@ -15,8 +15,12 @@ import pytest
 from opi.forms.visualizers.bridge import editable_to_form_field
 from opi.forms.visualizers.providers import PostgresStorageSizeOptionsProvider
 from opi.services.catalog.namespace_postgres.visualizers import POSTGRESQL_STORAGE
-from opi.services.catalog.shared.postgres import DedicatedPostgresFields
-from opi.services.catalog.shared.postgres_settings import POSTGRES_RESOURCES, POSTGRES_STORAGE
+from opi.services.catalog.shared.postgres import (
+    DedicatedPostgresFields,
+    postgres_image_for_version,
+    postgres_image_major,
+)
+from opi.services.catalog.shared.postgres_settings import POSTGRES_INSTANCES, POSTGRES_RESOURCES, POSTGRES_STORAGE
 from opi.services.project_schema import ProjectIntegrityError
 from opi.services.project_validation import validate_project_structure, validate_service_configs
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
@@ -60,6 +64,39 @@ def test_een_lege_image_wordt_geweigerd() -> None:
         DedicatedPostgresFields(image="")
 
 
+# --- image per version (RC-550) -----------------------------------------------------
+
+
+def test_the_image_follows_the_template() -> None:
+    assert postgres_image_for_version("18") == "ghcr.io/cloudnative-pg/postgresql:18"
+    assert postgres_image_for_version("17") == "ghcr.io/cloudnative-pg/postgresql:17"
+
+
+@pytest.mark.parametrize(
+    ("image", "major"),
+    [
+        ("ghcr.io/cloudnative-pg/postgresql:17", "17"),
+        ("ghcr.io/cloudnative-pg/postgresql:17.11", "17"),
+        ("ghcr.io/cloudnative-pg/postgresql:18", "18"),
+        ("rcr.rijksapps.nl/cloudnative-pg/postgresql:17.11-10", "17"),
+    ],
+)
+def test_the_major_comes_from_the_tag(image: str, major: str) -> None:
+    assert postgres_image_major(image) == major
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "ghcr.io/cloudnative-pg/postgresql",  # no tag
+        "ghcr.io/cloudnative-pg/postgresql@sha256:" + "a" * 64,  # digest instead of a tag
+        "myregistry.example/custom-pg:stable",  # the tag says nothing about the major
+    ],
+)
+def test_a_tag_that_says_nothing_about_the_major_gives_none(image: str) -> None:
+    assert postgres_image_major(image) is None
+
+
 # --- storage: SPEELRUIMTE via config_settings --------------------------------------
 
 
@@ -94,6 +131,48 @@ def test_een_grotere_of_gelijke_storage_dan_de_vorige_versie_mag() -> None:
     vorige = _project({"storage": "1Gi"})
     asyncio.run(validate_project_structure(_project({"storage": "2Gi"}), previous=vorige))
     asyncio.run(validate_project_structure(_project({"storage": "1Gi"}), previous=vorige))
+
+
+# --- instances: upper bound of 1 (RC-550 decision 4) --------------------------------
+
+
+def test_one_instance_is_allowed() -> None:
+    validate_service_configs(_project({"instances": 1}))
+
+
+def test_two_instances_is_refused() -> None:
+    with pytest.raises(
+        ProjectIntegrityError, match="Een eigen databasecluster draait op dit platform met een instance"
+    ):
+        validate_service_configs(_project({"instances": 2}))
+
+
+def test_two_instances_is_also_refused_on_namespace_postgresql_database() -> None:
+    with pytest.raises(
+        ProjectIntegrityError, match="Een eigen databasecluster draait op dit platform met een instance"
+    ):
+        validate_service_configs(
+            {
+                "name": "proj",
+                "services": [{"name": _NS_PG, "config": {"instances": 2, "storage": "1Gi"}}],
+                "deployments": [{"name": "test", "cluster": "local", "services": [_NS_PG]}],
+            }
+        )
+
+
+def test_the_bound_explains_its_reason() -> None:
+    assert POSTGRES_INSTANCES.minimum == POSTGRES_INSTANCES.maximum == 1
+    assert POSTGRES_INSTANCES.reason
+    assert POSTGRES_INSTANCES.reason in POSTGRES_INSTANCES.latitude()
+
+
+def test_the_namespace_postgres_form_field_checks_the_same_bound() -> None:
+    """``POSTGRESQL_INSTANCES_EDITABLE`` used to run its own ``RangeValidator(1, 5)``;
+    since RC-550 it runs on the same declaration as the save."""
+    from opi.services.catalog.namespace_postgres.editables import POSTGRESQL_INSTANCES_EDITABLE
+
+    assert POSTGRESQL_INSTANCES_EDITABLE.validator.validate(1) == []
+    assert POSTGRESQL_INSTANCES_EDITABLE.validator.validate(2) != []
 
 
 # --- resources: SPEELRUIMTE via config_settings ------------------------------------
@@ -158,11 +237,12 @@ def test_de_keuzelijst_toont_de_maten_die_het_veld_toestaat() -> None:
 
 
 def test_een_opgeslagen_maat_boven_de_lijst_blijft_te_kiezen() -> None:
-    """De speelruimte loopt tot 20Gi en de lijst tot 1Gi, dus zonder deze regel biedt het
-    formulier een bestaand 2Gi-volume alleen krimp aan."""
-    veld = editable_to_form_field(POSTGRESQL_STORAGE, _ns_project("2Gi"), edit_mode=True)
-    assert veld.value == "2Gi"
-    assert {"value": "2Gi", "label": "2Gi (eigen waarde)"} in veld.options
+    """De speelruimte loopt tot 20Gi in stappen van ``SIZES``, maar een eerder opgeslagen
+    waarde die daar niet tussen staat (15Gi) moet toch te kiezen blijven, anders biedt het
+    formulier zo'n volume alleen krimp aan."""
+    veld = editable_to_form_field(POSTGRESQL_STORAGE, _ns_project("15Gi"), edit_mode=True)
+    assert veld.value == "15Gi"
+    assert {"value": "15Gi", "label": "15Gi (eigen waarde)"} in veld.options
 
 
 def test_wat_het_formulier_verstuurt_wordt_ook_opgeslagen() -> None:
@@ -171,7 +251,7 @@ def test_wat_het_formulier_verstuurt_wordt_ook_opgeslagen() -> None:
     Een select kan geen waarde versturen die hij niet aanbiedt: staat de opgeslagen maat
     niet in de lijst, dan verstuurt de browser de eerste optie. Dat was hier de kleinste.
     """
-    vorige = _ns_project("2Gi")
+    vorige = _ns_project("15Gi")
     veld = editable_to_form_field(POSTGRESQL_STORAGE, vorige, edit_mode=True)
     keuzes = [str(optie["value"]) for optie in veld.options]
     verstuurd = str(veld.value) if str(veld.value) in keuzes else keuzes[0]

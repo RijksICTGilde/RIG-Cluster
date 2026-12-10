@@ -94,11 +94,12 @@ data:
     # Geen REGISTRY_*: de registry-organisatie rig/zad is die van productie. Zonder
     # REGISTRY_URL staat de image-upload uit.
 
-    SLEEP_MODE_WAKER_IMAGE=rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-waker:latest
-
     # Registratie-endpoint voor Fundament-installaties (features/fundament-registratie.md).
     # Code, TransIP-token, client-secret en ACME-adres staan in de env-secret. De echte
     # Let's Encrypt: een installatie vertrouwt een certificaat van de staging niet.
     FUNDAMENT_REGISTRATION_ACME_DIRECTORY=https://acme-v02.api.letsencrypt.org/directory
     FUNDAMENT_REGISTRATION_SSO_CLIENT_ID=zad-fundament-fieldlab
     FUNDAMENT_REGISTRATION_SSO_DISCOVERY_URL=https://keycloak.rijksapp.nl/realms/rig-platform/.well-known/openid-configuration
+
+    # De nachtelijke reconciliation (03:00) verwijdert gemarkeerde resources na de grace period.
+    RECONCILIATION_DRY_RUN=false

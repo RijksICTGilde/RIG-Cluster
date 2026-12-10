@@ -29,15 +29,33 @@ spec:
           type: RuntimeDefault
       containers:
         - name: authorization-wall
-          image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1
+          image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
           args:
             - --provider=oidc
             - --oidc-issuer-url=$(OIDC_ISSUER_URL)
             - --client-id=$(OIDC_CLIENT_ID)
+            # De inlogstap EERST: oauth2-proxy registreert zijn upstreams in de volgorde
+            # van deze lijst, dus een specifiek pad moet voor de wortel staan. Een pad met
+            # een slash aan het eind is een prefix, zonder slash een exacte match: /zad/vault/
+            # is de knop op de projectpagina, /zad/vault het kale pad dat de uitlegpagina
+            # krijgt, /ui/vault/auth is waar de UI een lid met een verlopen token naartoe
+            # stuurt.
+            - --upstream=http://openbao-login/zad/vault/
+            - --upstream=http://openbao-login/zad/vault
+            - --upstream=http://openbao-login/ui/vault/auth
             # Zonder namespace: de wall staat in dezelfde namespace als OpenBao, en de
             # CMP zet die namespace per cluster. Een vaste FQDN zou op ODCN naar
             # rig-system wijzen, dat daar niet bestaat.
             - --upstream=http://openbao:8200
+            # Het id-token van Keycloak naar de upstream, als Authorization: Bearer. Dat is
+            # wat de inlogstap bij OpenBao inwisselt. Het gaat naar ELKE upstream, ook naar
+            # OpenBao zelf, en dat kan: de UI stuurt zijn eigen X-Vault-Token mee en die
+            # gaat voor (gemeten op 2.7.2, 09-12-2026).
+            - --pass-authorization-header=true
+            # Blijft aan (het is de standaard, maar de bedoeling moet zichtbaar zijn): zonder
+            # deze vlag kan een client zijn eigen Authorization-header naar de inlogstap
+            # smokkelen in plaats van het token dat de wall uitgeeft.
+            - --skip-auth-strip-headers=true
             - --http-address=0.0.0.0:4180
             - --redirect-url=$(WALL_URL)/oauth2/callback
             - --email-domain=*
@@ -53,12 +71,21 @@ spec:
             # een 401 te krijgen en geen redirect.
             - --api-route=^/v1/
             - --api-route=\.(css|js|mjs|map|json|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf|eot)$
-            - --skip-provider-button=false
+            # True, anders dan bij een project: een lid dat op "Vault openen" klikt gaat
+            # meteen naar Keycloak. De inlogkaart van ZAD hieronder is daarmee alleen nog
+            # wat je ziet na een fout of na het uitloggen.
+            - --skip-provider-button=true
+            # Dezelfde inlogkaart en foutpagina als de authorization wall van een project,
+            # uit hetzelfde sjabloon. Die ConfigMap is gegenereerd en staat in git naast dit
+            # manifest, dus de wall start ook als OPI niet draait; zie
+            # wall-signin-configmap.yaml en `task render-vault-wall-signin`.
+            - --custom-templates-dir=/etc/oauth2-proxy/templates
             - --insecure-oidc-allow-unverified-email=false
             - --scope=openid profile email
           env:
             # OPI maakt deze client aan in het realm waar ZAD op inlogt en schrijft dit
-            # Secret; zie VaultManager._ensure_platform_setup.
+            # Secret; zie ensure_platform_setup in opi/manager/vault_manager.py. Dit is het
+            # enige dat de wall nog van OPI nodig heeft.
             - name: OIDC_CLIENT_ID
               valueFrom:
                 secretKeyRef:
@@ -89,6 +116,10 @@ spec:
             # De eigen URL staat per cluster in de overlay.
             - name: WALL_URL
               value: https://vault.sandbox.rijksapp.dev
+          volumeMounts:
+            - name: oauth2-signin-templates
+              mountPath: /etc/oauth2-proxy/templates
+              readOnly: true
           ports:
             - containerPort: 4180
               name: http
@@ -120,3 +151,7 @@ spec:
               port: 4180
             initialDelaySeconds: 3
             periodSeconds: 30
+      volumes:
+        - name: oauth2-signin-templates
+          configMap:
+            name: openbao-wall-oauth2-signin

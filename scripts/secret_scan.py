@@ -58,6 +58,15 @@ SKIP_BINARY = "binary or media suffix"
 SKIP_TOO_LARGE = "larger than the size limit"
 SKIP_NOT_TEXT = "not UTF-8 text"
 SKIP_UNREADABLE = "not a readable file"
+SKIP_VENDORED_FIXTURE = "test fixture of a vendored dependency"
+
+#: Directories whose contents are a vendored dependency's OWN test fixtures. Upstream's published
+#: SSH test keys are private keys by shape, so every rule here fires on them, and they are nobody's
+#: credentials: they sit in a public repository and encrypt nothing of this platform. Skipped rather
+#: than baselined, because a baseline entry says "this was ours and is retracted".
+#: A path and not a pattern, and only the asset directory: vendored SOURCE is still scanned, so a
+#: key that lands in the code of a dependency is still a finding.
+VENDORED_FIXTURE_DIRECTORIES = ("operations-manager/python/vendor/pyrage/test/assets",)
 
 
 @dataclass(frozen=True)
@@ -94,6 +103,27 @@ class BaselineEntry:
     kind: str
 
 
+#: Prefix of a post-quantum private key. age-keygen parses these from 1.3 on; an older binary
+#: calls a real one "unknown type", which is a no that means "I cannot tell".
+PQ_KEY_MARKER = "AGE-SECRET-KEY-PQ-1"
+
+
+@cache
+def age_keygen_handles_pq() -> bool:
+    """Whether the age-keygen on PATH understands post-quantum keys (age 1.3 and up).
+
+    Asked by generating one rather than by parsing a version string. The key goes to stdout
+    and is discarded here.
+    """
+    process = subprocess.run(
+        ["age-keygen", "-pq"],  # noqa: S607
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return process.returncode == 0
+
+
 @cache
 def age_key_is_real(candidate: str) -> bool:
     """Whether ``age-keygen -y`` accepts this as a private key.
@@ -101,6 +131,10 @@ def age_key_is_real(candidate: str) -> bool:
     Cached, and that is what makes the history sweep finishable: one subprocess per DISTINCT
     candidate instead of one per occurrence. The history holds every old version of every test
     file, so the same handful of placeholders comes past thousands of times.
+
+    Raises:
+        RuntimeError: a post-quantum candidate on an age older than 1.3. That binary rejects
+            every PQ key, so answering False would hide a real one.
     """
     process = subprocess.run(
         ["age-keygen", "-y"],  # noqa: S607
@@ -109,7 +143,14 @@ def age_key_is_real(candidate: str) -> bool:
         text=True,
         check=False,
     )
-    return process.returncode == 0 and process.stdout.strip().startswith("age1")
+    if process.returncode == 0 and process.stdout.strip().startswith("age1"):
+        return True
+    if candidate.upper().startswith(PQ_KEY_MARKER) and not age_keygen_handles_pq():
+        raise RuntimeError(
+            "found a post-quantum AGE key candidate, but the age-keygen on PATH is older than "
+            "1.3 and cannot parse one. Upgrade age, otherwise this scan silently misses it."
+        )
+    return False
 
 
 #: The capture group the ``url-credential`` rule puts the password in, so ``findings_in`` can hand
@@ -159,7 +200,7 @@ def looks_like_a_real_url_credential(secret: str) -> bool:
 RuleSet = tuple[tuple[str, re.Pattern[str], str], ...]
 
 RULES: RuleSet = (
-    ("age-private-key", re.compile(rf"{AGE_KEY_MARKER}[A-Z0-9]{{50,}}"), "a valid AGE private key"),
+    ("age-private-key", re.compile(rf"{AGE_KEY_MARKER}(?:PQ-)?1[A-Z0-9]{{50,}}"), "a valid AGE private key"),
     ("github-pat", re.compile(r"\bghp_[A-Za-z0-9]{36,}\b"), "classic GitHub personal access token"),
     ("github-pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{50,}\b"), "fine-grained GitHub token"),
     ("github-token", re.compile(r"\b(?:gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b"), "GitHub OAuth/app/refresh token"),
@@ -325,6 +366,8 @@ def skip_reason(path: Path) -> str | None:
     The whole filter, in one place and with a reason attached, so ``report`` can name what it
     passed over.
     """
+    if any(part in path.as_posix() for part in VENDORED_FIXTURE_DIRECTORIES):
+        return SKIP_VENDORED_FIXTURE
     if path.suffix.lower() in SKIP_SUFFIXES:
         return SKIP_BINARY
     try:
@@ -346,7 +389,7 @@ class ScanResult:
     skipped: list[tuple[Path, str]]
 
     def skips_per_reason(self) -> dict[str, int]:
-        order = (SKIP_BINARY, SKIP_TOO_LARGE, SKIP_NOT_TEXT, SKIP_UNREADABLE)
+        order = (SKIP_BINARY, SKIP_TOO_LARGE, SKIP_NOT_TEXT, SKIP_UNREADABLE, SKIP_VENDORED_FIXTURE)
         counts = {reason: sum(1 for _path, why in self.skipped if why == reason) for reason in order}
         return {reason: count for reason, count in counts.items() if count}
 

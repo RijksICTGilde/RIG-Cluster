@@ -11,6 +11,7 @@ import pyrage
 import pytest
 from opi.core.metrics import _connector_subprocess_calls
 from opi.utils.age import (
+    _recipient_from_str,
     decrypt_age_block_to_bytes_sync,
     decrypt_age_content,
     decrypt_age_content_sync,
@@ -116,7 +117,7 @@ class TestUitwisselbaarMetHetBinary:
     def test_blok_uit_de_bibliotheek_opent_in_het_binary(self, age_keypair: tuple[str, str]) -> None:
         """De meting waar de versleutelkant later op kan rusten."""
         prive, publiek = age_keypair
-        blok = pyrage.encrypt(KLARE_TEKST.encode(), [pyrage.x25519.Recipient.from_str(publiek)])
+        blok = pyrage.encrypt(KLARE_TEKST.encode(), [_recipient_from_str(publiek)])
 
         gelezen = _binary_ontsleutelt(blok, prive)
         assert gelezen.returncode == 0, gelezen.stderr.decode()
@@ -196,6 +197,17 @@ class TestFoutgedrag:
 
         with pytest.raises(Exception, match="Age decryption failed"):
             await decrypt_age_content(blok, "AGE-SECRET-KEY-GEENGELDIGESLEUTEL")
+
+    @pytest.mark.asyncio
+    async def test_broken_post_quantum_key_fails_loudly(self, age_keypair: tuple[str, str]) -> None:
+        """RC-540: the PQ prefix dispatches to ``pyrage.pq.Identity.from_str``, which raises
+        its own ``IdentityError``; that has to be caught the same way as the classic one.
+        """
+        _private, public = age_keypair
+        block = _binary_versleutelt(KLARE_TEKST, public)
+
+        with pytest.raises(Exception, match="Age decryption failed"):
+            await decrypt_age_content(block, "AGE-SECRET-KEY-PQ-1GEENGELDIGESLEUTEL")
 
     @pytest.mark.asyncio
     async def test_ontbrekende_invoer_blijft_een_valuefout(self, age_keypair: tuple[str, str]) -> None:

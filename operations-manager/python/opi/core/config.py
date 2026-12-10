@@ -11,6 +11,7 @@ from pydantic_settings import BaseSettings
 # Initialize logging early to ensure it's available during config loading
 from opi.core.early_logging import initialize_logging  # noqa: F401 (side-effect import)
 from opi.core.logging_config import setup_logging
+from opi.core.platform_images import platform_image
 from opi.core.secret_key import generate_secret_key, validate_secret_key
 
 logger = logging.getLogger(__name__)
@@ -448,16 +449,25 @@ class Settings(BaseSettings):
     # Where the app finds its vault keys: one file per key with a subPath mount per key.
     # Never mount the directory itself, as that hides the service-account token.
     OPENBAO_SECRETS_PATH: str = "/run/secrets"
-    # The image the init container runs: OpenBao's own, for its ``bao`` CLI. Pinned, like
-    # every other image the platform runs, and the same version as the component itself.
-    OPENBAO_IMAGE: str = "openbao/openbao:2.7.2"
+    # The image the init container runs: OpenBao's own, for its ``bao`` CLI. The default
+    # is the catalog/vault/images.yaml entry; an overlay may still point it at a mirror.
+    OPENBAO_IMAGE: str = Field(default_factory=lambda: platform_image("openbao"))
 
-    # Lifetime of a token OpenBao hands out, for a person as well as for a pod. Short, so a
-    # member who leaves the project file loses access within this window.
+    # Lifetime of a token OpenBao hands out to a POD. Short, so a member who leaves the
+    # project file loses access within this window.
     OPENBAO_TOKEN_TTL: str = "1h"  # noqa: S105  # the lifetime of a token, not a secret
+    # Lifetime of a token OpenBao hands out to a PERSON. Equal to --cookie-expire on the
+    # authorization wall in front of the UI, because the UI does not renew a token after a
+    # page load (measured on 2.7.2, RC-562 B4): a shorter one would leave a member on an
+    # expired-token banner while the wall still lets them through. The two are pinned
+    # together by tests/test_vault_human_token_ttl.py.
+    OPENBAO_HUMAN_TOKEN_TTL: str = "10h"  # noqa: S105  # the lifetime of a token, not a secret
 
     # Database configuration
     DATABASE_HOST: str = "postgresql.kind"
+    # Settable so a rotation round can reach the database over a port-forward: in a cluster the
+    # service listens on 5432, on a workstation that port is often occupied (RC-540).
+    DATABASE_PORT: int = 5432
     DATABASE_NAME: str = "operations_manager"
     DATABASE_ADMIN_NAME: str = "postgres"
     DATABASE_ADMIN_PASSWORD: str = "changeMe123!"  # noqa: S105  # a dev default, overridden by the environment in a cluster
@@ -679,12 +689,10 @@ class Settings(BaseSettings):
     FEDERATION_REQUEST_TIMEOUT: int = 30
 
     # Backup configuration
-    # The image of the backup and restore pods, on digest so what runs is fixed. To raise it:
-    # publish with `task publish-backup-image` and put the new digest here. The sandbox sets
-    # it to :latest through its configmap, because there it is loaded into kind.
-    BACKUP_IMAGE: str = (
-        "ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c"
-    )
+    # The image of the backup and restore pods; the default is the catalog/platform/images.yaml
+    # entry. The sandbox sets it to :latest through its configmap, because there it is loaded
+    # into kind.
+    BACKUP_IMAGE: str = Field(default_factory=lambda: platform_image("rig-backup"))
     BACKUP_S3_ENDPOINT: str = "minio.rig-backup-destination.svc:9000"
     BACKUP_S3_BUCKET: str = "rig-backups"  # Fallback bucket when project context unavailable
     BACKUP_S3_BUCKET_MODE: str = "per-project"  # "single" = use BACKUP_S3_BUCKET, "per-project" = auto-generate
@@ -744,7 +752,7 @@ class Settings(BaseSettings):
     SLEEP_MODE_SWEEP_MINUTES: int = 30  # how often the sweeper checks deadlines
     SLEEP_MODE_PACE_SECONDS: int = 15  # delay between changed projects, to spread commits
     SLEEP_MODE_WAKING_TIMEOUT_MINUTES: int = 10  # revert a stuck `waking` back to `awake`
-    SLEEP_MODE_WAKER_IMAGE: str = "ghcr.io/minbzk/base-images/zad-waker:latest"
+    SLEEP_MODE_WAKER_IMAGE: str = Field(default_factory=lambda: platform_image("zad-waker"))
 
     # Ephemeral database console (on-request, auto-expiring web DB client).
     # OPI applies/removes these directly (outside git/ArgoCD); a reaper enforces
@@ -756,11 +764,9 @@ class Settings(BaseSettings):
     # Doing that within a minute instead of within a quarter buys nothing, and the
     # orphan-client GC calls Keycloak on every pass.
     DB_CONSOLE_REAP_INTERVAL_SECONDS: int = 900
-    # Tool images. Defaults are docker.io refs for local/dev; production overlays
-    # MUST override these with a mirror reachable on the cluster (e.g. rcr.rijksapps.nl),
-    # since docker.io/ghcr are blocked on ODCN.
-    DB_CONSOLE_PGWEB_IMAGE: str = "sosedoff/pgweb:0.16.2"
-    DB_CONSOLE_DBGATE_IMAGE: str = "dbgate/dbgate:6.6.1"
+    # Tool images; production overlays MUST point these at a mirror (e.g. rcr.rijksapps.nl).
+    DB_CONSOLE_PGWEB_IMAGE: str = Field(default_factory=lambda: platform_image("pgweb"))
+    DB_CONSOLE_DBGATE_IMAGE: str = Field(default_factory=lambda: platform_image("dbgate"))
 
     # TransIP DNS API, used to keep CAA records on the zones we administer.
     # Their presence is the on/off switch: without credentials the CAA reconciler

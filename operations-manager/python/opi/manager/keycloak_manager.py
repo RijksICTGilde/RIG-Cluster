@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -198,6 +199,118 @@ def find_realm_entry_for_cluster(
     expected_realm = generate_project_realm_name(project_name, cluster)
     realms = Project(project_data).get("services/keycloak/config/realms") or []
     return next((entry for entry in realms if entry.get("realm") == expected_realm), None)
+
+
+@dataclasses.dataclass
+class RealmCleanupResult:
+    """What the Keycloak side of a project-realm cleanup did.
+
+    ``ran`` is False when nothing was touched: the names did not derive from project and
+    cluster, or Keycloak was unreachable.
+    """
+
+    operations: list[dict[str, str]] = dataclasses.field(default_factory=list)
+    errors: list[str] = dataclasses.field(default_factory=list)
+    ran: bool = False
+
+
+async def delete_project_realm_resources(
+    project_name: str,
+    cluster: str,
+    realm_name: str,
+    admin_username: str,
+    keycloak_host: str,
+) -> RealmCleanupResult:
+    """Delete the Keycloak side of a project realm: the realm, its admin in the master realm
+    and its platform client in the RIG Platform realm.
+
+    Shared by the project-deletion flow and the reconciliation purge of a confirmed orphan
+    realm, so both delete exactly the same three things. Each step is independent: a failure
+    is recorded and the next step still runs, and a resource that is already gone is no
+    failure. An absent realm does not skip the other two: a realm that disappeared earlier
+    left its admin and its platform client behind, and no report shows those.
+    """
+    result = RealmCleanupResult()
+
+    expected_realm = generate_project_realm_name(project_name, cluster)
+    expected_admin = generate_project_admin_username(project_name, cluster)
+    if realm_name != expected_realm or admin_username != expected_admin:
+        # Only the realm and admin whose names derive from this project on this cluster
+        # may be deleted, whatever a config entry or a mark claims.
+        message = (
+            f"Refusing to clean up Keycloak realm '{realm_name}' with admin '{admin_username}' for "
+            f"project '{project_name}' on cluster '{cluster}': expected realm '{expected_realm}' "
+            f"and admin '{expected_admin}'"
+        )
+        logger.error(message)
+        result.errors.append(message)
+        return result
+
+    platform_client_id = generate_project_platform_client_id(project_name, cluster)
+
+    logger.info(f"Cleaning up project Keycloak realm {realm_name} for cluster {cluster}")
+
+    try:
+        keycloak = await create_keycloak_connector(
+            keycloak_url=keycloak_host,
+            admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
+            admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
+        )
+        result.ran = True
+
+        try:
+            # A realm that is already gone is no failure, like the steps below.
+            # realm_exists only reads a 404 as absent and raises on anything else.
+            if await keycloak.realm_exists(realm_name):
+                await keycloak.delete_realm(realm_name)
+                logger.info(f"Deleted project realm {realm_name}")
+                realm_status = "success"
+            else:
+                logger.info(f"Project realm {realm_name} not found")
+                realm_status = "not_found"
+            result.operations.append({"type": "keycloak_realm_deletion", "target": realm_name, "status": realm_status})
+        except Exception as e:
+            logger.exception(f"Failed to delete realm {realm_name}")
+            result.errors.append(f"Realm deletion: {e}")
+
+        try:
+            deleted = await keycloak.delete_user_by_username("master", admin_username)
+            if deleted:
+                logger.info(f"Deleted project admin {admin_username}")
+            else:
+                logger.info(f"Project admin {admin_username} not found")
+            result.operations.append(
+                {
+                    "type": "keycloak_user_deletion",
+                    "target": admin_username,
+                    "status": "success" if deleted else "not_found",
+                }
+            )
+        except Exception as e:
+            logger.exception(f"Failed to delete user {admin_username}")
+            result.errors.append(f"User deletion: {e}")
+
+        try:
+            deleted = await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, platform_client_id)
+            if deleted:
+                logger.info(f"Deleted platform client {platform_client_id}")
+            else:
+                logger.info(f"Platform client {platform_client_id} not found")
+            result.operations.append(
+                {
+                    "type": "keycloak_platform_client_deletion",
+                    "target": platform_client_id,
+                    "status": "success" if deleted else "not_found",
+                }
+            )
+        except Exception as e:
+            logger.exception("Failed to delete platform client")
+            result.errors.append(f"Platform client deletion: {e}")
+    except Exception as e:
+        logger.exception("Error during realm cleanup")
+        result.errors.append(f"Realm cleanup: {e}")
+
+    return result
 
 
 def find_realm_entry_for_admin(project_data: dict[str, Any], admin_username: str) -> dict[str, Any] | None:

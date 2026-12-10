@@ -11,6 +11,7 @@ from opi.forms.editables.converters import command_line_has_unbalanced_quote, sp
 from opi.services.catalog.config_settings import ConfigSetting, SettingError
 from opi.utils.env_vars import ENV_VAR_NAME_PATTERN, UPPERCASE_ENV_VAR_NAME_PATTERN
 from opi.utils.naming import CONTAINER_IMAGE_PATTERN, SCHEMA_POSTFIX_MAX_LENGTH, SCHEMA_POSTFIX_PATTERN
+from opi.utils.patterns import KUBERNETES_NAME_PATTERN
 from opi.utils.redirect_uris import REDIRECT_URI_MESSAGE, validate_redirect_uri
 from opi.utils.url_paths import normalize_logout_path, sanitize_path_value
 
@@ -171,12 +172,6 @@ class ComponentNameValidator:
         if context and value_str in context.get("existing_component_names", []):
             return [f"Er bestaat al een component met de naam '{value_str}'"]
         return []
-
-
-#: What a name that becomes part of a Kubernetes resource name may look like. A constant
-#: because a config model that accepts such a name has to judge it by the same rule as the
-#: form field does, and a regex restated next to it is a second rule that drifts.
-KUBERNETES_NAME_PATTERN = r"^[a-z]([-a-z0-9]*[a-z0-9])?$"
 
 
 class KubernetesNameValidator:

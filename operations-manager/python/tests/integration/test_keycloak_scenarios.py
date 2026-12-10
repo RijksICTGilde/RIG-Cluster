@@ -528,7 +528,6 @@ async def test_deleting_the_project_removes_the_realm_and_its_admin(
         cluster=CLUSTER,
         kc_config=kc_config,
         deletion_results=results,
-        only_if_present=True,
     )
 
     assert results["errors"] == []

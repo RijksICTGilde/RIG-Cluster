@@ -9,7 +9,7 @@ own service accounts, and an export that precedes a wipe and stops it on failure
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -23,17 +23,24 @@ from opi.manager.vault_manager import (
     _entity_name,
     _members_by_role,
     _pod_subjects,
+    _remove_clients_from_platform_realm,
+    _write_wall_secret,
 )
 from opi.services.catalog.vault.policies import (
     JWT_MOUNT,
     OIDC_MOUNT,
     OPERATIONS_MANAGER_ROLE,
     group_name,
+    legacy_pod_role_name,
     pod_policy_name,
     pod_role_name,
     policy_name,
 )
 from opi.services.services_enums import ServiceType
+from opi.utils.naming import SHARED_VAULT_SECRET_NAME
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 CLUSTER = "sandboxed-local"  # the only test cluster with an openbao block configured
 DISCOVERY_URL = "https://keycloak.test/realms/operations-manager/.well-known/openid-configuration"
@@ -60,13 +67,19 @@ class FakeConnector:
         self.deleted_policies: list[str] = []
         self.jwt_roles: dict[str, dict[str, Any]] = {}
         self.deleted_jwt_roles: list[str] = []
-        self.deleted_project_keys: list[str] = []
+        self.deleted_namespaces: list[str] = []
+        self.namespaces: set[str] = set()
+        #: Keys still under the prefix in root, and what the move out of it did with them.
+        self.deleted_keys: list[str] = []
         self.entities: dict[str, str] = {}
         self.aliases: list[tuple[str, str, str]] = []
         self.keys: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
         self.auth_mounts_enabled: list[str] = []
         self.auth_configs: dict[str, dict[str, Any]] = {}
+        self.auth_tunings: dict[str, dict[str, Any]] = {}
+        #: Keys a cas=0 write laid down, plus the ones it found already there.
+        self.created_keys: dict[str, dict[str, str]] = {}
 
     async def mount_accessor(self, mount: str) -> str:
         return f"accessor-{mount}"
@@ -74,6 +87,18 @@ class FakeConnector:
     async def ensure_auth_mount(self, mount: str, method: str) -> None:
         self.calls.append("ensure_auth_mount")
         self.auth_mounts_enabled.append(mount)
+
+    async def tune_auth_mount(self, mount: str, tuning: dict[str, Any]) -> None:
+        self.calls.append("tune_auth_mount")
+        self.auth_tunings[mount] = tuning
+
+    async def create_key_if_absent(self, project: str, key: str, data: dict[str, str]) -> bool:
+        self.calls.append("create_key_if_absent")
+        if key in self.keys:
+            return False
+        self.keys[key] = dict(data)
+        self.created_keys[key] = dict(data)
+        return True
 
     async def write_auth_config(self, mount: str, config: dict[str, Any]) -> None:
         self.calls.append("write_auth_config")
@@ -114,9 +139,20 @@ class FakeConnector:
     async def read_key(self, project: str, key: str) -> dict[str, Any]:
         return self.keys[key]
 
-    async def delete_project_keys(self, project: str) -> None:
-        self.calls.append("delete_project_keys")
-        self.deleted_project_keys.append(project)
+    async def delete_key(self, project: str, key: str) -> None:
+        self.calls.append("delete_key")
+        self.deleted_keys.append(key)
+        self.keys.pop(key, None)
+
+    async def ensure_project_namespace(self, project: str) -> None:
+        self.calls.append("ensure_project_namespace")
+        self.namespaces.add(project)
+
+    async def delete_project_namespace(self, project: str) -> None:
+        self.calls.append("delete_project_namespace")
+        self.deleted_namespaces.append(project)
+        self.namespaces.discard(project)
+        self.keys.clear()
 
 
 @pytest.fixture
@@ -164,12 +200,12 @@ class TestEnsurePlatformSetup:
         manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
         keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
-        manager._write_wall_secret = AsyncMock()  # type: ignore[method-assign]
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
 
@@ -181,12 +217,12 @@ class TestEnsurePlatformSetup:
         manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
         keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
-        manager._write_wall_secret = AsyncMock()  # type: ignore[method-assign]
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
             await manager._ensure_platform_setup(connector)
@@ -217,14 +253,14 @@ class TestEnsurePlatformSetup:
         manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
         keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
-        manager._write_wall_secret = AsyncMock()  # type: ignore[method-assign]
-        manager._remove_clients_from_platform_realm = AsyncMock()  # type: ignore[method-assign]
         other_discovery_url = "https://keycloak.test/realms/custom-realm/.well-known/openid-configuration"
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", other_discovery_url),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+            patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
 
@@ -238,14 +274,14 @@ class TestEnsurePlatformSetup:
         manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
         keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
-        manager._remove_clients_from_platform_realm = AsyncMock()  # type: ignore[method-assign]
         write_wall_secret = AsyncMock()
-        manager._write_wall_secret = write_wall_secret  # type: ignore[method-assign]
 
         with (
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
             patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
             patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", write_wall_secret),
+            patch("opi.manager.vault_manager._remove_clients_from_platform_realm", AsyncMock()),
         ):
             await manager._ensure_platform_setup(connector)
 
@@ -257,7 +293,6 @@ class TestEnsurePlatformSetup:
 
 class TestWriteWallSecret:
     async def test_the_rendered_secret_contains_the_issuer_url(self) -> None:
-        manager = VaultManager(project_manager=None)
         captured: dict[str, str] = {}
 
         async def _capture(file_path: str, **_: Any) -> None:
@@ -265,7 +300,7 @@ class TestWriteWallSecret:
 
         with patch("opi.manager.vault_manager.KubectlConnector") as kubectl_cls:
             kubectl_cls.return_value.apply_manifest = AsyncMock(side_effect=_capture)
-            await manager._write_wall_secret(
+            await _write_wall_secret(
                 "wall-client", "wall-secret", "https://keycloak.test/realms/operations-manager", "rig-system"
             )
 
@@ -275,11 +310,10 @@ class TestWriteWallSecret:
 
 class TestRemoveClientsFromPlatformRealm:
     async def test_it_removes_both_clients_from_the_platform_realm(self) -> None:
-        manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
 
         with patch("opi.manager.vault_manager.settings.KEYCLOAK_DEFAULT_REALM", "rig-platform"):
-            await manager._remove_clients_from_platform_realm(keycloak, "operations-manager")
+            await _remove_clients_from_platform_realm(keycloak, "operations-manager")
 
         removed = {call.args[1] for call in keycloak.delete_client_by_client_id.await_args_list}
         assert removed == {OIDC_CLIENT_ID, WALL_CLIENT_ID}
@@ -288,11 +322,10 @@ class TestRemoveClientsFromPlatformRealm:
 
     async def test_it_does_nothing_when_zad_itself_logs_in_on_the_platform_realm(self) -> None:
         """The platform realm would otherwise delete the very clients it just created."""
-        manager = VaultManager(project_manager=None)
         keycloak = AsyncMock()
 
         with patch("opi.manager.vault_manager.settings.KEYCLOAK_DEFAULT_REALM", "rig-platform"):
-            await manager._remove_clients_from_platform_realm(keycloak, "rig-platform")
+            await _remove_clients_from_platform_realm(keycloak, "rig-platform")
 
         keycloak.delete_client_by_client_id.assert_not_awaited()
 
@@ -328,38 +361,139 @@ class TestPodSubjects:
     def test_a_deployment_on_this_cluster_contributes_its_subject(self) -> None:
         data = {
             "name": "sample",
-            "deployments": [{"cluster": "sandboxed-local", "namespace": "sample"}],
+            "deployments": [{"name": "main", "cluster": "sandboxed-local", "namespace": "sample"}],
         }
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
             subjects = _pod_subjects(data)
-        assert subjects == {"system:serviceaccount:rig-sample:sample-sa"}
+        assert subjects == {"main": "system:serviceaccount:rig-sample:sample-sa"}
 
     def test_a_deployment_on_another_cluster_is_not_this_clusters_problem(self) -> None:
-        data = {"name": "sample", "deployments": [{"cluster": "odcn-production", "namespace": "sample"}]}
+        data = {"name": "sample", "deployments": [{"name": "main", "cluster": "odcn-production", "namespace": "x"}]}
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            assert _pod_subjects(data) == set()
+            assert _pod_subjects(data) == {}
 
     def test_a_deployment_without_a_namespace_contributes_nothing(self) -> None:
-        data = {"name": "sample", "deployments": [{"cluster": "sandboxed-local"}]}
+        data = {"name": "sample", "deployments": [{"name": "main", "cluster": "sandboxed-local"}]}
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            assert _pod_subjects(data) == set()
+            assert _pod_subjects(data) == {}
 
     def test_two_deployments_on_this_cluster_give_one_subject_each(self) -> None:
         """One project, two deployments on the manager's cluster: one subject per namespace,
-        both carrying the one project service account."""
+        both carrying the one project service account, and each under its own name."""
         data = {
             "name": "sample",
             "deployments": [
-                {"cluster": "sandboxed-local", "namespace": "one"},
-                {"cluster": "sandboxed-local", "namespace": "two"},
+                {"name": "one", "cluster": "sandboxed-local", "namespace": "one"},
+                {"name": "two", "cluster": "sandboxed-local", "namespace": "two"},
             ],
         }
         with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
             subjects = _pod_subjects(data)
         assert subjects == {
-            "system:serviceaccount:rig-one:sample-sa",
-            "system:serviceaccount:rig-two:sample-sa",
+            "one": "system:serviceaccount:rig-one:sample-sa",
+            "two": "system:serviceaccount:rig-two:sample-sa",
         }
+
+
+class TestTheLoginScreenOffersOneMethod:
+    """RC-557: the UI of OpenBao 2.7.2 cannot start an OIDC login by itself (its
+    ``startOIDCAuth`` hangs off the form's submit, nothing else calls it), so the least a
+    member should get is a screen without a choice to make: OIDC as the only visible
+    method, which is then also the preselected one."""
+
+    async def test_the_oidc_mount_is_the_only_one_the_login_screen_lists(self, connector: FakeConnector) -> None:
+        manager = VaultManager(project_manager=None)
+        keycloak = AsyncMock()
+        keycloak.create_oidc_client = AsyncMock(return_value={"clientId": "c", "secret": "s"})
+
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch("opi.manager.vault_manager.settings.OIDC_DISCOVERY_URL", DISCOVERY_URL),
+            patch("opi.manager.vault_manager.create_keycloak_connector", AsyncMock(return_value=keycloak)),
+            patch("opi.manager.vault_manager._write_wall_secret", AsyncMock()),
+        ):
+            await manager._ensure_platform_setup(connector)
+
+        assert connector.auth_tunings == {OIDC_MOUNT: {"listing_visibility": "unauth"}}
+
+
+class TestTheSecretsOfAProjectAreLaidDown:
+    """OpenBao knows no prefix that holds nothing, so without these the project's folder
+    would land on a 404 and a member would have to type a path. One shared secret plus one
+    per deployment of this cluster, and what a team put in one is never touched.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _this_cluster(self) -> Iterator[None]:
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            yield
+
+    def _with_deployments(self, *names: str, cluster: str = CLUSTER) -> dict[str, Any]:
+        return _project(deployments=[{"name": name, "cluster": cluster, "namespace": name} for name in names])
+
+    async def test_the_shared_secret_and_one_per_deployment(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, self._with_deployments("main", "test"), results)
+
+        assert sorted(connector.created_keys) == [SHARED_VAULT_SECRET_NAME, "main", "test"]
+
+    async def test_a_new_secret_is_empty(self, manager: VaultManager, connector: FakeConnector) -> None:
+        """An empty secret is accepted and lists in the folder (measured on OpenBao 2.7.2,
+        08-12-2026), so the team adds its first key without a placeholder in the way."""
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+
+        assert connector.created_keys["main"] == {}
+
+    async def test_a_deployment_on_another_cluster_gets_no_secret_here(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Every cluster has its own OpenBao, so its secrets are laid down by its own OPI."""
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, self._with_deployments("main", cluster="odcn-production"), results)
+
+        assert sorted(connector.created_keys) == [SHARED_VAULT_SECRET_NAME]
+
+    async def test_a_secret_the_team_filled_is_left_alone(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        connector.keys["main"] = {"API_KEY": "the-team-put-this-here"}
+        results: dict[str, Any] = {"operations": []}
+
+        await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+
+        assert "main" not in connector.created_keys
+        assert connector.keys["main"] == {"API_KEY": "the-team-put-this-here"}
+
+    async def test_a_secret_of_a_deployment_that_is_gone_is_reported_as_stale(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Its data stays (that is the team's), but its login has to go, and the caller
+        needs the name for that."""
+        connector.keys["weg"] = {"API_KEY": "x"}
+        results: dict[str, Any] = {"operations": []}
+
+        stale = await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+
+        assert stale == {"weg"}
+        assert "weg" not in connector.deleted_keys
+
+    async def test_a_secret_name_that_is_no_deployment_name_is_not_reported_as_stale(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """A member names a secret themselves, and the caller turns a stale name into a role
+        and a policy to delete, so a name no deployment could carry may not get there."""
+        connector.keys["Niet Goed"] = {"API_KEY": "x"}
+        results: dict[str, Any] = {"operations": []}
+
+        stale = await manager._ensure_secrets(connector, self._with_deployments("main"), results)
+
+        assert stale == set()
 
 
 class TestEntityName:
@@ -484,30 +618,65 @@ class TestEnsureHumanAccess:
 
 
 class TestEnsurePodAccess:
-    async def test_a_project_with_a_deployment_gets_a_jwt_role_bound_on_its_subject(
+    async def test_every_deployment_gets_its_own_role_and_policy(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        data = _project(deployments=[{"cluster": "sandboxed-local", "namespace": "sample"}])
+        data = _project(
+            deployments=[
+                {"name": "main", "cluster": CLUSTER, "namespace": "sample"},
+                {"name": "test", "cluster": CLUSTER, "namespace": "sample-test"},
+            ]
+        )
         results: dict[str, Any] = {"operations": []}
 
-        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            await manager._ensure_pod_access(connector, data, "sample", results)
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), results)
 
-        role = connector.jwt_roles[pod_role_name("sample")]
+        role = connector.jwt_roles[pod_role_name("sample", "main")]
         assert role["bound_claims"] == {"sub": ["system:serviceaccount:rig-sample:sample-sa"]}
-        assert pod_policy_name("sample") in connector.policies
+        assert role["token_policies"] == [pod_policy_name("sample", "main")]
+        assert pod_role_name("sample", "test") in connector.jwt_roles
 
-    async def test_a_project_with_no_deployments_on_this_cluster_has_its_role_removed(
+    async def test_the_policy_of_one_deployment_does_not_open_another(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        """Removing the last deployment must take the login away, not leave a stale role."""
+        data = _project(
+            deployments=[
+                {"name": "main", "cluster": CLUSTER, "namespace": "sample"},
+                {"name": "test", "cluster": CLUSTER, "namespace": "sample-test"},
+            ]
+        )
+
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
+
+        policy = connector.policies[pod_policy_name("sample", "main")]
+        assert "zad/sample/kv/data/main" in policy
+        assert f"zad/sample/kv/data/{SHARED_VAULT_SECRET_NAME}" in policy
+        assert "zad/sample/kv/data/test" not in policy
+
+    async def test_the_project_wide_role_of_the_previous_release_is_removed(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """It opened the whole folder, so leaving it behind would keep one deployment able
+        to read another's secret."""
+        data = _project(deployments=[{"name": "main", "cluster": CLUSTER, "namespace": "sample"}])
+
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
+
+        assert legacy_pod_role_name("sample") in connector.deleted_jwt_roles
+
+    async def test_a_deployment_that_is_gone_loses_its_login(
+        self, manager: VaultManager, connector: FakeConnector
+    ) -> None:
+        """Removing or renaming a deployment must take the login away, not leave a stale role."""
         data = _project(deployments=[])
-        results: dict[str, Any] = {"operations": []}
 
-        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "sandboxed-local"):
-            await manager._ensure_pod_access(connector, data, "sample", results)
+        with patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER):
+            await manager._ensure_pod_access(connector, data, {"weg"}, {"operations": []})
 
-        assert pod_role_name("sample") in connector.deleted_jwt_roles
+        assert pod_role_name("sample", "weg") in connector.deleted_jwt_roles
         assert "put_jwt_role" not in connector.calls
 
     async def test_no_cluster_configured_raises_not_configured(
@@ -518,7 +687,7 @@ class TestEnsurePodAccess:
             patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", "local"),
             pytest.raises(OpenBaoNotConfiguredError),
         ):
-            await manager._ensure_pod_access(connector, data, "sample", {"operations": []})
+            await manager._ensure_pod_access(connector, data, set(), {"operations": []})
 
 
 class TestDeleteResourcesForProject:
@@ -549,7 +718,7 @@ class TestDeleteResourcesForProject:
         async def _delete(project: str) -> None:
             events.append("delete")
 
-        connector.delete_project_keys = _delete  # type: ignore[method-assign]
+        connector.delete_project_namespace = _delete  # type: ignore[method-assign]
         with patch.object(manager, "_export_keys", AsyncMock(side_effect=_export)):
             await manager.delete_resources_for_project(_project())
 
@@ -565,14 +734,19 @@ class TestDeleteResourcesForProject:
 
         assert connector.calls == []
 
-    async def test_every_human_role_and_the_pod_role_are_removed(
+    async def test_every_human_role_and_every_pod_role_are_removed(
         self, manager: VaultManager, connector: FakeConnector
     ) -> None:
-        with patch.object(manager, "_export_keys", AsyncMock(return_value=0)):
-            await manager.delete_resources_for_project(_project())
+        data = _project(deployments=[{"name": "main", "cluster": CLUSTER, "namespace": "sample"}])
+        with (
+            patch("opi.manager.vault_manager.settings.CLUSTER_MANAGER", CLUSTER),
+            patch.object(manager, "_export_keys", AsyncMock(return_value=0)),
+        ):
+            await manager.delete_resources_for_project(data)
 
-        assert pod_role_name("sample") in connector.deleted_jwt_roles
-        assert pod_policy_name("sample") in connector.deleted_policies
+        assert pod_role_name("sample", "main") in connector.deleted_jwt_roles
+        assert pod_policy_name("sample", "main") in connector.deleted_policies
+        assert legacy_pod_role_name("sample") in connector.deleted_jwt_roles
         assert group_name("sample", _role("viewer")) in connector.deleted_groups
         assert policy_name("sample", _role("viewer")) in connector.deleted_policies
 

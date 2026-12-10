@@ -1,0 +1,75 @@
+# Sanitized copy of a real production project with its own cluster through the one
+# PostgreSQL service (`scope: project`), with extra schemas, an explicit image and
+# SUPERUSER. The other dedicated fixtures all use the legacy
+# `namespace-postgresql-database`, so this is the only one that replays the
+# `scope: project` branch of the config model and of the image/version guard: it names
+# no `version`, which is where every such file stood before the choice existed.
+schema-version: 2
+name: pocpl-0g8
+display-name: Proof of concept platform
+description: Project created via self-service portal
+
+users:
+  - email: team@rijksoverheid.nl
+    role: admin
+
+clusters:
+  - odcn-production
+
+services:
+  - publish-on-web
+  - postgresql-database:
+      config:
+        scope: project
+        image: ghcr.io/rijksictgilde/pocpl/postgresql-with-dictionaries:2026.10.01
+        instances: 1
+        storage: 5Gi
+        privileges:
+          - SUPERUSER
+        schemas:
+          - postfix: rapportage
+            description: Schema voor de rapportagemodule
+
+registries: []
+
+repositories:
+  - name: main-repo
+    url: https://github.com/RijksICTGilde/pocpl.git
+    username: git
+    password: base64+age:UExBQ0VIT0xERVJfUkVQT19QQVNTV09SRA==
+    branch: main
+    path: .
+    project_name: pocpl-0g8
+
+components:
+  - name: api
+    type: single
+    ports:
+      inbound: [8080]
+      outbound: [80, 443, 5432]
+    path:
+      - match: /api
+    uses-components: []
+    resources:
+      requests:
+        memory: 256Mi
+      limits:
+        memory: 256Mi
+    services:
+      - publish-on-web
+      - postgresql-database
+
+deployments:
+  - name: deployment-1
+    cluster: odcn-production
+    namespace: pocpl-0g8
+    repository: main-repo
+    subdomain: deployment-1
+    components:
+      - reference: api
+        image: ghcr.io/rijksictgilde/pocpl/api:2026.10.01
+
+config:
+  age-public-key: age1d489e9c48pmwam6603vecp7y29zz9fx5cgpe9uk6cu9l7asfzg9sx5s0tq
+  age-private-key: base64+age:UExBQ0VIT0xERVJfQUdFX1BSSVZBVEVfS0VZ
+  api-key: base64+age:UExBQ0VIT0xERVJfQVBJX0tFWQ==

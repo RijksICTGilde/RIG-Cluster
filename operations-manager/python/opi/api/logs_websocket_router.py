@@ -22,7 +22,12 @@ from prometheus_client.core import GaugeMetricFamily
 from starlette.websockets import WebSocketState
 from websockets.exceptions import ConnectionClosed
 
-from opi.api.logs_router import MAX_NAME_LENGTH, MAX_POD_NAME_LENGTH, resolve_component_pods
+from opi.api.logs_router import (
+    MAX_NAME_LENGTH,
+    MAX_POD_NAME_LENGTH,
+    resolve_component_containers,
+    resolve_component_pods,
+)
 from opi.connectors.kubectl import KubectlConnector, is_previous_attempt_missing
 from opi.core.cluster_config import get_prefixed_namespace
 from opi.core.config import settings
@@ -232,6 +237,32 @@ async def _pod_belongs_to_component(
     return any(candidate.get("name") == pod_name for candidate in pods)
 
 
+async def _container_belongs_to_component(
+    kubectl: KubectlConnector,
+    project_name: str,
+    deployment_name: str,
+    component: str,
+    container: str,
+) -> bool:
+    """Whether ``container`` is a container of this component's pods, and may be followed.
+
+    Same reason as :func:`_pod_belongs_to_component`: ``kubectl logs -c <name>`` does not
+    care which component the container belongs to, so the name is checked against the pods
+    of this project, deployment and component before it reaches the command. Applied on
+    ``switch`` too, because a container belongs to a component.
+    """
+    if not container or len(container) > MAX_NAME_LENGTH:
+        logger.warning("Rejecting container name of %d characters for %s", len(container), project_name)
+        return False
+    allowed = await resolve_component_containers(
+        kubectl,
+        project_name=project_name,
+        deployment_name=deployment_name,
+        component=component,
+    )
+    return bool(allowed) and container in allowed
+
+
 def _retrieve_done_task_exceptions(done: set[asyncio.Task[Any]]) -> None:
     """Consume the exception of every finished task, so asyncio does not log
     "Future exception was never retrieved" when the Task is garbage-collected.
@@ -254,6 +285,7 @@ async def stream_logs(
     project_name: str,
     deployment: str = Query(..., description="Deployment name"),
     component: str = Query(..., description="Component reference name"),
+    container: str = Query(APPLICATION_CONTAINER_NAME, description="Container within the pod"),
     lines: int = Query(250, description="Initial historical lines", ge=1, le=1000),
     pod: str | None = Query(None, description="One specific pod to follow, instead of every matching pod"),
     previous: bool = Query(False, description="Read the pod's previous attempt instead of the running container"),
@@ -266,7 +298,8 @@ async def stream_logs(
     interleaved, which is what made a crashing pod unreadable next to a serving one. A pod
     name from the client is never trusted: it is checked against the pods of this
     project/deployment/component before it reaches a kubectl command, because the namespace
-    holds the deployments of the whole team. ``previous`` only works together with ``pod``.
+    holds the deployments of the whole team. The same goes for ``container``, which is how
+    the log of a sidecar is read. ``previous`` only works together with ``pod``.
     """
     user_email: str | None = None
     process: asyncio.subprocess.Process | None = None
@@ -361,6 +394,13 @@ async def stream_logs(
                 await send_message(websocket, "error", message="Resource not found")
                 await websocket.close(code=4004)
                 return
+
+            if container != APPLICATION_CONTAINER_NAME and not await _container_belongs_to_component(
+                kubectl, project_name, deployment, component, container
+            ):
+                await send_message(websocket, "error", message="Resource not found")
+                await websocket.close(code=4004)
+                return
         else:
             # Ad-hoc run pod (database console / job): the `deployment` param is the
             # pod's `app` label. Only allow it if that pod is actually a run bundle
@@ -377,6 +417,8 @@ async def stream_logs(
             # validate a pod name against.
             pod = None
             previous = False
+            # An ad-hoc run bundle has no component to validate a container name against.
+            container = APPLICATION_CONTAINER_NAME
 
         await send_message(
             websocket,
@@ -392,6 +434,7 @@ async def stream_logs(
         # Shared between the tasks below.
         current_component = component
         current_k8s_name = k8s_deployment_name
+        current_container = container
         current_pod = pod
         current_previous = bool(pod and previous)
         sequence = 0
@@ -408,7 +451,7 @@ async def stream_logs(
         process = await kubectl.stream_deployment_logs(
             deployment_name=current_k8s_name,
             namespace=namespace,
-            container=APPLICATION_CONTAINER_NAME,
+            container=current_container,
             lines=lines,
             pod_name=current_pod,
             previous=current_previous,
@@ -471,7 +514,7 @@ async def stream_logs(
                 process = await kubectl.stream_deployment_logs(
                     deployment_name=current_k8s_name,
                     namespace=namespace,
-                    container=APPLICATION_CONTAINER_NAME,
+                    container=current_container,
                     lines=tail,
                     pod_name=current_pod,
                     previous=current_previous,
@@ -568,7 +611,7 @@ async def stream_logs(
                 new_process = await kubectl.stream_deployment_logs(
                     deployment_name=current_k8s_name,
                     namespace=namespace,
-                    container=APPLICATION_CONTAINER_NAME,
+                    container=current_container,
                     lines=0,
                     pod_name=current_pod,
                 )
@@ -706,7 +749,7 @@ async def stream_logs(
 
         async def handle_client_messages() -> None:
             nonlocal paused, current_component, process, sequence, current_k8s_name, running
-            nonlocal current_pod, current_previous
+            nonlocal current_pod, current_previous, current_container
 
             while running:
                 try:
@@ -746,6 +789,14 @@ async def stream_logs(
                             new_pod = None
                         else:
                             new_pod = current_pod
+                        # A container belongs to a component, like a pod does: a switch of
+                        # component without a container falls back to the application.
+                        if "container" in data:
+                            new_container = data["container"]
+                        elif component_changes:
+                            new_container = APPLICATION_CONTAINER_NAME
+                        else:
+                            new_container = current_container
                         new_previous = bool(data.get("previous", current_previous))
                         if new_component and len(new_component) > MAX_NAME_LENGTH:
                             logger.warning("Component name too long in switch request")
@@ -753,6 +804,9 @@ async def stream_logs(
                             continue
                         if new_pod is not None and not isinstance(new_pod, str):
                             await send_message(websocket, "error", message="Invalid pod name")
+                            continue
+                        if not isinstance(new_container, str):
+                            await send_message(websocket, "error", message="Invalid container name")
                             continue
 
                         if component_changes:
@@ -781,7 +835,11 @@ async def stream_logs(
                                 await send_message(websocket, "error", message="Component not found")
                                 continue
 
-                        elif new_pod == current_pod and new_previous == current_previous:
+                        elif (
+                            new_pod == current_pod
+                            and new_previous == current_previous
+                            and new_container == current_container
+                        ):
                             # Nothing changed: no switch, and no empty panel.
                             continue
 
@@ -794,7 +852,15 @@ async def stream_logs(
                             await send_message(websocket, "error", message="Resource not found")
                             continue
 
+                        # Same rule for the container name, for the same reason.
+                        if new_container != APPLICATION_CONTAINER_NAME and not await _container_belongs_to_component(
+                            kubectl, project_name, deployment, new_component, new_container
+                        ):
+                            await send_message(websocket, "error", message="Resource not found")
+                            continue
+
                         current_component = new_component
+                        current_container = new_container
                         current_k8s_name = generate_unique_name(deployment, current_component)
                         current_pod = new_pod
                         current_previous = bool(new_pod and new_previous)
@@ -813,6 +879,7 @@ async def stream_logs(
                                 status="streaming",
                                 message=f"Now streaming {new_pod or new_component}",
                                 component=new_component,
+                                container=current_container,
                                 pod=current_pod,
                                 previous=current_previous,
                             )

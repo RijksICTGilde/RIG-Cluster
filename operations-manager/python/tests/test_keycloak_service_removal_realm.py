@@ -131,7 +131,7 @@ def _fake_keycloak(keycloak: MagicMock) -> ExitStack:
     """Both connector factories: the manager imported it, the realm cleanup imports it late."""
     stack = ExitStack()
     for target in (
-        "opi.connectors.keycloak.create_keycloak_connector",
+        "opi.manager.keycloak_manager.create_keycloak_connector",
         "opi.manager.keycloak_manager.create_keycloak_connector",
     ):
         stack.enter_context(patch(target, AsyncMock(return_value=keycloak)))
@@ -182,7 +182,7 @@ class TestRemovedFromTheWholeProject:
 
         project_manager = FakeProjectManager(current)
         manager = DeleteProjectManager(project_manager)  # type: ignore[arg-type]
-        with patch("opi.connectors.keycloak.create_keycloak_connector", factory):
+        with patch("opi.manager.keycloak_manager.create_keycloak_connector", factory):
             await manager._cleanup_project_realm_if_keycloak_unused(
                 PROJECT, previous, current, {"service_results": [], "errors": []}
             )

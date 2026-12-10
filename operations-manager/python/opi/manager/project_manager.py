@@ -78,6 +78,8 @@ from opi.services.catalog.base import (
     SecretFileSpec,
 )
 from opi.services.deployment_order import order_deployments_by_clone_dependency
+from opi.services.expected_resources import build_expected_resources
+from opi.services.mark_audit import record_mark_outcome
 from opi.services.postgres_scope import postgres_version, project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_file_handler import (
@@ -1767,6 +1769,8 @@ class ProjectManager:
                         for provider in provisioning_services():
                             await provider.provision(provision_ctx)
 
+                    await self._unmark_provisioned_deployment(project_data, deployment)
+
             # Generate application manifests (including PVC) BEFORE setting clone status.
             # PVC clone relies on clone-from.status.completed being false to include dataSource.
             with rollout_phase(PHASE_GENERATE):
@@ -1861,6 +1865,44 @@ class ProjectManager:
             return False
         finally:
             self._process_run = None
+
+    async def _unmark_provisioned_deployment(self, project_data: dict[str, Any], deployment: dict[str, Any]) -> None:
+        """Drop the deletion marks of a deployment that has just been provisioned again.
+
+        Only the marks whose resource this project file claims again are dropped; anything
+        else is left to the reconciliation. A failing marks database is logged and not
+        raised: the provisioning itself succeeded, and the reconciliation unmarks later.
+        """
+        project_name = project_data.get("name", "")
+        deployment_name = deployment.get("name", "")
+        cluster = deployment.get("cluster", "")
+
+        try:
+            service = await marking_service()
+            if service is None:
+                return
+            marks = await service.get_marks_for_deployment(project_name, deployment_name, cluster)
+            if not marks:
+                return
+            expected = build_expected_resources([project_data])
+            for mark in marks:
+                if (mark["resource_name"], cluster) not in expected.get(mark["resource_type"], set()):
+                    continue
+                await service.unmark_resource(mark["resource_type"], mark["resource_name"], cluster)
+                await record_mark_outcome(mark, "unmarked")
+                logger.info(
+                    "Resource %s '%s' on cluster '%s' is provisioned again - unmarking",
+                    mark["resource_type"],
+                    mark["resource_name"],
+                    cluster,
+                )
+        except (SQLAlchemyError, OSError, asyncpg.exceptions.PostgresError, asyncpg.exceptions.InterfaceError) as e:
+            logger.warning(
+                "Could not drop the deletion marks of deployment '%s' in project '%s': %s",
+                deployment_name,
+                project_name,
+                e,
+            )
 
     async def _record_reconciliation(
         self,

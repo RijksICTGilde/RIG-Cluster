@@ -41,19 +41,42 @@ def get_global_private_key() -> str:
     return cast("str", settings.SOPS_AGE_PRIVATE_KEY)
 
 
+#: Prefix of a post-quantum recipient (hybrid ML-KEM-768 + X25519). A classic one starts
+#: with ``age1``, so this has to be tested first: ``age1pq1`` also starts with ``age1``.
+PQ_RECIPIENT_PREFIX = "age1pq1"
+
+#: Prefix of a post-quantum identity. The classic form is ``AGE-SECRET-KEY-1``.
+PQ_IDENTITY_PREFIX = "AGE-SECRET-KEY-PQ-1"
+
+
+def _recipient_from_str(public_key: str) -> Any:  # noqa: ANN401  # pyrage ships no stubs
+    """The recipient for a public key, post-quantum or classic, chosen on its prefix."""
+    module = pyrage.pq if public_key.startswith(PQ_RECIPIENT_PREFIX) else pyrage.x25519
+    return module.Recipient.from_str(public_key)
+
+
+def _identity_from_str(private_key: str) -> Any:  # noqa: ANN401  # pyrage ships no stubs
+    """The identity for a private key, post-quantum or classic, chosen on its prefix.
+
+    Case-insensitive: bech32 allows either case, and only age itself writes upper case.
+    """
+    module = pyrage.pq if private_key.upper().startswith(PQ_IDENTITY_PREFIX) else pyrage.x25519
+    return module.Identity.from_str(private_key)
+
+
 def _encrypt_in_process(plain_content: str, public_key: str) -> str:
     """Not byte-identical to the age binary (it is not deterministic) but readable by it."""
-    recipient = pyrage.x25519.Recipient.from_str(public_key.strip())
+    recipient = _recipient_from_str(public_key.strip())
     return pyrage.encrypt(plain_content.encode(), [recipient], armored=True).decode("utf-8").strip()
 
 
 def generate_age_key_pair() -> tuple[str, str]:
-    """A fresh AGE key pair as ``(private_key, public_key)``, generated in process.
+    """A fresh post-quantum AGE key pair as ``(private_key, public_key)``, generated in process.
 
     No ``age-keygen`` and no tempfile: the private key is never written to disk, and the
     call does not hold the event loop while a process starts.
     """
-    identity = pyrage.x25519.Identity.generate()
+    identity = pyrage.pq.Identity.generate()
     return str(identity), str(identity.to_public())
 
 
@@ -71,7 +94,7 @@ def _decrypt_block(encrypted_content: str, private_key: str) -> str:
     if not encrypted_content or not private_key:
         raise ValueError("Missing encrypted content or private key for decryption")
     try:
-        identity = pyrage.x25519.Identity.from_str(private_key.strip())
+        identity = _identity_from_str(private_key.strip())
         return pyrage.decrypt(encrypted_content.strip().encode(), [identity]).decode("utf-8").strip()
     except (pyrage.DecryptError, pyrage.IdentityError, UnicodeDecodeError) as e:
         raise AgeDecryptionError(f"Age decryption failed: {e}") from e

@@ -89,3 +89,18 @@ def base_image_from_dockerfile(dockerfile: str | Path) -> str:
     if not froms:
         raise ValueError(f"{dockerfile} heeft geen FROM")
     return froms[-1]
+
+
+def declared_platform_image(name: str) -> str:
+    """The image a service declares in its own `images.yaml`, read from disk.
+
+    Past the autouse fixture that renders test versions: a harness that really starts the
+    container needs the reference the platform deploys, not `v0.0.0-test`.
+    """
+    for path in sorted((REPO_ROOT / "operations-manager/python/opi/services/catalog").glob("*/images.yaml")):
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            key, separator, reference = line.partition(":")
+            if separator and key.strip() == name:
+                return reference.strip()
+    raise ValueError(f"geen images.yaml declareert '{name}'")

@@ -63,7 +63,7 @@ def app_database_url(scheme: str, ssl_param: str) -> str:
 
     return (
         f"{scheme}://{settings.DATABASE_APP_USER}:{settings.database_app_password}"
-        f"@{settings.DATABASE_HOST}:5432/{settings.DATABASE_NAME}"
+        f"@{settings.DATABASE_HOST}:{settings.DATABASE_PORT}/{settings.DATABASE_NAME}"
         f"?{ssl_param}={settings.DATABASE_SSLMODE}"
     )
 

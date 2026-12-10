@@ -64,7 +64,8 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # and this filter runs synchronously on the event loop. Whitespace, ``=`` and ``'``
     # exclude one another, so backtracking can never produce a match here.
     (re.compile(r"(?i)(password\s*+=?\s*+)'[^']*'"), rf"\1'{_REDACTED}'"),
-    (re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]+"), f"AGE-SECRET-KEY-{_REDACTED}"),
+    # Both key types: the classic AGE-SECRET-KEY-1 and the post-quantum AGE-SECRET-KEY-PQ-1.
+    (re.compile(r"AGE-SECRET-KEY-(?:PQ-)?1[0-9A-Z]+"), f"AGE-SECRET-KEY-{_REDACTED}"),
     # An API token (RC-322): ``zad_`` plus 43 url-safe characters. The 40 is below the 43
     # of ``secrets.token_urlsafe(32)``, so a truncated value falls in as well.
     (re.compile(r"zad_[A-Za-z0-9_-]{40,}"), f"zad_{_REDACTED}"),

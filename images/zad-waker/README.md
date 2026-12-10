@@ -45,7 +45,7 @@ Supplied by the waker ConfigMap (`<unique_name>-waker-config`) and Secret
 | `GET /__zad/healthz` | Always `200` (liveness/startup) |
 | `GET /__zad/ready` | `200` while the app is not back, `503` once it is (so the waker leaves the EndpointSlice). Returns to `200` when the app sleeps again |
 | `GET /__zad/status` | JSON `{state, title, description, mode, elapsed}` |
-| `POST /__zad/wake` | Start the wake (idempotent, single-flight). `403` in `manual` mode |
+| `POST /__zad/wake` | Start the wake (idempotent, single-flight). `403` in `manual` mode. `405` for other methods |
 | `GET /__zad/assets/<hash>/...` | The embedded NLDD files, cached forever. Served in every mode, counts as no visit and wakes nothing |
 | `GET /robots.txt` | `User-agent: * / Disallow: /` |
 | everything else | The `200` "starting" page; in `auto` a browser GET also triggers the wake |
@@ -58,7 +58,8 @@ Supplied by the waker ConfigMap (`<unique_name>-waker-config`) and Secret
 
 Single-flight: a hundred simultaneous visitors cause exactly one wake call to ZAD per
 sleep cycle, so one commit. On failure the wake is retried up to three times with backoff,
-then the page shows an error.
+then the page shows an error. See features/sleep-mode.md for how the page reacts to
+expired wakes.
 
 The single-flight is released as soon as that wake is over: when the app has been back and
 sleeps again, when ZAD reports `sleep_state: sleeping` after the wake call (the sweeper

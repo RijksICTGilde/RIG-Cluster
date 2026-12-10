@@ -15,6 +15,7 @@ from opi.utils.age import (
     is_age_encrypted,
     project_private_key_or_none,
 )
+from opi.utils.integers import integers_in
 from opi.utils.url_paths import normalize_logout_path
 from opi.utils.yaml_util import dump_yaml_to_string
 
@@ -240,7 +241,7 @@ class IntegerConverter:
 
 
 class IntegerListConverter:
-    """Converts list[int] to/from comma-separated string."""
+    """Converts list[int] to/from comma-separated string; any non-digit separates on write."""
 
     def read(self, value: Any, context_data: dict[str, Any] | None = None) -> str:  # noqa: ANN401  # a project-file value
         if isinstance(value, list):
@@ -248,9 +249,7 @@ class IntegerListConverter:
         return str(value or "")
 
     def write(self, value: Any, context_data: dict[str, Any] | None = None) -> list[int]:  # noqa: ANN401  # a project-file value
-        if isinstance(value, list):
-            return [int(v) for v in value if str(v).strip().isdigit()]
-        return [int(v.strip()) for v in str(value).split(",") if v.strip().isdigit()]
+        return integers_in(value)
 
     def view(self, value: Any, context_data: dict[str, Any] | None = None) -> str:  # noqa: ANN401  # a project-file value
         return self.read(value)

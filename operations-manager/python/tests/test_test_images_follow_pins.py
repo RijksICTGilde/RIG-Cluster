@@ -39,6 +39,8 @@ EXEMPT: dict[str, str] = {
     "busybox:latest": "bronimage om een registry te vullen; welke tag dat is, doet voor die meting niet mee",
     "ghcr.io/minbzk/base-images/e2e-allservices:latest": "de applicatie die de e2e-projecten draaien, geen platformdienst",
     "code.overheid.nl/robbert.uittenbroek/zad-deployment-demo:0a611d9d": "testdata: een image-verwijzing in een projectbestand, er start niets",
+    "zad-web-application-firewall:smoke": "built by task test-web-application-firewall itself, to test it before it is published",
+    "python:3.14-alpine": "tool of the measurement (the echo application behind the WAF), not a service the platform deploys",
 }
 
 

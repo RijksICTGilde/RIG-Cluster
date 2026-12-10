@@ -18,7 +18,7 @@ from opi.connectors import create_argo_connector
 from opi.core.actor import get_actor
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
-from opi.manager.keycloak_manager import find_realm_entry_for_cluster
+from opi.manager.keycloak_manager import delete_project_realm_resources, find_realm_entry_for_cluster
 from opi.manager.project.argocd_files import application_files
 from opi.manager.project.deployment_removal import (
     DeploymentNotFoundError,
@@ -759,7 +759,6 @@ class DeleteProjectManager:
         cluster: str,
         kc_config: dict[str, Any],
         deletion_results: dict[str, Any],
-        only_if_present: bool = False,
     ) -> None:
         """Clean up the project-level Keycloak resources of a cluster: the project realm, the
         project admin in the master realm, the platform client in the RIG Platform realm, and
@@ -770,130 +769,51 @@ class DeleteProjectManager:
         Args:
             kc_config: Keycloak config entry with host, realm, username and password.
         """
-        from opi.connectors.keycloak import create_keycloak_connector
-        from opi.utils.naming import generate_project_platform_client_id
-
         realm_name = kc_config["realm"]
         admin_username = kc_config["username"]
         keycloak_host = kc_config["host"]
 
-        expected_realm = generate_project_realm_name(project_name, cluster)
-        expected_admin = generate_project_admin_username(project_name, cluster)
-        if realm_name != expected_realm or admin_username != expected_admin:
-            # Only the realm and admin whose names derive from this project on this cluster
-            # may be deleted, whatever a config entry claims.
-            message = (
-                f"Refusing to clean up Keycloak realm '{realm_name}' with admin '{admin_username}' for "
-                f"project '{project_name}' on cluster '{cluster}': expected realm '{expected_realm}' "
-                f"and admin '{expected_admin}'"
-            )
-            logger.error(message)
-            deletion_results["errors"].append(message)
+        result = await delete_project_realm_resources(
+            project_name=project_name,
+            cluster=cluster,
+            realm_name=realm_name,
+            admin_username=admin_username,
+            keycloak_host=keycloak_host,
+        )
+        deletion_results["operations"].extend(result.operations)
+        deletion_results["errors"].extend(result.errors)
+        if not result.ran:
             return
 
-        platform_client_id = generate_project_platform_client_id(project_name, cluster)
-
-        logger.info(f"Cleaning up project Keycloak realm {realm_name} for cluster {cluster}")
-
         try:
-            keycloak = await create_keycloak_connector(
-                keycloak_url=keycloak_host,
-                admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
-                admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
-            )
+            project_data = await self.project_manager.get_contents()
+            # RC-5 B: keycloak connections live under the keycloak service config.
+            view = Project(project_data)
+            keycloak_list = view.get("services/keycloak/config/realms") or []
 
-            if only_if_present and not await keycloak.realm_exists(realm_name):
-                # Called with names derived from project + cluster rather than read from the
-                # file. A project that never used Keycloak has nothing here, and reporting
-                # three failed deletions for it would bury the failures that do matter.
-                logger.info(f"No Keycloak realm '{realm_name}' present; nothing to clean up")
-                return
+            updated_list = [kc for kc in keycloak_list if kc.get("realm") != realm_name]
 
-            try:
-                # A realm that is already gone is no failure, like the steps below.
-                # realm_exists only reads a 404 as absent and raises on anything else.
-                if await keycloak.realm_exists(realm_name):
-                    await keycloak.delete_realm(realm_name)
-                    logger.info(f"Deleted project realm {realm_name}")
-                    realm_status = "success"
-                else:
-                    logger.info(f"Project realm {realm_name} not found")
-                    realm_status = "not_found"
-                deletion_results["operations"].append(
-                    {"type": "keycloak_realm_deletion", "target": realm_name, "status": realm_status}
+            if updated_list != keycloak_list:
+                view.set("services/keycloak/config/realms", updated_list)
+                # Central save: writes and commits as one locked operation. Do not write
+                # into the shared warm working copy without committing, or the change is
+                # swept up by whichever unrelated operation runs `git add -A` next.
+                await self.project_manager.save_and_commit_project(
+                    project_data,
+                    f"Remove keycloak config for realm {realm_name}",
+                    enforce_validation=False,
                 )
-            except Exception as e:
-                logger.exception(f"Failed to delete realm {realm_name}")
-                deletion_results["errors"].append(f"Realm deletion: {e}")
-
-            try:
-                deleted = await keycloak.delete_user_by_username("master", admin_username)
-                if deleted:
-                    logger.info(f"Deleted project admin {admin_username}")
-                else:
-                    logger.info(f"Project admin {admin_username} not found")
+                logger.info(f"Removed keycloak config for realm {realm_name} from project.yaml")
                 deletion_results["operations"].append(
                     {
-                        "type": "keycloak_user_deletion",
-                        "target": admin_username,
-                        "status": "success" if deleted else "not_found",
+                        "type": "project_config_update",
+                        "target": f"config.keycloak[{realm_name}]",
+                        "status": "success",
                     }
                 )
-            except Exception as e:
-                logger.exception(f"Failed to delete user {admin_username}")
-                deletion_results["errors"].append(f"User deletion: {e}")
-
-            try:
-                deleted = await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, platform_client_id)
-                if deleted:
-                    logger.info(f"Deleted platform client {platform_client_id}")
-                else:
-                    logger.info(f"Platform client {platform_client_id} not found")
-                deletion_results["operations"].append(
-                    {
-                        "type": "keycloak_platform_client_deletion",
-                        "target": platform_client_id,
-                        "status": "success" if deleted else "not_found",
-                    }
-                )
-            except Exception as e:
-                logger.exception("Failed to delete platform client")
-                deletion_results["errors"].append(f"Platform client deletion: {e}")
-
-            try:
-                project_data = await self.project_manager.get_contents()
-                # RC-5 B: keycloak connections live under the keycloak service config.
-                view = Project(project_data)
-                keycloak_list = view.get("services/keycloak/config/realms") or []
-
-                # Remove entry matching this realm
-                updated_list = [kc for kc in keycloak_list if kc.get("realm") != realm_name]
-
-                if updated_list != keycloak_list:
-                    view.set("services/keycloak/config/realms", updated_list)
-                    # Central save: writes and commits as one locked operation. Do not write
-                    # into the shared warm working copy without committing, or the change is
-                    # swept up by whichever unrelated operation runs `git add -A` next.
-                    await self.project_manager.save_and_commit_project(
-                        project_data,
-                        f"Remove keycloak config for realm {realm_name}",
-                        enforce_validation=False,
-                    )
-                    logger.info(f"Removed keycloak config for realm {realm_name} from project.yaml")
-                    deletion_results["operations"].append(
-                        {
-                            "type": "project_config_update",
-                            "target": f"config.keycloak[{realm_name}]",
-                            "status": "success",
-                        }
-                    )
-            except Exception as e:
-                logger.exception("Failed to update project config")
-                deletion_results["errors"].append(f"Config update: {e}")
-
         except Exception as e:
-            logger.exception("Error during realm cleanup")
-            deletion_results["errors"].append(f"Realm cleanup: {e}")
+            logger.exception("Failed to update project config")
+            deletion_results["errors"].append(f"Config update: {e}")
 
     async def cleanup_project_keycloak_realm_for_cluster(
         self,
@@ -938,7 +858,6 @@ class DeleteProjectManager:
                 "host": keycloak_manager._get_keycloak_url_for_cluster(cluster),
             },
             deletion_results=deletion_results,
-            only_if_present=True,
         )
 
     async def _cleanup_project_infrastructure(

@@ -105,6 +105,7 @@ SKIP: set[ServiceType] = {
     ServiceType.AUTHORIZATION_WALL,
     ServiceType.ATTACHMENTS,
     ServiceType.HEALTH_CHECK,
+    ServiceType.WEB_APPLICATION_FIREWALL,
     ServiceType.SLEEP_MODE,
     ServiceType.INVITE,
     ServiceType.RESOURCE_TUNING,

@@ -261,7 +261,9 @@ def public_key_of(private_key: str) -> str:
 
 
 def generate_key(path: Path) -> Path:
-    """Make a new AGE key at ``path`` with ``age-keygen``, and never on top of a file.
+    """Make a new post-quantum AGE key at ``path`` with ``age-keygen``, and never on top of a file.
+
+    ``-pq`` needs age 1.3 or newer; ``task requirements-check`` holds that version.
 
     Landing on a key file destroys the only copy of that key. ``age-keygen -o`` opens with
     O_EXCL and refuses that itself -- measured -- but the words are worth owning, because the
@@ -274,7 +276,7 @@ def generate_key(path: Path) -> Path:
     # S603/S607: a bare program name resolved through PATH, as in ``public_key_of``. The
     # key is written to the file by age-keygen itself, so it never reaches the argument list.
     process = subprocess.run(  # noqa: S603
-        ["age-keygen", "-o", str(path)],  # noqa: S607
+        ["age-keygen", "-pq", "-o", str(path)],  # noqa: S607
         capture_output=True,
         text=True,
         check=False,

@@ -77,6 +77,8 @@
 (function () {
     var MODE = {{ .Mode }};
     var panels = document.querySelectorAll('#toestand [data-titel]');
+    // Track if a wake has started, so an idle state means it expired.
+    var wakeSeen = false;
 
     function show(state) {
         for (var i = 0; i < panels.length; i++) {
@@ -86,10 +88,22 @@
         }
     }
 
+    function waitForApp() {
+        wakeSeen = false;
+        show('loading');
+    }
+
+    // Offer the start again after an expired wake.
+    function offerWakeAgain() {
+        if (MODE === 'auto') { location.reload(); return; }
+        wakeSeen = false;
+        show('confirm');
+    }
+
     var button = document.getElementById('wake-btn');
     if (button) {
         button.addEventListener('click', function () {
-            show('loading');
+            waitForApp();
             fetch('/__zad/wake', { method: 'POST' }).catch(function () {});
         });
     }
@@ -98,8 +112,14 @@
         fetch('/__zad/status', { headers: { 'Accept': 'application/json' } })
             .then(function (r) { return r.json(); })
             .then(function (s) {
-                if (s.state === 'ready') { location.reload(); }
-                else if (s.state === 'error' && MODE !== 'manual') { show('error'); }
+                if (s.state === 'ready') { location.reload(); return; }
+                if (MODE === 'manual') { return; }
+                if (s.state === 'idle') {
+                    if (wakeSeen) { offerWakeAgain(); }
+                    return;
+                }
+                wakeSeen = true;
+                if (s.state === 'error') { show('error'); }
             })
             .catch(function () { location.reload(); });
     }, 2000);

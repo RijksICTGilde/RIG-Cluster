@@ -7,7 +7,6 @@ import hmac
 import json
 import logging
 import os
-import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -27,7 +26,7 @@ from opi.core.config import settings
 from opi.services.catalog.image_registries.manifest_pass import apply_rules_to_document
 from opi.services.catalog.image_registries.resolution import cluster_rules
 from opi.services.project_key_secret import SOPS_SECRET_NAME
-from opi.utils.naming import generate_backup_prefix, generate_project_service_account_name
+from opi.utils.naming import generate_backup_prefix, generate_project_service_account_name, get_backup_bucket_name
 from opi.utils.yaml_util import dump_yaml_for_go_unfolded
 
 if TYPE_CHECKING:
@@ -358,56 +357,6 @@ data:
         exc_tb: TracebackType | None,
     ) -> None:
         await self.release()
-
-
-def normalize_bucket_name(name: str) -> str:
-    """
-    Normalize a string to be a valid S3 bucket name.
-
-    S3 bucket naming rules:
-    - 3-63 characters
-    - Lowercase letters, numbers, and hyphens only
-    - Must start and end with letter or number
-    - No consecutive hyphens
-    """
-    name = name.lower()
-    name = re.sub(r"[^a-z0-9-]", "-", name)
-    name = re.sub(r"-+", "-", name)
-    name = name.strip("-")
-    if len(name) > 63:
-        name = name[:63].rstrip("-")
-    return name
-
-
-def get_backup_bucket_name(
-    project_name: str | None = None,
-    cluster: str | None = None,
-) -> str:
-    """In "single" mode BACKUP_S3_BUCKET, in "per-project" mode backup-{org}-{project}-{cluster}.
-
-    Per-project mode needs ``project_name``; ``cluster`` falls back to CLUSTER_MANAGER.
-    """
-    bucket_mode = settings.BACKUP_S3_BUCKET_MODE
-
-    if bucket_mode == "single":
-        return settings.BACKUP_S3_BUCKET
-
-    if bucket_mode == "per-project":
-        if not project_name:
-            logger.warning("per-project bucket mode requires project_name, falling back to single bucket")
-            return settings.BACKUP_S3_BUCKET
-
-        effective_cluster = cluster or settings.CLUSTER_MANAGER
-        org_prefix = settings.BACKUP_S3_ORG_PREFIX
-
-        raw_name = f"backup-{org_prefix}-{project_name}-{effective_cluster}"
-        bucket_name = normalize_bucket_name(raw_name)
-
-        logger.debug(f"Generated per-project bucket name: {bucket_name}")
-        return bucket_name
-
-    logger.warning(f"Unknown BACKUP_S3_BUCKET_MODE '{bucket_mode}', using single bucket")
-    return settings.BACKUP_S3_BUCKET
 
 
 def backup_bucket_account_name(bucket_name: str) -> str:

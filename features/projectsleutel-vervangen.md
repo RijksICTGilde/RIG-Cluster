@@ -11,6 +11,13 @@ curl -X POST "https://zad.sandbox.rijksapp.dev/api/v2/projects/demo/:rotate-proj
   -H "Authorization: Bearer $ZAD_TOKEN"
 ```
 
+Een bestaand project in porties omzetten naar een post-quantum sleutel gaat met
+`scripts/rotate-project-keys-to-pq.py`, dat deze route per project aanroept voor elk project
+waarvan `config.age-public-key` nog niet met `age1pq1` begint, per project op de taak wacht en
+bij de eerste fout stopt. `--limit` is daar verplicht: elke rotatie verwerkt het project
+opnieuw. In de praktijk is dat `--limit 1`, want de portie moet binnen een step-up venster van
+vijf minuten passen. Zie `features/age-post-quantum.md`.
+
 Alleen met het token van een platformbeheerder, plus een verse step-up (`POST /api/v2/step-up`): een projectlid kan zijn eigen sleutel niet vervangen. Zonder token `401`, met het token van een gewone gebruiker `403`, zonder step-up `403` met `type: urn:zad:step-up-required` en `action: project-key-replace`. Zie `features/platformbeheer-via-de-api.md`. Het antwoord is `202` met een `task_id`; de voortgang staat op `/api/tasks/{task_id}`.
 
 Het resultaat van de taak:
@@ -27,7 +34,9 @@ Veldpaden, nooit waarden: het resultaat is leesbaar voor wie de taak polt.
 
 ## Wat de taak doet
 
-1. Een nieuw sleutelpaar maken met `generate_age_key_pair`.
+1. Een nieuw sleutelpaar maken met `generate_age_key_pair`. Dat is sinds RC-540 een hybride
+   post-quantum paar (`age1pq1...`), ook als de sleutel die het vervangt klassiek was; zie
+   `features/age-post-quantum.md`.
 2. De omzetting en de opslag in één `ProjectStore.mutate`: de store leest de verse staat uit git, de omzetting loopt daarop, en het resultaat wordt gevalideerd en gecommit. De commitboodschap noemt het aantal omgezette velden.
    - Elk veld dat met de OUDE projectsleutel opengaat gaat naar de nieuwe publieke sleutel, met dezelfde plaintext en dezelfde opslagvorm (een gepantserd AGE-blok blijft een blok, `base64+age:` blijft `base64+age:`). Dat is `rotate_project_key` in `opi/utils/key_rotation.py`, die dezelfde lus gebruikt als de platformrotatie in `scripts/`.
    - Het nieuwe paar komt in `config`: de publieke helft plat, de private helft ingepakt met `wrap_project_key`, net als bij projectaanmaak. Dat is de project-KEK zodra die er is, en de platformsleutel als terugval (RC-334, `features/sops-sleutel-roteren.md`). De oude helft wordt met `unwrap_project_key` gelezen, dus ook een projectbestand dat nog onder de platformsleutel staat gaat mee.

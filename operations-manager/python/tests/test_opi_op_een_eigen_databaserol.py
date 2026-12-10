@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from opi.connectors.postgres import PostgresExecutionError, PostgresValidationError
-from opi.core.config import settings
+from opi.core.config import Settings, settings
 from opi.core.database_pool import DatabasePoolError
 from opi.core.database_pools import (
     MAIN_POOL_MAX_SIZE,
@@ -352,3 +352,16 @@ def test_main_geeft_1_als_de_overdracht_faalt(fout: Exception, monkeypatch: pyte
     monkeypatch.setattr("opi.runtime.startup.app_database_owner.asyncio.run", _run)
 
     assert owner_main() == 1
+
+
+def test_the_database_port_is_settable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DATABASE_PORT is settable so rotation can reach the database over a port-forward (RC-540)."""
+    monkeypatch.setattr(settings, "DATABASE_HOST", "127.0.0.1")
+    monkeypatch.setattr(settings, "DATABASE_PORT", 15432)
+
+    assert f"@127.0.0.1:15432/{settings.DATABASE_NAME}" in _default_url()
+
+
+def test_the_database_port_defaults_to_the_cluster_port() -> None:
+    """The default stays what every cluster deployment relies on."""
+    assert Settings().DATABASE_PORT == 5432
