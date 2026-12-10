@@ -86,7 +86,7 @@ env:
   # renovate: datasource=github-releases depName=kyverno/kyverno
   KYVERNO_VERSION: 1.19.2
   # renovate: datasource=github-releases depName=kubernetes-sigs/kind
-  KIND_VERSION: 0.24.0
+  KIND_VERSION: 0.33.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
