@@ -178,6 +178,13 @@ startup:
     where: lifespan
     dependencies:
       kubernetes: {status: measured, test: test_the_whole_boot_runs_three_times_without_changing_anything}
+  - step: incoming_events
+    where: lifespan
+    dependencies: {}
+  - step: start_socket_listeners
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
   - step: OomPodWatcher
     where: lifespan
     dependencies:

@@ -45,6 +45,11 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [patch]
+  # TokenReview guard voor HTTP events endpoint. Capsule's admin-RoleBinding dekt
+  # dit niet (cluster-scoped), dus moet dit recht los op odcn worden gegeven.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
   # Events voor deploy-progress en diagnostics.
   - apiGroups: [""]
     resources: [events]

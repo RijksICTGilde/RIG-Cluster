@@ -231,6 +231,21 @@ async def test_namespace_exists_and_namespace_absent_answer_the_same_question(
     assert await connector.namespace_absent(f"{PREFIX}-nergens") is True
 
 
+async def test_review_token_reads_the_service_account_behind_a_real_token(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    namespace, _ = namespaces
+    account = f"{PREFIX}-sa"
+    kubectl.ok("create", "serviceaccount", account, "-n", namespace)
+    token = kubectl.ok("create", "token", account, "-n", namespace)
+
+    assert await connector.review_token(token) == f"system:serviceaccount:{namespace}:{account}"
+
+
+async def test_review_token_is_none_for_a_token_the_cluster_does_not_recognize(connector: KubectlConnector) -> None:
+    assert await connector.review_token("dit-is-geen-geldig-token") is None
+
+
 async def test_get_namespace_labels_map_reads_the_labels_of_every_namespace(
     connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
 ) -> None:

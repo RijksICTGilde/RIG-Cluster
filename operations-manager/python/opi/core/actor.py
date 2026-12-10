@@ -14,6 +14,7 @@ class ActorKind(StrEnum):
     USER = "user"
     PROJECT_API_KEY = "project-api-key"
     SERVICE_ACCOUNT = "service-account"
+    SYSTEM = "system"
     PLATFORM_API_KEY = "platform-api-key"
     # No entrance sets this kind; it is only read back out of stored created_by values
     # (actor_from_stored).
@@ -70,6 +71,11 @@ def project_api_key_actor(project_name: str) -> Actor:
 def service_account_actor(project_name: str, name: str) -> Actor:
     """A service account of a project, with a name the audit trail can mention."""
     return Actor(ActorKind.SERVICE_ACCOUNT, f"{project_name}/{name}")
+
+
+def system_actor(source: str) -> Actor:
+    """The system behind an incoming event, named by its event source."""
+    return Actor(ActorKind.SYSTEM, source)
 
 
 def scheduler_actor(name: str) -> Actor:

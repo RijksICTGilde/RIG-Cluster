@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from opi.services.catalog.actions import ServiceAction
     from opi.services.catalog.approval import ApprovalSpec
     from opi.services.catalog.config_settings import ConfigSetting
+    from opi.services.incoming_events.declaration import EventSource
     from opi.services.secrets import BaseSecret
     from opi.services.services_enums import ActionEvent, ManagerKey, ServiceEvent, ServiceType, UIEvent
 
@@ -1304,6 +1305,16 @@ class Service(ABC):
         """The ``APIRouter``s for this service's blocks (fragments, modals).
 
         Return the SAME router object from every owner; the collector mounts it once.
+        """
+        return []
+
+    def event_sources(self) -> list[EventSource]:
+        """The event sources this service brings, so another system can report a change.
+
+        A source names the way in, who may use it and the handler that translates a raw
+        message into restarts; ``features/inkomende-events.md`` has the two ways in and
+        their guard. A source only exists on a cluster where the service does, because
+        ``available_on_cluster`` filters this list.
         """
         return []
 

@@ -435,6 +435,35 @@ class KubectlConnector:
         logger.warning(f"Could not determine existence of {resource_type} '{resource_name}' in '{namespace}': {stderr}")
         return None
 
+    async def review_token(self, token: str) -> str | None:
+        """The username behind a Kubernetes token, or None when the cluster rejects it.
+
+        A TokenReview, so a caller inside the cluster can prove who it is with the token
+        its own pod already carries. The token goes in through stdin and is never logged.
+
+        Raises:
+            KubectlConnectionError: the API server did not answer, so the token is
+                neither valid nor invalid and the caller may not be let in.
+        """
+        review = json.dumps({"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": {"token": token}})
+        # --validate=false: the client-side validation lists the CRDs of the cluster first,
+        # which OPI's service account may not do. Measured on the sandbox: without the flag
+        # every TokenReview fails with Forbidden on customresourcedefinitions.
+        stdout, stderr, code = await self._run_kubectl_command(
+            ["create", "--validate=false", "-o", "json", "-f", "-"], stdin_input=review
+        )
+        if code != 0:
+            raise KubectlConnectionError(f"TokenReview failed: {' '.join(stderr.split())}")
+
+        try:
+            status = json.loads(stdout).get("status") or {}
+        except json.JSONDecodeError as unreadable:
+            raise KubectlConnectionError(f"TokenReview gave no readable answer: {unreadable}") from unreadable
+
+        if not status.get("authenticated"):
+            return None
+        return str((status.get("user") or {}).get("username") or "") or None
+
     async def get_sops_secret_from_namespace(self, namespace: str, secret_name: str) -> str | None:
         """The SOPS AGE private key out of ``secret_name``, or None when it is not readable.
 

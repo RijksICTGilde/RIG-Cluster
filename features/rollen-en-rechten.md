@@ -178,6 +178,20 @@ route de gebruiker ervoor opende. In het portaal zijn dat de opslag van de modal
 markering in haar body krijgt. Ops met step-up, want wie hem mag verlagen omzeilt elke
 productieregel met één klik.
 
+## Een systeem buiten ZAD, zonder step-up
+
+Een inkomend event van een ander systeem herstart ook een productie-deployment, en
+krijgt daar GEEN step-up op. De step-up is voor mensen in ZAD: hij vraagt een verse
+2-factor van een gebruiker, en achter een event zit geen gebruiker die hem kan geven.
+Wie in dat andere systeem de wijziging deed, had daar al de rechten voor; die wijziging
+nog een keer afwegen in ZAD zou betekenen dat de pods de nieuwe waarde niet krijgen.
+
+De guard zit dus aan de ingang en niet aan de handeling: een TokenReview met de lijst
+service accounts van de bron (HTTP), of een NetworkPolicy die alleen de gedeclareerde
+afzender toelaat (socket). Een vertaling levert alleen herstarts op, nooit een
+schrijfactie op een project of een repo. De auditrij noemt `system:<bron>` als actor.
+Zie [inkomende-events.md](inkomende-events.md).
+
 ## Wat de body nog meer aanwijst
 
 Een body kan een ANDER doelwit noemen dan het pad of `@deployment_from`. Dan toetst de
@@ -239,5 +253,6 @@ verklaringen op die routes zorgen dat een pijplijn daarmee kan wat zijn rol belo
 
 - `features/leden-en-api-tokens.md`: leden, service accounts en tokens.
 - `features/deployment-herstarten.md`: `deployment.restart`, en de step-up daarop op productie.
+- `features/inkomende-events.md`: een herstart die uit een ander systeem komt, zonder step-up.
 - `features/otap-markering.md`: de markering `environment` op een deployment.
 - `features/otp-op-de-zad-gebruiker.md`: de 2-factor achter de step-up.
