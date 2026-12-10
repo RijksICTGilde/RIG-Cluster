@@ -1198,6 +1198,26 @@ vulnerabilities:
       laatste release en MinIO publiceert niets meer; quay.io/argoproj/argocd:v2.14.21 is de
       laatste 2.14-patch.
     expired_at: 2027-01-12
+  - id: CVE-2026-136270
+    statement: >-
+      HIGH in glibc (libc-bin, libc6, locales en hun buren; fix in 2.36-9+deb12u15 en
+      2.43-2ubuntu2.8), in de base-laag van postgresql-with-dictionaries (CNPG 17.12,
+      bookworm) en argocd-rig (ubuntu 26.04). Nog niet weg te nemen in dit repo: de nieuwste
+      CNPG-build (17.12-202612070809) draagt de fix niet, en argocd-rig bouwt op het
+      upstream-image van Argo CD. Niet bereikbaar in deze opstelling: de bevinding vraagt
+      controle over de omgevingsvariabele OUTPUT_CHARSET van een proces, en beide containers
+      draaien als niet-root met een vaste omgeving uit het manifest. Renovate trekt de
+      base-images bij zodra upstream opnieuw bouwt. Gemeten op 10 december 2026 met Trivy.
+    expired_at: 2026-12-24
+  - id: CVE-2026-53613
+    statement: >-
+      HIGH in util-linux (mount, libmount1, bsdutils en hun buren; fix in 2.38.1-5+deb12u4),
+      in de base-laag van postgresql-with-dictionaries (CNPG 17.12, bookworm). Nog niet weg te
+      nemen in dit repo: de nieuwste CNPG-build (17.12-202612070809) draagt de fix niet. Niet
+      bereikbaar in deze opstelling: de TOCTOU zit in het programma mount, en de database
+      draait als niet-root zonder mount-rechten en roept mount nooit aan. Gemeten op
+      10 december 2026 met Trivy.
+    expired_at: 2026-12-24
 
 misconfigurations:
   - id: KSV-0010
