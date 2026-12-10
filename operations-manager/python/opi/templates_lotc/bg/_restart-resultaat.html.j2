@@ -1,0 +1,32 @@
+{# Wat een herstart per component deed. #}
+<c-stack gap="md">
+    {% if mislukt %}
+        <c-alert type="error" heading="Niet herstart: {{ mislukt | join(', ') }}">
+            <c-paragraph>De Kubernetes-API gaf geen antwoord, dus ZAD weet niet of deze componenten draaien. Probeer het opnieuw.</c-paragraph>
+        </c-alert>
+    {% endif %}
+
+    {% if herstart %}
+        <c-alert type="success" heading="Herstart: {{ herstart | join(', ') }}">
+            <c-paragraph>Klaar.</c-paragraph>
+        </c-alert>
+    {% endif %}
+
+    {% if slapend %}
+        <c-alert type="info" heading="Slaapt: {{ slapend | join(', ') }}">
+            <c-paragraph>Deze componenten draaien niet, dus er is niets herstart. Een herstart wekt ze niet.</c-paragraph>
+        </c-alert>
+    {% endif %}
+
+    {% if ontbrekend %}
+        <c-alert type="warning" heading="Nog niet uitgerold: {{ ontbrekend | join(', ') }}">
+            <c-paragraph>Van deze componenten staat geen Deployment in het cluster. Verwerk de deployment eerst.</c-paragraph>
+        </c-alert>
+    {% endif %}
+
+    {% if not herstart and not slapend and not ontbrekend and not mislukt %}
+        <c-alert type="info" heading="Niets te herstarten">
+            <c-paragraph>Deployment "{{ deployment_name }}" heeft geen componenten.</c-paragraph>
+        </c-alert>
+    {% endif %}
+</c-stack>

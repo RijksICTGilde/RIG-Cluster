@@ -41,6 +41,7 @@ PROJECT = {
         ("delete-project", None, "/projects/delete/demo"),
         ("refresh-deployment", "prod", "/projects/demo/refresh/prod"),
         ("delete-deployment", "acc", "/projects/demo/delete-deployment/acc"),
+        ("restart-deployment", "prod", "/projects/demo/restart-deployment/prod"),
         ("delete-component", "worker", "/projects/demo/delete-component/worker"),
         ("delete-attachment", "unused", "/projects/demo/attachments/unused/delete"),
     ],
@@ -60,6 +61,7 @@ def test_every_action_builds_its_own_endpoint(action_key: str, target: str | Non
         # A target this project does not have.
         ("delete-deployment", "other-project-deployment"),
         ("refresh-deployment", "nope"),
+        ("restart-deployment", "nope"),
         ("delete-component", "nope"),
         ("delete-attachment", "nope"),
         # A target where none belongs: the project-wide actions take no target, so a
@@ -168,6 +170,16 @@ def test_message_names_the_project_by_its_display_name() -> None:
 
     assert action is not None
     assert "Demo Project" in action.message
+
+
+def test_restart_confirmation_says_nothing_changes_in_git() -> None:
+    """A restart is not a git action (RC-571); the dialog says so up front."""
+    action = build_project_action("demo", PROJECT, "restart-deployment", "prod")
+
+    assert action is not None
+    assert action.key == "restart-deployment"
+    assert "Git" in action.message
+    assert action.kind == "warning"
 
 
 # ---------------------------------------------------------------------------

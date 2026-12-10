@@ -38,12 +38,16 @@ _PREVIOUS_ATTEMPT_MISSING_MARKER = "previous terminated container"
 #: Pause between two probes of the background connection recovery.
 _CONNECTION_PROBE_SECONDS = 30.0
 
-#: What a label failure says when trying again will not help.
-_PERMANENT_LABEL_MARKERS = ("not found", "unable to recognize", "no matches for kind")
+#: What a failed label or restart says when trying again will not help.
+_PERMANENT_FAILURE_MARKERS = ("not found", "unable to recognize", "no matches for kind")
 
 #: Budget for the Capsule webhook of a namespace that was just created: its admin
 #: RoleBinding takes about a second to propagate and denies the apply until it has.
 _LABEL_RETRY_SECONDS = 3.0
+
+#: Budget for a restart the API server refuses for the moment. Short, because a user is
+#: waiting in the dialog for the answer.
+_RESTART_RETRY_SECONDS = 10.0
 
 #: Types left out of the ArgoCD-ownership inventory. Events are never applied by ArgoCD,
 #: so they carry no ownership mark, but a busy namespace holds thousands of them.
@@ -126,12 +130,12 @@ class KubectlExecutionError(Exception):
     """A kubectl command exited non-zero."""
 
 
-def _label_failure_is_transient(error: BaseException) -> bool:
-    """Whether a failed label apply is worth another attempt."""
+def _kubectl_failure_is_transient(error: BaseException) -> bool:
+    """Whether a failed kubectl write is worth another attempt."""
     if not isinstance(error, KubectlExecutionError | KubectlConnectionError):
         return False
     message = str(error).lower()
-    return not any(marker in message for marker in _PERMANENT_LABEL_MARKERS)
+    return not any(marker in message for marker in _PERMANENT_FAILURE_MARKERS)
 
 
 def _event_last_seen(event: dict[str, Any]) -> str:
@@ -1085,13 +1089,41 @@ class KubectlConnector:
                 _label,
                 _LABEL_RETRY_SECONDS,
                 f"labels on {resource_type}/{resource_name}",
-                retry_on=_label_failure_is_transient,
+                retry_on=_kubectl_failure_is_transient,
             )
         except (KubectlExecutionError, KubectlConnectionError) as e:
             logger.error(f"Failed to apply labels to {resource_type}/{resource_name}: {e}")
             return False
 
         logger.info(f"Successfully applied labels {description} to {resource_type}/{resource_name}")
+        return True
+
+    async def restart_deployment(self, deployment_name: str, namespace: str) -> bool:
+        """Roll the pods of one Deployment, as ``kubectl rollout restart`` does.
+
+        A transient refusal of the API server is tried again within
+        ``_RESTART_RETRY_SECONDS``; False when it keeps failing, so a caller never reports
+        a restart that did not happen.
+        """
+        args = ["rollout", "restart", "deployment", deployment_name, "-n", namespace]
+
+        async def _restart() -> None:
+            _stdout, stderr, code = await self._run_kubectl_command(args)
+            if code != 0:
+                raise KubectlExecutionError(stderr)
+
+        try:
+            await retry_on_connect_error(
+                _restart,
+                _RESTART_RETRY_SECONDS,
+                f"rollout restart of deployment/{deployment_name} in {namespace}",
+                retry_on=_kubectl_failure_is_transient,
+            )
+        except (KubectlExecutionError, KubectlConnectionError) as e:
+            logger.error(f"Failed to restart deployment/{deployment_name} in {namespace}: {e}")
+            return False
+
+        logger.info(f"Restarted deployment/{deployment_name} in {namespace}")
         return True
 
     async def apply_annotation_to_resource(

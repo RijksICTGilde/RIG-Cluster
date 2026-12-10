@@ -16,6 +16,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [E-mail versturen (send-email)](send-email.md)
 - [Een applicatie uitzetten en weer aanzetten](applicatie-uitzetten.md)
 - [Een container die niet start, is niet gecrasht](startfout-is-geen-crash.md)
+- [Een deployment herstarten](deployment-herstarten.md)
 - [Een dienst beschrijven via de API](service-describe-api.md)
 - [Een dienst vervangen door een opvolger](dienst-vervangen-door-een-opvolger.md)
 - [Een dienst zegt zelf of je hem per component aanvinkt](dienst-per-component-aanvinken.md)

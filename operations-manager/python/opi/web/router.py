@@ -69,6 +69,7 @@ from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod
 from opi.services.component_values import ComponentValuesError
 from opi.services.component_values import decode as decode_component_values
 from opi.services.config_location import project_step_config_hint, selection_labels
+from opi.services.deployment_restart import DeploymentOnOtherClusterError, RestartOutcome, restart_deployment
 from opi.services.deployment_state import DeploymentState, collect_deployment_state, stays_switched_off
 from opi.services.project import Project
 from opi.services.project_authorization import (
@@ -490,6 +491,54 @@ async def delete_deployment_web(request: Request, project_name: str, deployment_
         payload={"project_name": project_name, "deployment_name": deployment_name},
         current_step=f"Deployment '{deployment_name}' verwijderen gestart...",
         success_message=f"Deployment '{deployment_name}' succesvol verwijderd",
+    )
+
+
+@web_router.post("/projects/{project_name}/restart-deployment/{deployment_name}", response_class=HTMLResponse)
+@action(Action.DEPLOYMENT_RESTART)
+@requires_sso
+@requires_step_up(action=StepUpAction.DEPLOYMENT_RESTART)
+async def restart_deployment_web(request: Request, project_name: str, deployment_name: str) -> Response:
+    """Restart the pods of one deployment from the UI, and report what that did per component.
+
+    Inside the request and not as a task: this is a patch per component, so the dialog can
+    show the outcome straight away. Nothing is committed, so there is no rollout to follow.
+    """
+    user_email = get_current_user(request).get("email", "").lower()
+    logger.info(f"Web deployment restart request for '{project_name}/{deployment_name}' by user: {user_email}")
+
+    project = get_project_store().get(project_name)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project niet gevonden")
+    _require_deployment(project.data or {}, project_name, deployment_name)
+
+    try:
+        result = await restart_deployment(project.data or {}, deployment_name, cause="portal button")
+    except DeploymentOnOtherClusterError as elsewhere:
+        logger.warning(f"Restart of '{project_name}/{deployment_name}' refused: {elsewhere}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Deployment '{deployment_name}' draait op een ander cluster; herstart hem daar.",
+        ) from elsewhere
+    if result.nothing_restarted:
+        # No component came back and at least one refused: a 200 with a green dialog would
+        # report a restart that did not happen.
+        raise HTTPException(
+            status_code=502,
+            detail=f"Deployment '{deployment_name}' kon niet worden herstart; de Kubernetes-API gaf geen antwoord.",
+        )
+
+    return render(
+        request,
+        template="bg/_restart-resultaat.html.j2",
+        context={
+            "request": request,
+            "deployment_name": deployment_name,
+            "herstart": result.named(RestartOutcome.RESTARTED),
+            "slapend": result.named(RestartOutcome.SLEEPING),
+            "ontbrekend": result.named(RestartOutcome.MISSING),
+            "mislukt": result.named(RestartOutcome.FAILED),
+        },
     )
 
 

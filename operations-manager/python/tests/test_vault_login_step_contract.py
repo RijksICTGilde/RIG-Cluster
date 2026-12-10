@@ -49,7 +49,11 @@ def test_the_wall_sends_the_two_paths_of_the_login_step_to_the_login_step() -> N
     upstreams = [arg for arg in _container("wall-deployment.yaml")["args"] if arg.startswith("--upstream=")]
     login_step = [arg for arg in upstreams if "openbao-login" in arg]
 
-    assert [arg.split("openbao-login", 1)[1] for arg in login_step] == [f"{VAULT_LOGIN_PATH}/", VAULT_LOGIN_PATH, "/ui/vault/auth"]
+    assert [arg.split("openbao-login", 1)[1] for arg in login_step] == [
+        f"{VAULT_LOGIN_PATH}/",
+        VAULT_LOGIN_PATH,
+        "/ui/vault/auth",
+    ]
     # The catch-all last: oauth2-proxy answers on the most specific path, and a wall that
     # lost these two would silently serve OpenBao's login screen again.
     assert "openbao-login" not in upstreams[-1]

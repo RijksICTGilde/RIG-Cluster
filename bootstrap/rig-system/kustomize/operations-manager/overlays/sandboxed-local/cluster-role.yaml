@@ -39,6 +39,11 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [get, list]
+  # Herstartknop: patcht de pod-template van de Deployment. Zonder dit recht: Forbidden.
+  # (kubectl rollout restart zet een restartedAt-annotatie.)
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [patch]
   # Events voor deploy-progress en diagnostics.
   - apiGroups: [""]
     resources: [events]

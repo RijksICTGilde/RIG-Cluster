@@ -770,6 +770,56 @@ async def test_apply_labels_to_resource_lets_a_programming_error_through(connect
         await connector.apply_labels_to_resource(resource_type="namespace", resource_name="x", labels={"a": "b"})
 
 
+async def test_restart_deployment_runs_rollout_restart_in_the_namespace(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("", "", 0)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is True
+        mock_run_cmd.assert_called_once_with(["rollout", "restart", "deployment", "demo-web", "-n", "rig-demo"])
+
+
+async def test_restart_deployment_retries_then_succeeds(connector):
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        mock_run_cmd.side_effect = [("", "conflict", 1), ("", "", 0)]
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is True
+        assert mock_run_cmd.call_count == 2
+
+
+async def test_restart_deployment_fails_after_exhausting_retries(connector):
+    """The API server keeps refusing: report it, do not claim a restart that did not happen."""
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        mock_run_cmd.return_value = ("", "Forbidden", 1)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is False
+
+
+async def test_restart_deployment_does_not_retry_a_deployment_that_does_not_exist(connector):
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()) as sleep,
+    ):
+        mock_run_cmd.return_value = ("", 'Error from server (NotFound): deployments.apps "demo-web" not found', 1)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is False
+        assert mock_run_cmd.call_count == 1
+        sleep.assert_not_awaited()
+
+
 class TestConnectionGate:
     """``is_connected`` is class state: one failed probe blocks every connector instance."""
 

@@ -51,6 +51,7 @@
     "POST /projects/{project_name}/jobs/{session_id}/stop": "raakt het projectbestand niet: hij start of stopt een sessie in het cluster",
     "POST /projects/{project_name}/refresh": "raakt het projectbestand niet als gebruikerswijziging: de processing-save is van OPI (plan RC-530, B10)",
     "POST /projects/{project_name}/refresh/{deployment_name}": "raakt het projectbestand niet als gebruikerswijziging: de processing-save is van OPI (plan RC-530, B10)",
+    "POST /projects/{project_name}/restart-deployment/{deployment_name}": "raakt het projectbestand niet: de herstart patcht alleen de Deployment in het cluster (RC-571)",
     "POST /step-up": "raakt het projectbestand niet: een tweede factor leeft in de sessie",
     "POST /step-up/elevate": "raakt het projectbestand niet: een tweede factor leeft in de sessie",
     "POST /step-up/end": "raakt het projectbestand niet: een tweede factor leeft in de sessie",

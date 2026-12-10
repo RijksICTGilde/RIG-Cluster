@@ -437,6 +437,27 @@ async def test_get_deployment_status_without_a_name_lists_the_whole_namespace(
     assert {status["name"] for status in await connector.get_deployment_status(NAMESPACE)} == {workload}
 
 
+async def test_restart_deployment_rolls_the_pod_template(
+    connector: KubectlConnector, kubectl: Kubectl, workload: str
+) -> None:
+    before = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+
+    assert await connector.restart_deployment(workload, NAMESPACE) is True
+
+    after = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+    assert after.get("kubectl.kubernetes.io/restartedAt") != before.get("kubectl.kubernetes.io/restartedAt")
+
+
+async def test_restart_deployment_answers_false_for_a_deployment_that_is_not_there(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.restart_deployment(f"{PREFIX}-absent", NAMESPACE) is False
+
+
 async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
     connector: KubectlConnector, workload: str
 ) -> None:

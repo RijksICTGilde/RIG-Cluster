@@ -27,6 +27,7 @@ from opi.services.step_up import StepUpAction
 ROUTES_MET_STEP_UP = {
     ("POST", "/projects/delete/{project_name}"): StepUpAction.PROJECT_DELETE,
     ("POST", "/projects/{project_name}/delete-deployment/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
+    ("POST", "/projects/{project_name}/restart-deployment/{deployment_name}"): StepUpAction.DEPLOYMENT_RESTART,
     ("POST", "/projects/{project_name}/delete-component/{component_name}"): StepUpAction.COMPONENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/components/{component_name}"): StepUpAction.COMPONENT_DELETE,
