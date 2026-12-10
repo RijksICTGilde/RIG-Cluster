@@ -342,13 +342,29 @@ Forgejo in de ontwikkeling terecht. Renovate opent dus geen PR's op Forgejo.
 
 Een beheerder van `RijksICTGilde/RIG-Cluster`:
 
-1. maakt een token aan, bij voorkeur een GitHub App met schrijfrechten op `contents`,
-   `pull-requests`, `issues` en `workflows`; anders een fine-grained PAT met dezelfde
-   rechten;
+1. maakt een token aan, bij voorkeur een GitHub App, anders een fine-grained PAT met
+   resource owner `RijksICTGilde`, alleen voor deze repo, met deze rechten:
+
+   | Recht | Niveau | Waarvoor |
+   |---|---|---|
+   | Contents | read and write | branches pushen |
+   | Pull requests | read and write | PR's openen en bijwerken |
+   | Issues | read and write | het Dependency Dashboard |
+   | Workflows | read and write | updates in `.github/workflows/` |
+   | Commit statuses | read and write | de status check op een Renovate-branch |
+   | Dependabot alerts | read | versnelde PR's bij een kwetsbaarheid |
+   | Administration | read | branch protection lezen (optioneel) |
+
 2. zet dat als repository secret `RENOVATE_TOKEN`;
 3. start de workflow één keer met `workflow_dispatch`.
 
 Daarna verschijnt het Dependency Dashboard als issue.
+
+Ontbreekt Commit statuses, dan pusht Renovate de eerste branch, krijgt een 403 op de
+status check en breekt de hele run af met "Repository has changed during renovation".
+De run is dan toch groen. Er komt geen PR en het dashboard blijft op de vorige stand
+staan. Een fine-grained PAT verloopt bovendien, en daar meldt GitHub alleen iets aan de
+maker van het token; een verlopen token geeft `401 unauthorized` in de log.
 
 ## De configuratie toetsen
 
