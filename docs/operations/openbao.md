@@ -33,7 +33,8 @@ per cluster, en worden per cluster aangezet in
   stuurt het serviceaccount-token van de pod mee, dus `jwks_url` is
   `http://127.0.0.1:8001/openid/v1/jwks` en een sleutelrotatie van het cluster volgt
   vanzelf.
-- Een Deployment `openbao-wall` met oauth2-proxy, twee replica's, als enige weg van buiten.
+- Een Deployment `openbao-wall` met oauth2-proxy, twee replica's (op `sandboxed-local`
+  één), als enige weg van buiten.
   Bewust GEEN sidecar in de OpenBao-pods: een haperende sidecar haalt de OpenBao-pod uit de
   interne Service, en die Service is precies wat elke pod-start van een project nodig heeft.
 - Een Deployment `openbao-bootstrap` die de platforminstellingen toepast, met het image van
@@ -56,9 +57,10 @@ per cluster, en worden per cluster aangezet in
   - Leespaden van de UI krijgen een 401.
   - De wall dient aanmelding met doorstuur naar het realm van ZAD.
 
-  Gemeten (03-12-2026, sandbox, met het realm van ZAD): inloggen in de browser als de
-  lokale portaal-admin komt langs de wall, daarna met OIDC in OpenBao zelf, en de UI
-  laadt het pad van het project met zijn sleutels erin.
+  Gemeten (09-12-2026, sandbox, met het realm van ZAD): de knop "Vault openen" als de
+  lokale portaal-admin gaat langs Keycloak en de inlogstap, en de UI opent zonder
+  inlogscherm van OpenBao in de namespace van het project, met `alle-deployments` en het
+  secret van de deployment.
 
   De ingress draagt daarvoor `proxy-buffer-size: 16k` en `proxy-buffers-number: 4`: het
   sessiekoekje van de wall draagt het id-token, en zonder die twee geeft nginx een 502 op
@@ -234,12 +236,37 @@ task sandbox:reset-vault
 
 Dat gooit de PVC van OpenBao weg en laat de pod opnieuw opkomen, zodat de zelf-initialisatie
 weer draait; daarna zet de bootstrap-stap alles goed en zet OPI bij de volgende verwerking
-per project lege secrets klaar. De taak weigert op elk ander clustertype dan
+per project lege secrets klaar.
+
+Twee dingen komen daarna niet vanzelf terug:
+
+- **De mensenkant.** De OIDC-mount en de rol van de inlogstap zet OPI bij zijn eigen start
+  neer (stap 5 van "Aanzetten op een cluster"), en de reset gooit ze weg. Herstart OPI
+  daarom na de reset. Draait OPI onder Skaffold, herstart dan Skaffold en niet de pod: een
+  `rollout restart` onder Skaffold zet een oud image terug.
+- **De namespace van een project.** `zad/<project>` staat er pas weer als OPI dat project
+  verwerkt. Tot die tijd geeft de UI een 404 op `sys/internal/ui/mounts/kv`. De taak weigert op elk ander clustertype dan
 `sandboxed-local`, in zijn `preconditions` EN in zijn commando's, want `task --force` slaat
 preconditions over en dit gooit de kluis van elk project weg.
 
 Dit is alleen voor een sandbox. Productie en staging hebben nog geen vault, en een bestaand
 cluster heeft dit niet nodig: de bootstrap-stap doet het.
+
+## Als een lid niet in de vault komt
+
+Lees eerst de auditlog van OpenBao: per verzoek staan daar de namespace, het pad, de fout en
+de policies van het token, zonder waarden.
+
+```bash
+kubectl -n <namespace> logs openbao-0 -c openbao --since=30m | grep '"type":"response"' | grep 'ui/mounts/kv'
+```
+
+| wat de UI zegt | wat het is |
+|---|---|
+| "Not authorized", `preflight capability check returned 403 ... path "kv/"` | Het token heeft alleen `default`: dit account staat niet in `users` van het project, of het project is na de teamwijziging nog niet verwerkt. Kijk in de auditlog welk account inlogde (`display_name`). |
+| een 404 op `sys/internal/ui/mounts/kv` | De namespace van het project bestaat niet: het project is sinds een reset nog niet verwerkt. |
+| "Your auth token expired" direct na het inloggen | Een oud token in de browser. De inlogstap ruimt de opslag op voordat hij het nieuwe token zet; ga via de knop "Vault openen" en niet via een bladwijzer op `/ui/vault/...`. |
+| `{"errors":[]}` op `/zad/vault/<project>` | Het pad gaat niet naar de inlogstap maar naar OpenBao: de upstreams van de wall missen `/zad/vault/` of `/zad/vault`. |
 
 ## Break-glass: er is geen root-token
 

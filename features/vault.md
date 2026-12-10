@@ -238,7 +238,11 @@ SSL_CERT_FILE=/run/secrets/TLS_CERT
 
 **Een gewijzigde waarde komt pas na een herstart in de pod.** De init container leest de
 vault één keer, bij het starten. Verandert iemand een waarde in de vault, dan zien de
-draaiende pods de oude waarde tot er een nieuwe uitrol of een herstart komt.
+draaiende pods de oude waarde tot er een nieuwe uitrol of een herstart komt. "Project
+verwerken" helpt daar niet bij: een verwerking rolt alleen uit als de manifests veranderen,
+en een wijziging in de vault verandert ze niet. ZAD heeft daar nog geen knop voor; op een
+sandbox gaat het met
+`kubectl -n rig-<project> rollout restart deployment/<deployment>-<component>`.
 
 **Wachten is normaal, falen is dat niet.** Is OpenBao even niet bereikbaar, of geeft het een
 tijdelijke fout, dan wacht de init container met backoff en blijft hij draaien: de pod staat
@@ -311,8 +315,16 @@ Omdat die naam een padsegment bij OpenBao wordt, ligt de vorm van het adres vast
 `..`, geen `?`. Daaronder codeert de connector elk padsegment en weigert hij een pad met een
 puntsegment, zodat geen enkele aanroeper met het token van OPI buiten zijn pad kan stappen.
 
-Een token van OpenBao is **een uur** geldig (`OPENBAO_TOKEN_TTL`). Een lid dat uit het
-projectbestand gaat, verliest zijn toegang dus binnen een uur.
+Het token van een mens is **tien uur** geldig (`OPENBAO_HUMAN_TOKEN_TTL`, zie "Een werkdag
+binnen blijven"), dat van een pod **een uur** (`OPENBAO_TOKEN_TTL`). Een lid dat uit het
+projectbestand gaat, krijgt na de eerstvolgende verwerking bij een nieuwe inlog geen rechten
+meer; een token dat hij al had, blijft nog hooguit tien uur geldig.
+
+**Alleen `users` telt.** De groepen worden gevuld uit de leden in het projectbestand, en
+uit niets anders. Een platformbeheerder die een project in ZAD opent zonder er lid van te
+zijn, komt langs de wall maar krijgt in de vault alleen de policy `default`. De UI
+meldt dan "Not authorized" met `preflight capability check returned 403 ... path "kv/"`. Dat
+is de bedoeling: beheer van het platform geeft geen toegang tot de secrets van een team.
 
 ## Per component aan te zetten
 
@@ -442,7 +454,6 @@ zetten. Aanzetten op een cluster gaat in één draaiboek,
 - nog geen vault per groep;
 - geen secret per component: de componenten van één deployment lezen dezelfde bestanden, en
   het vinkje bepaalt alleen welke componenten dat doen;
-- geen inlog zonder klik: na Keycloak staat er nog een knop in OpenBao zelf, zie hierboven;
 - geen API of CLI van buiten het cluster;
 - geen dynamic secrets;
 - geen vault-waarden als omgevingsvariabele;
