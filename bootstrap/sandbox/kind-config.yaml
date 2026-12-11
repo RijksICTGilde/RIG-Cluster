@@ -27,7 +27,7 @@ kubeadmConfigPatches:
 nodes:
 - role: control-plane
   # Kubernetes version
-  image: kindest/node:v1.32.0
+  image: kindest/node:v1.37.0
 
   # Port mappings to expose ingress controller
   # This allows access to services via localhost:80 and localhost:443
