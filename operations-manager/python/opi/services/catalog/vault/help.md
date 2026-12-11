@@ -5,7 +5,7 @@ Een kluis voor je project, waarin je team externe API-keys en andere secrets bew
 ## Wanneer gebruik je dit?
 
 - Je hebt een API-key die je team nodig heeft
-- Je wilt een wachtwoord uit chat en spreadsheets halen
+- Je team deelt wachtwoorden of API-keys nu via chat of een spreadsheet
 - Je applicatie leest een secret dat niet in een omgevingsvariabele thuishoort
 
 ## Wie mag wat
@@ -38,12 +38,10 @@ Elke sleutel wordt een apart bestand onder `/run/secrets/`, alleen-lezen, in het
 
 Een sleutelnaam schrijf je als een omgevingsvariabele in hoofdletters: `STRIPE_KEY`, `TLS_CERT`. Een naam met een spatie of een schuine streep kan geen bestandsnaam zijn; die slaat de pod over en meldt dat in zijn log. Een waarde met meerdere regels, zoals een certificaat, kan gewoon: het is een bestand. Wijs het aan met bijvoorbeeld `SSL_CERT_FILE=/run/secrets/TLS_CERT`.
 
-Wijzig je een waarde in de vault, dan leest je applicatie hem pas na een herstart of een nieuwe uitrol: de pod haalt de sleutels één keer op, bij het starten.
+Sla je een sleutel op, dan herstarten de componenten die hem gebruiken vanzelf en lezen ze de nieuwe waarde: een pod haalt de sleutels op bij het starten.
 
 Pods halen de sleutels zelf op bij het starten. Is de vault even niet bereikbaar, dan wacht de pod en probeert het opnieuw; hij gaat niet stuk, en de vorige versie van je applicatie blijft draaien. Een secret dat nog niet bestaat levert simpelweg geen sleutels op.
 
 ## Wat wordt er ingesteld?
 
 Je project krijgt een eigen kluis in de vault met de twee soorten secrets erin, en elke rol een eigen set rechten. De aangevinkte componenten krijgen een init-container die de sleutels ophaalt. Een pod leest alleen `alle-deployments` en het secret van zijn eigen deployment, en niets van een andere deployment.
-
-Verwijder je het project, eerst export naar de back-upbestemming, daarna wissen. De export gebeurt niet vanzelf; vraag een beheerder als je het eerder weg wilt.
