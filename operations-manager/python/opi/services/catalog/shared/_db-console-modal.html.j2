@@ -55,10 +55,10 @@
             {% endif %}
             <c-cluster gap="md">
                 {% if mag_openen %}
-                <c-link href="{{ session.url }}" target="_blank" label="Console openen" />
+                <c-button type="primary" size="sm" label="Console openen" icon="external-link" show-icon="after" href="{{ session.url }}" target="_blank" />
                 {% endif %}
                 {% if mag_lezen %}
-                <c-button type="warning" size="sm" label="Nu stoppen" :attrs="stoppen_attrs" />
+                <c-button type="warning" size="sm" label="Console stoppen" icon="stop-filled" show-icon="before" :attrs="stoppen_attrs" />
                 {% endif %}
             </c-cluster>
         </c-stack>

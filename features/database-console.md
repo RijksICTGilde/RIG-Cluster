@@ -50,7 +50,7 @@ network policy is created.
    your roles open it on THIS deployment.
 3. Click **Console openen** to open the tool in a new tab and log in via Keycloak.
    The link only shows for a role that may start this kind of console itself.
-4. The console disappears automatically at expiry, or click **Nu stoppen**.
+4. The console disappears automatically at expiry, or click **Console stoppen**.
 
 Only one console can be active per deployment at a time.
 
