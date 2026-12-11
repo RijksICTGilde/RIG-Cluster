@@ -10,7 +10,7 @@ Wat waar staat:
 |---|---|---|---|
 | sandboxed-local | `rig-system` | `https://vault.sandbox.rijksapp.dev` | ja |
 | odcn-staging | `rig-staging-operations` | `https://vault.staging.rijksapp.dev` | ja |
-| odcn-production | `rig-prd-operations` | `https://vault.rijksapps.nl` | ja, vanaf de release van december 2026 |
+| odcn-production | `rig-prd-operations` | `https://vault.rijksapp.nl` | ja, vanaf de release van december 2026 |
 
 Op staging en productie staat het component aan. Productie volgt `main`, dus daar draait
 de vault pas na de merge van de release. "Aanzetten op een cluster" hieronder is de hele

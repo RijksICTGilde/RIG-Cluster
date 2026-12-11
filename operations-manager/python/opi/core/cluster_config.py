@@ -316,7 +316,7 @@ CLUSTER_CONFIG = {
         "openbao": {
             "host": "openbao.rig-prd-operations.svc.cluster.local",
             "port": OPENBAO_PORT,
-            "ui_host": "vault.rijksapps.nl",
+            "ui_host": "vault.rijksapp.nl",
             # The iss claim of a service account token on ODCN, measured 2026-12-11 with
             # `kubectl get --raw /.well-known/openid-configuration`.
             "token_issuer": "https://kubernetes.default.svc",
