@@ -4,7 +4,7 @@ FROM quay.io/jupyterhub/jupyterhub:5.5.3
 # renovate: datasource=pypi depName=jupyterhub-kubespawner
 ARG KUBESPAWNER_VERSION=7.1.0
 # renovate: datasource=pypi depName=oauthenticator
-ARG OAUTHENTICATOR_VERSION=17.4.0
+ARG OAUTHENTICATOR_VERSION=17.5.0
 # renovate: datasource=pypi depName=jupyterhub-idle-culler
 ARG IDLE_CULLER_VERSION=2.0.0
 
