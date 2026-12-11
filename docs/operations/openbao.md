@@ -246,7 +246,8 @@ de vault mag een developer daar wel, herstarten is `ops` plus een step-up, dus d
 Een gemist event wordt niet ingehaald; de knop "Deployment herstarten" op de pagina van de
 deployment is wat er dan is. Is OPI weg, dan gaat een opslag in de vault WEL door: OpenBao
 weigert een verzoek pas als geen enkel audit device kan schrijven, en het stdout-device lukt
-altijd. De opslag kost dan de `write_timeout` van het socket-device extra.
+altijd. De opslag kost dan hooguit de `write_timeout` van het socket-device extra. Starten
+zonder OPI kan ook, door `skip_test` (zie hierboven bij de audit devices).
 
 ## De instellingen bij elke sync
 

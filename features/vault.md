@@ -202,9 +202,12 @@ een mislukte schrijfactie en de schrijfacties van OPI zelf (dat zet de twee lege
 geven geen herstart. De handler staat in `opi/services/catalog/vault/events.py`.
 
 **Een uitval van OPI blokkeert de vault niet.** OpenBao weigert een verzoek pas als GEEN
-enkel audit device kan schrijven, en het stdout-device lukt altijd; een opslag kost dan de
-`write_timeout` van het socket-device extra. De herstart gebeurt dan niet, en de knop
-"Deployment herstarten" is wat je dan hebt.
+enkel audit device kan schrijven, en het stdout-device lukt altijd; een opslag kost dan
+hooguit de `write_timeout` van het socket-device extra. Ook starten kan zonder OPI: het
+socket-device staat op `skip_test`, zodat OpenBao bij het aanmaken geen proefregel naar OPI
+stuurt (zonder die optie bleef de vault in standby tot OPI er was). Komt OPI terug, dan
+verbindt het device bij de volgende regel vanzelf opnieuw. Wat in de tussentijd werd
+opgeslagen, geeft geen herstart; de knop "Deployment herstarten" is wat je dan hebt.
 
 De guard op die socket is een NetworkPolicy op OPI die alleen de pods van OpenBao toelaat: een
 audit device heeft geen token om zich mee te legitimeren. Wie die poort bereikt, kan een

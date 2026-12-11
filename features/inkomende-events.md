@@ -110,7 +110,9 @@ Zie [vault.md](vault.md).
 
 Een gemist event wordt niet ingehaald. Was OPI even weg, of viel een herstart binnen zijn
 venster toen OPI stopte, dan gebeurt er niets meer: de knop "Deployment herstarten" op de
-deploymentpagina is wat je dan hebt.
+deploymentpagina is wat je dan hebt. Een bron mag niet afhangen van OPI: valt de socket weg,
+dan moet de afzender gewoon door blijven werken en bij een volgende regel opnieuw verbinden
+(bij de vault: `skip_test` op het audit device, zie [vault.md](vault.md)).
 
 ## Waar het vandaan komt
 
