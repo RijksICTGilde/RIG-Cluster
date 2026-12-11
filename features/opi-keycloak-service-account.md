@@ -184,20 +184,21 @@ scope alleen aan `admin-cli`; een client die OPI aanmaakt krijgt hem niet, en ee
 26.8.1 zet hem ook niet op een bestaande client. Gemeten op kale images van quay.io: een
 audience-mapper voor `master-realm` helpt niet, de scope wel.
 
-`ensure_master_service_account_client()` zet de scope daarom als default client scope op de
-client, als de realm hem kent. Op 26.8.1 bestaat hij niet en verandert er niets.
+Het image `keycloak-zad` zet de scope daarom zelf: de provider `zad-admin-api-scope`
+(`extensions/custom-mapper`, pakket `adminapi`) draait bij elke start van Keycloak, na de
+migratie van de database, en geeft `opi-admin-service` in master `kc-admin-api` als default
+client scope. Bestaat de client of de scope niet (26.8.1), of staat hij er al, dan doet hij
+niets. Toegevoegd staat in de log van Keycloak als `Gave client 'opi-admin-service' the default
+client scope 'kc-admin-api'`. Er is geen inlog voor nodig, dus ook geen handstap.
 
-**Volgorde bij de upgrade naar 26.8.2.** De reparatie loopt alleen bij het starten van OPI,
-over de admin-wachtwoordweg hierboven:
+OPI kan dit niet zelf: zijn eigen token is juist het token dat geweigerd wordt.
+`ensure_master_service_account_client()` probeert het ook, over de admin-wachtwoordweg
+hierboven, maar die werkt niet zolang `admin` een openstaande OTP heeft (gemeten op staging,
+11-12-2026: `invalid_user_credentials` op de password grant).
 
-1. Rol eerst een OPI uit die deze stap kent.
-2. Rol daarna de Keycloak-image op 26.8.2 uit. Vanaf dat moment krijgt de draaiende OPI een
-   401 op elke admin-actie.
-3. Herstart OPI. `connection_works()` faalt, de bootstrap repareert de client met het
-   admin-wachtwoord, en client-credentials werken weer.
-
-Werkt het admin-wachtwoord niet, dan zet een beheerder `kc-admin-api` in de beheerconsole met
-de hand op `opi-admin-service` (Clients, Client scopes, Add client scope, Default).
+**Volgorde bij de upgrade naar 26.8.2.** Geen: Keycloak repareert de client bij zijn eerste
+start op 26.8.2, en de retry-lus van OPI krijgt daarna binnen een minuut weer een token met de
+goede audience.
 
 ## Files
 
