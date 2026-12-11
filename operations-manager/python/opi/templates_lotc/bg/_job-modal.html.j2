@@ -52,7 +52,7 @@
             <c-heading type="h5" label="{{ kop }}" />
             <c-paragraph>Image: {{ job.image }}</c-paragraph>
             <c-paragraph>Commando: {{ job.command }}</c-paragraph>
-            <c-paragraph>Gestart door: {{ job.opened_by }} · verloopt om {{ job.expires_at.strftime("%H:%M") }} UTC</c-paragraph>
+            <c-paragraph>Gestart door: {{ job.opened_by }} · verloopt om {{ job.expires_at | dutch_date(only_time=True) }}</c-paragraph>
             <c-cluster gap="md">
                 <c-button type="primary" size="sm" label="Logs bekijken"
                           @click="{{ logs_bekijken }}" />

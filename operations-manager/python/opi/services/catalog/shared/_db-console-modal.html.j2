@@ -47,7 +47,7 @@
         <c-stack gap="md">
             <c-heading type="h5" label="Console actief" />
             <c-paragraph>Tool: {{ session.tool }} &middot; Modus: {{ 'lezen en schrijven' if session.access == 'write' else 'alleen lezen' }} &middot; Gestart door: {{ session.opened_by }}</c-paragraph>
-            <c-paragraph>Verloopt om {{ session.expires_at.strftime("%H:%M") }} UTC (max {{ (ttl_seconds // 60) }} min).</c-paragraph>
+            <c-paragraph>Verloopt om {{ session.expires_at | dutch_date(only_time=True) }} (max {{ (ttl_seconds // 60) }} min).</c-paragraph>
             {# mag_openen is dezelfde lijst als de auth-wall van deze console (RC-541), dus
                de link belooft nooit toegang die oauth2-proxy daarna weigert. #}
             {% if not mag_openen %}
