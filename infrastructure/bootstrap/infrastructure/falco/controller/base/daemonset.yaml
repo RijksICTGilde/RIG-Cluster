@@ -21,7 +21,7 @@ spec:
       hostNetwork: false
       containers:
         - name: falco
-          image: falcosecurity/falco:0.42.0
+          image: falcosecurity/falco:0.45.2
           args:
             - /usr/bin/falco
             - --modern-bpf
