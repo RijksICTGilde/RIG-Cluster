@@ -1219,6 +1219,25 @@ vulnerabilities:
       10 december 2026 met Trivy.
     expired_at: 2026-12-24
 
+  - id: CVE-2026-116591
+    statement: >-
+      HIGH in github.com/klauspost/compress (zstd, fix in 1.20.2), meegebouwd in de tool-binaries
+      kopia, mc en weed in het image van de operations-manager. Nog niet weg te nemen in dit
+      repo: de fix moet via nieuwe releases van die tools komen, en Renovate biedt die aan.
+      Beperkt bereikbaar: een DoS via aangepaste zstd-invoer, en OPI geeft deze tools alleen
+      data uit eigen opslag (de backup-repository en de eigen buckets). Gemeten op
+      11 december 2026 met Trivy.
+    expired_at: 2027-01-07
+
+  - id: CVE-2026-78661
+    statement: >-
+      HIGH in golang.org/x/net/html (fix in 0.62.0), meegebouwd in de tool-binaries chisel,
+      kopia, mc, sops en weed in het image van de operations-manager. Nog niet weg te nemen in
+      dit repo: de fix moet via nieuwe releases van die tools komen, en Renovate biedt die aan.
+      Niet bereikbaar in deze opstelling: een DoS in de HTML-parser, en OPI laat deze tools
+      geen HTML van buiten verwerken. Gemeten op 11 december 2026 met Trivy.
+    expired_at: 2027-01-07
+
 misconfigurations:
   - id: KSV-0010
     paths:
