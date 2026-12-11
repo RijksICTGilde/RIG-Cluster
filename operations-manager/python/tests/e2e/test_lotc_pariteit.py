@@ -94,14 +94,14 @@ def test_elke_dienst_heeft_een_infoknop_en_geen_help_link_meer(app_server: str, 
 
 
 def test_de_dialoog_sluit_met_de_sluitknop(app_server: str, auth_page: Page) -> None:
-    """Sluiten is gedrag, geen vormgeving: de knop hangt aan closeServiceHelp()."""
+    """De sluitknop in de kop van de sheet stuurt een 'dismiss' die de sheet zelf opvangt."""
     auth_page.goto(f"{app_server}/services")
     auth_page.wait_for_load_state("networkidle")
 
     auth_page.locator(".service-card__help-btn").first.click()
     auth_page.locator("#service-help-modal").wait_for(state="visible", timeout=10000)
 
-    auth_page.locator(".service-help-modal__close").first.click()
+    auth_page.locator("#service-help-modal").get_by_role("button", name="Sluiten").click()
 
     auth_page.locator("#service-help-modal").wait_for(state="hidden", timeout=5000)
     assert auth_page.evaluate("document.body.style.overflow") != "hidden"
@@ -499,10 +499,9 @@ def test_acties_heeft_de_knop_naar_de_bewerkdialoog(app_server: str, auth_page: 
 def test_de_projectpagina_laat_geen_sluitknop_zweven(app_server: str, auth_page: Page) -> None:
     """De hulpdialoog van een dienst moet verborgen zijn, ook op deze pagina.
 
-    bg/_modals.html.j2 neemt hem mee zoals de bestaande pagina dat doet, maar zijn
-    display:none staat in wizard.css. Werd die stylesheet niet geladen, dan hing er een
-    los kruisje onderaan de pagina - zichtbaar op een screenshot, onzichtbaar voor elke
-    markupcontrole, want de HTML klopte.
+    bg/_modals.html.j2 neemt hem mee zoals de bestaande pagina dat doet. Toen het nog een
+    eigen div was, hing er zonder wizard.css een los kruisje onderaan de pagina; als
+    <nldd-sheet> is hij dicht tot iemand show() aanroept.
     """
     auth_page.goto(f"{app_server}/projects/{PROJECT}/details")
     auth_page.wait_for_load_state("networkidle")
@@ -510,8 +509,8 @@ def test_de_projectpagina_laat_geen_sluitknop_zweven(app_server: str, auth_page:
     dialoog = auth_page.locator("#service-help-modal")
     assert dialoog.count() == 1, "de hulpdialoog staat niet meer in de pagina"
     assert not dialoog.is_visible(), "de hulpdialoog staat open zonder dat iemand hem opende"
-    assert not auth_page.locator(".service-help-modal__close").first.is_visible(), (
-        "de sluitknop van de hulpdialoog zweeft los in de pagina (wizard.css niet geladen?)"
+    assert not dialoog.get_by_role("button", name="Sluiten").is_visible(), (
+        "de sluitknop van de hulpdialoog zweeft los in de pagina"
     )
 
 
