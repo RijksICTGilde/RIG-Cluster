@@ -11,10 +11,11 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from opi.core.actor import ActorKind, get_actor
+from opi.core.actor import ActorKind, get_actor, user_actor
 from opi.core.authz.engine import Principal, PrincipalKind, Resource, Role, decide, effective_roles
 from opi.services.project import Project
 from opi.services.project_environment import Omgeving, effective_environment, highest_environment
+from opi.services.project_members import human_members
 from opi.services.step_up import is_elevated_admin
 from opi.services.user_service import get_user_service
 
@@ -167,6 +168,33 @@ def build_resource(
         component_in_production=component_in_production(data, component) if component else has_production,
         project_has_production=has_production,
     )
+
+
+def members_allowed(project: ProjectSummary, action: Action, *, deployment: str | None = None) -> list[str]:
+    """The email addresses of HUMAN members who may perform this action on this deployment.
+    A fresh step-up does not count here: only who may perform it without one.
+    """
+    resource = build_resource(
+        project,
+        project_name=project.name,
+        path=resource_path(project.name, deployment),
+        deployment=deployment,
+    )
+    allowed: set[str] = set()
+    for member in human_members(project):
+        if not member.email:
+            continue
+        email = member.email.lower()
+        principal = Principal(
+            kind=PrincipalKind.HUMAN,
+            name=email,
+            project=project.name,
+            roles=member_roles(member),
+            actor=user_actor(email),
+        )
+        if decide(principal, action, resource, step_up_fresh=False).allowed:
+            allowed.add(email)
+    return sorted(allowed)
 
 
 def has_role(value: Any, role: Role) -> bool:  # noqa: ANN401  # a project-file value

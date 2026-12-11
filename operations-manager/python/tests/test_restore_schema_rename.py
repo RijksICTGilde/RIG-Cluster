@@ -60,6 +60,7 @@ _SCHEMA_SECTION_MARKER = "# Which schema in the dump holds"
 
 _RENDER_CONTEXT: dict[str, Any] = {
     "backup_image": "ghcr.io/minbzk/base-images/rig-backup@sha256:abc",
+    "cluster": "local",
     "pod_name": "db-restore-test",
     "namespace": "rig-amt",
     "service_account_name": "amt-sa",
@@ -86,7 +87,7 @@ _RENDER_CONTEXT: dict[str, Any] = {
 
 def _strict_render(content: str, variables: dict[str, Any]) -> str:
     """Render zoals de connector doet, maar stuit op een ontbrekende variabele."""
-    env = Environment(undefined=StrictUndefined)
+    env = Environment(loader=FileSystemLoader(str(_MANIFESTS_DIR)), undefined=StrictUndefined)
     env.filters.update(MANIFEST_FILTERS)
     return env.from_string(content).render(**variables)
 

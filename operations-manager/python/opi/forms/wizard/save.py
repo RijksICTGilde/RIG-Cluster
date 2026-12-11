@@ -1,315 +1,64 @@
-"""The one way a wizard flow's form data lands in the project file.
+"""The portal's way into the one engine behind every project-file change.
 
-``apply_modal_edit`` is the whole journey from "the user pressed save" to
-"this is the dict that goes to disk": merge the flow's data into the stored
-project, run the section hooks, compute derived values, strip what must not
-be persisted. It is deliberately free of I/O so the router owns reading from
-git and writing back, and so the merge itself can be tested on plain dicts.
+A wizard flow holds its editables inside visualizers and its request facts inside a
+``WizardState``. This module turns those two into the :class:`EditFlow` and
+:class:`EditContext` the engine takes, and translates the engine's refusals into the answers
+the portal gives. Everything the merge itself does lives in
+:mod:`opi.forms.editables.engine`.
 """
 
 from __future__ import annotations
 
-import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 
-from opi.forms.editables.editable import Editable, FormState, WidgetType
-from opi.forms.editables.hooks import (
-    PreserveAttachmentContentHook,
-    ResolveAttachmentsHook,
-    StripTransientsHook,
+from opi.forms.editables.engine import (
+    IMMUTABLE_PROJECT_FIELDS,
+    EditContext,
+    EditFlow,
+    ImmutableFlowError,
+    apply_edit,
+    apply_list_item_merge,
+    guard_immutable_paths,
+    guard_target_still_points_at_the_same_item,
 )
-from opi.forms.editables.lifecycle import run_hooks
-from opi.forms.editables.processor import EditableFormProcessor
-from opi.forms.editables.resolvers import build_resolver_map
-from opi.forms.visualizers.flows import COMPONENTS_SELECTABLE
-from opi.forms.visualizers.visualizer import EditableVisualizer
-from opi.forms.wizard.members import MemberListRefusedError, guard_member_list, restore_hidden_members
-from opi.forms.wizard.secrets import restore_redacted_secrets
-from opi.forms.wizard.selection import selectable_names, splice_selection
-from opi.forms.wizard.state import _strip_cleared_fields
-from opi.forms.wizard.write_set import apply_write_paths, flow_write_paths
-from opi.services.project_file_handler import (
-    ComponentInUseError,
-    ProjectFileHandler,
-    _parse_resources_block_partial,
-    remove_component,
-)
-from opi.services.project_schema import ProjectIntegrityError
-from opi.services.project_utils import apply_literal_scalars
-from opi.services.schema_migration import normalize_service_entries
-from opi.services.services import ServiceAdapter
+from opi.forms.wizard.members import MemberListRefusedError
 
 if TYPE_CHECKING:
-    from opi.forms.visualizers.flows import FlowTarget, FormFlow
+    from opi.forms.editables.tree import EditableNode
+    from opi.forms.visualizers.flows import FormFlow
     from opi.forms.visualizers.sections import FormSection
     from opi.forms.wizard.state import WizardState
 
 logger = logging.getLogger(__name__)
 
-# Top-level fields no form should ever submit. name=on-disk filename;
-# clusters=not yet editable (see features/futures/cluster-editing.md).
-IMMUTABLE_PROJECT_FIELDS: tuple[str, ...] = ("name", "clusters")
+__all__ = [
+    "IMMUTABLE_PROJECT_FIELDS",
+    "apply_list_item_merge",
+    "apply_modal_edit",
+    "edit_flow_of",
+    "guard_immutable_paths",
+    "guard_target_still_points_at_the_same_item",
+    "section_editables",
+]
 
 
-def guard_target_still_points_at_the_same_item(
-    existing_data: dict[str, Any],
-    state: WizardState,
-    target: FlowTarget | None,
-) -> None:
-    """Refuse the save when the flow's INDEX now names a different item.
+def section_editables(sections: list[FormSection]) -> list[EditableNode]:
+    """The editables of these sections, in order, as the engine takes them."""
+    return [visualizer for section in sections for visualizer in section.editables]
 
-    An indexed flow writes to ``deployments[3]``: the index is fixed when the dialog opens,
-    and the save merges into the project as it is read from git at that moment. Those are two
-    moments, and between them the list can change, since a project whose deployments are per
-    pull request has items appearing and disappearing without anyone pressing anything. One
-    removal earlier in the list shifts every index behind it, and the write then lands on the
-    neighbour: the deployment you were not editing gets your setting, silently.
 
-    So the name the session showed is checked against the name that now sits at that
-    index. A mismatch is a refusal with the reason, not a write; reopening the dialog
-    rebuilds the flow on the current list.
-
-    Best effort by design: the check is skipped when the session does not carry the item (an
-    add flow, or a list an editable fully owns, which is therefore not in ``base_data``) and
-    when either side has no name. Not knowing is a reason to stay out of the way, not to
-    guess: the point is to catch the shift, not to invent one.
-    """
-    if target is None or target.is_new:
-        return
-    stored = existing_data.get(target.list_key)
-    session = (state.base_data or {}).get(target.list_key)
-    if not isinstance(stored, list) or not isinstance(session, list):
-        return
-    if target.index >= len(session):
-        return
-
-    expected = session[target.index].get("name") if isinstance(session[target.index], dict) else None
-    actual = (
-        stored[target.index].get("name")
-        if target.index < len(stored) and isinstance(stored[target.index], dict)
-        else None
+def edit_flow_of(flow: FormFlow, active_sections: list[FormSection]) -> EditFlow:
+    """The flow of a wizard form, as the engine's data-only declaration."""
+    return EditFlow(
+        editables=section_editables(active_sections),
+        declared=section_editables(list(flow.sections)),
+        target=flow.target,
+        selectable=flow.selectable,
+        post_merge=tuple(section.post_merge for section in active_sections if section.post_merge),
     )
-    if not expected or expected == actual:
-        return
-
-    logger.warning(
-        "Modal edit target shifted: %s[%d] was %r and is now %r; refusing the write",
-        target.list_key,
-        target.index,
-        expected,
-        actual,
-    )
-    raise ProjectIntegrityError(
-        f"'{expected}' staat niet meer op dezelfde plek in de lijst"
-        f"{f' (daar staat nu {actual!r})' if actual else ''}: er is iets aan dit project gewijzigd terwijl je "
-        f"aan het bewerken was. Sluit dit scherm en open het opnieuw, dan werk je weer op de huidige lijst."
-    )
-
-
-def apply_list_item_merge(
-    existing_data: dict[str, Any],
-    merged_data: dict[str, Any],
-    list_key: str,
-    idx: int,
-    is_new: bool,
-) -> None:
-    """Merge a single list item into the existing project data.
-
-    An add appends the new item; an edit updates the item at the given index in place, keeping
-    the fields the form did not touch (a readonly ``name``).
-
-    A plain ``dict.update`` cannot express a deleted key, so a field the user cleared, and
-    which is therefore dropped from *item_data*, would be resurrected from the existing item.
-    *item_data* carries a ``CLEARED_FIELD`` tombstone for such a field (the caller builds
-    *merged_data* with ``strip_cleared=False``), and the tombstoned keys are dropped after
-    the merge.
-    """
-    source_list = merged_data.get(list_key)
-    if not isinstance(source_list, list) or idx >= len(source_list):
-        return
-
-    item_data = copy.deepcopy(source_list[idx])
-    existing_list = existing_data.setdefault(list_key, [])
-
-    if is_new:
-        _strip_cleared_fields(item_data)
-        existing_list.append(item_data)
-    elif idx < len(existing_list) and isinstance(existing_list[idx], dict):
-        existing_list[idx].update(item_data)
-        _strip_cleared_fields(existing_list[idx])
-    elif idx < len(existing_list):
-        _strip_cleared_fields(item_data)
-        existing_list[idx] = item_data
-
-
-def guard_immutable_paths(write_paths: list[str]) -> None:
-    """Refuse to save when a flow declares a field no form may write.
-
-    ``name`` is the on-disk filename and ``clusters`` is not editable yet. A
-    flow declaring either is a bug in the flow, not something a user did, so
-    fail loud rather than silently dropping the value.
-    """
-    offending = sorted({path for path in write_paths if path.split("/")[0].split("[")[0] in IMMUTABLE_PROJECT_FIELDS})
-    if offending:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Flow declares immutable project fields: {', '.join(offending)}",
-        )
-
-
-def _system_fields_for_new_deployment(existing_data: dict[str, Any], project_name: str) -> None:
-    """Fill in the fields a new deployment needs but no form collects.
-
-    Copies cluster/repository from an existing deployment, falls back to the project's
-    own declaration, and defaults the namespace to the project name.
-
-    That fallback is for the FIRST deployment of a project: copying from a sibling only works
-    from the second one on, and a project created through the API has no deployments at all.
-    Without it the deployment added to such a project carries neither cluster nor repository,
-    which surfaces much later as "Repository configuration not found: None" when the project
-    is processed, nowhere near the save that caused it.
-
-    Only when the project leaves no choice. With several repositories or clusters,
-    picking one here would be a guess; validation refuses the file instead, and that
-    says more than an arbitrary pick.
-    """
-    deployments = existing_data.get("deployments", [])
-    if not deployments or not isinstance(deployments[-1], dict):
-        return
-    new_dep = deployments[-1]
-    existing_dep = next((d for d in deployments[:-1] if isinstance(d, dict)), None)
-    new_dep.setdefault("namespace", project_name)
-
-    for field_name in ("cluster", "repository"):
-        if field_name in new_dep:
-            continue
-        if existing_dep and field_name in existing_dep:
-            new_dep[field_name] = existing_dep[field_name]
-            continue
-        fallback = _only_project_choice(existing_data, field_name)
-        if fallback is not None:
-            new_dep[field_name] = fallback
-
-
-def _only_project_choice(project_data: dict[str, Any], field_name: str) -> Any | None:  # noqa: ANN401  # a project-file value
-    """The project's single cluster or repository, or None when it is not a single one.
-
-    ``clusters`` is a list of names; ``repositories`` a list of blocks with a ``name``.
-    """
-    key = "clusters" if field_name == "cluster" else "repositories"
-    entries = project_data.get(key) or []
-    if len(entries) != 1:
-        return None
-    entry = entries[0]
-    return entry.get("name") if isinstance(entry, dict) else entry
-
-
-def _hook_editables(all_editables: list[Any]) -> list[EditableVisualizer]:
-    """The three system hooks every modal save runs, as editables.
-
-    They are editables so ``run_hooks`` can treat them like any other: strip
-    transients, resolve files staged this session into the encrypted catalog
-    (the project AGE key is present by now), and re-attach the attachment
-    content the wizard session stripped.
-    """
-    return [
-        EditableVisualizer(
-            editable=Editable(
-                yaml_path="_system/resolve-attachments",
-                hooks={FormState.PRE_SAVE: ResolveAttachmentsHook()},
-            ),
-            widget=WidgetType.HIDDEN,
-            label="",
-        ),
-        EditableVisualizer(
-            editable=Editable(
-                yaml_path="_system/preserve-attachment-content",
-                hooks={FormState.PRE_SAVE: PreserveAttachmentContentHook()},
-            ),
-            widget=WidgetType.HIDDEN,
-            label="",
-        ),
-        EditableVisualizer(
-            editable=Editable(
-                yaml_path="_system/strip-transients",
-                hooks={FormState.PRE_SAVE: StripTransientsHook(all_editables)},
-            ),
-            widget=WidgetType.HIDDEN,
-            label="",
-        ),
-    ]
-
-
-def _component_resources(existing_data: dict[str, Any], target: FlowTarget | None) -> dict[str, str] | None:
-    """The stored resource values of the component this flow edits, or None.
-
-    None means "this flow is not a component edit", a new component included: it has no
-    stored values to compare against and no override to clear.
-    """
-    if target is None or target.is_new or target.list_key != "components":
-        return None
-    components = existing_data.get("components") or []
-    if not 0 <= target.index < len(components):
-        return None
-    return _parse_resources_block_partial(components[target.index].get("resources"))
-
-
-def _record_user_resource_intent(
-    existing_data: dict[str, Any],
-    target: FlowTarget | None,
-    resources_before: dict[str, str] | None,
-) -> None:
-    """Put a resource change from the component modal through the shared user-intent path.
-
-    The merge above already wrote the new values into the catalog component, which is half the
-    job: manifest generation merges the deployment-level override on top of the catalog, so a
-    value the tuner once wrote there keeps winning and the edit is a silent no-op. The shared
-    path clears exactly the edited fields from those overrides and records what the user set,
-    so the tuner leaves those fields alone.
-
-    *resources_before* is what makes the diff possible: the modal posts all four resource
-    fields on every save, so without it every component edit would pin all four.
-    """
-    if resources_before is None or target is None:
-        return
-    components = existing_data.get("components") or []
-    if not 0 <= target.index < len(components):
-        return
-    component = components[target.index]
-    name = component.get("name")
-    if not name:
-        return
-    ProjectFileHandler().apply_user_resource_intent(
-        existing_data,
-        name,
-        _parse_resources_block_partial(component.get("resources")),
-        origin="portal",
-        previous=resources_before,
-    )
-
-
-def _apply_component_removals(existing_data: dict[str, Any], names_before: list[str]) -> None:
-    """Also remove the references to every component this save took out of the list.
-
-    The merge only takes the DEFINITION out of ``components``, and a deployment that still
-    names the component makes the file invalid. The same function as the API delete route, so
-    there is one rule for "a component goes away".
-
-    ``confirm_in_use=True``, like the delete button in the portal: taking the item out of the
-    list is the confirmation. A component with a web address built around it is refused here
-    too, with the same explanation.
-    """
-    remaining = set(selectable_names(existing_data, COMPONENTS_SELECTABLE))
-    for name in names_before:
-        if name in remaining:
-            continue
-        try:
-            remove_component(existing_data, name, confirm_in_use=True)
-        except ComponentInUseError as e:
-            raise ProjectIntegrityError(str(e)) from e
 
 
 async def apply_modal_edit(
@@ -324,125 +73,23 @@ async def apply_modal_edit(
 ) -> dict[str, Any]:
     """Merge one modal-wizard edit into *existing_data* and return the result.
 
-    *merged_data* is the wizard's merged view built with ``strip_cleared=False``
-    so cleared fields still carry their tombstone into this merge; the
-    tombstones are removed here, right before the data is handed back for
-    saving.
+    *merged_data* is the wizard's merged view built with ``strip_cleared=False`` so cleared
+    fields still carry their tombstone into the merge.
     """
-    # The restore below pairs the two structures key by key, so both sides have to spell a
-    # service entry the same way. The editables write the legacy name-as-key shape
-    # ({keycloak: {config: ...}}) while the stored project carries the uniform record
-    # ({name: keycloak, config: ...}); walked against each other nothing under a service
-    # config lines up, and every redacted secret there is dropped instead of restored, the
-    # realm admin password among them. The same idempotent normalizer that runs at the end of
-    # this function puts both sides in one shape first.
-    normalize_service_entries(merged_data)
-
-    # Put back the encrypted values the session was not allowed to carry, from the project
-    # as just read from git. The write-path merge below already leaves them alone (nothing
-    # names them, so nothing writes them), but the new-list-item branch right after this
-    # appends an item *whole*, outside that discipline. Restoring here means a redaction
-    # placeholder cannot reach the project file by any route.
-    merged_data = restore_redacted_secrets(merged_data, existing_data)
-
-    # Platform-managed fields are not the form's to set, just like the API rejects them.
-    ServiceAdapter.enforce_platform_managed_fields(merged_data, existing_data)
-
-    # The same for the member list: the team form renders only a person's address and roles
-    # while owning the path ``users`` as a whole. Without this step, editing the Team block
-    # throws away every API token and every service account of the project. A flow that does
-    # not own the member list does not write it; one that does owns the roles too, and the
-    # requirement that an admin is left.
     try:
-        guard_member_list(merged_data, existing_data, owns_users="users" in flow_write_paths(list(flow.sections)))
+        return await apply_edit(
+            existing_data,
+            merged_data,
+            flow=edit_flow_of(flow, active_sections),
+            context=EditContext(
+                project_name=project_name,
+                selection=list(state.selection or []),
+                shown_lists=state.base_data,
+                staged_attachments=state.staged_attachments or {},
+                original_attachment_content=original_attachment_content or {},
+            ),
+        )
     except MemberListRefusedError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
-
-    restore_hidden_members(merged_data, existing_data)
-
-    # A new list item has no stored version to protect, so it is appended
-    # whole: the empty slot the wizard was seeded with carries fields no form
-    # collects (the cluster of a new deployment) and they must come along.
-    target = flow.target
-    guard_target_still_points_at_the_same_item(existing_data, state, target)
-
-    # The resource values of the component being edited, as they are BEFORE this merge. The
-    # merge below writes the new ones straight into the catalog, so this is the only moment
-    # the previous values still exist, and without them there is no way to see which fields
-    # the user actually moved: the modal posts all four on every save.
-    resources_before = _component_resources(existing_data, target)
-
-    if target is not None and target.is_new:
-        apply_list_item_merge(existing_data, merged_data, target.list_key, target.index, target.is_new)
-        merged_data.pop(target.list_key, None)
-
-        if target.list_key == "deployments":
-            _system_fields_for_new_deployment(existing_data, project_name)
-
-    # A modal opened on a selection carried only those items. They go back between the items
-    # it did not show, so the write below writes the whole list and not just the shown part.
-    if flow.selectable is not None and state.selection:
-        splice_selection(existing_data, merged_data, flow.selectable, state.selection)
-
-    components_before = selectable_names(existing_data, COMPONENTS_SELECTABLE)
-
-    # Everything else: write only what this flow's editables declare. What no editable names
-    # is not written, and therefore needs no saving from being overwritten either.
-    write_paths = flow_write_paths(list(active_sections))
-    guard_immutable_paths(write_paths)
-    existing_data = apply_write_paths(existing_data, merged_data, write_paths)
-
-    # Drop tombstones before anything downstream reads the data: a PRE_SAVE
-    # hook seeing the marker sitting in a field would take it for a value.
-    _strip_cleared_fields(existing_data)
-
-    _apply_component_removals(existing_data, components_before)
-
-    for section in active_sections:
-        if section.post_merge:
-            section.post_merge(existing_data, merged_data)
-
-    processor = EditableFormProcessor()
-    for section in active_sections:
-        processor.apply_dependent_generators(section.editables, existing_data)
-
-    # PRE_SAVE hooks: run while transients are still available so that hooks
-    # such as SubdomainRequestHook can read ``_request-subdomain`` and append
-    # the corresponding entry to ``domains.allowed-subdomains``. Mirrors the
-    # equivalent block in router_wizard.py.
-    all_editables = [ed for section in active_sections for ed in section.editables]
-    hook_context = {
-        "project_name": project_name,
-        "resolvers": build_resolver_map(all_editables),
-        "staged_attachments": state.staged_attachments or {},
-        "original_attachment_content": original_attachment_content or {},
-    }
-    await run_hooks(
-        FormState.PRE_SAVE,
-        [*all_editables, *_hook_editables(all_editables)],
-        existing_data,
-        hook_context,
-    )
-
-    # Defensive: ensure any transients not stripped by the PRE_SAVE chain
-    # are still removed before save.
-    for section in active_sections:
-        processor.strip_transients_from(existing_data, section.editables)
-
-    # The editables write service config in the legacy name-as-key shape
-    # ({cross-domain-access: {config: ...}}), which the schema's component and deployment
-    # service envelopes reject. The create wizard normalizes at save
-    # (``router_wizard.submit_wizard``), and this path has to do the same: without it a form
-    # writing a service block through here produces a file the schema refuses.
-    normalize_service_entries(existing_data)
-
-    # Ensure AGE-encrypted multiline values use literal block scalars
-    apply_literal_scalars(existing_data)
-
-    # Defensive: drop any CLEARED_FIELD tombstones that survived the merges above, so they
-    # never reach the saved project file.
-    _strip_cleared_fields(existing_data)
-
-    _record_user_resource_intent(existing_data, target, resources_before)
-
-    return existing_data
+    except ImmutableFlowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

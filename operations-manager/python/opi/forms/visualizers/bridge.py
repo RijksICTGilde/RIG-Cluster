@@ -12,6 +12,7 @@ from opi.forms.editables.resolvers import build_resolver_map
 from opi.forms.editables.service_path import smart_get_value
 from opi.forms.field import FormField
 from opi.forms.visualizers.providers import get_provider
+from opi.forms.visualizers.visualizer import is_readonly
 
 if TYPE_CHECKING:
     from opi.forms.visualizers.visualizer import EditableVisualizer
@@ -46,7 +47,6 @@ def editable_to_form_field(
     label = editable.label
     description = editable.description
     placeholder = editable.placeholder
-    readonly_flag = editable.readonly
     readonly_on_edit_flag = editable.readonly_on_edit
     locked_by_service = editable.locked_by_service
     htmx_trigger = editable.htmx_trigger
@@ -119,7 +119,7 @@ def editable_to_form_field(
     if htmx_swap:
         htmx_attrs["hx-swap"] = htmx_swap
 
-    readonly = readonly_flag or (readonly_on_edit_flag and edit_mode)
+    readonly = is_readonly(editable, yaml_data, edit_mode)
 
     # An active locked_by_service forces the value and makes the field read-only.
     if locked_by_service and _is_service_active(locked_by_service, yaml_data):

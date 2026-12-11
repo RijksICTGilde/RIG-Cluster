@@ -11,8 +11,8 @@ Een eigen PostgreSQL-cluster voor jouw project, in een eigen infrastructuurnames
 
 ## Verschil met PostgreSQL Database
 
-**PostgreSQL Database** geeft je standaard een database op de gedeelde server: minder resources, minder beheer, en genoeg voor de meeste applicaties. Deze service geeft je een eigen cluster. Hetzelfde bereik je met de gewone service door **scope: project** te kiezen. Begin bij gedeeld en stap over als je tegen een grens aanloopt.
+**PostgreSQL Database** geeft je standaard een database op de gedeelde server: minder resources, minder beheer, en genoeg voor de meeste applicaties. Deze service geeft je een eigen cluster. Hetzelfde bereik je met de gewone service door bij **Soort database** een eigen databasecluster te kiezen. Begin bij gedeeld en stap over als je tegen een grens aanloopt.
 
 ## Wat wordt er ingesteld?
 
-Er wordt een PostgreSQL-cluster (CloudNativePG) aangemaakt in een eigen namespace, met een database, gebruiker en wachtwoord voor je project. Je stelt het aantal instanties en de opslaggrootte in; via het projectbestand kun je ook image, registry, rechten, resources en initialisatie-SQL opgeven. Je component krijgt dezelfde **DATABASE_\***-variabelen als bij de gedeelde database, zodat je applicatie niet hoeft te veranderen.
+Er wordt een PostgreSQL-cluster (CloudNativePG) aangemaakt in een eigen namespace, met een database, gebruiker en wachtwoord voor je project. Je stelt de opslaggrootte in; via het projectbestand kun je ook image, registry, rechten, resources en initialisatie-SQL opgeven. Het aantal instanties is 1 en kan niet hoger: dit platform ondersteunt geen PodDisruptionBudget voor een databasecluster. Je component krijgt dezelfde **DATABASE_\***-variabelen als bij de gedeelde database, zodat je applicatie niet hoeft te veranderen.

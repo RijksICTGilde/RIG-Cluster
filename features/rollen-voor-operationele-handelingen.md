@@ -27,7 +27,8 @@ back-up maken, maar niets starten dat code uitvoert of data overschrijft.
 | Het project bekijken, de status van een job of console bekijken | ja | ja | ja | ja |
 | Een back-up aanmaken, de back-upstroom doorlopen | ja | ja | ja | ja |
 | Een job starten en stoppen | ja | ja | ja | nee |
-| Een databaseconsole starten en stoppen | ja | ja | ja | nee |
+| Een databaseconsole starten en stoppen | ja | ja | ja, buiten productie | nee |
+| Een databaseconsole openen die SCHRIJFT | ja | ja | ja, buiten productie | nee |
 | Een back-up terugzetten | ja | ja | ja | nee |
 | Het projectbestand bewerken | ja | ja | nee | nee |
 
@@ -43,6 +44,18 @@ niet bij een rol die bedoeld is om mee te kijken (least privilege, BIO2 5.18).
 
 Een back-up MAKEN valt erbuiten: het leest en schrijft niets terug.
 
+Een console die schrijft gaat een stap verder dan een console die leest: hij verbindt als
+de database-gebruiker van de applicatie zelf. Op productie is dat daarom ops, met een
+verse step-up (`database.console.write` in `opi/core/authz/rules.py`). De weging gaat over
+de DEPLOYMENT die je kiest, dus een developer in een project met productie kan wel een
+console openen op een deployment buiten productie.
+
+Een LOPENDE console weegt op dezelfde actie als de knop die hem startte. De auth-wall
+ervoor laat alleen de leden binnen die deze console zelf mochten starten
+(`members_allowed` in `opi/services/project_roles.py`), en de link "Console openen" staat
+achter dezelfde weging. Anders zou een `member` meeschrijven in een schrijf-console die
+een ander opende: oauth2-proxy en de tool kennen zelf geen rollen.
+
 ## Hoe het werkt
 
 De grens zit aan de serverkant; de knop volgt hem.
@@ -50,7 +63,7 @@ De grens zit aan de serverkant; de knop volgt hem.
 | Waar | Poort |
 |---|---|
 | `POST /projects/{p}/jobs`, `/jobs/{sid}/stop` | `require_project_operate_access` |
-| `POST /projects/{p}/db-console`, `/db-console/{sid}/stop` | `require_project_operate_access` |
+| `POST /projects/{p}/db-console/{dep}`, `/db-console/{dep}/write`, `/db-console/{dep}/{sid}/stop` | `require_project_operate_access` |
 | De modal en de statuspoll van beide (GET) | lidmaatschap |
 | De modal-wizard `modal-restore` (init, stap, terug, skip, confirm, de modusknop) | `require_project_operate_access` |
 | De modal-wizard `modal-backup` (dezelfde zes routes) | `require_on_any_deployment` + autorisatie op de gekozen deployment |
@@ -72,6 +85,8 @@ Voor de knoppen is er `may_operate_on_project` (hetzelfde bestand): een bool, ge
 - De knoppen "Databaseconsole" en "Job uitvoeren" staan in het actiesblok van de
   deploymentpagina, dat als geheel achter `admin`/`owner` zit. Een `member` ziet ze dus al
   niet, en het blok is NIET verruimd: dat zou `developer` de bewerkknoppen eromheen geven.
+  "Job uitvoeren" weegt daarbinnen nog `job.run` op de deployment, want elke deployment
+  heeft die knop en niet alleen een met een database (`features/jobs.md`).
 
 ## Buiten deze grens
 

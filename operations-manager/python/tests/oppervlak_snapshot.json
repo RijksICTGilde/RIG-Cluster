@@ -449,7 +449,6 @@
       "assign",
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -497,7 +496,6 @@
       "log-viewer-status",
       "log-word-wrap",
       "restore-btn-default",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-backups"
@@ -546,7 +544,6 @@
     "functies": [
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -595,7 +592,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-componenten"
@@ -643,7 +639,6 @@
       "assign",
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -694,7 +689,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-deployments"
@@ -749,7 +743,6 @@
     "functies": [
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -802,7 +795,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-project"
@@ -852,7 +844,6 @@
     "functies": [
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -895,7 +886,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-kaart"
@@ -943,7 +933,6 @@
       "assign",
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -990,7 +979,6 @@
       "log-viewer-status",
       "log-word-wrap",
       "metrics-content-default",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-metrics"
@@ -1689,7 +1677,6 @@
     "functies": [
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -1732,7 +1719,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-services"
@@ -1779,7 +1765,6 @@
     "functies": [
       "clearLogs",
       "closeEditModal",
-      "closeServiceHelp",
       "copyLogs",
       "downloadLogs",
       "filterLogs",
@@ -1824,7 +1809,6 @@
       "log-viewer-panel",
       "log-viewer-status",
       "log-word-wrap",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal",
       "tab-taken"
@@ -1867,7 +1851,6 @@
       "/weergave?scheme=light&terug=/services"
     ],
     "functies": [
-      "closeServiceHelp",
       "openServiceHelp",
       "stopPropagation"
     ],
@@ -1875,7 +1858,6 @@
     "ids": [
       "hoofdinhoud",
       "hoofdpagina",
-      "service-help-backdrop",
       "service-help-content",
       "service-help-modal"
     ],

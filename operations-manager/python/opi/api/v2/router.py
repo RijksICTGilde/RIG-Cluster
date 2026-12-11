@@ -1,12 +1,19 @@
-"""V2 API endpoints - true async/fire-and-forget operations.
+"""V2 API endpoints.
 
-All long-running operations return 202 Accepted immediately with a task ID.
-Clients must poll /api/tasks/{task_id} for status and results.
+A route that writes the project file does so in the request: validation, the merge, the
+weighing and the save happen before it answers, so a refusal is a 4xx and not a task that
+fails minutes later. What is left for the task queue is the rollout, and a route answers 202
+with its task id, also when the write left the cluster nothing to do: the caller polls one
+task either way. Clients poll /api/tasks/{task_id} for a task's status and result.
+
+A long-running operation that is not a project-file write (a refresh, a clone, a restore)
+still returns 202 immediately with its own task.
 
 Read-only GET endpoints return deployment state directly (no task queue).
 """
 
 import asyncio
+import copy
 import logging
 from inspect import Parameter, Signature
 from typing import TYPE_CHECKING, Annotated, Any, NamedTuple, cast
@@ -28,30 +35,22 @@ from opi.api.router import (
     UpdateImageRequest,
     UpsertDeploymentRequest,
     subdomain_check_rate_limiter,
-    upsert_task_payload,
     validate_clone_source_reachable,
     validate_upsert_deployment_request,
 )
 from opi.api.task_models import (
-    AddComponentResult,
-    AddComponentToDeploymentResult,
-    AddServiceResult,
     CloneBucketResult,
     CloneDatabaseResult,
-    ConfigureServiceResult,
-    ConfigureServiceValuesResult,
-    DeleteComponentResult,
     DeleteDeploymentResult,
-    ManageDatabaseSchemasResult,
     RefreshDeploymentResult,
     RefreshProjectResult,
     RotateCredentialsResult,
     RotateProjectKeyResult,
+    ShutdownDeploymentResult,
     TaskResponse,
-    UpdateImageResult,
-    UpsertDeploymentResult,
 )
 from opi.api.v2.models import (
+    APPROVALS_DESCRIPTION,
     ApprovalNoticeResponse,
     AsyncTaskAcceptedResponse,
     ClusterDomainOption,
@@ -70,6 +69,7 @@ from opi.api.v2.models import (
     RunningSync,
     StatusDeviation,
     StatusError,
+    StatusWarning,
     SubdomainCheckResponse,
 )
 from opi.api.v2.project_read import (
@@ -87,10 +87,12 @@ from opi.api.validation import (
     ADD_COMPONENT_VALIDATORS,
     UPDATE_COMPONENT_VALIDATORS,
     UPDATE_IMAGE_VALIDATORS,
+    UPSERT_DEPLOYMENT_VALIDATORS,
     validate_api_payload,
 )
 from opi.connectors.argo import ArgoConnector, create_argo_connector
 from opi.connectors.kubectl import KubectlConnector, create_kubectl_connector
+from opi.core.actor import get_actor
 from opi.core.authz.actions import Action, deployment_from, marking_if_absent, weighed_action_from
 from opi.core.authz.actions import action as action_marker
 from opi.core.authz.engine import Role
@@ -103,6 +105,8 @@ from opi.core.cluster_config import (
 from opi.core.config import settings
 from opi.core.logging_redact import sanitize_for_log
 from opi.core.request_user import get_current_user
+from opi.forms.editables.engine import EditFlow
+from opi.forms.editables.service_path import smart_set_value
 from opi.http.auth.auth_decorators import requires_step_up
 from opi.http.auth.endpoint_util import (
     default_marking,
@@ -113,7 +117,40 @@ from opi.http.auth.endpoint_util import (
 )
 from opi.http.auth.step_up_conditions import always_requires_step_up, deployment_environment_change
 from opi.http.auth.user_token_auth import validate_platform_admin_token, validate_user_token
-from opi.http.task_helpers import build_accepted_response, create_async_task, require_removable_deployment
+from opi.http.component_edit import (
+    ComponentChange,
+    ComponentOutcome,
+    add_component_entrance,
+    component_refusal,
+    delete_component_entrance,
+    link_component_entrance,
+    update_component_entrance,
+)
+from opi.http.component_values_edit import ValuesWriteOutcome, check_values_storable, values_entrance
+from opi.http.deployment_edit import ImageOutcome, UpsertOutcome, update_image_entrance, upsert_deployment_entrance
+from opi.http.project_edit import ApiEntrance, edit_project_file
+from opi.http.service_config_edit import (
+    ConfigWriteOutcome,
+    ServiceAddOutcome,
+    add_service_entrance,
+    config_entrance,
+)
+from opi.http.task_helpers import (
+    RolloutTail,
+    build_accepted_response,
+    create_async_task,
+    require_removable_deployment,
+    rollout_of,
+    task_actor,
+    written_response,
+)
+from opi.manager.project.component_mutations import ComponentSpec
+from opi.manager.project.deployment_mutations import DeploymentUpsertRequest, ImageReplacement
+from opi.manager.project.errors import ProjectChangeError
+from opi.manager.project.notices import approval_notices, config_advice_warnings
+from opi.manager.project.update import create_project_file
+from opi.manager.service.configure import ConfigOperation, ServiceConfigChange
+from opi.manager.service.values import ComponentValuesChange
 from opi.services.approvals import collect_deployment_approval_notices
 from opi.services.argocd_operation import read_sync_operation
 from opi.services.catalog.actions import (
@@ -125,9 +162,14 @@ from opi.services.catalog.actions import (
     ServiceAction,
     UploadedFile,
 )
-from opi.services.catalog.base import ConfigLayer, ConfigRole, config_endpoint_path, config_path
-from opi.services.catalog.deployment_health.disabled import deployment_disabled_state
+from opi.services.catalog.base import ConfigLayer, ConfigRole, ConfigWrite, config_endpoint_path, config_path
+from opi.services.catalog.deployment_shutdown.state import MAX_REASON_LENGTH, ShutdownReasonError, validate_reason
 from opi.services.catalog.postgresql_database.config_model import schema_description_field, schema_postfix_field
+from opi.services.catalog.postgresql_database.editables import (
+    SCHEMA_DESCRIPTION_EDITABLE,
+    SCHEMA_POSTFIX_EDITABLE,
+    SCHEMAS_EDITABLE,
+)
 from opi.services.catalog.postgresql_database.variables import DatabaseVariables
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.publish_on_web.subdomain import (
@@ -141,14 +183,22 @@ from opi.services.component_values import decode as decode_values
 from opi.services.component_values import locate as locate_values_node
 from opi.services.component_values import validate_key as validate_values_key
 from opi.services.component_values import validate_value as validate_values_value
-from opi.services.component_values import validate_value_for_storage as validate_values_value_for_storage
 from opi.services.config_lists import PatchableList, patchable_lists
 from opi.services.config_singular import overflowing_list, singular_config_model, to_singular, to_stored
 from opi.services.credential_rotation import rotatable_services_for_deployment, services_with_pending_clone
-from opi.services.deployment_diagnostics import categorize_error, gather_deployment_errors, gather_sync_deviations
+from opi.services.deployment_diagnostics import (
+    EXCLUDED_RESOURCE_CONDITION,
+    EXCLUDED_RESOURCE_SEVERITY,
+    ExcludedResource,
+    categorize_error,
+    gather_deployment_errors,
+    gather_excluded_resources,
+    gather_sync_deviations,
+)
+from opi.services.deployment_state import stays_switched_off
 from opi.services.help_text import service_guide_markdown, service_help_markdown
 from opi.services.persistence.subdomain_registry import create_subdomain_connector
-from opi.services.postgres_scope import get_postgres_schemas
+from opi.services.postgres_scope import get_postgres_schemas, schema_is_marked
 from opi.services.project import Project
 from opi.services.project_authorization import (
     get_user_roles_for_project,
@@ -161,10 +211,10 @@ from opi.services.project_file_handler import (
     component_usage_sites,
 )
 from opi.services.project_roles import has_role
-from opi.services.project_store import get_project_store
+from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
+from opi.services.project_store import ProjectExistsError, get_project_store
 from opi.services.project_utils import (
     ProjectApiKeyError,
-    affected_deployments,
     generate_base_project_file,
 )
 from opi.services.registry import SERVICES, get_service
@@ -189,7 +239,6 @@ from opi.utils.naming import (
 )
 from opi.utils.project_names import ensure_unique_project_name, validate_project_name
 from opi.utils.uploads import read_capped, too_large_detail, upload_slot
-from opi.utils.yaml_util import dump_yaml_to_string
 
 logger = logging.getLogger(__name__)
 
@@ -202,6 +251,7 @@ v2_router: APIRouter = APIRouter(
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from opi.manager.project.update import ProjectUpdateResult
     from opi.services.catalog.base import Service
 
 
@@ -242,6 +292,7 @@ class _LiveStatus(NamedTuple):
     rolled_out_revision: str | None
     running_sync: RunningSync | None
     errors: list[StatusError]
+    warnings: list[StatusWarning]
     deviations: list[StatusDeviation]
 
 
@@ -256,6 +307,7 @@ def _empty_live_status(status: DeploymentStatus) -> _LiveStatus:
         rolled_out_revision=None,
         running_sync=None,
         errors=[],
+        warnings=[],
         deviations=[],
     )
 
@@ -268,11 +320,11 @@ def _collapse_argo_status(
     Priority: bad health states win > OutOfSync > Progressing > Healthy.
     Unknown/novel values fall through to DeploymentStatus.Unknown.
 
-    ``fully_disabled`` says the project file has every component of this deployment
-    switched off. Zero replicas is what Argo then sees, and it calls that Healthy, so the
-    flag replaces exactly that one verdict and ranks below every other. A
-    deployment that is switched off AND degraded reports Degraded, or turning something
-    off would be a way to make a failure disappear.
+    ``fully_disabled`` says the project file has this deployment switched off and keeping
+    it off: every component disabled, or the deployment itself switched off. Zero replicas
+    is what Argo then sees, and it calls that Healthy, so the flag replaces exactly that
+    one verdict and ranks below every other. A deployment that is switched off AND degraded
+    reports Degraded, or turning something off would be a way to make a failure disappear.
     """
     if health_raw in ("Degraded", "Suspended", "Missing"):
         return DeploymentStatus(health_raw)
@@ -320,7 +372,23 @@ def _extract_live_status(status_data: dict[str, Any] | None, *, fully_disabled: 
             else None
         ),
         errors=[],
+        warnings=[],
         deviations=[],
+    )
+
+
+def _status_warning(excluded: ExcludedResource) -> StatusWarning:
+    """One excluded resource as the API entry for it."""
+    category, _ = categorize_error(EXCLUDED_RESOURCE_CONDITION, excluded.raw_message)
+    return StatusWarning(
+        type=EXCLUDED_RESOURCE_CONDITION,
+        severity=EXCLUDED_RESOURCE_SEVERITY,
+        category=category,
+        group=excluded.group,
+        kind=excluded.kind,
+        name=excluded.name,
+        message=excluded.message,
+        raw_message=excluded.raw_message,
     )
 
 
@@ -360,8 +428,11 @@ async def _fetch_one_live_status(
 
     # Whether the deployment is switched off comes from the project file, never from the
     # cluster: zero replicas there can also mean something went wrong.
-    fully_disabled = deployment_disabled_state(project_data, deployment_name).is_disabled
+    fully_disabled = stays_switched_off(project_data, deployment_name)
     live = _extract_live_status(status_data, fully_disabled=fully_disabled)
+    # A resource ArgoCD leaves out of the rollout keeps the app Synced and Healthy, so this
+    # is read for every status, not only a problem one.
+    live = live._replace(warnings=[_status_warning(e) for e in gather_excluded_resources(status_data or {})])
     if live.status not in _PROBLEM_STATUSES:
         return live
 
@@ -521,6 +592,7 @@ def _build_deployment_detail(
         rolled_out_revision=live.rolled_out_revision,
         running_sync=live.running_sync,
         errors=live.errors,
+        warnings=live.warnings,
         deviations=live.deviations,
         # Here and not only in the answer to the write: a request runs for days, while the
         # answer to the PUT is gone the moment the client has read it. Through the one
@@ -538,20 +610,6 @@ def _project_data_or_404(project_name: str) -> dict[str, Any]:
     if not project or not project.data:
         raise HTTPException(status_code=404, detail=f"Project '{project_name}' not found")
     return project.data
-
-
-def _deployments_of_components(project_name: str, component_names: list[str] | None) -> list[str] | None:
-    """The deployments these components are used in, or None for project-wide.
-
-    Without component names, and for a project the store does not hold, there is nothing to
-    narrow down to and the round stays project-wide.
-    """
-    if not component_names:
-        return None
-    project = get_project_store().get(project_name)
-    if not project or not project.data:
-        return None
-    return affected_deployments(project.data, component_names=component_names)
 
 
 async def _deployment_details(project_name: str, project_data: dict[str, Any]) -> list[DeploymentDetail]:
@@ -1085,12 +1143,27 @@ def _reject_deferred_rollout(rollout: bool, task_type: str) -> None:
     )
 
 
+class DeploymentWrittenResponse(RolloutTail):
+    """What an upsert answers: what it wrote, and the round that follows."""
+
+    deployment: str = Field(..., description="The deployment that was created or updated")
+    created: bool = Field(..., description="True when this call created the deployment")
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    approvals: list[Any] = Field(default_factory=list, description=APPROVALS_DESCRIPTION)
+    warnings: list[str] | None = Field(None, description="What the platform changed about the input")
+    state_cleared: list[str] = Field(
+        default_factory=list, description="What the services cleared about the content that was there"
+    )
+
+
 @v2_router.post(
     "/projects/{project_name}/:upsert-deployment",
     tags=["deployments"],
+    status_code=202,
     responses={
-        200: {"model": TaskResponse[UpsertDeploymentResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        202: {"model": DeploymentWrittenResponse, "description": "Written; the rollout is queued"},
+        404: {"description": "No such project"},
+        422: {"description": "The body is refused, for example a clone source the project does not have"},
     },
 )
 @action_marker(Action.DEPLOYMENT_WRITE)
@@ -1105,22 +1178,54 @@ async def upsert_deployment_v2(
     deployment_data: UpsertDeploymentRequest = Body(...),
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Create or update a deployment (async).
+    """Create or update a deployment.
 
-    Returns immediately with task ID. Poll /api/tasks/{task_id} for status.
+    An absent deployment is created, with its cluster, namespace and repository filled in
+    from the project when there is only one of each. An existing one has the images of the
+    components you name written, plus the settings in the body.
+
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info("V2 upsert deployment '%s' in project: %s", deployment_data.deploymentName, project_name)
 
     await validate_upsert_deployment_request(request, project_name, deployment_data)
 
-    task = await create_async_task(
-        request=request,
-        task_type="upsert_deployment",
-        project_name=project_name,
+    upsert = DeploymentUpsertRequest(
         deployment_name=deployment_data.deploymentName,
-        payload=upsert_task_payload(request, project_name, deployment_data, rollout=rollout),
+        components=list(deployment_data.components),
+        clone_from=deployment_data.cloneFrom,
+        force_clone=bool(deployment_data.forceClone),
+        domain_format=deployment_data.domain_format,
+        subdomain=deployment_data.subdomain,
+        base_domain=deployment_data.base_domain,
+        environment=deployment_data.environment,
+        actor=task_actor(request),
     )
-    return _accepted_response(task, "upsert_deployment")
+    outcome = UpsertOutcome()
+    try:
+        result = await edit_project_file(
+            request,
+            project_name,
+            upsert_deployment_entrance(project_name, upsert, fields=UPSERT_DEPLOYMENT_VALIDATORS, outcome=outcome),
+            deployment_data.model_dump(),
+        )
+    except ProjectChangeError as refusal:
+        raise component_refusal(refusal) from refusal
+
+    written = outcome.written
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    return written_response(
+        DeploymentWrittenResponse(
+            deployment=deployment_data.deploymentName,
+            created=written.created,
+            changed=result.changed,
+            approvals=approval_notices(result.after, deployment_data.deploymentName),
+            warnings=written.warnings or None,
+            state_cleared=written.state_cleared,
+        ),
+        task_id,
+    )
 
 
 @v2_router.get(
@@ -1326,14 +1431,29 @@ async def create_project_v2(
             detail="Het projectbestand kon niet worden opgebouwd. Probeer het over een minuut opnieuw.",
         ) from exc
 
+    # The file is written here and not in the task: a name already in use, or a file the
+    # schema refuses, is then this request's answer instead of a task that fails a moment
+    # later. The task that follows only reports on it, so the poll url keeps its meaning.
+    try:
+        await create_project_file(project_name, project_dict, actor=get_actor())
+    except ProjectExistsError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Project '{project_name}' bestaat al. Kies een andere naam; een bestaand project "
+                "kan niet via aanmaken worden overschreven."
+            ),
+        ) from exc
+    except (ProjectSchemaError, ProjectIntegrityError) as exc:
+        raise HTTPException(status_code=422, detail={"errors": [str(exc)]}) from exc
+
     task = await create_async_task(
         request=request,
         task_type="create_project",
         project_name=project_name,
         payload={
             "project_name": project_name,
-            "yaml_content": dump_yaml_to_string(project_dict),
-            "is_new_project": True,
+            "project_file_already_saved": True,
             # There is nothing to roll out: the project declares no deployments.
             # The file is written and committed; the cluster gets involved once a
             # deployment is added.
@@ -1478,12 +1598,30 @@ async def delete_deployment_v2(
     return _accepted_response(task, "delete_deployment")
 
 
+class ImageWrittenResponse(RolloutTail):
+    """What an image replacement answers: what it wrote, and the round that follows."""
+
+    deployment: str = Field(..., description="The deployment the component was replaced in")
+    component: str = Field(..., description="The component whose image was replaced")
+    image: str = Field(..., description="The image as it was stored, normalized to lowercase")
+    previous_image: str | None = Field(None, description="What stood there before")
+    normalized: bool = Field(False, description="Whether the platform lowercased the image you sent")
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    storage_generations: dict[str, Any] = Field(
+        default_factory=dict, description="Per storage asked to be recreated: the old and the new generation"
+    )
+    state_cleared: list[str] = Field(
+        default_factory=list, description="What the services cleared about the content that was there"
+    )
+
+
 @v2_router.put(
     "/projects/{project_name}/deployments/{deployment_name}/image",
     tags=["deployments"],
+    status_code=202,
     responses={
-        200: {"model": TaskResponse[UpdateImageResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        202: {"model": ImageWrittenResponse, "description": "Written; the rollout is queued"},
+        404: {"description": "No such deployment, or no such component in it"},
     },
 )
 @action_marker(Action.DEPLOYMENT_IMAGE_REPLACE)
@@ -1495,16 +1633,17 @@ async def update_image_v2(
     image_data: UpdateImageRequest = Body(...),
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Update a component image (async).
+    """Replace the image of one component in one deployment.
 
-    Returns immediately with task ID. Poll /api/tasks/{task_id} for status.
+    Besides the image, the services clear what they recorded about the content that was
+    there: a component switched off for an image that could not be pulled or for an OOM goes
+    back on, and a sleeping deployment wakes up. ``services`` asks for a storage to be
+    recreated, which bumps its generation.
+
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info("V2 update image for '%s' in %s/%s", image_data.componentName, project_name, deployment_name)
-
-    await validate_api_payload(
-        image_data.model_dump(),
-        UPDATE_IMAGE_VALIDATORS,
-    )
 
     service_actions = None
     if image_data.services:
@@ -1512,22 +1651,39 @@ async def update_image_v2(
             service_type: service_ref.model_dump() for service_type, service_ref in image_data.services.items()
         }
 
-    task = await create_async_task(
-        request=request,
-        task_type="update_image",
-        project_name=project_name,
+    replacement = ImageReplacement(
         deployment_name=deployment_name,
-        payload={
-            "project_name": project_name,
-            "deployment_name": deployment_name,
-            "component_name": image_data.componentName,
-            "image": image_data.newImageUrl,
-            "service_actions": service_actions,
-            "registry": image_data.registry,
-            "rollout": rollout,
-        },
+        component_name=image_data.componentName,
+        image=image_data.newImageUrl,
+        registry=image_data.registry,
+        service_actions=service_actions,
     )
-    return _accepted_response(task, "update_image")
+    outcome = ImageOutcome()
+    try:
+        result = await edit_project_file(
+            request,
+            project_name,
+            update_image_entrance(project_name, replacement, fields=UPDATE_IMAGE_VALIDATORS, outcome=outcome),
+            image_data.model_dump(),
+        )
+    except ProjectChangeError as refusal:
+        raise component_refusal(refusal) from refusal
+
+    written = outcome.written
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    return written_response(
+        ImageWrittenResponse(
+            deployment=deployment_name,
+            component=image_data.componentName,
+            image=written.image,
+            previous_image=written.old_image,
+            normalized=written.normalized,
+            changed=result.changed,
+            storage_generations=written.storage_generations,
+            state_cleared=written.state_cleared,
+        ),
+        task_id,
+    )
 
 
 @v2_router.post(
@@ -1677,6 +1833,111 @@ async def refresh_deployment_v2(
     return _accepted_response(task, "refresh_deployment")
 
 
+def _require_deployment(project_name: str, deployment_name: str) -> None:
+    """404 straight away when the project does not have this deployment."""
+    if Project(_project_data_or_404(project_name)).find("deployments", name=deployment_name) is None:
+        raise HTTPException(status_code=404, detail=f"Deployment '{deployment_name}' niet gevonden in {project_name}")
+
+
+class ShutdownDeploymentRequest(BaseModel):
+    """Why this deployment is being switched off."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        json_schema_extra={"example": {"reason": "Kwetsbaarheid in de huidige image, wacht op een patch"}},
+    )
+
+    reason: str = Field(
+        ...,
+        description=(
+            f"Waarom de deployment uit gaat. Verplicht, maximaal {MAX_REASON_LENGTH} tekens. "
+            "Staat op de deploymentpagina en in het projectbestand."
+        ),
+        examples=["Kwetsbaarheid in de huidige image, wacht op een patch"],
+    )
+
+
+@v2_router.post(
+    "/projects/{project_name}/deployments/{deployment_name}/:shut-down",
+    tags=["deployments"],
+    responses={
+        200: {"model": TaskResponse[ShutdownDeploymentResult], "description": "Task completed (when polled)"},
+        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        400: {"description": "No reason given, or a reason that is too long"},
+    },
+)
+@action_marker(Action.DEPLOYMENT_WRITE)
+@validate_api_token
+async def shut_down_deployment_v2(
+    request: Request,
+    project_name: str,
+    deployment_name: str,
+    body: ShutdownDeploymentRequest,
+) -> JSONResponse:
+    """Switch a deployment off on purpose (async).
+
+    Every component goes to zero replicas and stays there: a rollout, an image update and a
+    reprocess all leave the switch alone, and the deployment cannot be woken out of
+    sleep-mode. Databases, storage, secrets, Keycloak and the web address are kept, so
+    switching it on again gives back the same application with the same data.
+
+    ``by`` and ``at`` are recorded by the server; only the reason comes from the caller.
+    Switching off a deployment that is already off is a no-op.
+    """
+    _require_deployment(project_name, deployment_name)
+    try:
+        reason = validate_reason(body.reason)
+    except ShutdownReasonError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    logger.info("V2 shut down deployment: %s/%s", project_name, deployment_name)
+
+    task = await create_async_task(
+        request=request,
+        task_type="shutdown_deployment",
+        project_name=project_name,
+        deployment_name=deployment_name,
+        payload={
+            "project_name": project_name,
+            "deployment_name": deployment_name,
+            "direction": "shut-down",
+            "reason": reason,
+            "by": str(get_actor()),
+        },
+    )
+    return _accepted_response(task, "shutdown_deployment")
+
+
+@v2_router.post(
+    "/projects/{project_name}/deployments/{deployment_name}/:start",
+    tags=["deployments"],
+    responses={
+        200: {"model": TaskResponse[ShutdownDeploymentResult], "description": "Task completed (when polled)"},
+        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+    },
+)
+@action_marker(Action.DEPLOYMENT_WRITE)
+@validate_api_token
+async def start_deployment_v2(request: Request, project_name: str, deployment_name: str) -> JSONResponse:
+    """Switch a deployment that was shut down back on (async).
+
+    The only way back from ``:shut-down``, and the same right. Switching on a deployment
+    that is already on is a no-op.
+    """
+    _require_deployment(project_name, deployment_name)
+
+    logger.info("V2 start deployment: %s/%s", project_name, deployment_name)
+
+    task = await create_async_task(
+        request=request,
+        task_type="start_deployment",
+        project_name=project_name,
+        deployment_name=deployment_name,
+        payload={"project_name": project_name, "deployment_name": deployment_name, "direction": "start"},
+    )
+    return _accepted_response(task, "start_deployment")
+
+
 class RotateCredentialsRequest(BaseModel):
     """The services whose secret is to be replaced."""
 
@@ -1761,13 +2022,65 @@ async def rotate_credentials_v2(
     return _accepted_response(task, "rotate_credentials")
 
 
+class ComponentWrittenResponse(RolloutTail):
+    """What a component change answers: what it wrote, and the round that follows it.
+
+    The write happened in the request, so a refusal was already a 4xx. ``task_id`` is the
+    ROLLOUT; it reports a round it did not make when nothing moved or the caller asked for
+    none.
+    """
+
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    component: dict[str, Any] | None = Field(None, description="The component as the project file now holds it")
+    deployments_updated: list[str] | None = Field(None, description="The deployments this component was added to")
+    component_reference: dict[str, Any] | None = Field(None, description="The reference written into a deployment")
+    uncoupled_from: list[dict[str, Any]] | None = Field(None, description="The places a removal took it out of")
+    warnings: list[str] | None = Field(None, description="What the platform changed about the input")
+
+
+_COMPONENT_WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
+    202: {"model": ComponentWrittenResponse, "description": "Written; the rollout is queued"},
+}
+
+
+async def _write_component(
+    request: Request,
+    project_name: str,
+    entrance: ApiEntrance,
+    outcome: ComponentOutcome,
+    *,
+    values: dict[str, Any] | None = None,
+    rollout: bool = True,
+) -> JSONResponse:
+    """Run one component change through the engine and queue the rollout it needs.
+
+    A refusal the change itself raises (a name that already exists, a component that is
+    still in use, a service that needs a project-level decision) becomes the status code that
+    fits it, in this request, instead of a 202 followed by a task that fails.
+    """
+    try:
+        result = await edit_project_file(request, project_name, entrance, values or {})
+    except ProjectChangeError as refusal:
+        raise component_refusal(refusal) from refusal
+
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    written = outcome.written
+    answer = ComponentWrittenResponse(
+        changed=result.changed,
+        component=written.component,
+        deployments_updated=written.deployments_updated or None,
+        component_reference=written.component_reference,
+        uncoupled_from=written.uncoupled_from or None,
+        warnings=written.warnings or None,
+    )
+    return written_response(answer, task_id)
+
+
 @v2_router.post(
     "/projects/{project_name}/components",
     tags=["components"],
-    responses={
-        200: {"model": TaskResponse[AddComponentResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
-    },
+    status_code=202,
+    responses=_COMPONENT_WRITE_RESPONSES,
 )
 @action_marker(Action.COMPONENT_ADD)
 @validate_api_token
@@ -1777,9 +2090,10 @@ async def add_component_v2(
     component_data: AddComponentRequest = Body(...),
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Add a new component to a project (async).
+    """Add a new component to a project.
 
-    Returns immediately with task ID. Poll /api/tasks/{task_id} for status.
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info("V2 add component '%s' to project: %s", component_data.name, project_name)
 
@@ -1796,45 +2110,43 @@ async def add_component_v2(
             detail=f"Invalid component name. Use lowercase letters, numbers, and hyphens only. Suggested: {sanitized_name}",
         )
 
-    await validate_api_payload(
-        component_data.model_dump(),
-        ADD_COMPONENT_VALIDATORS,
-    )
-
-    task = await create_async_task(
-        request=request,
-        task_type="add_component",
+    outcome = ComponentOutcome()
+    change = ComponentChange(
         project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "name": component_data.name,
-            "description": component_data.description,
-            "type": component_data.type,
-            "image": component_data.image,
-            "deployment_names": component_data.deployment_names,
-            "port": component_data.port,
-            "ports": component_data.ports,
-            "path": component_data.path,
-            "rewrite": component_data.rewrite,
-            "services": component_data.services,
-            "cpu_limit": component_data.cpu_limit,
-            "memory_limit": component_data.memory_limit,
-            "env_vars": component_data.env_vars,
-            "aliases": component_data.aliases,
-            "root": component_data.root,
-            "rollout": rollout,
-        },
+        spec=ComponentSpec(
+            name=component_data.name,
+            description=component_data.description,
+            component_type=component_data.type,
+            image=component_data.image,
+            deployment_names=component_data.deployment_names or [],
+            port=component_data.port,
+            ports=component_data.ports,
+            path=component_data.path,
+            rewrite=component_data.rewrite,
+            services=component_data.services,
+            cpu_limit=component_data.cpu_limit,
+            memory_limit=component_data.memory_limit,
+            env_vars=component_data.env_vars,
+            aliases=component_data.aliases,
+            root=component_data.root,
+        ),
+        fields=ADD_COMPONENT_VALIDATORS,
     )
-    return _accepted_response(task, "add_component")
+    return await _write_component(
+        request,
+        project_name,
+        add_component_entrance(change, outcome=outcome),
+        outcome,
+        values=component_data.model_dump(),
+        rollout=rollout,
+    )
 
 
 @v2_router.patch(
     "/projects/{project_name}/components/{component_name}",
     tags=["components"],
-    responses={
-        200: {"model": TaskResponse[AddComponentResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
-    },
+    status_code=202,
+    responses=_COMPONENT_WRITE_RESPONSES,
 )
 @action_marker(Action.COMPONENT_UPDATE)
 @validate_api_token
@@ -1845,11 +2157,13 @@ async def update_component_v2(
     component_data: UpdateComponentRequest = Body(...),
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Update fields of an existing component (async, partial update).
+    """Update fields of an existing component (partial update).
 
-    Only the fields present in the body change; the rest stay as-is. Returns immediately
-    with a task ID. Poll /api/tasks/{task_id} for status. Use `ports` to expose multiple
-    inbound ports (each becomes a Service port).
+    Only the fields present in the body change; the rest stay as-is. Use `ports` to expose
+    multiple inbound ports (each becomes a Service port).
+
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info("V2 update component '%s' in project: %s", component_name, project_name)
 
@@ -1859,36 +2173,34 @@ async def update_component_v2(
             detail="Invalid project name format. Must start with lowercase letter, then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters",
         )
 
-    await validate_api_payload(
-        component_data.model_dump(),
-        UPDATE_COMPONENT_VALIDATORS,
-    )
-
-    task = await create_async_task(
-        request=request,
-        task_type="update_component",
+    outcome = ComponentOutcome()
+    change = ComponentChange(
         project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "name": component_name,
-            "description": component_data.description,
-            "image": component_data.image,
-            "port": component_data.port,
-            "ports": component_data.ports,
-            "path": component_data.path,
-            "rewrite": component_data.rewrite,
-            "services": component_data.services,
-            "add_services": component_data.add_services,
-            "remove_services": component_data.remove_services,
-            "cpu_limit": component_data.cpu_limit,
-            "memory_limit": component_data.memory_limit,
-            "rollout": rollout,
-            # Only the deployments this component is used in; with no project in the store
-            # there is nothing to narrow down to and the round stays project-wide.
-            "deployment_names": _deployments_of_components(project_name, [component_name]),
-        },
+        component_name=component_name,
+        spec=ComponentSpec(
+            name=component_name,
+            description=component_data.description,
+            image=component_data.image,
+            port=component_data.port,
+            ports=component_data.ports,
+            path=component_data.path,
+            rewrite=component_data.rewrite,
+            services=component_data.services,
+            add_services=component_data.add_services,
+            remove_services=component_data.remove_services,
+            cpu_limit=component_data.cpu_limit,
+            memory_limit=component_data.memory_limit,
+        ),
+        fields=UPDATE_COMPONENT_VALIDATORS,
     )
-    return _accepted_response(task, "update_component")
+    return await _write_component(
+        request,
+        project_name,
+        update_component_entrance(change, outcome=outcome),
+        outcome,
+        values=component_data.model_dump(),
+        rollout=rollout,
+    )
 
 
 ConfirmInUseQuery = Annotated[
@@ -1909,9 +2221,9 @@ ConfirmInUseQuery = Annotated[
 @v2_router.delete(
     "/projects/{project_name}/components/{component_name}",
     tags=["components"],
+    status_code=202,
     responses={
-        200: {"model": TaskResponse[DeleteComponentResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        **_COMPONENT_WRITE_RESPONSES,
         404: {"description": "No such project, or no such component in it"},
         409: {"description": "The component is still in use; the body names every place"},
     },
@@ -1942,7 +2254,8 @@ async def delete_component_v2(
     are removed together with the definition in a single save -- half a deletion would leave
     a deployment pointing at a component that no longer exists.
 
-    Returns 202 with a task id; poll /api/tasks/{task_id} for the result.
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     _reject_deferred_rollout(rollout, "delete_component")
 
@@ -1987,26 +2300,16 @@ async def delete_component_v2(
             },
         )
 
-    task = await create_async_task(
-        request=request,
-        task_type="delete_component",
-        project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "component_name": component_name,
-            "confirm_in_use": confirm_in_use,
-        },
-    )
-    return _accepted_response(task, "delete_component")
+    outcome = ComponentOutcome()
+    change = ComponentChange(project_name=project_name, component_name=component_name, confirm_in_use=confirm_in_use)
+    return await _write_component(request, project_name, delete_component_entrance(change, outcome=outcome), outcome)
 
 
 @v2_router.post(
     "/projects/{project_name}/deployments/{deployment_name}/components",
     tags=["components"],
-    responses={
-        200: {"model": TaskResponse[AddComponentToDeploymentResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
-    },
+    status_code=202,
+    responses=_COMPONENT_WRITE_RESPONSES,
 )
 @action_marker(Action.COMPONENT_LINK)
 @validate_api_token
@@ -2017,9 +2320,10 @@ async def add_component_to_deployment_v2(
     component_data: AddComponentToDeploymentRequest = Body(...),
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Add an existing component to a deployment (async).
+    """Add an existing component to a deployment.
 
-    Returns immediately with task ID. Poll /api/tasks/{task_id} for status.
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info(
         "V2 add component '%s' to deployment '%s' in project: %s",
@@ -2041,33 +2345,41 @@ async def add_component_to_deployment_v2(
             detail=f"Invalid component name. Use lowercase letters, numbers, and hyphens only. Suggested: {sanitized_name}",
         )
 
-    await validate_api_payload(
-        component_data.model_dump(),
-        ADD_COMPONENT_TO_DEPLOYMENT_VALIDATORS,
+    outcome = ComponentOutcome()
+    change = ComponentChange(
+        project_name=project_name,
+        component_name=component_data.component_name,
+        deployment_name=deployment_name,
+        image=component_data.image,
+        fields=ADD_COMPONENT_TO_DEPLOYMENT_VALIDATORS,
+    )
+    return await _write_component(
+        request,
+        project_name,
+        link_component_entrance(change, outcome=outcome),
+        outcome,
+        values=component_data.model_dump(),
+        rollout=rollout,
     )
 
-    task = await create_async_task(
-        request=request,
-        task_type="add_component_to_deployment",
-        project_name=project_name,
-        deployment_name=deployment_name,
-        payload={
-            "project_name": project_name,
-            "deployment_name": deployment_name,
-            "component_name": component_data.component_name,
-            "image": component_data.image,
-            "rollout": rollout,
-        },
-    )
-    return _accepted_response(task, "add_component_to_deployment")
+
+class ServiceSelectedResponse(RolloutTail):
+    """What selecting a service answers: what it added and bound, and the round that follows."""
+
+    service: str = Field(..., description="The service that was asked for")
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    services_added: list[str] = Field(default_factory=list, description="Selected at project level by this call")
+    services_skipped: list[str] = Field(default_factory=list, description="Already selected at project level")
+    components_updated: list[str] = Field(default_factory=list, description="Components the service was bound to")
+    warnings: list[str] | None = Field(None, description="What the platform changed about the input")
 
 
 @v2_router.post(
     "/projects/{project_name}/services",
     tags=["services"],
+    status_code=202,
     responses={
-        200: {"model": TaskResponse[AddServiceResult], "description": "Task completed (when polled)"},
-        202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+        202: {"model": ServiceSelectedResponse, "description": "Written; the rollout is queued"},
     },
 )
 @action_marker(Action.SERVICE_ADD)
@@ -2085,8 +2397,10 @@ async def add_service_v2(
     there keep their config. A service that is already selected at project level is
     reported in ``services_skipped`` and its components are bound all the same, so
     configure-then-bind works in either order. Per-service config is set separately via
-    ``PUT /api/v2/projects/{project}/services/{service}/config/<target>``. Returns
-    immediately with a task ID; poll /api/tasks/{task_id}.
+    ``PUT /api/v2/projects/{project}/services/{service}/config/<target>``.
+
+    The write happens in this request, so a refusal is a 4xx right away. What is left is the
+    rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
     """
     logger.info("V2 add service '%s' to project: %s", service_data.service, project_name)
 
@@ -2096,22 +2410,23 @@ async def add_service_v2(
             detail="Invalid project name format. Must start with lowercase letter, then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters",
         )
 
-    task = await create_async_task(
-        request=request,
-        task_type="add_service",
-        project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "service": service_data.service,
-            "components": service_data.components,
-            "rollout": rollout,
-            # With a list of components the round narrows to the deployments they are used
-            # in. Without one the service binds to EVERY component of the project, and then
-            # project-wide is the truth.
-            "deployment_names": _deployments_of_components(project_name, service_data.components),
-        },
+    outcome = ServiceAddOutcome()
+    entrance = add_service_entrance(project_name, service_data.service, service_data.components, outcome=outcome)
+    try:
+        result = await edit_project_file(request, project_name, entrance, {})
+    except ProjectChangeError as refusal:
+        raise HTTPException(status_code=422, detail=str(refusal)) from refusal
+
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    answer = ServiceSelectedResponse(
+        service=service_data.service,
+        changed=result.changed,
+        services_added=outcome.result.get("services_added") or [],
+        services_skipped=outcome.result.get("services_skipped") or [],
+        components_updated=outcome.result.get("components_updated") or [],
+        warnings=outcome.result.get("warnings") or None,
     )
-    return _accepted_response(task, "add_service")
+    return written_response(answer, task_id)
 
 
 # The unified service-config endpoint
@@ -2130,6 +2445,16 @@ def _service_or_404(service_name: str) -> Service:
     except ValueError as e:
         raise HTTPException(status_code=404, detail=f"Unknown service '{service_name}'") from e
     return get_service(service_type)
+
+
+def _has_config_route(service: Service, layer: ConfigLayer) -> bool:
+    """Whether a config-write route is generated for this (service, layer).
+
+    The three standard layers always, ``DEPLOYMENT_COMPONENT`` only for a service that asks
+    for it. One derivation, so what ``service describe`` advertises and what the router
+    registers cannot come apart.
+    """
+    return layer in _CONFIG_WRITE_LAYERS or layer in service.config_api_write_layers
 
 
 def _accepts_config_at(service: Service, layer: ConfigLayer) -> bool:
@@ -2456,7 +2781,7 @@ class ServiceDescription(BaseModel):
 def _layer_info(service: Service, service_type: ServiceType, layer: ConfigLayer) -> ServiceLayerInfo:
     """One layer of a service, out of what the service declares about that layer."""
     endpoint = None
-    if _accepts_config_at(service, layer) and layer in _CONFIG_WRITE_LAYERS:
+    if _accepts_config_at(service, layer) and _has_config_route(service, layer):
         endpoint = f"PUT {config_endpoint_path(layer, service_type.value)}"
     exempt_reason = service.form_exempt_layers.get(layer)
     return ServiceLayerInfo(
@@ -2637,14 +2962,47 @@ async def get_service_config_v2(
     return JSONResponse({"service": service_name, "configurations": configurations})
 
 
+class ServiceConfigWrittenResponse(RolloutTail):
+    """What a config write answers: what it wrote, and the round that follows it.
+
+    The write itself happened in the request, so a refusal was already a 4xx. ``task_id`` is
+    the ROLLOUT; it reports a round it did not make when nothing moved or the caller asked
+    for none.
+    """
+
+    service: str = Field(..., description="The service whose config was written")
+    target: str = Field(..., description="The layer it was written at")
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    removed: bool | None = Field(None, description="On a clear: whether there was config to remove")
+    added: int | None = Field(None, description="On a patch: how many list entries were added")
+    updated: int | None = Field(None, description="On a patch: how many list entries were replaced")
+    removed_items: int | None = Field(
+        None, alias="removed_count", description="On a patch: how many list entries were removed"
+    )
+    generated: dict[str, Any] = Field(
+        default_factory=dict,
+        description=(
+            "Values the platform filled in because you left them empty, per yaml path. Empty when "
+            "you supplied everything yourself, which is the normal case. Today there is one: an "
+            "invite key ('services/invite/config/active[0]/key'), the code in the invitation link. "
+            "This is the only place you are shown a generated code at the moment it comes into "
+            "being; after that it is read back with an ordinary read of the invite config."
+        ),
+        examples=[{"services/invite/config/active[0]/key": "example-key-Xk3pQ7rL2m"}],
+    )
+    approvals: list[Any] = Field(default_factory=list, description=APPROVALS_DESCRIPTION)
+    warnings: list[str] | None = Field(None, description="What this project now expects but does not have")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 #: OpenAPI responses shared by every config write route.
 _CONFIG_WRITE_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {"model": TaskResponse[ConfigureServiceResult], "description": "Task completed (when polled)"},
-    202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+    202: {"model": ServiceConfigWrittenResponse, "description": "Written; the rollout is queued"},
 }
 
 
-async def _enqueue_config_write(
+async def _write_service_config(
     request: Request,
     project_name: ProjectNamePath,
     service_name: str,
@@ -2659,60 +3017,84 @@ async def _enqueue_config_write(
     deployment: str | None = None,
     rollout: bool = True,
 ) -> JSONResponse:
-    """Validate the (service, target) pair and enqueue a configure_service task.
+    """Write one service's config through the engine, and queue the rollout it needs.
 
-    Shared by the per-target upsert (PUT), patch (PATCH) and clear (DELETE) routes so
-    the target lives in the path while the guards stay in one place. An unknown service
-    is 404 and a target the service does not support is 422, both before enqueue.
+    Shared by the per-target upsert (PUT), patch (PATCH) and clear (DELETE) routes so the
+    target lives in the path while the guards stay in one place. An unknown service is 404
+    and a target the service does not support is 422, both before the write.
 
-    A deployment or component the target names but the project does not have is a 404
-    here too, like ``_enqueue_values_write`` next door: the caller asked about a thing
-    that does not exist, and this request can say so. It stayed a 202 followed by a
-    failed task until a CI teardown patched cross-domain-access on a ``pr-`` deployment
-    that was already gone, three projects at a time (3 September 2026). The same check
-    runs again inside the mutation, against the freshest file.
+    A deployment or component the target names but the project does not have is a 404 here
+    too: the caller asked about a thing that does not exist, and this request can say so. It
+    stayed a 202 followed by a failed task until a CI teardown patched cross-domain-access
+    on a ``pr-`` deployment that was already gone, three projects at a time (3 September
+    2026). The merge runs on a fresh read, so the same absence is caught again there.
     """
     logger.info("V2 %s service config '%s' at %s in project: %s", operation, service_name, target, project_name)
     if not validate_project_name(project_name):
         raise HTTPException(status_code=400, detail="Invalid project name format.")
     service = _service_or_404(service_name)
     layer = _resolve_supported_layer(service, service_name, target)
+    project_data = _project_data_or_404(project_name)
     try:
-        ServiceAdapter.require_config_target(
-            _project_data_or_404(project_name), layer, component_name=component, deployment_name=deployment
-        )
+        ServiceAdapter.require_config_target(project_data, layer, component_name=component, deployment_name=deployment)
     except ServiceValidationError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    payload: dict[str, Any] = {
-        "project_name": project_name,
-        "service": service_name,
-        "target": target,
-        "operation": operation,
-        "config": config,
-        "component": component,
-        "deployment": deployment,
-        "rollout": rollout,
-        # The deployments this config touches, resolved here so the task scope and the
-        # processing use the same list. None means project-wide, the project layer.
-        "deployment_names": affected_deployments(
-            _project_data_or_404(project_name),
-            deployment_name=deployment,
-            component_names=[component] if component else None,
-        ),
-    }
-    if operation == "patch":
-        payload["add"] = add
-        payload["remove"] = remove
-        payload["list_field"] = list_field
+    # Service validation for rules the model can't judge (e.g., override names valid volume).
+    written = config if config is not None else (add or None)
+    if written is not None:
+        refusals = service.validate_config_write(
+            ConfigWrite(
+                project_data=project_data,
+                layer=layer,
+                config=written,
+                component_name=component,
+                deployment_name=deployment,
+            )
+        )
+        if refusals:
+            raise HTTPException(status_code=422, detail="; ".join(refusals))
 
-    task = await create_async_task(
-        request=request,
-        task_type="configure_service",
+    change = ServiceConfigChange(
         project_name=project_name,
-        payload=payload,
+        service_name=service_name,
+        target=target,
+        operation=ConfigOperation(operation),
+        config=config,
+        add=add or [],
+        remove=remove or [],
+        list_field=list_field,
+        component_name=component,
+        deployment_name=deployment,
+        rollout=rollout,
     )
-    return _accepted_response(task, "configure_service")
+    outcome = ConfigWriteOutcome()
+    entrance = config_entrance(
+        change,
+        commit_message=(
+            f"{operation.capitalize()} service '{service_name}' config at {target} target in project '{project_name}'"
+        ),
+        outcome=outcome,
+    )
+    try:
+        result = await edit_project_file(request, project_name, entrance, {})
+    except ServiceValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    answer = ServiceConfigWrittenResponse(
+        service=service_name,
+        target=target,
+        changed=result.changed,
+        removed=outcome.removed,
+        added=outcome.counts.get("added"),
+        updated=outcome.counts.get("updated"),
+        removed_count=outcome.counts.get("removed"),
+        generated=outcome.generated,
+        approvals=approval_notices(result.after, deployment),
+        warnings=config_advice_warnings(result.after) or None,
+    )
+    return written_response(answer, task_id, by_alias=True)
 
 
 # The typed per-service config routes, generated from the registry.
@@ -2721,29 +3103,32 @@ async def _enqueue_config_write(
 # and enum values per service (a client can be generated from it) instead of a
 # generic config dict resolved only at request time. The path is a predictable
 # pattern: /projects/{project}/services/<service>/config/<target>[/<name>].
-# deployment-component is intentionally omitted: no service accepts config there today, and
-# what does land there is written via the image-update storage actions.
+# deployment-component is OPT-IN (``Service.config_api_write_layers``): most of what lives
+# there is state the platform writes (a PVC generation, a verdict) or may only be written
+# through the step-up window (user-env-vars). The storage pair opts in for the size override.
 
 
-def _config_write_route(layer: ConfigLayer) -> tuple[str, str | None]:
-    """The path suffix and the extra path-param name for a target layer.
+def _config_write_route(layer: ConfigLayer) -> tuple[str, tuple[str, ...]]:
+    """The path suffix and the extra path-param names for a target layer.
 
     The suffix comes from ``config_endpoint_path`` in the catalog, so the route this
-    registers and the route an error message points a caller at are the same string.
+    registers and the route an error message points a caller at are the same string. The
+    deployment-component layer names two things, hence a tuple.
     """
-    name_params = {
-        ConfigLayer.PROJECT: None,
-        ConfigLayer.COMPONENT: "component_name",
-        ConfigLayer.DEPLOYMENT: "deployment_name",
+    name_params: dict[ConfigLayer, tuple[str, ...]] = {
+        ConfigLayer.PROJECT: (),
+        ConfigLayer.COMPONENT: ("component_name",),
+        ConfigLayer.DEPLOYMENT: ("deployment_name",),
+        ConfigLayer.DEPLOYMENT_COMPONENT: ("deployment_name", "component_name"),
     }
     if layer not in name_params:
         raise ValueError(f"No config write route for layer {layer!r}")
     return config_endpoint_path(layer, "{svc}").split("{svc}", 1)[1], name_params[layer]
 
 
-def _config_write_signature(name_param: str | None, body_model: type | None) -> Signature:
-    """Build the endpoint signature FastAPI introspects: request, project_name, an
-    optional component/deployment name, and (for upsert) the typed config body.
+def _config_write_signature(name_params: tuple[str, ...], body_model: type | None) -> Signature:
+    """Build the endpoint signature FastAPI introspects: request, project_name, the
+    component/deployment names the layer addresses, and (for upsert) the typed config body.
     """
     # The shared annotations rather than a bare ``str``: every generated endpoint documents
     # its parameters, and they all come from this one signature.
@@ -2751,7 +3136,7 @@ def _config_write_signature(name_param: str | None, body_model: type | None) -> 
         Parameter("request", Parameter.POSITIONAL_OR_KEYWORD, annotation=Request),
         Parameter("project_name", Parameter.POSITIONAL_OR_KEYWORD, annotation=ProjectNamePath),
     ]
-    if name_param:
+    for name_param in name_params:
         annotation = DeploymentNamePath if name_param == "deployment_name" else ComponentNamePath
         params.append(Parameter(name_param, Parameter.POSITIONAL_OR_KEYWORD, annotation=annotation))
     if body_model is not None:
@@ -2852,7 +3237,7 @@ def _stored_config_at(
 def _make_upsert_endpoint(
     service_name: str,
     target: str,
-    name_param: str | None,
+    name_params: tuple[str, ...],
     config_model: type,
     managed: frozenset[str],
     singular: frozenset[str],
@@ -2881,7 +3266,7 @@ def _make_upsert_endpoint(
                 singular,
             )
             config = to_stored(config, singular)
-        return await _enqueue_config_write(
+        return await _write_service_config(
             kwargs["request"],
             kwargs["project_name"],
             service_name,
@@ -2893,18 +3278,18 @@ def _make_upsert_endpoint(
             rollout=kwargs.get("rollout", True),
         )
 
-    endpoint.__signature__ = _config_write_signature(name_param, config_model)
+    endpoint.__signature__ = _config_write_signature(name_params, config_model)
     endpoint.__name__ = f"configure_{service_name.replace('-', '_')}_{target.replace('-', '_')}"
     return endpoint
 
 
 def _make_clear_endpoint(
-    service_name: str, target: str, name_param: str | None
+    service_name: str, target: str, name_params: tuple[str, ...]
 ) -> Callable[..., Awaitable[JSONResponse]]:
     """Build a DELETE endpoint that clears this service's config at a target."""
 
     async def endpoint(**kwargs: Any) -> JSONResponse:  # noqa: ANN401  # the route arguments FastAPI injects
-        return await _enqueue_config_write(
+        return await _write_service_config(
             kwargs["request"],
             kwargs["project_name"],
             service_name,
@@ -2915,7 +3300,7 @@ def _make_clear_endpoint(
             rollout=kwargs.get("rollout", True),
         )
 
-    endpoint.__signature__ = _config_write_signature(name_param, None)
+    endpoint.__signature__ = _config_write_signature(name_params, None)
     endpoint.__name__ = f"clear_{service_name.replace('-', '_')}_{target.replace('-', '_')}"
     return endpoint
 
@@ -3009,21 +3394,22 @@ def _config_patch_description(
         f"Add, update or remove individual entries in {what} in {place} "
         "-- without resending the entries you are not touching (the PUT replaces the whole block).\n\n"
         f"{rules}\n\n"
-        "A change that reaches the file is rolled out: the project is processed again, manifests are "
-        "regenerated and ArgoCD applies them. This is not a save-only endpoint.\n\n"
-        "Asynchronous: the response is 202 with a task id. Poll `/api/tasks/{task_id}` for the result; "
-        "the task result reports how many entries were `added`, `updated` and `removed`."
+        "The write happens in this request, so a refusal is a 4xx right away. A change that reaches "
+        "the file is rolled out: the project is processed again, manifests are regenerated and ArgoCD "
+        "applies them. This is not a save-only endpoint.\n\n"
+        "The body reports how many entries were `added`, `updated` and `removed_count`. There is a "
+        "rollout: 202 with its `task_id`, to poll at `/api/tasks/{task_id}`."
     )
 
 
 def _make_patch_endpoint(
-    service_name: str, target: str, name_param: str | None, body_model: type, list_field: str | None
+    service_name: str, target: str, name_params: tuple[str, ...], body_model: type, list_field: str | None
 ) -> Callable[..., Awaitable[JSONResponse]]:
     """Build a typed PATCH endpoint whose body is the service's add/remove patch model."""
 
     async def endpoint(**kwargs: Any) -> JSONResponse:  # noqa: ANN401  # the route arguments FastAPI injects
         body = kwargs["body"]
-        return await _enqueue_config_write(
+        return await _write_service_config(
             kwargs["request"],
             kwargs["project_name"],
             service_name,
@@ -3040,7 +3426,7 @@ def _make_patch_endpoint(
             rollout=kwargs.get("rollout", True),
         )
 
-    endpoint.__signature__ = _config_write_signature(name_param, body_model)
+    endpoint.__signature__ = _config_write_signature(name_params, body_model)
     suffix = f"_{list_field.replace('-', '_')}" if list_field else ""
     endpoint.__name__ = f"patch_{service_name.replace('-', '_')}_{target.replace('-', '_')}{suffix}"
     return endpoint
@@ -3051,6 +3437,9 @@ _CONFIG_WRITE_PLACE = {
     ConfigLayer.PROJECT: "the project's own `services` list",
     ConfigLayer.COMPONENT: "the `services` list of component `{component_name}`",
     ConfigLayer.DEPLOYMENT: "the `services` list of deployment `{deployment_name}`",
+    ConfigLayer.DEPLOYMENT_COMPONENT: (
+        "the `services` map of component `{component_name}` inside deployment `{deployment_name}`"
+    ),
 }
 
 
@@ -3097,11 +3486,11 @@ def _config_write_description(
         ]
     lines += [
         "",
-        "A change that reaches the file is rolled out: the project is processed again, manifests are "
-        "regenerated and ArgoCD applies them. This is not a save-only endpoint.",
+        "The write happens in this request, so a refusal is a 4xx right away. A change that reaches the "
+        "file is rolled out: the project is processed again, manifests are regenerated and ArgoCD applies "
+        "them. This is not a save-only endpoint.",
         "",
-        "Asynchronous: the response is 202 with a task id. Poll `/api/tasks/{task_id}` for the result; "
-        "the write and the rollout both happen inside that task.",
+        "What is left is the rollout: 202 with its `task_id`, to poll at `/api/tasks/{task_id}`.",
     ]
     return "\n".join(lines)
 
@@ -3115,15 +3504,15 @@ def _register_service_config_routes(router: APIRouter) -> None:
     for service_type, service in SERVICES.items():
         service_name = service_type.value
         for layer in ConfigLayer:
-            if not _accepts_config_at(service, layer) or layer not in _CONFIG_WRITE_LAYERS:
+            if not _accepts_config_at(service, layer) or not _has_config_route(service, layer):
                 continue
             # Not None by construction: _accepts_config_at already requires the model, and
             # the route body IS that model. Narrowed rather than re-tested, so the two
             # cannot come apart into "supported target with no route".
-            model = service.config_model_for(layer)
+            model = service.config_api_body_model(layer)
             if model is None:  # pragma: no cover - guarded by _accepts_config_at
                 continue
-            suffix, name_param = _config_write_route(layer)
+            suffix, name_params = _config_write_route(layer)
             path = f"/projects/{{project_name}}/services/{service_name}{suffix}"
             target = layer.value
             managed = service.platform_managed_fields(layer)
@@ -3136,11 +3525,12 @@ def _register_service_config_routes(router: APIRouter) -> None:
                 path,
                 action_marker(Action.SERVICE_CONFIGURE)(
                     validate_api_token(
-                        _make_upsert_endpoint(service_name, target, name_param, body_model, managed, singular)
+                        _make_upsert_endpoint(service_name, target, name_params, body_model, managed, singular)
                     )
                 ),
                 methods=["PUT"],
                 tags=[service_name],
+                status_code=202,
                 responses=_CONFIG_WRITE_RESPONSES,
                 summary=f"Upsert {service_name} config ({target})",
                 description=_config_write_description(service_name, layer, clearing=False, singular=singular),
@@ -3148,10 +3538,11 @@ def _register_service_config_routes(router: APIRouter) -> None:
             router.add_api_route(
                 path,
                 action_marker(Action.SERVICE_CONFIGURE)(
-                    validate_api_token(_make_clear_endpoint(service_name, target, name_param))
+                    validate_api_token(_make_clear_endpoint(service_name, target, name_params))
                 ),
                 methods=["DELETE"],
                 tags=[service_name],
+                status_code=202,
                 responses=_CONFIG_WRITE_RESPONSES,
                 summary=f"Clear {service_name} config ({target})",
                 description=_config_write_description(service_name, layer, clearing=True, singular=singular),
@@ -3171,18 +3562,20 @@ def _register_service_config_routes(router: APIRouter) -> None:
                     path + spec.path_suffix,
                     action_marker(Action.SERVICE_CONFIGURE)(
                         validate_api_token(
-                            _make_patch_endpoint(service_name, target, name_param, patch_body, spec.name)
+                            _make_patch_endpoint(service_name, target, name_params, patch_body, spec.name)
                         )
                     ),
                     methods=["PATCH"],
                     tags=[service_name],
+                    status_code=202,
                     responses=_CONFIG_WRITE_RESPONSES,
                     summary=f"Patch {what} ({target})",
                     description=_config_patch_description(service_name, layer, spec, singular),
                 )
 
 
-#: The layers we generate write routes for (deployment-component intentionally out).
+#: The layers every configurable service gets a write route for. A service adds
+#: ``DEPLOYMENT_COMPONENT`` to its own ``config_api_write_layers`` when it wants one there.
 _CONFIG_WRITE_LAYERS = (ConfigLayer.PROJECT, ConfigLayer.COMPONENT, ConfigLayer.DEPLOYMENT)
 
 _register_service_config_routes(v2_router)
@@ -3293,27 +3686,20 @@ class AddDatabaseSchemaRequest(BaseModel):
     description: str = schema_description_field()
 
 
-class AddDatabaseSchemaAcceptedResponse(BaseModel):
-    """202 Accepted for adding a schema, with the names the schema will carry.
+class DatabaseSchemaWrittenResponse(RolloutTail):
+    """What a schema write answers: what it wrote, and the round that follows it.
 
-    The names follow from the postfix and the project's deployments, so they are known
-    the moment the request is accepted. Returning them here saves a caller a second call
-    and, more to the point, saves it from reconstructing them itself -- which is exactly
-    what it cannot do safely.
+    The write itself happened in the request, so this is not an "accepted": the schema is
+    there (or marked), and ``task_id`` is the ROLLOUT.
     """
 
-    status: str = Field(default="accepted", description="Always 'accepted' for async operations")
-    task_id: str = Field(..., description="Unique task identifier (UUID)")
-    task_type: str = Field(default="manage_database_schemas", description="Type of operation being performed")
-    poll_url: str = Field(..., description="URL to poll for task status, e.g. /api/tasks/{task_id}")
-    schema_info: DatabaseSchemaInfo = Field(
-        ...,
+    changed: bool = Field(..., description="Whether this write changed the project file")
+    schema_info: DatabaseSchemaInfo | None = Field(
+        None,
         alias="schema",
         description=(
-            "The schema as it will exist once the task succeeds: its full name per deployment and "
-            "its variable. The names follow from the postfix and the project, so they are known "
-            "the moment the request is accepted -- but acceptance is not creation: whether the "
-            "schema is added is decided by the task, so check its result."
+            "The schema as it now exists: its full name per deployment and the variable it is "
+            "offered under. Both follow from the postfix and the project. Absent on a removal."
         ),
     )
 
@@ -3321,8 +3707,9 @@ class AddDatabaseSchemaAcceptedResponse(BaseModel):
 
 
 _SCHEMAS_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {"model": TaskResponse[ManageDatabaseSchemasResult], "description": "Task completed (when polled)"},
-    202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+    202: {"model": DatabaseSchemaWrittenResponse, "description": "Written; the rollout is queued"},
+    404: {"description": "No such project, or the project does not use postgresql-database"},
+    409: {"description": "The postfix is already in use and active"},
 }
 
 #: What the default schema is, for the one row in the list that has no project-file entry
@@ -3449,62 +3836,125 @@ async def list_database_schemas_v2(request: Request, project_name: ProjectNamePa
     return DatabaseSchemaListResponse(project=project_name, schemas=schemas)
 
 
-async def _enqueue_schema_write(
+#: What this entrance may write: the schema list of the project config, the same editable
+#: the wizard form renders for that list.
+_SCHEMAS_ENTRANCE_FLOW = EditFlow(editables=[SCHEMAS_EDITABLE])
+
+
+def _schema_entries(stored: dict[str, Any]) -> list[dict[str, Any]]:
+    """The extra schemas as the project file holds them now."""
+    config = Project(stored).service_config(_SCHEMAS_SERVICE)
+    entries = config.get("schemas") if isinstance(config, dict) else None
+    return copy.deepcopy(entries) if isinstance(entries, list) else []
+
+
+def _schema_add(stored: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """The schema list with this postfix in it, or a refusal.
+
+    A postfix that is there and active is a conflict; one that is there and marked comes
+    back, with the data that marking rather than dropping kept.
+    """
+    entries = _schema_entries(stored)
+    postfix = str(values["postfix"])
+    description = str(values.get("description") or "")
+    index = next((i for i, entry in enumerate(entries) if entry.get("postfix") == postfix), None)
+    if index is None:
+        entries.append({"postfix": postfix, "description": description})
+    elif not schema_is_marked(entries[index]):
+        raise HTTPException(status_code=409, detail=f"Schema '{postfix}' bestaat al in dit project")
+    else:
+        entry = dict(entries[index])
+        entry.pop("marked-for-deletion", None)
+        entry.pop("marked_for_deletion", None)
+        if description:
+            entry["description"] = description
+        entries[index] = entry
+    return _schemas_submission(entries)
+
+
+def _schema_remove(stored: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+    """The schema list with this postfix marked, or gone with ``forget``, or a refusal.
+
+    Marking an already-marked schema writes nothing: the submission then carries the list
+    unchanged, so the save commits nothing and no round starts.
+    """
+    entries = _schema_entries(stored)
+    postfix = str(values["postfix"])
+    index = next((i for i, entry in enumerate(entries) if entry.get("postfix") == postfix), None)
+    if index is None:
+        raise HTTPException(status_code=404, detail=f"Schema '{postfix}' bestaat niet in dit project")
+    if values.get("forget"):
+        entries.pop(index)
+    elif not schema_is_marked(entries[index]):
+        entries[index] = {**entries[index], "marked-for-deletion": True}
+    return _schemas_submission(entries)
+
+
+def _schemas_submission(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """The schema list as a submission on its own ``yaml_path``."""
+    submission: dict[str, Any] = {}
+    smart_set_value(submission, SCHEMAS_EDITABLE.yaml_path, entries)
+    return submission
+
+
+async def _write_schemas(
     request: Request,
     project_name: str,
     operation: str,
-    postfix: str,
-    *,
-    description: str = "",
-    forget: bool = False,
-    rollout: bool = True,
-) -> tuple[dict, dict[str, Any]]:
-    """Check what can be checked now, then enqueue the schema write.
+    values: dict[str, Any],
+) -> ProjectUpdateResult:
+    """Write the schema list through the engine, and weigh the change like any other.
 
-    Returns the created task and the project data, so the caller can answer with the names
-    the schema will carry without reading the project a second time.
-
-    Only the project itself is checked here. Whether the postfix is free, whether the
-    full name fits and whether its variable collides with one the database service
-    already exposes are decided at save time, by the same chokepoint the wizard hits --
-    re-deciding them here would put those rules in two places, and the second copy is
-    the one that goes stale.
+    Whether the postfix is free and whether the project uses the database at all are decided
+    HERE, on the state the merge lands on, and refused in the request instead of by a task
+    that fails a moment later. The full name's 63-character limit and a collision with a
+    variable the service already exposes stay with the save, the same chokepoint the wizard
+    hits.
     """
     if not validate_project_name(project_name):
         raise HTTPException(status_code=400, detail="Invalid project name format.")
-    project = get_project_store().get(project_name)
-    if not project or not project.data:
-        raise HTTPException(status_code=404, detail=f"Project '{project_name}' not found")
+    project_data = _project_data_or_404(project_name)
+    if not Project(project_data).uses_service(_SCHEMAS_SERVICE):
+        raise HTTPException(
+            status_code=404, detail=f"Project '{project_name}' gebruikt de dienst '{_SCHEMAS_SERVICE}' niet"
+        )
 
-    task = await create_async_task(
-        request=request,
-        task_type="manage_database_schemas",
-        project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "operation": operation,
-            "postfix": postfix,
-            "description": description,
-            "forget": forget,
-            "rollout": rollout,
-        },
+    entrance = ApiEntrance(
+        fields={"postfix": SCHEMA_POSTFIX_EDITABLE, "description": SCHEMA_DESCRIPTION_EDITABLE},
+        flow=_SCHEMAS_ENTRANCE_FLOW,
+        commit_message=f"{operation.capitalize()} database schema '{values['postfix']}' in project '{project_name}'",
+        submission=_schema_add if operation == "add" else _schema_remove,
     )
-    return task, project.data
+    return await edit_project_file(request, project_name, entrance, values)
+
+
+def _schema_written(result: ProjectUpdateResult, task_id: str, written: DatabaseSchemaInfo | None) -> JSONResponse:
+    """The answer of a schema write: 202 with the rollout task.
+
+    The write itself happened in this request, so a refusal was already a 4xx. What is left
+    for the task is the rollout, which reports a skipped round when the write changed nothing
+    (a schema that was already marked) or when the caller asked for no rollout.
+    """
+    answer = DatabaseSchemaWrittenResponse(
+        changed=result.changed,
+        schema=written,
+    )
+    return written_response(answer, task_id, by_alias=True)
 
 
 @v2_router.post(
     _SCHEMAS_PATH,
     tags=[_SCHEMAS_SERVICE],
+    status_code=202,
     responses={
         **_SCHEMAS_RESPONSES,
-        202: {"model": AddDatabaseSchemaAcceptedResponse, "description": "Task accepted"},
     },
     summary="Add an extra database schema",
     description=(
         "Add one extra schema to the project's database, without resending the rest of the "
         "service config. A real action, not a detour through the config route.\n"
         "\n"
-        "The 202 carries the schema as it will exist: **its full name in every deployment's "
+        "The 202 carries the schema as it exists: **its full name in every deployment's "
         "database and the environment variable it is offered under**. Both follow from the "
         "postfix and the project, so they are known the moment the request is accepted -- and "
         "they are exactly what a caller should not reconstruct itself. No second call, and no "
@@ -3514,27 +3964,24 @@ async def _enqueue_schema_write(
         "description below, is refused synchronously with 422: that is a rule of the request body "
         "itself.\n"
         "\n"
-        "**Every other refusal arrives in the task result, not as a status code.** The postfix is "
-        "checked against the project, and the full name and its variable are checked, at save "
-        "time -- by the same chokepoint the wizard hits, so those rules have one home. This "
-        "endpoint does not re-decide them, so it cannot answer them before the task runs: a "
-        "request that will be refused still gets a 202. What comes back from "
-        "`/api/tasks/{task_id}` is `success: false` with an `error_type`:\n"
+        "**Every other refusal is a status code too.** The postfix is checked against the "
+        "project, and the full name and its variable are checked at save time, by the same "
+        "chokepoint the wizard hits, so those rules have one home -- and that save happens in "
+        "this request:\n"
         "\n"
-        "* `conflict` -- the postfix is already in use and active.\n"
-        "* `not_found` -- the project does not use `postgresql-database` at all.\n"
-        "* `validation_error` -- the full name would exceed PostgreSQL's 63-character limit for "
-        "some deployment, or its variable would collide with one the database service already "
+        "* `409` -- the postfix is already in use and active.\n"
+        "* `404` -- the project does not use `postgresql-database` at all.\n"
+        "* `422` -- the full name would exceed PostgreSQL's 63-character limit for some "
+        "deployment, or its variable would collide with one the database service already "
         "exposes.\n"
         "\n"
-        "So: a 202 means the request was accepted, not that the schema was created. Read the task "
-        "result before assuming it exists.\n"
+        "So a 202 means the schema IS added; what the task still does is the rollout.\n"
         "\n"
         "A postfix that is there but marked for deletion is not a conflict -- it comes back, with "
         "its data, which is exactly what marking rather than dropping is for.\n"
         "\n"
-        "Asynchronous: the response is 202 with a task id. Poll `/api/tasks/{task_id}` for the "
-        "result; the write and the rollout both happen inside that task."
+        "The 202 carries the task id of the ROLLOUT. Poll `/api/tasks/{task_id}` to follow that "
+        "round."
     ),
 )
 @action_marker(Action.DATABASE_SCHEMA_MANAGE)
@@ -3545,37 +3992,25 @@ async def add_database_schema_v2(
     body: AddDatabaseSchemaRequest,
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
-    """Add one extra database schema, and answer with the names it will carry."""
-    task, project_data = await _enqueue_schema_write(
-        request,
-        project_name,
-        "add",
-        body.postfix,
-        description=body.description,
-        rollout=rollout,
+    """Add one extra database schema, and answer with the names it carries."""
+    result = await _write_schemas(
+        request, project_name, "add", {"postfix": body.postfix, "description": body.description}
     )
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
     added = _schema_row(
         project_name,
-        _deployment_names(project_data),
+        _deployment_names(result.after),
         postfix=body.postfix,
         description=body.description,
         marked=False,
     )
-    task_id = str(task["task_id"])
-    return JSONResponse(
-        content=AddDatabaseSchemaAcceptedResponse(
-            task_id=task_id,
-            poll_url=f"/api/tasks/{task_id}",
-            schema=added,
-        ).model_dump(by_alias=True),
-        status_code=202,
-        headers={"Location": f"/api/tasks/{task_id}"},
-    )
+    return _schema_written(result, task_id, added)
 
 
 @v2_router.delete(
     f"{_SCHEMAS_PATH}/{{postfix}}",
     tags=[_SCHEMAS_SERVICE],
+    status_code=202,
     responses=_SCHEMAS_RESPONSES,
     summary="Remove an extra database schema",
     description=(
@@ -3596,13 +4031,14 @@ async def add_database_schema_v2(
         "when that is what you mean.\n"
         "\n"
         "Removing a schema that is already marked changes nothing: no commit, no rollout, and "
-        "still a success (`changed: false` in the task result).\n"
+        "still a success -- a 200 with `changed: false` instead of a 202, because there is no "
+        "round to follow.\n"
         "\n"
         "The default schema of the database has no postfix and is not in the project file, so it "
         "cannot be addressed here and cannot be removed.\n"
         "\n"
-        "Asynchronous: the response is 202 with a task id. Poll `/api/tasks/{task_id}` for the "
-        "result."
+        "The schema is marked in this request; the 202 carries the task id of the ROLLOUT. Poll "
+        "`/api/tasks/{task_id}` to follow that round."
     ),
 )
 @action_marker(Action.DATABASE_SCHEMA_MANAGE)
@@ -3624,15 +4060,9 @@ async def remove_database_schema_v2(
     rollout: RolloutQuery = True,
 ) -> JSONResponse:
     """Mark one extra database schema as no longer wanted, or forget it entirely."""
-    task, _ = await _enqueue_schema_write(
-        request,
-        project_name,
-        "remove",
-        postfix,
-        forget=forget,
-        rollout=rollout,
-    )
-    return _accepted_response(task, "manage_database_schemas")
+    result = await _write_schemas(request, project_name, "remove", {"postfix": postfix, "forget": forget})
+    task_id = await rollout_of(request, project_name, result, rollout=rollout)
+    return _schema_written(result, task_id, None)
 
 
 # The actions a service declares for itself.
@@ -3950,6 +4380,7 @@ def _make_action_endpoint(
                 item_id=kwargs.get(action.id_param),
                 component_name=kwargs.get("component_name"),
                 flags={flag.name: bool(kwargs.get(_param_name(flag.name))) for flag in action.flags_for(verbs)},
+                request=kwargs["request"],
             )
         )
         if action.rollout_task_type and 200 <= result.status_code < 300:
@@ -4090,7 +4521,18 @@ def _values_signature(
     return Signature(params, return_annotation=JSONResponse)
 
 
-async def _enqueue_values_write(
+class ServiceValuesWrittenResponse(RolloutTail):
+    """What a values write answers: whether the set moved, and the round that follows it."""
+
+    service: str = Field(..., description="The service whose values were written")
+    target: str = Field(..., description="The layer they were written on")
+    component: str = Field(..., description="The component carrying them")
+    deployment: str | None = Field(None, description="The deployment, on a deployment-component layer")
+    operation: str = Field(..., description="The operation that was applied")
+    changed: bool = Field(..., description="Whether the stored set really changed")
+
+
+async def _write_component_values(
     request: Request,
     project_name: str,
     service_name: str,
@@ -4103,12 +4545,15 @@ async def _enqueue_values_write(
     keys: list[str] | None = None,
     rollout: bool = True,
 ) -> JSONResponse:
-    """Check what can be checked now, then enqueue the write.
+    """Check what can be checked now, then write through the engine.
 
-    A component that is not there is a 404 here rather than a task that fails later:
-    the caller asked about a thing that does not exist, and that is an answer this
-    request can give. The same check runs again inside the mutation, against the
-    freshest file, because between the two the file can change.
+    A component that is not there is a 404 here rather than a task that fails later: the
+    caller asked about a thing that does not exist, and that is an answer this request can
+    give. The merge runs on a fresh read, so the same absence is caught again there.
+
+    Writing the values of a component that stands on production asks for a fresh second
+    factor, weighed off the difference in ``save_requires_step_up`` and answered as the same
+    403 problem detail a route gate gives (plan RC-530, B6).
     """
     logger.info("V2 %s '%s' values at %s in project: %s", operation.value, service_name, layer.value, project_name)
     if not validate_project_name(project_name):
@@ -4120,31 +4565,38 @@ async def _enqueue_values_write(
         where = f"component '{component_name}'" + (f" in deployment '{deployment_name}'" if deployment_name else "")
         raise HTTPException(status_code=404, detail=f"No {where} in project '{project_name}'")
 
-    task = await create_async_task(
-        request=request,
-        task_type="configure_service_values",
+    change = ComponentValuesChange(
         project_name=project_name,
-        payload={
-            "project_name": project_name,
-            "service": service_name,
-            "target": layer.value,
-            "operation": operation.value,
-            "component": component_name,
-            "deployment": deployment_name,
-            "values": values,
-            "keys": keys,
-            "rollout": rollout,
-            "deployment_names": affected_deployments(
-                project.data, deployment_name=deployment_name, component_names=[component_name]
-            ),
-        },
+        service_name=service_name,
+        layer=layer,
+        operation=operation,
+        component_name=component_name,
+        deployment_name=deployment_name,
+        values=values,
+        keys=keys,
+        rollout=rollout,
     )
-    return _accepted_response(task, "configure_service_values")
+    outcome = ValuesWriteOutcome()
+    try:
+        result = await edit_project_file(request, project_name, values_entrance(change, outcome=outcome), {})
+    except ComponentValuesError as error:
+        # Never the exception of a failed write itself: that one can carry a decrypted value.
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    task_id = await rollout_of(request, project_name, result, rollout=rollout, changed=outcome.changed)
+    answer = ServiceValuesWrittenResponse(
+        service=service_name,
+        target=layer.value,
+        component=component_name,
+        deployment=deployment_name,
+        operation=operation.value,
+        changed=outcome.changed,
+    )
+    return written_response(answer, task_id)
 
 
 def _make_values_endpoint(
     service_name: str,
-    service: Service,
     layer: ConfigLayer,
     operation: ValuesOperation,
     *,
@@ -4156,15 +4608,8 @@ def _make_values_endpoint(
         body = kwargs.get("body")
         keys: list[str] | None = None
         if operation in (ValuesOperation.ADD, ValuesOperation.PATCH):
-            # Storage-dependent, so it cannot live in the shared payload model: a BLOCK
-            # service loses edge whitespace and surrounding quotes on read-back, which
-            # would make every write of such a value a fresh commit.
             try:
-                for key, value in body.values.items():
-                    validate_values_value_for_storage(key, value)
-                    # And the service's own rule: an alias has to point at a platform
-                    # variable that exists, where an own env-var may hold anything.
-                    service.validate_owned_value(key, value)
+                check_values_storable(service_name, body.values)
             except ComponentValuesError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
         if operation is ValuesOperation.DELETE:
@@ -4177,7 +4622,7 @@ def _make_values_endpoint(
                     validate_values_key(keys[0])
                 except ComponentValuesError as error:
                     raise HTTPException(status_code=422, detail=str(error)) from error
-        return await _enqueue_values_write(
+        return await _write_component_values(
             kwargs["request"],
             kwargs["project_name"],
             service_name,
@@ -4354,19 +4799,18 @@ def _values_description(service_name: str, layer: ConfigLayer, operation: Values
             "",
             *fidelity,
             "A request that leaves the stored values exactly as they were commits nothing and rolls "
-            "nothing out (`changed: false` in the task result). Otherwise the change is rolled out: "
-            "the project is processed again, manifests are regenerated and ArgoCD applies them.",
+            "nothing out (`changed: false` in the body). Otherwise the change is rolled out: the "
+            "project is processed again, manifests are regenerated and ArgoCD applies them.",
             "",
-            "Asynchronous: the response is 202 with a task id. Poll `/api/tasks/{task_id}` for the "
-            "result; the write and the rollout both happen inside that task.",
+            "The write happens in this request, so a refusal is a 4xx right away. What is left is "
+            "the rollout: 202 with its `task_id`, to poll at `/api/tasks/{task_id}`.",
         ]
     )
 
 
 #: OpenAPI responses shared by every values route.
 _VALUES_RESPONSES: dict[int | str, dict[str, Any]] = {
-    200: {"model": TaskResponse[ConfigureServiceValuesResult], "description": "Task completed (when polled)"},
-    202: {"model": AsyncTaskAcceptedResponse, "description": "Task accepted"},
+    202: {"model": ServiceValuesWrittenResponse, "description": "Written; the rollout is queued"},
 }
 
 
@@ -4408,10 +4852,11 @@ def _register_service_values_routes(router: APIRouter) -> None:
                 router.add_api_route(
                     route_path,
                     action_marker(Action.SERVICE_WRITE_VALUES)(
-                        validate_api_token(_make_values_endpoint(service_name, service, layer, operation, keyed=keyed))
+                        validate_api_token(_make_values_endpoint(service_name, layer, operation, keyed=keyed))
                     ),
                     methods=[method],
                     tags=[service_name],
+                    status_code=202,
                     responses=_VALUES_RESPONSES,
                     summary=summary,
                     description=_values_description(service_name, layer, operation),

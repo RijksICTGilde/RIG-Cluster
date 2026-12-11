@@ -1,0 +1,4 @@
+{# The warnings of one field. Rendered by the adapter for EVERY widget, so the macro is
+   called here and no longer in the individual widget templates. #}
+{% from "widgets/_macros.html.j2" import render_warnings %}
+{{ render_warnings(warnings) }}

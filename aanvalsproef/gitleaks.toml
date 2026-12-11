@@ -18,6 +18,20 @@ title = "ZAD gitleaks"
 [extend]
 useDefault = true
 
+# -- Eigen regels --------------------------------------------------------------------------
+#
+# De standaardlijst van gitleaks kent `age-secret-key`, maar die regel matcht alleen
+# AGE-SECRET-KEY-1: een post-quantum identity (AGE-SECRET-KEY-PQ-1...) valt erbuiten. Gemeten
+# op 3 december 2026 met gitleaks 8.30.1 op twee kale sleutelbestanden: de klassieke wordt
+# gevonden, de PQ-sleutel niet. Over de boom dekt scripts/secret_scan.py die vorm wel, maar
+# over de HISTORIE is gitleaks de enige laag, en elke nieuwe sleutel is vanaf RC-540 PQ.
+
+[[rules]]
+id = "zad-age-secret-key-pq"
+description = "Post-quantum AGE identity (hybride ML-KEM-768 + X25519)"
+regex = '''AGE-SECRET-KEY-PQ-1[0-9A-Z]{50,}'''
+keywords = ["age-secret-key-pq"]
+
 [[allowlists]]
 description = "Voorbeeldwaarden die als zodanig te lezen zijn"
 # reden: de curl-voorbeelden in de API-docstrings en de documentatie zetten een
@@ -50,6 +64,18 @@ paths = [
   '''operations-manager/python/functional_tests/''',
   '''operations-manager/python/security_tests/''',
 ]
+
+[[allowlists]]
+description = "De SSH-sleutels in de testfixtures van de vendored pyrage"
+# reden: vendor/pyrage/test/assets/ draagt zes verzonnen SSH-privesleutels (ed25519, rsa2048,
+#        rsa4096, elk ook versleuteld) waarmee de bovenstroomse testsuite het ssh-pad van age
+#        meet. Ze horen bij de bron van woodruffw/pyrage en openen niets van dit platform;
+#        scripts/secret_scan.py slaat dezelfde map over via VENDORED_FIXTURE_DIRECTORIES. De
+#        map gaat weg met de vendored bron zelf (RijksICTGilde/RIG-Cluster#500). targetRules
+#        zodat alleen private-key zwijgt en de rest van die bron in de poort blijft.
+# vervalt: 2027-04-01
+targetRules = ["private-key"]
+paths = ['''operations-manager/python/vendor/pyrage/test/assets/''']
 
 [[allowlists]]
 description = "Versietags en hostnamen die als hoge entropie lezen"

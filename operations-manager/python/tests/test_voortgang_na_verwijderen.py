@@ -86,3 +86,32 @@ def test_a_task_of_another_project_is_not_found(client: TestClient, task_service
     task_service.get_task = AsyncMock(return_value=_task(project_name="ander-project"))
     response = client.get(route)
     assert response.status_code == 404
+
+
+@pytest.mark.parametrize("route", ROUTES)
+def test_polling_asks_no_audit_line(mock_settings: Any, task_service: AsyncMock, route: str) -> None:
+    """Both fragments share _require_task_of_project, and polling it is not an audited read."""
+    from opi.server import create_app
+
+    app = create_app()
+    app.state.task_service = task_service
+    task_service.get_task = AsyncMock(return_value=_task(created_by="iemand-anders@example.com"))
+    user = {"email": SESSION_EMAIL, "name": "Starter"}
+    user_service = MagicMock()
+    user_service.is_email_allowed.return_value = True
+    store = MagicMock()
+    store.get.return_value = None
+    authorized = MagicMock(return_value=True)
+
+    with (
+        patch("opi.middleware.authorization.get_user", return_value=user),
+        patch("opi.middleware.authorization.get_user_service", return_value=user_service),
+        patch("opi.core.request_user.get_current_user", return_value=user),
+        patch("opi.web.router.get_current_user", return_value=user),
+        patch("opi.http.auth.authz.get_project_store", return_value=store),
+        patch("opi.web.router.is_user_authorized_for_project", authorized),
+    ):
+        response = TestClient(app).get(route)
+
+    assert response.status_code == 200
+    assert [call.kwargs.get("audit", True) for call in authorized.call_args_list] == [False]

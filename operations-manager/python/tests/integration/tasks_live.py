@@ -31,6 +31,7 @@ import re
 import secrets
 import socket
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -67,7 +68,7 @@ from tests.integration import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
     from fastapi import FastAPI
@@ -196,6 +197,7 @@ def patch_settings(
     *,
     platform_private_key: str,
     platform_public_key: str,
+    temp_dir: Path,
 ) -> None:
     """Zet de instellingen van OPI op de wegwerpopstelling, voor deze groep.
 
@@ -204,7 +206,11 @@ def patch_settings(
     van het eerste scenario: zonder inloglijst weigert ``authorize_claims`` de beheerder.
     """
     startup_live.patch_settings(
-        patch, forgejo, platform_private_key=platform_private_key, platform_public_key=platform_public_key
+        patch,
+        forgejo,
+        platform_private_key=platform_private_key,
+        platform_public_key=platform_public_key,
+        temp_dir=temp_dir,
     )
     patch.setattr(settings, "DATABASE_NAME", OWN_DATABASE)
     patch.setattr(settings, "ALLOWED_EMAILS", ADMIN_EMAIL)
@@ -280,6 +286,10 @@ def enable_background_tasks(patch: pytest.MonkeyPatch) -> None:
 
 def resolve_platform_names(patch: pytest.MonkeyPatch) -> None:
     startup_live.resolve_platform_names(patch)
+
+
+def assert_warm_worktree_is_the_setup() -> None:
+    startup_live.assert_warm_worktree_is_the_setup()
 
 
 async def prepare_platform_databases(password: str) -> None:
@@ -423,7 +433,7 @@ def _code_from_redirect(answer: httpx.Response, redirect_uri: str) -> str:
     pytest.fail(f"geen loopback-omleiding met een code na het inloggen: {seen or answer.text[:1000]}")
 
 
-async def session_cookie(*, step_up: bool = True) -> str:
+async def session_cookie(*, step_up: bool = True, email: str = ADMIN_EMAIL) -> str:
     """Een ondertekende sessiecookie van de beheerder, voor de webroutes.
 
     Een paar taken (het verwijderen van een project, slapen en wekken, backup en restore)
@@ -434,10 +444,11 @@ async def session_cookie(*, step_up: bool = True) -> str:
     in hetzelfde proces, dus de omweg over kubectl zou alleen een tweede weg zijn.
 
     ``step_up`` zet het stempel dat een verwijdering vraagt (RC-332); zonder stempel
-    antwoordt het portaal met de OTP-dialoog in plaats van de taak te starten.
+    antwoordt het portaal met de OTP-dialoog in plaats van de taak te starten. ``email``
+    is who the session is, for a scenario that measures what a member without the role may do.
     """
     session_id = secrets.token_urlsafe(32)
-    data: dict[str, Any] = {"user": {"sub": f"{PREFIX}-admin", "email": ADMIN_EMAIL, "name": "Taakmeting"}}
+    data: dict[str, Any] = {"user": {"sub": f"{PREFIX}-{email}", "email": email, "name": "Taakmeting"}}
     data["user"]["login_at"] = time.time()
     if step_up:
         data["step_up_at"] = datetime.now(UTC).isoformat()
@@ -457,8 +468,10 @@ class WebRoutes:
     base_url: str
     cookie: str
 
-    def post(self, path: str, data: dict[str, Any] | None = None) -> httpx.Response:
-        with httpx.Client(base_url=self.base_url, timeout=120.0, follow_redirects=False) as client:
+    @contextmanager
+    def _client(self) -> Iterator[tuple[httpx.Client, dict[str, str]]]:
+        """A client with the session, and the headers a writing route demands."""
+        with httpx.Client(base_url=self.base_url, timeout=180.0, follow_redirects=False) as client:
             client.cookies.set("session", self.cookie, domain="127.0.0.1")
             landing = client.get("/projects")
             assert landing.status_code == 200, (
@@ -466,7 +479,28 @@ class WebRoutes:
             )
             csrf = client.cookies.get("csrf_token")
             assert csrf, "geen csrf_token-cookie na GET /projects"
-            return client.post(path, data=data or {}, headers={"x-csrf-token": csrf, "Origin": self.base_url})
+            yield client, {"x-csrf-token": csrf, "Origin": self.base_url}
+
+    def post(self, path: str, data: dict[str, Any] | None = None, *, htmx: bool = False) -> httpx.Response:
+        """``htmx`` marks the request as the portal's own forms do.
+
+        The step-up dialog goes to an htmx request only; anything else gets the same refusal
+        as a 403 (``_step_up_refusal``), so a scenario that measures the dialog has to ask the
+        way the browser asks.
+        """
+        with self._client() as (client, headers):
+            if htmx:
+                headers = {**headers, "HX-Request": "true"}
+            return client.post(path, data=data or {}, headers=headers)
+
+    def post_json(self, path: str, body: dict[str, Any]) -> httpx.Response:
+        """The same with a JSON body: the modal and wizard steps post that way."""
+        with self._client() as (client, headers):
+            return client.post(path, json=body, headers={**headers, "Content-Type": "application/json"})
+
+    def get(self, path: str) -> httpx.Response:
+        with self._client() as (client, _headers):
+            return client.get(path)
 
 
 async def admin_session_cookie() -> str:
@@ -546,21 +580,37 @@ def next_otp_code(secret: str) -> str:
     return totp_now(secret, at=time.time() + TOTP_PERIOD)[0]
 
 
-async def create_task_directly(task_type: TaskType, *, deployment: str | None, payload: dict[str, Any]) -> str:
+async def create_task_directly(
+    task_type: TaskType,
+    *,
+    deployment: str | None,
+    payload: dict[str, Any],
+    project: str = PROJECT,
+    created_by: str | None = None,
+) -> str:
     """Zet een taak in de rij met de payload die het portaal eromheen bouwt.
 
     Voor backup en restore, de twee taken die alleen uit de modal-wizard komen: hun payload
     wordt daar uit de wizardstaat opgebouwd (``_handle_backup_restore_submit``), en die
     staat heeft een browser nodig. De wizard zelf meet de sandboxsuite; wat hier gemeten
     wordt is de taak: dezelfde rij, dezelfde worker, dezelfde handler.
+
+    Also for a task of an OLD type (RC-544): one that was already in the queue when this
+    version started, with the payload the previous version wrote.
+
+    ``created_by`` is the column the worker reads to set the actor of the run, and so the
+    actor trailer of every commit the task makes (``task_helpers.create_async_task`` fills
+    it with ``task_actor(request)``). A payload key never reaches that trailer: the actor is
+    determined at the entrance and never read from a body.
     """
     service = AsyncTaskService(CLUSTER)
     task = await service.create_task(
         task_type=str(task_type),
-        project_name=PROJECT,
+        project_name=project,
         deployment_name=deployment,
         cluster=CLUSTER,
         payload=payload,
+        created_by=created_by,
     )
     return str(task["task_id"])
 
@@ -881,9 +931,9 @@ def realm_exists(project: str = PROJECT) -> bool:
     return keycloak_api().status(f"/admin/realms/{realm_name(project)}") == 200
 
 
-def argo_names_for(kubectl: kubernetes_live.Kubectl, kind: str, deployment: str) -> set[str]:
-    """De Applications of AppProjects van dit project die deze deployment noemen."""
-    return {name for name in argo_names(kubectl, kind) if deployment in name}
+def argo_names_for(kubectl: kubernetes_live.Kubectl, kind: str, deployment: str, project: str = PROJECT) -> set[str]:
+    """The Applications or AppProjects of the project that name this deployment."""
+    return {name for name in argo_names(kubectl, kind, project) if deployment in name}
 
 
 def _secrets_in(kubectl: kubernetes_live.Kubectl, namespace: str) -> list[dict[str, Any]]:

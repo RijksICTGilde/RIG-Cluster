@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: "productie-web-shutdown-config"
+  namespace: "rig-golden-uitgezet"
+  labels:
+    app: "productie-web"
+    project: "golden-uitgezet"
+data:
+  ZAD_API_URL: "http://operations-manager.rig-system.svc.cluster.local:8000"
+  ZAD_PROJECT: "golden-uitgezet"
+  ZAD_DEPLOYMENT: "productie"
+  ZAD_APP_TITLE: "productie"
+  ZAD_APP_DESCRIPTION: "Kwetsbaarheid in de huidige image"
+  ZAD_WAKE_MODE: "disabled"
+  ZAD_POLL_INTERVAL_SEC: "3"
+  ZAD_PORT: "8080"

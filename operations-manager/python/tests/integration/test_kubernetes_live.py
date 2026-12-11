@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError, create_kubectl_connector
-from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod_selector
+from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, application_pod_selector, deployment_pod_selector
 from opi.services.project_key_secret import SOPS_SECRET_NAME
 from opi.utils.argocd_tracking import INSTANCE_LABEL, TrackedResource
 from tests.integration.kubernetes_live import (
@@ -231,6 +231,21 @@ async def test_namespace_exists_and_namespace_absent_answer_the_same_question(
     assert await connector.namespace_absent(f"{PREFIX}-nergens") is True
 
 
+async def test_review_token_reads_the_service_account_behind_a_real_token(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    namespace, _ = namespaces
+    account = f"{PREFIX}-sa"
+    kubectl.ok("create", "serviceaccount", account, "-n", namespace)
+    token = kubectl.ok("create", "token", account, "-n", namespace)
+
+    assert await connector.review_token(token) == f"system:serviceaccount:{namespace}:{account}"
+
+
+async def test_review_token_is_none_for_a_token_the_cluster_does_not_recognize(connector: KubectlConnector) -> None:
+    assert await connector.review_token("dit-is-geen-geldig-token") is None
+
+
 async def test_get_namespace_labels_map_reads_the_labels_of_every_namespace(
     connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
 ) -> None:
@@ -368,6 +383,19 @@ async def test_get_resources_by_label_selects_only_what_matches(
     assert await connector.get_resources_by_label("configmap", namespace, "zadlive/kies=nee") == []
 
 
+async def test_get_cluster_resources_lists_every_resource_of_a_cluster_scoped_type(
+    connector: KubectlConnector, namespaces: tuple[str, str]
+) -> None:
+    """Cluster-scoped and not read through get_resources_by_label: a namespace has no owning
+    namespace of its own. This is the read the reprocess-all guard uses for IngressClass."""
+    namespace, other_namespace = namespaces
+
+    found = await connector.get_cluster_resources("namespace")
+
+    names = {item["metadata"]["name"] for item in found}
+    assert {namespace, other_namespace} <= names
+
+
 async def test_delete_resource_and_wait_for_resource_absence_confirm_the_resource_is_gone(
     connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
 ) -> None:
@@ -424,6 +452,27 @@ async def test_get_deployment_status_without_a_name_lists_the_whole_namespace(
     assert {status["name"] for status in await connector.get_deployment_status(NAMESPACE)} == {workload}
 
 
+async def test_restart_deployment_rolls_the_pod_template(
+    connector: KubectlConnector, kubectl: Kubectl, workload: str
+) -> None:
+    before = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+
+    assert await connector.restart_deployment(workload, NAMESPACE) is True
+
+    after = (kubectl.get("deployment", workload, NAMESPACE) or {})["spec"]["template"]["metadata"].get(
+        "annotations", {}
+    )
+    assert after.get("kubectl.kubernetes.io/restartedAt") != before.get("kubectl.kubernetes.io/restartedAt")
+
+
+async def test_restart_deployment_answers_false_for_a_deployment_that_is_not_there(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.restart_deployment(f"{PREFIX}-absent", NAMESPACE) is False
+
+
 async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
     connector: KubectlConnector, workload: str
 ) -> None:
@@ -437,7 +486,7 @@ async def test_get_deployment_conditions_reads_the_conditions_of_the_deployment(
 async def test_get_deployment_logs_returns_the_lines_the_container_wrote(
     connector: KubectlConnector, workload: str
 ) -> None:
-    regels = await connector.get_deployment_logs(workload, NAMESPACE, lines=5)
+    regels = await connector.get_deployment_logs(workload, NAMESPACE, APPLICATION_CONTAINER_NAME, lines=5)
 
     assert any(regel.startswith("regel ") for regel in regels), regels
     assert len(regels) <= 5
@@ -447,7 +496,7 @@ async def test_get_deployment_logs_is_empty_for_a_deployment_that_is_not_there(
     connector: KubectlConnector, namespaces: tuple[str, str]
 ) -> None:
     namespace, _ = namespaces
-    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace) == []
+    assert await connector.get_deployment_logs(f"{PREFIX}-absent", namespace, APPLICATION_CONTAINER_NAME) == []
 
 
 async def test_stream_deployment_logs_keeps_handing_over_new_lines(connector: KubectlConnector, workload: str) -> None:
@@ -488,6 +537,26 @@ async def test_get_application_pods_is_empty_for_a_deployment_without_pods(
         )
         == []
     )
+
+
+async def test_get_pod_init_states_reads_a_running_pods_init_containers(
+    connector: KubectlConnector, workload: str
+) -> None:
+    """RC-528's sanitize check (``_still_starting``) reads this for every init container,
+    not just the vault's own. A pod without one is neither initializing nor crash-looping."""
+    states = await connector.get_pod_init_states(NAMESPACE, application_pod_selector(workload))
+
+    assert len(states) == 1, states
+    pod = states[0]
+    assert pod["initializing"] is False
+    assert pod["init_crash_loop"] is False
+
+
+async def test_get_pod_init_states_is_empty_for_a_deployment_without_pods(
+    connector: KubectlConnector, namespaces: tuple[str, str]
+) -> None:
+    namespace, _ = namespaces
+    assert await connector.get_pod_init_states(namespace, application_pod_selector(f"{PREFIX}-absent")) == []
 
 
 async def test_get_pod_container_image_names_the_image_the_pod_runs(
@@ -687,6 +756,42 @@ async def test_argocd_application_deletion_progress_is_none_for_an_application_t
     connector: KubectlConnector,
 ) -> None:
     assert await connector.argocd_application_deletion_progress(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
+
+
+async def test_argocd_application_deletion_underway_follows_the_deletiontimestamp(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    """RC-576: the force routes ask this before sweeping, so it must read the real CR, not a
+    cache of it."""
+    namespace, _ = namespaces
+    name = f"{PREFIX}-underway"
+    kubectl.apply(application_manifest(name, namespace, finalizers=(HOLD_FINALIZER,)))
+
+    try:
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is False
+
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--wait=false")
+
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is True
+    finally:
+        kubectl.run(
+            "patch",
+            "application",
+            name,
+            "-n",
+            ARGO_NAMESPACE,
+            "--type",
+            "merge",
+            "-p",
+            '{"metadata":{"finalizers":[]}}',
+        )
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--ignore-not-found=true")
+
+
+async def test_argocd_application_deletion_underway_is_none_for_an_application_that_is_gone(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.argocd_application_deletion_underway(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
 
 
 # ==================== de opruimveger ====================

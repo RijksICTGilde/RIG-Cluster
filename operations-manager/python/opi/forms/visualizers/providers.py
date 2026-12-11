@@ -7,11 +7,12 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Protocol
 
 from opi.core.authz.actions import Action
 from opi.core.authz.engine import ROLE_DESCRIPTIONS, Role, role_label
-from opi.core.cluster_config import CLUSTER_CONFIG, get_selectable_clusters
+from opi.core.cluster_config import CLUSTER_CONFIG, get_selectable_clusters, postgres_versions_on_cluster
 from opi.core.config import settings
 from opi.forms.editables.service_path import smart_get_value
 from opi.services.catalog.base import ConfigLayer, config_path, offers_component_checkbox
 from opi.services.catalog.cross_domain_access.config_model import WILDCARD_PROJECT
+from opi.services.catalog.image_registries.resolution import component_registry_name
 from opi.services.catalog.image_registries.rules import normalize_image, normalize_prefix
 from opi.services.catalog.keycloak.account_link import account_link_mode
 from opi.services.catalog.keycloak.templates import allows_local_accounts, allows_sso
@@ -19,6 +20,12 @@ from opi.services.catalog.postgresql_database.connection_limit import (
     CONNECTION_LIMIT,
     CONNECTION_LIMIT_STEPS,
     project_connection_limit,
+)
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE, postgres_database_stands
+from opi.services.catalog.postgresql_database.version import (
+    POSTGRES_VERSION,
+    POSTGRES_VERSIONS,
+    project_clusters,
 )
 from opi.services.catalog.shared.noncurrent_versions import (
     MAX_NONCURRENT_VERSIONS,
@@ -29,6 +36,9 @@ from opi.services.catalog.shared.noncurrent_versions import (
     project_noncurrent_expire_days,
 )
 from opi.services.catalog.shared.storage import STORAGE_SIZES
+from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT
+from opi.services.catalog.web_application_firewall.config_model import RATE_LIMIT_CHOICES
+from opi.services.postgres_scope import postgres_scope
 from opi.services.project import Project
 from opi.services.project_environment import DEFAULT_ENVIRONMENT, ENVIRONMENT_LABELS, Omgeving
 from opi.services.project_roles import actor_may_set
@@ -37,6 +47,7 @@ from opi.services.services_enums import ServiceKind, ServiceType
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 
 if TYPE_CHECKING:
+    from opi.services.catalog.base import Service
     from opi.services.catalog.config_settings import IntegerSetting
 
 logger = logging.getLogger(__name__)
@@ -410,41 +421,41 @@ class StorageTypeOptionsProvider:
 
 
 class StorageSizeOptionsProvider:
-    """Provides storage size options for persistent volumes."""
+    """The sizes the platform offers, plus the stored value when that is not among them.
+
+    The series is a convenience and not the rule: ``check_storage_size`` accepts every
+    quantity in the range, and a volume may not shrink. Without the stored value the select
+    would offer a volume on ``3Gi`` nothing but shrinking, and the save then refuses the
+    form's own proposal.
+    """
 
     # The list is fixed: every project gets these choices.
     options_source: ClassVar[OptionsSource | None] = None
 
-    #: Only the label per size. The sizes themselves live in ``STORAGE_SIZES``, which also
-    #: carries the upper bound the config model enforces; two lists drifting apart is exactly
-    #: how a list of choices starts promising something the API does not accept.
+    #: Only the label per size. The sizes themselves live in ``SIZES``, so a list of choices
+    #: cannot start promising something the API does not accept.
     LABELS: ClassVar[dict[str, str]] = {
         "50Mi": "50 MB",
         "100Mi": "100 MB",
         "250Mi": "250 MB",
         "500Mi": "500 MB",
         "1Gi": "1 GB",
+        "2Gi": "2 GB",
+        "5Gi": "5 GB",
+        "10Gi": "10 GB",
+        "20Gi": "20 GB",
+        "50Gi": "50 GB",
     }
 
-    def get_options(self) -> list[dict[str, Any]]:
-        return [{"value": size, "label": self.LABELS.get(size, size)} for size in STORAGE_SIZES]
-
-
-class PostgresStorageSizeOptionsProvider(StorageSizeOptionsProvider):
-    """The platform sizes, plus the stored value when that is not among them.
-
-    A PostgreSQL cluster of its own may go up to 20Gi (``POSTGRES_STORAGE``) and its volume
-    may not shrink, so without the stored value the select offers a project on 2Gi nothing
-    but shrinking and the save then refuses its own proposal. A class of its own and not the
-    parent, because for persistent-storage and temp-storage ``check_storage_size`` does cap
-    at 1Gi.
-    """
+    #: The series this select offers. A subclass narrows it where the field has bounds of
+    #: its own (see ``PostgresStorageSizeOptionsProvider``).
+    SIZES: ClassVar[tuple[str, ...]] = STORAGE_SIZES
 
     def __init__(self, current_value: str | None = None) -> None:
         self.current_value = current_value
 
     def get_options(self) -> list[dict[str, Any]]:
-        options = super().get_options()
+        options = [{"value": size, "label": self.LABELS.get(size, size)} for size in self.SIZES]
         stored = (self.current_value or "").strip()
         if not stored or any(option["value"] == stored for option in options):
             return options
@@ -455,6 +466,30 @@ class PostgresStorageSizeOptionsProvider(StorageSizeOptionsProvider):
             # A stored size that cannot be read has no place in the series, but it does have
             # to stay selectable: otherwise the form submits a shrink.
             return options
+
+
+class PostgresStorageSizeOptionsProvider(StorageSizeOptionsProvider):
+    """The same select for a PostgreSQL volume, on the series that field's bounds allow.
+
+    ``POSTGRES_STORAGE`` runs to 20Gi while the storage services now run to 50Gi, so the
+    series is a subclass rather than the shared one: a select must not offer a size the
+    declaration refuses, and it must not stop below what the declaration allows either --
+    the series ended at 1Gi, so a project could not pick the 2Gi its own cluster needed
+    while the API accepted it and existing projects stand on 20Gi.
+    """
+
+    SIZES: ClassVar[tuple[str, ...]] = ("50Mi", "100Mi", "250Mi", "500Mi", "1Gi", "2Gi", "5Gi", "10Gi", "20Gi")
+
+
+class StorageSizeOverrideOptionsProvider(StorageSizeOptionsProvider):
+    """The same select for ONE deployment's override, led by the inherit option.
+
+    Empty means: follow the component. The size the component says is the placeholder the
+    form shows, so the list itself does not have to name it.
+    """
+
+    def get_options(self) -> list[dict[str, Any]]:
+        return [{"value": "", "label": "Zelfde als het component"}, *super().get_options()]
 
 
 class IntegerStepOptionsProvider:
@@ -503,6 +538,80 @@ class DeploymentConnectionLimitOptionsProvider(ConnectionLimitOptionsProvider):
 
     def empty_label(self) -> str:
         return f"Volg het project ({project_connection_limit(self.yaml_data)})"
+
+
+class PostgresVersionOptionsProvider:
+    """PostgreSQL versions available to the project: all versions for dedicated, cluster-specific for shared.
+
+    Read-only once the database stands (``postgres_database_stands``), so the saved version stays.
+    """
+
+    options_source: ClassVar[OptionsSource | None] = OptionsSource(
+        description=(
+            "De PostgreSQL-versies die elk cluster van dit project aanbiedt. Hangt af van "
+            "clusters en deployments[*].cluster; staat de database er al, dan alleen de versie "
+            "die er staat, want die ligt vast."
+        ),
+    )
+
+    def __init__(
+        self,
+        current_value: str | None = None,
+        yaml_data: dict[str, Any] | None = None,
+    ) -> None:
+        self.current_value = current_value
+        self.yaml_data = yaml_data or {}
+
+    def _available(self) -> tuple[str, ...]:
+        clusters = project_clusters(self.yaml_data)
+        if not clusters:
+            return postgres_versions_on_cluster(settings.CLUSTER_MANAGER)
+        # Every cluster has to offer it, or the project cannot be deployed everywhere it says.
+        offered = [set(postgres_versions_on_cluster(cluster)) for cluster in clusters]
+        return tuple(v for v in POSTGRES_VERSIONS if all(v in versions for versions in offered))
+
+    def get_options(self) -> list[dict[str, Any]]:
+        if postgres_database_stands(self.yaml_data):
+            standing = self.current_value or POSTGRES_VERSION.default
+            return [{"value": standing, "label": f"PostgreSQL {standing}"}]
+        offered = POSTGRES_VERSIONS if postgres_scope(self.yaml_data) == "project" else self._available()
+        return [{"value": version, "label": f"PostgreSQL {version}"} for version in reversed(offered)]
+
+
+class PostgresScopeOptionsProvider:
+    """Shared or dedicated: both options available, or only the standing one if the database exists."""
+
+    options_source: ClassVar[OptionsSource | None] = OptionsSource(
+        description=(
+            "De twee soorten database; staat de database er al, dan alleen de soort die er staat, want die ligt vast."
+        ),
+    )
+
+    _LABELS: ClassVar[dict[str, tuple[str, str]]] = {
+        "shared": (
+            "Gedeelde database",
+            "Een database op de gedeelde server van het platform: zuinig, meteen klaar en door het platform beheerd.",
+        ),
+        "project": (
+            "Eigen databasecluster",
+            "Een eigen PostgreSQL-cluster in de namespace van je project: eigen resources en opslag, "
+            "en het kost quotum van je tenant.",
+        ),
+    }
+
+    def __init__(self, current_value: str | None = None, yaml_data: dict[str, Any] | None = None) -> None:
+        self.current_value = current_value
+        self.yaml_data = yaml_data or {}
+
+    def _option(self, value: str) -> dict[str, Any]:
+        label, description = self._LABELS[value]
+        return {"value": value, "label": label, "description": description}
+
+    def get_options(self) -> list[dict[str, Any]]:
+        if postgres_database_stands(self.yaml_data):
+            standing = self.current_value or POSTGRES_SCOPE.default
+            return [self._option(standing)] if standing in self._LABELS else []
+        return [self._option(value) for value in POSTGRES_SCOPE.allowed]
 
 
 class MaxNoncurrentVersionsOptionsProvider(IntegerStepOptionsProvider):
@@ -1351,14 +1460,7 @@ class ImageRegistryOptionsProvider:
         self._current_value = current_value
 
     def get_options(self) -> list[dict[str, Any]]:
-        registries = (
-            smart_get_value(
-                self._yaml_data,
-                config_path(ConfigLayer.PROJECT, ServiceType.IMAGE_REGISTRIES, "config", "registries"),
-            )
-            or []
-        )
-        entries = [r for r in registries if isinstance(r, dict) and r.get("name")]
+        entries = self._entries()
 
         # Pre-selected as soon as the image prefix matches exactly ONE registry; with two
         # matches the choice is the point.
@@ -1374,31 +1476,76 @@ class ImageRegistryOptionsProvider:
             if len(matching) == 1:
                 entries = [matching[0], *(e for e in entries if e is not matching[0])]
 
-        # The LABEL on the screen and the slug as the value: a team that called its registry
-        # "Code Overheid" should see that back, even though the file refers to it by slug.
-        labels = {entry["name"]: str(entry.get("display-name") or entry["name"]) for entry in entries}
         names = [entry["name"] for entry in entries]
         if not names and not self._current_value:
             return []
 
+        # The LABEL on the screen and the slug as the value: a team that called its registry
+        # "Code Overheid" should see that back, even though the file refers to it by slug.
         options = [{"value": "", "label": self._empty_label()}]
-        options.extend({"value": name, "label": labels[name]} for name in names)
+        options.extend({"value": name, "label": self._label_for(name)} for name in names)
         if self._current_value and self._current_value not in names:
             options.append({"value": self._current_value, "label": f"{self._current_value} (bestaat niet meer)"})
         return options
 
+    def _entries(self) -> list[dict[str, Any]]:
+        """The registries this project declared, in file order."""
+        registries = (
+            smart_get_value(
+                self._yaml_data,
+                config_path(ConfigLayer.PROJECT, ServiceType.IMAGE_REGISTRIES, "config", "registries"),
+            )
+            or []
+        )
+        return [r for r in registries if isinstance(r, dict) and r.get("name")]
+
     def _empty_label(self) -> str:
         """What "nothing chosen" means on this layer, derived from the rendered path."""
-        return INHERIT_REGISTRY_LABEL if (self._yaml_path or "").startswith("deployments") else AUTOMATIC_REGISTRY_LABEL
+        if (self._yaml_path or "").startswith("deployments"):
+            return INHERIT_REGISTRY_LABEL
+        deviations = self._deployment_deviations()
+        if not deviations:
+            return AUTOMATIC_REGISTRY_LABEL
+        plural = "deployments" if len(deviations) > 1 else "deployment"
+        return f"{AUTOMATIC_REGISTRY_LABEL}. Let op: {', '.join(deviations)}. Pas die aan in de betreffende {plural}"
 
-    def _component_image(self) -> str:
-        """The image of the component this field sits on, or "".
+    def _deployment_deviations(self) -> list[str]:
+        """Which deployments pick a registry for THIS component themselves.
 
-        From ``row_data``, else through the index in ``yaml_path``.
+        The component form does not show the deployment layer, so a choice made there leaves
+        this field on "Automatisch" while the image does come from a registry, and the
+        consumer sees nothing to change here.
         """
-        image = self._row_data.get("image")
-        if isinstance(image, str) and image:
-            return image
+        component = self._component_name()
+        if self._current_value or not component:
+            return []
+        deviations: list[str] = []
+        for deployment in self._yaml_data.get("deployments") or []:
+            if not isinstance(deployment, dict):
+                continue
+            for entry in deployment.get("components") or []:
+                if not isinstance(entry, dict) or entry.get("reference") != component:
+                    continue
+                name = component_registry_name(entry)
+                if name:
+                    deviations.append(
+                        f"deployment '{deployment.get('name', 'onbekend')}' gebruikt voor dit "
+                        f"component registry '{self._label_for(name)}'"
+                    )
+        return deviations
+
+    def _label_for(self, name: str) -> str:
+        """The registry as the team named it, or its slug when there is no label."""
+        for entry in self._entries():
+            if entry.get("name") == name:
+                return str(entry.get("display-name") or name)
+        return name
+
+    def _component_name(self) -> str:
+        """The component this field sits on, or "", the same two ways as the image."""
+        name = self._row_data.get("name")
+        if isinstance(name, str) and name:
+            return name
         match = re.search(r"components\[(\d+)\]", self._yaml_path or "")
         if not match:
             return ""
@@ -1406,8 +1553,30 @@ class ImageRegistryOptionsProvider:
         index = int(match.group(1))
         if index >= len(components) or not isinstance(components[index], dict):
             return ""
-        found = components[index].get("image")
+        found = components[index].get("name")
         return found if isinstance(found, str) else ""
+
+    def _component_image(self) -> str:
+        """The image this field's registry is about, or "".
+
+        From ``row_data``, else through the index in ``yaml_path``, else from the ``image``
+        next to this field in the same config block (the dedicated database).
+        """
+        image = self._row_data.get("image")
+        if isinstance(image, str) and image:
+            return image
+        match = re.search(r"components\[(\d+)\]", self._yaml_path or "")
+        if match:
+            components = self._yaml_data.get("components") or []
+            index = int(match.group(1))
+            if index >= len(components) or not isinstance(components[index], dict):
+                return ""
+            found = components[index].get("image")
+            return found if isinstance(found, str) else ""
+        if not self._yaml_path:
+            return ""
+        sibling = smart_get_value(self._yaml_data, self._yaml_path.rsplit("/", 1)[0] + "/image")
+        return sibling if isinstance(sibling, str) else ""
 
 
 def _cross_domain_peer_side(yaml_path: str | None) -> str:
@@ -1762,32 +1931,37 @@ class CrossDomainLocalComponentOptionsProvider:
         )
 
 
-WALL_PORT = 4180
+def _front_port_label(service: Service) -> str:
+    """The label of a fronting sidecar's port in a list of options.
 
-#: The label of the wall port in a list of options. Why 4180 is there belongs in the option
-#: itself and not in a help text under the field: it holds for one option and not for the
-#: field, and it is an edge case you only need to understand if you pick it.
-WALL_PORT_LABEL = f"{WALL_PORT} (via authorization wall)"
+    The explanation belongs in the option itself, not in a help text under the field.
+    """
+    return f"{service.front_port} (via {service.definition.name.lower()})"
 
 
-def _component_has_wall(component: dict[str, Any]) -> bool:
-    """Whether an authorization wall fronts this component."""
-    return any(
-        service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value for entry in component.get("services") or []
-    )
+def _component_front_port(component: dict[str, Any]) -> int | None:
+    """The port the OUTERMOST sidecar in front of this component listens on, or None.
+
+    That is the port another component actually reaches it on: a fronting sidecar moves the
+    Service to its own port, and the one with the highest ``manifest_order`` sits outermost.
+    """
+    from opi.services.registry import component_fronting_services
+
+    fronting = component_fronting_services(component)
+    return fronting[-1].front_port if fronting else None
 
 
 def _cross_domain_component_ports(component: dict[str, Any]) -> list[int]:
-    """The ports a component is reachable on: its inbound ports, plus 4180 behind the wall.
+    """The ports a component is reachable on: its inbound ports, plus the fronting one.
 
-    Same rule the precomputed union used, now per component: an authorization-wall fronts the
-    component with an oauth2-proxy on 4180, which is then the port the other side actually
-    reaches it on.
+    Same rule the precomputed union used, now per component: an authorization wall or a web
+    application firewall fronts the component with a sidecar on its own port, and that is
+    then the port the other side actually reaches it on.
     """
     ports = [port for port in (component.get("ports") or {}).get("inbound") or [] if isinstance(port, int)]
-    for entry in component.get("services") or []:
-        if service_entry_name(entry) == ServiceType.AUTHORIZATION_WALL.value and WALL_PORT not in ports:
-            ports.append(WALL_PORT)
+    front_port = _component_front_port(component)
+    if front_port is not None and front_port not in ports:
+        ports.append(front_port)
     return ports
 
 
@@ -1807,7 +1981,8 @@ class CrossDomainPortOptionsProvider:
 
     options_source: ClassVar[OptionsSource | None] = OptionsSource(
         description=(
-            "De inkomende poorten van het ontvangende component, plus 4180 als daar een authorization-wall voor staat."
+            "De inkomende poorten van het ontvangende component, plus de poort van de sidecar die ervoor "
+            "staat (de authorization wall of de web application firewall)."
         ),
         endpoint="GET /api/v2/projects/{project_name}/components",
         path="components[].ports",
@@ -1871,26 +2046,30 @@ class CrossDomainPortOptionsProvider:
             empty_label=empty_label,
             choose_label="-- Kies een poort --",
             stale_suffix="(niet in de lijst)",
-            labels={str(WALL_PORT): WALL_PORT_LABEL} if self._wall_port_is_the_walls(ports) else None,
+            labels=self._front_port_labels(ports),
         )
 
-    def _wall_port_is_the_walls(self, ports: list[int]) -> bool:
-        """Whether 4180 is in this list because of the authorization wall.
+    def _front_port_labels(self, ports: list[int]) -> dict[str, str] | None:
+        """Label a port in this list that is there because a sidecar fronts the component.
 
-        A component may simply carry 4180 as an inbound port of its own, and then the label
-        "via authorization wall" is wrong, so only label it when a wall really fronts it.
+        A component may simply carry 4180 or 8095 as an inbound port of its own, and then
+        "via authorization wall" is wrong, so only label a port a fronting sidecar really
+        claims on one of the components in question.
         """
-        if WALL_PORT not in ports:
-            return False
+        from opi.services.registry import component_fronting_services
+
         source = self.yaml_data
         if _cross_domain_direction(self.yaml_path) == "outbound":
             peer = _cross_domain_peer_ref(self.row_data, self.yaml_path, self.yaml_data)
             source = _cross_domain_peer_project_data(self.yaml_data, peer.get("project")) or {}
-        return any(
-            _component_has_wall(component)
-            for component in source.get("components") or []
-            if isinstance(component, dict)
-        )
+        labels: dict[str, str] = {}
+        for component in source.get("components") or []:
+            if not isinstance(component, dict):
+                continue
+            for service in component_fronting_services(component):
+                if service.front_port in ports:
+                    labels[str(service.front_port)] = _front_port_label(service)
+        return labels or None
 
 
 def _peer_component_ports(project_data: dict[str, Any] | None, component_name: str | None) -> list[int]:
@@ -2078,6 +2257,32 @@ class HealthCheckSchemeOptionsProvider:
         ]
 
 
+class WafModeOptionsProvider:
+    """Modes of the web-application-firewall. The empty value means 'default': block."""
+
+    # The list is fixed: every project gets these choices.
+    options_source: ClassVar[OptionsSource | None] = None
+
+    def get_options(self) -> list[dict[str, Any]]:
+        return [
+            {"value": "", "label": "Standaard (block: weigeren met een 403)"},
+            {"value": "detect", "label": "Detect (alleen loggen)"},
+            {"value": "block", "label": "Block (weigeren met een 403)"},
+        ]
+
+
+class WafRateLimitOptionsProvider(IntegerStepOptionsProvider):
+    """Requests per second the form offers for the web-application-firewall.
+
+    The empty choice stores nothing, and the sidecar then renders its own default.
+    """
+
+    steps: ClassVar[tuple[int, ...]] = RATE_LIMIT_CHOICES
+
+    def empty_label(self) -> str:
+        return f"Standaard ({DEFAULT_RATE_LIMIT} per seconde)"
+
+
 class InviteApplicationUrlOptionsProvider:
     """Where the success button of an invitation points: a public URL of this project.
 
@@ -2170,7 +2375,10 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "StorageTypeOptionsProvider": StorageTypeOptionsProvider,
     "StorageSizeOptionsProvider": StorageSizeOptionsProvider,
     "PostgresStorageSizeOptionsProvider": PostgresStorageSizeOptionsProvider,
+    "StorageSizeOverrideOptionsProvider": StorageSizeOverrideOptionsProvider,
     "ConnectionLimitOptionsProvider": ConnectionLimitOptionsProvider,
+    "PostgresVersionOptionsProvider": PostgresVersionOptionsProvider,
+    "PostgresScopeOptionsProvider": PostgresScopeOptionsProvider,
     "DeploymentConnectionLimitOptionsProvider": DeploymentConnectionLimitOptionsProvider,
     "MaxNoncurrentVersionsOptionsProvider": MaxNoncurrentVersionsOptionsProvider,
     "NoncurrentExpireDaysOptionsProvider": NoncurrentExpireDaysOptionsProvider,
@@ -2211,6 +2419,8 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "WakerComponentOptionsProvider": WakerComponentOptionsProvider,
     "ImageRegistryOptionsProvider": ImageRegistryOptionsProvider,
     "HealthCheckSchemeOptionsProvider": HealthCheckSchemeOptionsProvider,
+    "WafModeOptionsProvider": WafModeOptionsProvider,
+    "WafRateLimitOptionsProvider": WafRateLimitOptionsProvider,
     "InviteLanguageOptionsProvider": InviteLanguageOptionsProvider,
     "InviteAuthMethodOptionsProvider": InviteAuthMethodOptionsProvider,
     "InviteApplicationUrlOptionsProvider": InviteApplicationUrlOptionsProvider,

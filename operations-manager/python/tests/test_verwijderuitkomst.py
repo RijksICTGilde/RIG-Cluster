@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.cluster_config import get_argo_namespace
 from opi.manager.delete_project_manager import DeleteProjectManager, ForcedDeletion
+from opi.services.services_enums import ServiceType
 from opi.utils.naming import (
     RepositoryPathError,
     generate_argocd_appproject_prefix,
@@ -893,12 +894,14 @@ async def test_een_stap_met_nieuwe_fouten_sluit_als_mislukt() -> None:
 
 
 def _project_delete_met_stappen(
-    monkeypatch: pytest.MonkeyPatch, release_fout: Exception | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    release_fout: Exception | None = None,
+    services: list[Any] | None = None,
 ) -> tuple[DeleteProjectManager, MagicMock]:
     """Een delete_project-ronde met een voortgangsmanager; de deployments zijn afgevangen."""
     deployment = _make_deployment()
     pm = _make_project_manager_mock()
-    pm.get_contents = AsyncMock(return_value=_make_project_data(deployments=[deployment]))
+    pm.get_contents = AsyncMock(return_value=_make_project_data(services=services, deployments=[deployment]))
     pm.get_deployments = AsyncMock(return_value=[deployment])
     pm._kubectl_connector.argocd_application_exists = AsyncMock(return_value=False)
     pm._kubectl_connector.resource_exists = AsyncMock(return_value=False)
@@ -978,3 +981,69 @@ async def test_een_fout_bij_het_vrijgeven_van_de_applications_meldt_de_stap_misl
     progress.fail_task.assert_called_once_with("stap-ArgoCD-resources van het project verwijderen", "argo git is stuk")
     # Alleen de stappen vóór de mislukte stap kleurden groen.
     assert progress.complete_task.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Cleaning up what belongs to the PROJECT and not to one deployment
+# ---------------------------------------------------------------------------
+
+
+def _vault_cleanup_mock(manager: DeleteProjectManager, outcome: dict[str, Any] | Exception) -> AsyncMock:
+    """Let get_manager hand out the vault manager, with a fixed outcome."""
+    vault = MagicMock()
+    vault.delete_resources_for_project = (
+        AsyncMock(side_effect=outcome) if isinstance(outcome, Exception) else AsyncMock(return_value=outcome)
+    )
+    manager.project_manager.get_manager = AsyncMock(return_value=vault)
+    return vault.delete_resources_for_project
+
+
+async def test_deleting_a_project_with_the_vault_exports_and_wipes_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The vault belongs to the project, so delete_project has to clean it up: without this
+    hook the keys, policies and groups stay behind and a new project of the same name
+    inherits them (besluit 8 of RC-528)."""
+    manager, progress = _project_delete_met_stappen(monkeypatch, services=[ServiceType.VAULT.value])
+    cleanup = _vault_cleanup_mock(
+        manager, {"operations": ["vault: 2 sleutel(s) geexporteerd"], "errors": [], "success": True}
+    )
+
+    result = await manager.delete_project("test-project")
+
+    assert result["success"] is True, result["errors"]
+    cleanup.assert_awaited_once()
+    assert "vault: 2 sleutel(s) geexporteerd" in result["operations"]
+    assert ("Projectdiensten opruimen", None) in _stappen_van(progress)
+
+
+async def test_a_failed_export_stops_the_deletion_and_keeps_the_project_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wiping without a copy is the one outcome nobody can repair, so a failure here stops
+    the run before a single deployment is gone."""
+    manager, _progress = _project_delete_met_stappen(monkeypatch, services=[ServiceType.VAULT.value])
+    _vault_cleanup_mock(manager, RuntimeError("the backup destination does not answer"))
+
+    result = await manager.delete_project("test-project")
+
+    assert result["success"] is False
+    assert any("the backup destination does not answer" in error for error in result["errors"]), result["errors"]
+    manager.delete_deployment.assert_not_awaited()  # type: ignore[attr-defined]  # replaced by an AsyncMock
+    manager._delete_project_file.assert_not_awaited()  # type: ignore[attr-defined]  # the same
+
+
+async def test_a_project_without_such_a_service_does_not_report_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No service with project-level cleanup, so no step that does nothing either."""
+    manager, progress = _project_delete_met_stappen(monkeypatch)
+
+    async def _no_manager(key: Any) -> Any:
+        raise AssertionError("must not be asked for")
+
+    manager.project_manager.get_manager = _no_manager
+
+    await manager.delete_project("test-project")
+
+    assert ("Projectdiensten opruimen", None) not in _stappen_van(progress)

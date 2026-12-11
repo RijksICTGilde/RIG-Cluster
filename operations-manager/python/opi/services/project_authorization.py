@@ -55,7 +55,7 @@ def is_user_authorized_for_project(project_name: str, user_email: str, audit: bo
 
     for user in users:
         if (user.email or "").lower() == user_email.lower():
-            logger.debug(f"User {user_email} authorized for project {project_name} with roles: {user.roles}")
+            logger.debug(f"User authorized for project {project_name} with roles: {user.roles}")
             return True
 
     logger.debug(f"User {user_email} not authorized for project: {project_name}")

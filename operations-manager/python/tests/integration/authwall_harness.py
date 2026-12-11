@@ -40,7 +40,7 @@ import httpx
 from opi.generation.manifests import render_template
 from ruamel.yaml import YAML
 from tests.docker_runtime import DockerError, container_state, docker
-from tests.image_pins import base_image_from_dockerfile
+from tests.image_pins import base_image_from_dockerfile, declared_platform_image
 
 
 class AuthwallHarnessError(DockerError):
@@ -261,8 +261,9 @@ def bouw_proxy_image() -> None:
     Bakken in plaats van mounten, want een build streamt zijn context vanaf hier en een
     bind mount niet (zie de moduledocstring).
     """
-    sidecar = sjabloon_sidecar()
-    basis = sidecar["image"]
+    # From images.yaml, not from the rendered template: the autouse fixture renders a test
+    # version there, and that image does not exist.
+    basis = declared_platform_image("oauth2-proxy")
     templates = sjabloon_templates()
     with tempfile.TemporaryDirectory() as map_:
         pad = Path(map_)

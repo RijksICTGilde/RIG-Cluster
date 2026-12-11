@@ -15,7 +15,7 @@ import copy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -137,25 +137,27 @@ async def test_opening_with_an_expired_step_up_returns_the_dialog_again() -> Non
 
 
 async def test_saving_without_step_up_writes_nothing() -> None:
+    engine = _engine()
     with (
         _access_patch(),
         patch("opi.http.auth.step_up_dialog.render_step_up_dialog", AsyncMock(return_value="<dialoog>")),
-        patch("opi.web.router_env_vars.ProjectManager") as pm,
+        _save_patches(engine, AsyncMock()),
     ):
         await _opslaan(_request({"vars": "A=1"}, step_up=False), "web")
 
-    pm.assert_not_called()
+    engine.assert_not_awaited()
 
 
 async def test_saving_with_an_expired_step_up_writes_nothing() -> None:
+    engine = _engine()
     with (
         _access_patch(),
         patch("opi.http.auth.step_up_dialog.render_step_up_dialog", AsyncMock(return_value="<dialoog>")),
-        patch("opi.web.router_env_vars.ProjectManager") as pm,
+        _save_patches(engine, AsyncMock()),
     ):
         await _opslaan(_request({"vars": "A=1"}, oud=True), "web")
 
-    pm.assert_not_called()
+    engine.assert_not_awaited()
 
 
 async def test_without_htmx_the_refusal_is_a_plain_403() -> None:
@@ -414,7 +416,7 @@ async def test_a_developer_may_not_save_on_a_project_that_has_production() -> No
         {"name": "prod", "environment": "productie", "components": [{"reference": "web"}]},
         {"name": "test", "environment": "ontwikkeling", "components": [{"reference": "api"}]},
     ]
-    use_case = _use_case()
+    engine = _engine()
     with (
         patch.multiple(
             "opi.http.auth.authz",
@@ -425,55 +427,59 @@ async def test_a_developer_may_not_save_on_a_project_that_has_production() -> No
             ),
             get_user_service=lambda: SimpleNamespace(is_platform_admin=lambda _e: False),
         ),
-        _save_patches(use_case, AsyncMock()),
+        _save_patches(engine, AsyncMock()),
         pytest.raises(HTTPException) as info,
     ):
         await _opslaan(_request({"vars": "A=1"}), "api")
 
     assert info.value.status_code == 403
-    use_case.assert_not_awaited()
+    engine.assert_not_awaited()
 
 
-#: What the route hands the use case, captured per test.
-def _use_case(result: Any = None, refusal: Exception | None = None) -> Any:
-    """The shared values use case as the route sees it: patched, and recording its change."""
+def _engine(*, changed: bool = True, deployments: list[str] | None = None, refusal: Exception | None = None) -> Any:
+    """The engine as the route sees it: patched, and recording what it was handed.
+
+    Since RC-530 the write goes through ``run_entrance``, so the result is the one
+    ``update_project`` gives: whether the file moved, and which deployments have to follow.
+    """
     if refusal is not None:
         return AsyncMock(side_effect=refusal)
-    return AsyncMock(return_value=result or SimpleNamespace(changed=True, processing={"status": "skipped"}))
+    scope = ["prod"] if deployments is None else deployments
+    return AsyncMock(
+        return_value=SimpleNamespace(changed=changed, rollout_deployments=scope, needs_rollout=changed and scope != [])
+    )
 
 
-def _save_patches(use_case: Any, rollout_task: Any) -> Any:
+def _save_patches(engine: Any, rollout_task: Any, entrance: Any = None) -> Any:
+    """The three the save route leans on: the entrance, the engine and the rollout task."""
     return patch.multiple(
         "opi.web.router_env_vars",
-        ProjectManager=lambda **_: SimpleNamespace(close=AsyncMock()),
-        set_component_values=use_case,
+        values_entrance=entrance if entrance is not None else MagicMock(),
+        run_entrance=engine,
         create_task_and_render_progress=rollout_task,
     )
 
 
 async def test_saving_asks_the_shared_use_case_to_replace_the_whole_set() -> None:
     """The window carries every variable, so it writes through REPLACE and nothing else."""
-    use_case = _use_case()
+    entrance = MagicMock()
     rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))
-    with _access_patch(), _save_patches(use_case, rollout_task):
+    with _access_patch(), _save_patches(_engine(), rollout_task, entrance):
         antwoord = await _opslaan(_request({"vars": "A=1\nB=twee"}), "web")
 
     assert getattr(antwoord, "ok", False)
-    change = use_case.await_args.args[0]
+    change = entrance.call_args.args[0]
     assert change.operation.value == "replace"
     assert change.values == {"A": "1", "B": "twee"}
     assert change.service_name == "user-env-vars"
     assert change.layer.value == "component"
     assert change.deployment_name is None
-    # The rollout is the task this route answers with, not something the write does.
-    assert change.rollout is False
 
 
 async def test_saving_rolls_out_only_the_deployments_using_the_component() -> None:
-    """The scope of the task, which ``create_project`` could never narrow (RC-481, S4)."""
-    use_case = _use_case()
+    """The task gets the scope the engine read off the difference (RC-481, S4; RC-530, B7)."""
     rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))
-    with _access_patch(), _save_patches(use_case, rollout_task):
+    with _access_patch(), _save_patches(_engine(deployments=["prod"]), rollout_task):
         await _opslaan(_request({"vars": "A=1"}), "web")
 
     assert rollout_task.await_args.kwargs["task_type"] == "rollout_project"
@@ -481,12 +487,12 @@ async def test_saving_rolls_out_only_the_deployments_using_the_component() -> No
 
 
 async def test_saving_in_a_deployment_scope_writes_the_override_layer() -> None:
-    use_case = _use_case()
+    entrance = MagicMock()
     rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))
-    with _access_patch(), _save_patches(use_case, rollout_task):
+    with _access_patch(), _save_patches(_engine(deployments=["prod"]), rollout_task, entrance):
         await _opslaan(_request({"vars": "A=9"}), "web", "prod")
 
-    change = use_case.await_args.args[0]
+    change = entrance.call_args.args[0]
     assert change.layer.value == "deployment-component"
     assert change.deployment_name == "prod"
     assert rollout_task.await_args.kwargs["payload"]["deployment_names"] == ["prod"]
@@ -494,20 +500,20 @@ async def test_saving_in_a_deployment_scope_writes_the_override_layer() -> None:
 
 async def test_saving_empty_asks_for_an_empty_set() -> None:
     """Empty input removes the key, which REPLACE with nothing in it is."""
-    use_case = _use_case()
+    entrance = MagicMock()
     rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))
-    with _access_patch(), _save_patches(use_case, rollout_task):
+    with _access_patch(), _save_patches(_engine(), rollout_task, entrance):
         await _opslaan(_request({"vars": "  "}), "web")
 
-    assert use_case.await_args.args[0].values == {}
+    assert entrance.call_args.args[0].values == {}
 
 
 async def test_invalid_input_rerenders_the_window_with_an_error_without_writing() -> None:
-    use_case = _use_case()
+    engine = _engine()
     rollout_task = AsyncMock()
     with (
         _access_patch(),
-        _save_patches(use_case, rollout_task),
+        _save_patches(engine, rollout_task),
         patch("opi.web.router_env_vars.render_fragment", lambda _r, template, context: repr(context)),
     ):
         antwoord = await _opslaan(_request({"vars": "geen-gelijke-teken"}), "web")
@@ -516,15 +522,14 @@ async def test_invalid_input_rerenders_the_window_with_an_error_without_writing(
     html = antwoord.body.decode()
     assert "'fout': '" in html
     assert "'vars_text': 'geen-gelijke-teken'" in html
-    use_case.assert_not_awaited()
+    engine.assert_not_awaited()
     rollout_task.assert_not_awaited()
 
 
 async def test_unchanged_text_does_not_roll_out() -> None:
     """Dezelfde inhoud opnieuw opslaan mag de step-up niet in een commit veranderen."""
-    use_case = _use_case(SimpleNamespace(changed=False, processing={"status": "skipped"}))
     rollout_task = AsyncMock()
-    with _access_patch(), _save_patches(use_case, rollout_task):
+    with _access_patch(), _save_patches(_engine(changed=False), rollout_task):
         antwoord = await _opslaan(_request({"vars": "A=1"}), "web")
 
     assert antwoord.status_code == 303 or "HX-Redirect" in getattr(antwoord, "headers", {})
@@ -532,30 +537,29 @@ async def test_unchanged_text_does_not_roll_out() -> None:
 
 
 async def test_an_unknown_component_is_a_404_before_anything_is_written() -> None:
-    use_case = _use_case()
-    with _access_patch(), _save_patches(use_case, AsyncMock()), pytest.raises(HTTPException) as info:
+    engine = _engine()
+    with _access_patch(), _save_patches(engine, AsyncMock()), pytest.raises(HTTPException) as info:
         await _opslaan(_request({"vars": "A=1"}), "bestaat-niet")
 
     assert info.value.status_code == 404
-    use_case.assert_not_awaited()
+    engine.assert_not_awaited()
 
 
 async def test_a_refused_write_rerenders_the_window_and_starts_no_task() -> None:
     """Een geweigerde schrijfactie is geen halve opslag: het venster toont de fout."""
-    from opi.manager.service.errors import ChangeConflictError
+    from opi.services.project_store import ConflictError
 
-    use_case = _use_case(refusal=ChangeConflictError("push afgewezen, ref is anders"))
     rollout_task = AsyncMock()
     with (
         _access_patch(),
-        _save_patches(use_case, rollout_task),
+        _save_patches(_engine(refusal=ConflictError("push afgewezen, ref is anders")), rollout_task),
         patch("opi.web.router_env_vars.render_fragment", lambda _r, template, context: repr(context)),
     ):
         antwoord = await _opslaan(_request({"vars": "A=1"}), "web")
 
     assert antwoord.status_code == 200
     html = antwoord.body.decode()
-    assert "push afgewezen" in html
+    assert "door iemand anders gewijzigd" in html
     assert "'vars_text': 'A=1'" in html
     rollout_task.assert_not_awaited()
 
@@ -609,12 +613,9 @@ async def test_the_schema_refusal_itself_carries_no_value() -> None:
 
 async def test_a_refused_save_shows_and_logs_no_value(caplog: Any) -> None:
     """The window comes back with the refusal, and neither page nor log carries the value."""
-    from opi.manager.service.errors import ChangeValidationError
-
-    use_case = _use_case(refusal=ChangeValidationError(str(_schema_refusal())))
     with (
         _access_patch(),
-        _save_patches(use_case, AsyncMock()),
+        _save_patches(_engine(refusal=_schema_refusal()), AsyncMock()),
         patch("opi.web.router_env_vars.render_fragment", lambda _r, template, context: repr(context)),
         caplog.at_level("DEBUG"),
     ):

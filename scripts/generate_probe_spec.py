@@ -105,10 +105,12 @@ SKIP: set[ServiceType] = {
     ServiceType.AUTHORIZATION_WALL,
     ServiceType.ATTACHMENTS,
     ServiceType.HEALTH_CHECK,
+    ServiceType.WEB_APPLICATION_FIREWALL,
     ServiceType.SLEEP_MODE,
     ServiceType.INVITE,
     ServiceType.RESOURCE_TUNING,
     ServiceType.DEPLOYMENT_HEALTH,
+    ServiceType.DEPLOYMENT_SHUTDOWN,
     ServiceType.CROSS_DOMAIN_ACCESS,
     # System services that own a plain component property; they inject no connection
     # variables of their own -- they ARE the user's own variables (RC-25).
@@ -117,6 +119,11 @@ SKIP: set[ServiceType] = {
     # Injecteert geen verbindingsgegevens in de pod; dat de pull slaagt bewijst de probe
     # al door te draaien.
     ServiceType.IMAGE_REGISTRIES,
+    # De vault injecteert geen variabelen: de sleutels komen als BESTAND in de pod, en
+    # welke dat zijn staat per deployment in het projectbestand. Een probe hierop zou
+    # dus een eigen soort vragen die een pad leest in plaats van een variabele, en zou
+    # alleen iets meten op een deployment die ook sleutels noemt (RC-528).
+    ServiceType.VAULT,
 }
 
 

@@ -44,6 +44,8 @@ from opi.services.catalog.config_settings import (
     resolve_setting,
 )
 from opi.services.catalog.postgresql_database.connection_limit import CONNECTION_LIMIT
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE
+from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION
 from opi.services.catalog.shared.noncurrent_versions import MAX_NONCURRENT_VERSIONS, NONCURRENT_EXPIRE_DAYS
 from opi.services.catalog.shared.postgres_settings import DEDICATED_POSTGRES_SETTINGS
 from opi.services.project_schema import ProjectIntegrityError
@@ -218,11 +220,13 @@ def test_wie_in_de_catalogus_een_speelruimte_declareert() -> None:
     connectielimiet (RC-201) is gemeten in ``test_connection_limit.py``; de velden van een
     eigen PostgreSQL-cluster (RC-327) staan in ``shared/postgres_settings.py``; de grens op
     oude versies in een bucket (RC-380) in ``shared/noncurrent_versions.py``, gedeeld door de
-    twee object-opslagdiensten.
+    twee object-opslagdiensten; de PostgreSQL-versie (RC-515) in
+    ``postgresql_database/version.py``, en de soort database (RC-550) in
+    ``postgresql_database/scope.py``.
     """
     declarerend = {name: provider.config_settings() for name, provider in SERVICES.items()}
     assert {name: settings for name, settings in declarerend.items() if settings} == {
-        _DATABASE: (CONNECTION_LIMIT, *DEDICATED_POSTGRES_SETTINGS),
+        _DATABASE: (CONNECTION_LIMIT, POSTGRES_SCOPE, POSTGRES_VERSION, *DEDICATED_POSTGRES_SETTINGS),
         ServiceType.NAMESPACE_POSTGRESQL_DATABASE: DEDICATED_POSTGRES_SETTINGS,
         ServiceType.MINIO_STORAGE: (MAX_NONCURRENT_VERSIONS, NONCURRENT_EXPIRE_DAYS),
         ServiceType.SEAWEEDFS_STORAGE: (MAX_NONCURRENT_VERSIONS, NONCURRENT_EXPIRE_DAYS),
@@ -1212,14 +1216,31 @@ def test_het_formulier_weigert_precies_wat_de_validatie_weigert() -> None:
 
 
 def test_een_gesloten_verzameling_kan_een_keuzelijst_dragen() -> None:
-    """De widget mag anders, de declaratie blijft wat het veld beoordeelt."""
+    """De widget mag anders, de declaratie blijft wat het veld beoordeelt.
+
+    Een select toont de toegestane waarden al via zijn eigen opties (RC-515), dus
+    ``examples`` is dan leeg; dat is dubbel voor een tekstveld, zie de test erna.
+    """
     veld = setting_field(IMAGE, _DATABASE, ConfigLayer.PROJECT, widget=WidgetType.SELECT, values_provider="images")
 
     assert veld.widget is WidgetType.SELECT
     assert veld.editable.values_provider == "images"
-    assert veld.examples == list(IMAGE.allowed)
+    assert veld.examples is None
     assert veld.editable.validator is not None
     assert veld.editable.validator.validate("docker.io/library/postgres:latest")
+
+
+def test_a_closed_set_without_a_select_shows_the_examples() -> None:
+    field = setting_field(IMAGE, _DATABASE, ConfigLayer.PROJECT)
+
+    assert field.widget is WidgetType.TEXT
+    assert field.examples == list(IMAGE.allowed)
+
+
+def test_description_replaces_the_latitude_sentence() -> None:
+    """For a field whose declaration sentence would read wrong on screen (RC-515)."""
+    field = setting_field(CONNECTIONS, _DATABASE, ConfigLayer.PROJECT, description="a sentence of its own")
+    assert field.description == "a sentence of its own"
 
 
 def test_een_genest_veld_wijst_naar_de_geneste_plek() -> None:

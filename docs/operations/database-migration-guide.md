@@ -30,7 +30,7 @@ The implementation follows single-responsibility principles:
 ## API Endpoint
 
 ```
-POST /api/projects/{project_name}/deployments/{deployment_name}/:clone-database-from-external
+POST /api/v2/projects/{project_name}/deployments/{deployment_name}/:clone-database
 ```
 
 ### Request Headers
@@ -187,7 +187,7 @@ server of that cluster. The operations-manager sets the tunnel up itself; nothin
 port-forwarded.
 
 ```bash
-curl -X POST "http://localhost:9595/api/projects/amt/deployments/local/:clone-database-from-external" \
+curl -X POST "http://localhost:9595/api/v2/projects/amt/deployments/local/:clone-database" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: your-amt-api-key" \
   -d '{
@@ -213,12 +213,11 @@ itself is fine: that is the API you call, not the clone source.
 
 ```bash
 # Access the ODCN operations-manager
-kubectl config use-context odcn-production
-kubectl port-forward -n rig-prd-operations svc/operations-manager 9595:9595
+kubectl --context odcn-rig-production port-forward -n rig-prd-operations svc/operations-manager 9595:9595
 ```
 
 ```bash
-curl -X POST "http://localhost:9595/api/projects/amt/deployments/production/:clone-database-from-external" \
+curl -X POST "http://localhost:9595/api/v2/projects/amt/deployments/production/:clone-database" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: your-amt-api-key" \
   -d '{
@@ -243,7 +242,7 @@ If you want to prevent accidental overwrites, omit `forceClone` or set it to `fa
 example connects directly to a source that is reachable on a public address:
 
 ```bash
-curl -X POST "http://localhost:9595/api/projects/amt/deployments/staging/:clone-database-from-external" \
+curl -X POST "http://localhost:9595/api/v2/projects/amt/deployments/staging/:clone-database" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: your-amt-api-key" \
   -d '{

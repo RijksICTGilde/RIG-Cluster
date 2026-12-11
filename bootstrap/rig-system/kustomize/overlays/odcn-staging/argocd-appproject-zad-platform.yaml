@@ -44,6 +44,9 @@ spec:
       kind: ServiceAccount
     - group: apps
       kind: Deployment
+    # OpenBao, de vault per project (RC-528).
+    - group: apps
+      kind: StatefulSet
     - group: batch
       kind: CronJob
     - group: rbac.authorization.k8s.io

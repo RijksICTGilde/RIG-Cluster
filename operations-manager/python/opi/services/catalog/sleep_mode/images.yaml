@@ -1,0 +1,2 @@
+# Eigen image, overlays pinnen het via SLEEP_MODE_WAKER_IMAGE.
+zad-waker: ghcr.io/minbzk/base-images/zad-waker:latest

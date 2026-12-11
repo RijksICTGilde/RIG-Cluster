@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -12,10 +13,12 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 from opi.connectors.keycloak import (
     DEFAULT_BROWSER_FLOW,
     PLATFORM_IDP_ALIAS,
+    POST_BROKER_RESTRICTED_PREFIX,
     REQUIRED_OTP_BROWSER_FLOW,
     KeycloakConnector,
     create_keycloak_connector,
     legacy_restricted_flow_alias,
+    post_broker_restricted_flow_alias,
     role_gate_flow_alias,
 )
 from opi.core.cluster_config import (
@@ -185,6 +188,131 @@ def platform_client_logout_attributes(keycloak_url: str, project_realm_name: str
     }
 
 
+def find_realm_entry_for_cluster(
+    project_data: dict[str, Any], project_name: str, cluster: str
+) -> dict[str, Any] | None:
+    """The project's Keycloak admin entry for *cluster*, or None.
+
+    Matched on the realm name derived from project and cluster, so an entry naming any
+    other realm is not this project's on this cluster and is never acted on.
+    """
+    expected_realm = generate_project_realm_name(project_name, cluster)
+    realms = Project(project_data).get("services/keycloak/config/realms") or []
+    return next((entry for entry in realms if entry.get("realm") == expected_realm), None)
+
+
+@dataclasses.dataclass
+class RealmCleanupResult:
+    """What the Keycloak side of a project-realm cleanup did.
+
+    ``ran`` is False when nothing was touched: the names did not derive from project and
+    cluster, or Keycloak was unreachable.
+    """
+
+    operations: list[dict[str, str]] = dataclasses.field(default_factory=list)
+    errors: list[str] = dataclasses.field(default_factory=list)
+    ran: bool = False
+
+
+async def delete_project_realm_resources(
+    project_name: str,
+    cluster: str,
+    realm_name: str,
+    admin_username: str,
+    keycloak_host: str,
+) -> RealmCleanupResult:
+    """Delete the Keycloak side of a project realm: the realm, its admin in the master realm
+    and its platform client in the RIG Platform realm.
+
+    Shared by the project-deletion flow and the reconciliation purge of a confirmed orphan
+    realm, so both delete exactly the same three things. Each step is independent: a failure
+    is recorded and the next step still runs, and a resource that is already gone is no
+    failure. An absent realm does not skip the other two: a realm that disappeared earlier
+    left its admin and its platform client behind, and no report shows those.
+    """
+    result = RealmCleanupResult()
+
+    expected_realm = generate_project_realm_name(project_name, cluster)
+    expected_admin = generate_project_admin_username(project_name, cluster)
+    if realm_name != expected_realm or admin_username != expected_admin:
+        # Only the realm and admin whose names derive from this project on this cluster
+        # may be deleted, whatever a config entry or a mark claims.
+        message = (
+            f"Refusing to clean up Keycloak realm '{realm_name}' with admin '{admin_username}' for "
+            f"project '{project_name}' on cluster '{cluster}': expected realm '{expected_realm}' "
+            f"and admin '{expected_admin}'"
+        )
+        logger.error(message)
+        result.errors.append(message)
+        return result
+
+    platform_client_id = generate_project_platform_client_id(project_name, cluster)
+
+    logger.info(f"Cleaning up project Keycloak realm {realm_name} for cluster {cluster}")
+
+    try:
+        keycloak = await create_keycloak_connector(
+            keycloak_url=keycloak_host,
+            admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
+            admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
+        )
+        result.ran = True
+
+        try:
+            # A realm that is already gone is no failure, like the steps below.
+            # realm_exists only reads a 404 as absent and raises on anything else.
+            if await keycloak.realm_exists(realm_name):
+                await keycloak.delete_realm(realm_name)
+                logger.info(f"Deleted project realm {realm_name}")
+                realm_status = "success"
+            else:
+                logger.info(f"Project realm {realm_name} not found")
+                realm_status = "not_found"
+            result.operations.append({"type": "keycloak_realm_deletion", "target": realm_name, "status": realm_status})
+        except Exception as e:
+            logger.exception(f"Failed to delete realm {realm_name}")
+            result.errors.append(f"Realm deletion: {e}")
+
+        try:
+            deleted = await keycloak.delete_user_by_username("master", admin_username)
+            if deleted:
+                logger.info(f"Deleted project admin {admin_username}")
+            else:
+                logger.info(f"Project admin {admin_username} not found")
+            result.operations.append(
+                {
+                    "type": "keycloak_user_deletion",
+                    "target": admin_username,
+                    "status": "success" if deleted else "not_found",
+                }
+            )
+        except Exception as e:
+            logger.exception(f"Failed to delete user {admin_username}")
+            result.errors.append(f"User deletion: {e}")
+
+        try:
+            deleted = await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, platform_client_id)
+            if deleted:
+                logger.info(f"Deleted platform client {platform_client_id}")
+            else:
+                logger.info(f"Platform client {platform_client_id} not found")
+            result.operations.append(
+                {
+                    "type": "keycloak_platform_client_deletion",
+                    "target": platform_client_id,
+                    "status": "success" if deleted else "not_found",
+                }
+            )
+        except Exception as e:
+            logger.exception("Failed to delete platform client")
+            result.errors.append(f"Platform client deletion: {e}")
+    except Exception as e:
+        logger.exception("Error during realm cleanup")
+        result.errors.append(f"Realm cleanup: {e}")
+
+    return result
+
+
 def find_realm_entry_for_admin(project_data: dict[str, Any], admin_username: str) -> dict[str, Any] | None:
     """The project file's own realm entry for this realm-admin account, if it has one.
 
@@ -217,18 +345,8 @@ class KeycloakManager:
         """
 
         project_data = await self.project_manager.get_contents(record_base=False)
-        keycloak_list = Project(project_data).get("services/keycloak/config/realms") or []
-        if not keycloak_list:
-            return None
-
         project_name = await self.project_manager.get_name()
-        expected_realm = generate_project_realm_name(project_name, cluster)
-
-        for entry in keycloak_list:
-            if entry.get("realm") == expected_realm:
-                return entry
-
-        return None
+        return find_realm_entry_for_cluster(project_data, project_name, cluster)
 
     def _get_keycloak_url_for_cluster(self, cluster: str) -> str:
         """The base Keycloak URL for *cluster*, derived from its discovery URL."""
@@ -1020,18 +1138,24 @@ class KeycloakManager:
                     )
 
                 restrict_access = config.get("restrict_access")
+                keycloak = await create_keycloak_connector(
+                    keycloak_url=keycloak_url,
+                    admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
+                    admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
+                )
                 if restrict_access and restrict_access.get("enabled", False):
-                    keycloak = await create_keycloak_connector(
-                        keycloak_url=keycloak_url,
-                        admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
-                        admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
-                    )
                     await self._apply_access_restriction(
                         keycloak=keycloak,
                         realm_name=realm_name,
                         client_id=existing_credentials.client_id,
                         restrict_access=restrict_access,
                         template=config.get("template", SSO_ONLY_TEMPLATE),
+                    )
+                else:
+                    await self._remove_access_restriction(
+                        keycloak=keycloak,
+                        realm_name=realm_name,
+                        client_id=existing_credentials.client_id,
                     )
 
                 cluster_discovery_url = get_keycloak_discovery_url(cluster)
@@ -1100,6 +1224,12 @@ class KeycloakManager:
                     client_id=client_info["client_id"],
                     restrict_access=restrict_access,
                     template=config.get("template", SSO_ONLY_TEMPLATE),
+                )
+            else:
+                await self._remove_access_restriction(
+                    keycloak=keycloak,
+                    realm_name=realm_name,
+                    client_id=client_info["client_id"],
                 )
 
             # create_deployment_client is idempotent: an existing client comes back with its
@@ -1189,7 +1319,7 @@ class KeycloakManager:
         redirect_to_idp = PLATFORM_IDP_ALIAS if template == SSO_ONLY_TEMPLATE else None
         require_otp = template == SSO_SUPPORT_OTP_TEMPLATE
         browser_flow_alias = role_gate_flow_alias(client_id)
-        post_broker_flow_alias = f"post-broker-restricted-{client_id}"
+        post_broker_flow_alias = post_broker_restricted_flow_alias(client_id)
 
         realm_role = restrict_access.get("realm_role")
         client_role = restrict_access.get("role")
@@ -1291,6 +1421,41 @@ class KeycloakManager:
         except Exception as e:
             logger.exception(f"Error applying access restriction to client '{client_id}': {e}")
             raise
+
+    async def _remove_access_restriction(
+        self,
+        keycloak: KeycloakConnector,
+        realm_name: str,
+        client_id: str,
+    ) -> None:
+        """Take the role gate off a client, so the realm stands as if it never had one.
+
+        Runs when ``restrict-access`` is disabled or absent, and every step is idempotent:
+        nothing found is not a fault. Each step logs what it removed, hence the counter here.
+        The ROLE itself stays behind, because it can be assigned to users and switching the
+        restriction back on should find those assignments intact.
+        """
+        browser_flow_alias = role_gate_flow_alias(client_id)
+        post_broker_flow_alias = post_broker_restricted_flow_alias(client_id)
+        removed = 0
+
+        for target in (client_id, f"{client_id}-public"):
+            removed += await keycloak.clear_client_browser_flow_override(
+                realm_name=realm_name, client_id=target, only_if_alias=browser_flow_alias
+            )
+
+        for idp in await keycloak.get_identity_providers(realm_name):
+            idp_alias = idp.get("alias")
+            if idp_alias:
+                removed += await keycloak.clear_identity_provider_post_broker_login_flow(
+                    realm_name=realm_name, provider_alias=idp_alias, only_if_prefix=POST_BROKER_RESTRICTED_PREFIX
+                )
+
+        for flow_alias in (browser_flow_alias, post_broker_flow_alias):
+            removed += await keycloak.delete_authentication_flow_by_alias(realm_name=realm_name, flow_alias=flow_alias)
+
+        if not removed:
+            logger.info(f"No access restriction to remove for client '{client_id}' in realm '{realm_name}'")
 
     async def _apply_post_broker_login_restriction(
         self,

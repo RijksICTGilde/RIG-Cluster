@@ -7,8 +7,9 @@ The generic edit wizard and the component modals do NOT touch ``user-env-vars``:
 of the service grabs the field, so saving along those routes leaves the stored value alone.
 
 The window sends the whole set, so it writes through the REPLACE operation of the shared
-values use case: the same validation, the same canonical storage shape and the same
-re-apply-on-conflict as the v2 values endpoints. Saving therefore also weighs the same
+values entrance of the editables engine: the same validation, the same canonical storage
+shape and the same merge on a fresh read as the v2 values endpoints, and the same weighing
+in ``update_project``. Saving therefore also weighs the same
 action as those endpoints, ``SERVICE_WRITE_VALUES``, which asks about the PROJECT: a
 developer on a project that has production no longer writes values anywhere in it. Opening
 the window stays ``ENV_VARS_MANAGE`` on the component, because reading is not writing; who
@@ -26,20 +27,22 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from opi.core.authz.actions import Action, action, targets_in_query
 from opi.http.auth.auth_decorators import requires_sso, requires_step_up
 from opi.http.auth.authz import authorized_project, may
+from opi.http.auth.request_authority import RequestAuthority
+from opi.http.component_values_edit import ValuesWriteOutcome, check_values_storable, values_entrance
+from opi.http.project_edit import run_entrance
 from opi.http.render.lotc_switch import render_fragment
-from opi.manager.project_manager import ProjectManager
-from opi.manager.service.errors import ServiceChangeError
-from opi.manager.service.progress import NullProgress
-from opi.manager.service.values import ComponentValuesChange, set_component_values
+from opi.http.task_progress import create_task_and_render_progress
+from opi.manager.project.errors import CONFLICT_MESSAGE
+from opi.manager.service.values import ComponentValuesChange
 from opi.services.catalog.base import ConfigLayer
-from opi.services.component_values import ValuesOperation, locate, to_block
+from opi.services.component_values import ComponentValuesError, ValuesOperation, locate, to_block
 from opi.services.project_env_vars import read_user_env_vars
-from opi.services.project_utils import affected_deployments
+from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
+from opi.services.project_store import ConflictError
 from opi.services.services_enums import ServiceType
 from opi.services.step_up import StepUpAction
 from opi.utils.age import get_decoded_project_private_key
 from opi.utils.env_vars import validate_and_parse_env_vars
-from opi.web.task_progress import create_task_and_render_progress
 
 logger = logging.getLogger(__name__)
 
@@ -196,11 +199,7 @@ async def save_env_vars(
     except (ValueError, TypeError) as exc:
         return await _window(request, project_name, component_name, deployment_name, vars_text=text, error=str(exc))
 
-    project_data = authorized_project(request).data or {}
-    _holder_or_404(project_data, component_name, deployment_name)
-    deployment_names = affected_deployments(
-        project_data, deployment_name=deployment_name, component_names=[component_name]
-    )
+    _holder_or_404(authorized_project(request).data or {}, component_name, deployment_name)
 
     change = ComponentValuesChange(
         project_name=project_name,
@@ -210,29 +209,40 @@ async def save_env_vars(
         component_name=component_name,
         deployment_name=deployment_name,
         values=values,
-        # Not here: the rollout runs as the task whose progress this route answers with.
-        rollout=False,
-        deployment_names=deployment_names,
     )
-    project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")
+    outcome = ValuesWriteOutcome()
     try:
-        result = await set_component_values(change, project_manager, NullProgress())
-    except ServiceChangeError as refusal:
-        logger.warning("Opslag van omgevingsvariabelen geweigerd voor %s: %s", project_name, refusal.error_type)
+        check_values_storable(change.service_name, values)
+        result = await run_entrance(
+            project_name,
+            values_entrance(change, outcome=outcome),
+            {},
+            RequestAuthority(request, project_name),
+        )
+    except ComponentValuesError as refusal:
+        # Never the exception of the write itself: that one can carry a decrypted value.
+        logger.warning("Opslag van omgevingsvariabelen geweigerd voor %s", project_name)
         return await _window(request, project_name, component_name, deployment_name, vars_text=text, error=str(refusal))
-    finally:
-        await project_manager.close()
+    except (ProjectSchemaError, ProjectIntegrityError) as refusal:
+        return await _window(request, project_name, component_name, deployment_name, vars_text=text, error=str(refusal))
+    except ConflictError:
+        return await _window(
+            request, project_name, component_name, deployment_name, vars_text=text, error=CONFLICT_MESSAGE
+        )
 
     where = _scope_label(component_name, deployment_name)
     if not result.changed:
         logger.info("Omgevingsvariabelen van %s ongewijzigd, geen opslag", where)
+        return _unchanged_response(request, project_name)
+    if not result.needs_rollout:
+        logger.info("Omgevingsvariabelen van %s opgeslagen; geen deployment te verwerken", where)
         return _unchanged_response(request, project_name)
 
     return await create_task_and_render_progress(
         request=request,
         project_name=project_name,
         task_type="rollout_project",
-        payload={"project_name": project_name, "deployment_names": deployment_names},
+        payload={"project_name": project_name, "deployment_names": result.rollout_deployments},
         current_step=f"Omgevingsvariabelen van {where} opgeslagen; project wordt verwerkt...",
         success_message=f"Omgevingsvariabelen van {where} opgeslagen",
     )

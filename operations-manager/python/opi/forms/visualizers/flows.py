@@ -11,6 +11,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from opi.forms.editables.fields.config_generated import GENERATED_EDITABLES_PURE
+from opi.forms.editables.flow_target import COMPONENTS_SELECTABLE, FlowTarget, ListSelectable
 from opi.forms.visualizers.wizard_sections import (
     ATTACHMENTS_SECTION,
     AUTH_WALL_CONFIG_SECTION,
@@ -38,6 +39,7 @@ from opi.forms.visualizers.wizard_sections import (
     SERVICES_SECTION,
     SLEEP_MODE_CONFIG_SECTION,
     TEAM_SECTION,
+    build_component_services_section,
     build_deployment_wizard_section,
     build_domain_section,
     build_restore_new_deployment_sections,
@@ -55,42 +57,6 @@ if TYPE_CHECKING:
 class FlowMode(Enum):
     WIZARD = "wizard"
     TABS = "tabs"
-
-
-@dataclass(frozen=True)
-class FlowTarget:
-    """The one list item a flow writes to.
-
-    The index is known the moment the flow is built, which is what makes the flow's sections
-    point at ``components[3]`` rather than ``components[*]``. Declared here it stays a number,
-    instead of being pushed into the ``flow_id`` string and parsed back out of that text.
-    """
-
-    list_key: str
-    """Top-level list this flow writes into, e.g. ``components``."""
-
-    index: int
-    """Position in that list."""
-
-    is_new: bool = False
-    """True when the item does not exist yet and the flow appends it."""
-
-
-@dataclass(frozen=True)
-class ListSelectable:
-    """A list in a flow of which the modal may show only part.
-
-    A list modal normally renders every item. With a selection it renders only the
-    named ones, and the save splices them back into the stored list, so everything
-    outside the selection is neither shown nor submitted and cannot be touched.
-    """
-
-    list_path: str
-    """Where the list sits, e.g. ``components`` or ``deployments[2]/components``."""
-
-    key_field: str
-    """The field that names an item: ``name`` for a component, ``reference`` for its
-    use in a deployment."""
 
 
 @dataclass
@@ -199,9 +165,6 @@ MODAL_EDIT_TEAM_FLOW = FormFlow(
     sections=[TEAM_SECTION],
 )
 
-#: The component definitions on the project, the list the components modal works on.
-COMPONENTS_SELECTABLE = ListSelectable("components", "name")
-
 MODAL_EDIT_COMPONENTS_FLOW = FormFlow(
     flow_id="modal-edit-components",
     title="Components beheren",
@@ -211,28 +174,36 @@ MODAL_EDIT_COMPONENTS_FLOW = FormFlow(
     selectable=COMPONENTS_SELECTABLE,
 )
 
-MODAL_EDIT_SERVICES_FLOW = FormFlow(
-    flow_id="modal-edit-services",
-    title="Services beheren",
-    mode=FlowMode.WIZARD,
-    show_review=True,
-    sections=[
-        SERVICES_EDIT_SECTION,
-        IMAGE_REGISTRIES_CONFIG_SECTION,
-        KEYCLOAK_CONFIG_SECTION,
-        INVITE_CONFIG_SECTION,
-        POSTGRESQL_CONFIG_SECTION,
-        POSTGRESQL_SCHEMAS_SECTION,
-        AUTH_WALL_CONFIG_SECTION,
-        SLEEP_MODE_CONFIG_SECTION,
-        CROSS_DOMAIN_CONFIG_SECTION,
-        REDIS_CONFIG_SECTION,
-        MINIO_CONFIG_SECTION,
-        SEAWEEDFS_CONFIG_SECTION,
-        SEND_EMAIL_CONFIG_SECTION,
-        ATTACHMENTS_SECTION,
-    ],
-)
+
+def build_services_edit_flow(component_count: int = 0) -> FormFlow:
+    """The services modal, with a step per existing component to tick the services on."""
+    component_step = [build_component_services_section(component_count)] if component_count else []
+    return FormFlow(
+        flow_id="modal-edit-services",
+        title="Services beheren",
+        mode=FlowMode.WIZARD,
+        show_review=True,
+        sections=[
+            SERVICES_EDIT_SECTION,
+            *component_step,
+            IMAGE_REGISTRIES_CONFIG_SECTION,
+            KEYCLOAK_CONFIG_SECTION,
+            INVITE_CONFIG_SECTION,
+            POSTGRESQL_CONFIG_SECTION,
+            POSTGRESQL_SCHEMAS_SECTION,
+            AUTH_WALL_CONFIG_SECTION,
+            SLEEP_MODE_CONFIG_SECTION,
+            CROSS_DOMAIN_CONFIG_SECTION,
+            REDIS_CONFIG_SECTION,
+            MINIO_CONFIG_SECTION,
+            SEAWEEDFS_CONFIG_SECTION,
+            SEND_EMAIL_CONFIG_SECTION,
+            ATTACHMENTS_SECTION,
+        ],
+    )
+
+
+MODAL_EDIT_SERVICES_FLOW = build_services_edit_flow()
 
 MODAL_EDIT_ATTACHMENTS_FLOW = FormFlow(
     flow_id="modal-edit-attachments",
@@ -713,6 +684,8 @@ def flow_context_from_base(flow_id: str, base_data: dict[str, Any] | None) -> di
     """
     if not base_data:
         return {}
+    if flow_id == MODAL_EDIT_SERVICES_FLOW.flow_id:
+        return _component_count_context(base_data)
     if flow_id == "modal-restore":
         # The new deployment index = total deployments - 1 (the appended empty slot)
         return {"deployment_index": len(base_data.get("deployments", [])) - 1}
@@ -730,6 +703,9 @@ def get_flow(flow_id: str, **context: Any) -> FormFlow:  # noqa: ANN401  # a pro
     ``context`` is forwarded to a dynamic flow builder; a deployment edit flow reads
     ``component_count`` from it. Raises ``KeyError`` for an unregistered flow_id.
     """
+    if flow_id == MODAL_EDIT_SERVICES_FLOW.flow_id and context.get("component_count"):
+        return build_services_edit_flow(context["component_count"])
+
     if flow_id in FLOW_REGISTRY:
         return FLOW_REGISTRY[flow_id]
 

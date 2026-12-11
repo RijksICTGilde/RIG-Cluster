@@ -449,11 +449,12 @@ class TestOpsEgressAndClusterCidrs:
     def test_get_ops_egress_geeft_de_gedeelde_services(self):
         from opi.core.cluster_config import get_ops_egress
 
-        # Sinds RC-381 levert odcn-production ook seaweedfs-storage, dus die egressregel
-        # komt er sinds dat cluster een seaweedfs_host heeft bij (zie get_ops_egress).
+        # Sinds RC-381 levert odcn-production ook seaweedfs-storage, en sinds RC-515 komt er
+        # een PostgreSQL-regel per versie in postgres_servers bij.
         endpoints = {service["endpoint"] for service in get_ops_egress("odcn-production")}
         assert endpoints == {
-            "database_server",
+            "postgres_17",
+            "postgres_18",
             "redis_server",
             "minio_host",
             "operations_manager",

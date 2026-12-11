@@ -1,9 +1,10 @@
-"""Manager for ad-hoc job runs: a Pod that runs an image + command once.
+"""Manager for ad-hoc job runs: a Pod that runs an image + command once on a deployment.
 
-A job is a "run" (see run_support): a single Pod, applied and reaped by label,
-wired with the deployment's database connection so it can run migrations. It has
-no auth wall / service / ingress; monitoring is the pod phase plus a live log
-tail (the existing component log viewer, since the pod carries an `app=` label).
+A job is a "run" (see run_support): a single Pod, applied and reaped by label. If the
+deployment has a database, the Pod is given that connection so it can run migrations;
+without one it simply runs the image. It has no auth wall / service / ingress; monitoring
+is the pod phase plus a live log tail (the existing component log viewer, since the pod
+carries an `app=` label).
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from opi.manager.run_support import (
     find_deployment,
     resolve_image,
 )
+from opi.services.catalog.deployment_shutdown.state import is_shut_down
 from opi.services.catalog.image_registries.ownership import foreign_proxy_organization_owner
 from opi.services.project_store import get_project_store
 from opi.services.runs_service import RunKind, RunStatus, get_runs_service
@@ -96,6 +98,10 @@ class JobManager:
         deployment = find_deployment(project.data, deployment_name)
         if not deployment:
             raise JobError(f"Deployment '{deployment_name}' niet gevonden in project '{project_name}'")
+        if is_shut_down(project.data, deployment_name):
+            raise JobError(
+                f"Deployment '{deployment_name}' staat uit. Zet hem eerst aan voordat je er een job op start."
+            )
         cluster = deployment.get("cluster", settings.CLUSTER_MANAGER)
         if cluster != settings.CLUSTER_MANAGER:
             raise JobError(

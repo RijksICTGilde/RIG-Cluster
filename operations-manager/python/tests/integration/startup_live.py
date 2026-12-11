@@ -18,8 +18,10 @@ groepen elkaars toestand weghalen.
 from __future__ import annotations
 
 import socket
+import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 import pyrage
@@ -77,10 +79,10 @@ STRANGER_ROLE = f"{PREFIX}_vreemd"
 #: storingstoets laat ze beide tijdelijk ergens anders uitkomen.
 PLATFORM_DATABASE_NAMES = frozenset({postgres_live.SERVICE_NAME, get_database_server(CLUSTER)})
 
-#: De rollen die de opstelling aanmaakt. De database ``mailrelay`` en zijn rol staan er al
-#: als deze groep begint: de relay heeft ze nodig om te starten, dus ``task test-startup``
-#: maakt die twee voordat hij de relay start.
-OPSTELLING_ROLES = (*PLATFORM_DATABASES, PLATFORM_BACKUP_ROLE, STRANGER_ROLE)
+#: The roles the setup creates and removes. Not the role of ``mailrelay``: the task creates
+#: that database and role before it starts the relay, and dropping or recreating them under
+#: the running relay turns every management call into a 500.
+OPSTELLING_ROLES = (*OWN_ROLE_DATABASES, PLATFORM_BACKUP_ROLE, STRANGER_ROLE)
 
 
 def mail_api_url() -> str:
@@ -251,7 +253,12 @@ def new_platform_keys() -> tuple[str, str]:
 
 
 def patch_settings(
-    patch: pytest.MonkeyPatch, forgejo: forgejo_live.ForgejoApi, *, platform_private_key: str, platform_public_key: str
+    patch: pytest.MonkeyPatch,
+    forgejo: forgejo_live.ForgejoApi,
+    *,
+    platform_private_key: str,
+    platform_public_key: str,
+    temp_dir: Path,
 ) -> None:
     """Zet de instellingen van OPI op de wegwerpopstelling.
 
@@ -261,8 +268,17 @@ def patch_settings(
 
     De OIDC-instellingen staan er met opzet NIET bij: die vult het opstarten zelf, en dat is
     precies wat ``_setup_oauth`` en ``ensure_keycloak_credentials`` doen.
+
+    *temp_dir* is the temporary directory of THIS run. The ProjectStore keeps its warm
+    working copy at ``TEMP_DIR/zad-projects-warm``, so with the default ``/tmp`` two
+    processes on the same machine share that directory: on 3 December another process
+    rebuilt it halfway through a run with the production repository as its origin, after
+    which the test OPI no longer found its project and could have written to that repo.
     """
     admin_user, admin_password = postgres_live.admin_credentials()
+
+    patch.setattr(settings, "TEMP_DIR", str(temp_dir))
+    patch.setattr(settings, "SECRET_TEMP_DIR", str(temp_dir))
 
     patch.setattr(settings, "CLUSTER_MANAGER", CLUSTER)
     patch.setattr(settings, "SKIP_STARTUP_CHECKS", False)
@@ -347,6 +363,33 @@ def _patch_git_settings(patch: pytest.MonkeyPatch, forgejo: forgejo_live.Forgejo
     patch.setattr(settings, "PROJECT_REPO_PASSWORD", f"plain:{token}")
 
 
+def assert_warm_worktree_is_the_setup() -> None:
+    """Refuse to keep measuring when the warm working copy of the ProjectStore is elsewhere.
+
+    The store clones ``zad-projects`` once, into ``TEMP_DIR/zad-projects-warm``. With a copy
+    of another repository there, OPI reads projects that are not of this setup and writes its
+    commits to that repository.
+    """
+    worktree = Path(settings.TEMP_DIR) / "zad-projects-warm"
+    assert worktree.is_dir(), f"de warme werkkopie staat niet op {worktree}"
+    origin = subprocess.run(
+        ["git", "-C", str(worktree), "remote", "get-url", "origin"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert _without_userinfo(origin) == _without_userinfo(settings.GIT_PROJECTS_SERVER_URL), (
+        f"de warme werkkopie op {worktree} staat op {_without_userinfo(origin)} en niet op de Forgejo van de "
+        f"opstelling ({_without_userinfo(settings.GIT_PROJECTS_SERVER_URL)})"
+    )
+
+
+def _without_userinfo(url: str) -> str:
+    """The same URL without its credentials, so two addresses can be compared."""
+    parts = urlparse(url)
+    return urlunparse(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
+
+
 def enable_background_tasks(patch: pytest.MonkeyPatch) -> None:
     """Zet de achtergrondtaken van ``lifespan`` aan die een schakelaar hebben.
 
@@ -396,8 +439,7 @@ async def prepare_platform_databases(password: str) -> None:
     """Zet de platformdatabases en hun rollen neer, zoals de gedeelde server ze heeft.
 
     Herhaalbaar: een afgebroken run laat ze staan, en dan hoort deze stap ze te vinden in
-    plaats van te struikelen. Een bestaande rol houdt zijn wachtwoord: dat van de relay is
-    van de task, en het omzetten zou de relay bij zijn eerste herverbinding buitensluiten.
+    plaats van te struikelen. Een bestaande rol houdt zijn wachtwoord.
     """
     postgres_live.assert_local()
     conn = await postgres_live.admin_connection()
@@ -405,7 +447,7 @@ async def prepare_platform_databases(password: str) -> None:
         for role in OPSTELLING_ROLES:
             if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
                 await conn.execute(f"CREATE ROLE \"{role}\" LOGIN PASSWORD '{password}'")
-        for database in PLATFORM_DATABASES:
+        for database in OWN_ROLE_DATABASES:
             if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname = $1", database):
                 await conn.execute(f'CREATE DATABASE "{database}" OWNER "{database}"')
     finally:
@@ -417,9 +459,13 @@ async def drop_platform_databases() -> None:
     postgres_live.assert_local()
     conn = await postgres_live.admin_connection()
     try:
-        for database in (*PLATFORM_DATABASES, OWN_DATABASE):
+        for database in (*OWN_ROLE_DATABASES, OWN_DATABASE):
             await conn.execute(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
         for role in OPSTELLING_ROLES:
+            # The boot grants the backup role access to every database, the relay's too, and
+            # that grant outlives the role unless it is revoked first.
+            if await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
+                await conn.execute(f'DROP OWNED BY "{role}"')
             await conn.execute(f'DROP ROLE IF EXISTS "{role}"')
     finally:
         await conn.close()

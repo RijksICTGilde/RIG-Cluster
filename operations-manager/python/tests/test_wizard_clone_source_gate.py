@@ -65,8 +65,8 @@ async def _save(submitted: dict[str, Any], weighed: list[tuple[Action, str | Non
     manager.save_and_commit_project = AsyncMock(return_value=None)
     manager.close = AsyncMock(return_value=None)
 
-    def _require(self: Any, action: Action, *, deployment: str | None = None) -> None:
-        weighed.append((action, deployment))
+    def _require(self: Any, action: Action, **scope: Any) -> None:
+        weighed.append((action, scope.get("deployment") or scope.get("component")))
         if action is Action.DEPLOYMENT_CLONE_FROM:
             raise HTTPException(status_code=403, detail="Geen toegang tot de bron")
 

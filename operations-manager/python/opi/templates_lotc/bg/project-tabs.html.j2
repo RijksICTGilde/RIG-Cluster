@@ -33,6 +33,7 @@
 #}
 {% extends "base_lotc.html.j2" %}
 {% from "bg/_patterns.html.j2" import panel, page_head, info, explainer, approval_alerts %}
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {# "with context": het paneel toont ook de stand die de diensten melden, en dat leest de
    dienstnaam via ServiceAdapter uit de context. Zonder deze toevoeging ziet een macro
    alleen zijn eigen argumenten. #}
@@ -536,11 +537,14 @@
 
                                            Per deployment een keer, want de knoppen hierboven zijn er een per
                                            deployment en de melding gaat over de deployment, niet over de link. #}
+                                        {# Alleen de meldingen over het ADRES: welke dienst het adres
+                                           bezit is dienstkennis en wordt in de view beantwoord
+                                           (address_approval_notices), niet hier. #}
                                         {% set gemeld = namespace(deployments=[]) %}
                                         {% for link in component.ingress_links %}
                                             {% if link.deployment_name not in gemeld.deployments %}
                                                 {% set _ = gemeld.deployments.append(link.deployment_name) %}
-                                                {{ approval_alerts(approval_notices.get(link.deployment_name, [])) }}
+                                                {{ approval_alerts(address_approval_notices.get(link.deployment_name, [])) }}
                                             {% endif %}
                                         {% endfor %}
                                     </c-stack>
@@ -554,22 +558,11 @@
                                     </c-paragraph>
                                 {% endif %}
 
-                                {% if component.resources %}
-                                    {% set req = component.resources.get('requests', {}) or {} %}
-                                    {% set lim = component.resources.get('limits', {}) or {} %}
-                                    <c-paragraph size="sm">
-                                        <b>Resources:</b>
-                                        {% if req.get('memory') or lim.get('memory') %}
-                                            Memory: {{ req.get('memory', '?') }} / {{ lim.get('memory', '?') }}
-                                        {% elif component.resources.memory is string %}
-                                            Memory: {{ component.resources.memory }}
-                                        {% endif %}
-                                        {% if req.get('cpu') or lim.get('cpu') %}
-                                            | CPU: {{ req.get('cpu', '?') }} / {{ lim.get('cpu', '?') }}
-                                        {% elif component.resources.cpu is string %}
-                                            | CPU: {{ component.resources.cpu }}
-                                        {% endif %}
-                                    </c-paragraph>
+                                {% if component.resource_rows %}
+                                    <c-stack gap="xs">
+                                        <c-heading type="h4" size="6" label="Resources" />
+                                        {% include "bg/_component-resources.html.j2" with context %}
+                                    </c-stack>
                                 {% endif %}
 
                                 {% if component.services %}
@@ -805,10 +798,13 @@
                                    bg/_service-card.html.j2): icoon en naam naast elkaar, met het
                                    nldd_icon-filter ertussen omdat de definities Nederlandse namen
                                    dragen en NLDD een eigen woordenschat heeft. #}
-                                <c-cluster gap="sm" align="center">
+                                {# A row that does not wrap: in a narrow card a wrapping cluster put the
+                                   help button on a line of its own. #}
+                                <nldd-container layout="row" gap="8" vertical-alignment="center">
                                     <c-icon icon="{{ service_def.icon | nldd_icon }}" color="{{ service_def.color }}" size="lg" />
                                     <c-heading type="h3" size="5" label="{{ service_def.name }}" />
-                                </c-cluster>
+                                    {{ service_help_button(service_def.help_template, service_def.name) }}
+                                </nldd-container>
                                 {% if selection_labels %}
                                     <c-cluster gap="xs" align="center">
                                         {% for label in selection_labels %}

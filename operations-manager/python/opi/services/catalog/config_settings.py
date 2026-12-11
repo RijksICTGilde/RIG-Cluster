@@ -150,6 +150,14 @@ class ConfigSetting(ABC):
     #: What the field is called on screen. Used by the form field built from this
     #: declaration, so the label is not typed a second time next to the widget.
     label: str
+    #: The sentence a user reads when they try to CHANGE this field, for a field whose
+    #: value is fixed once it is set. None means the field moves freely. The sentence
+    #: rather than a flag, because what is behind the lock differs per field and the
+    #: refusal has to say what the way forward is.
+    locked: str | None = None
+    #: Why the bound is where it is, for a bound whose numbers do not explain themselves.
+    #: Appended to the refusal and to ``latitude()``; None leaves both as they are.
+    reason: str | None = None
 
     def __post_init__(self) -> None:
         if not self.path:
@@ -178,6 +186,16 @@ class ConfigSetting(ABC):
         return "Standaard niet gezet." if self.default is None else f"Standaard {self.default}."
 
     @property
+    def locked_sentence(self) -> str:
+        """The lock as a trailing sentence for ``latitude()``, empty when the field moves freely."""
+        return f" {self.locked}" if self.locked else ""
+
+    @property
+    def reason_sentence(self) -> str:
+        """The reason behind the bound as a trailing sentence, empty when there is none."""
+        return f" {self.reason}" if self.reason else ""
+
+    @property
     def judges_changes(self) -> bool:
         """Whether this setting judges a CHANGE, i.e. overrides ``check_change``.
 
@@ -185,9 +203,9 @@ class ConfigSetting(ABC):
         that lives on exactly one layer -- see the refusal there. Giving ``check_change`` a
         body IS the answer; there is no flag to remember. A subclass whose hook only judges
         under a condition of its own (``QuantitySetting.grow_only``) narrows it down from
-        here.
+        here. ``locked`` is judged by the base hook, so it counts whatever the subclass is.
         """
-        return type(self).check_change is not ConfigSetting.check_change
+        return self.locked is not None or type(self).check_change is not ConfigSetting.check_change
 
     @property
     def path_parts(self) -> tuple[str, ...]:
@@ -227,14 +245,17 @@ class ConfigSetting(ABC):
         time, which is what keeps the screen and the validation on the same bounds.
         """
 
-    def check_change(self, previous: Any, new: Any) -> None:  # noqa: B027, ANN401 - opt-in hook, most fields move both ways
-        """Judge a value against the one it replaces. Default: any change is fine.
+    def check_change(self, previous: Any, new: Any) -> None:  # noqa: ANN401  # a project-file value
+        """Judge a value against the one it replaces. Refuses any change on a ``locked`` field.
 
-        Only a setting whose field cannot move both ways overrides this.
+        A setting whose field cannot move both ways overrides this, and calls up to here so
+        the lock keeps holding.
 
         Raises:
             SettingError: if the change itself is refused, whatever the bounds say.
         """
+        if self.locked and previous != new:
+            raise SettingError(self.locked)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -261,11 +282,17 @@ class IntegerSetting(ConfigSetting):
         if not isinstance(value, int):
             raise SettingError(f"'{self.path}' moet een geheel getal zijn; je gaf {value!r}.")
         if not self.minimum <= value <= self.maximum:
-            raise SettingError(f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}.")
+            raise SettingError(
+                f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}."
+                f"{self.reason_sentence}"
+            )
         return value
 
     def latitude(self) -> str:
-        return f"Een geheel getal van {self.minimum} tot en met {self.maximum}. {self.default_sentence}"
+        return (
+            f"Een geheel getal van {self.minimum} tot en met {self.maximum}. "
+            f"{self.default_sentence}{self.locked_sentence}{self.reason_sentence}"
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -316,14 +343,18 @@ class QuantitySetting(ConfigSetting):
     def check(self, value: Any) -> str:  # noqa: ANN401  # a project-file value
         amount = self._parse(value)
         if not self._parse(self.minimum) <= amount <= self._parse(self.maximum):
-            raise SettingError(f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}.")
+            raise SettingError(
+                f"'{self.path}' moet tussen {self.minimum} en {self.maximum} liggen; je gaf {value}."
+                f"{self.reason_sentence}"
+            )
         return value
 
     @property
     def judges_changes(self) -> bool:
-        return self.grow_only
+        return self.grow_only or self.locked is not None
 
     def check_change(self, previous: Any, new: Any) -> None:  # noqa: ANN401  # a project-file value
+        super().check_change(previous, new)
         if not self.grow_only:
             return
         if self._parse(new) < self._parse(previous):
@@ -333,7 +364,8 @@ class QuantitySetting(ConfigSetting):
 
     def latitude(self) -> str:
         room = f"Een hoeveelheid van {self.minimum} tot en met {self.maximum}. {self.default_sentence}"
-        return f"{room} Je kunt deze waarde later alleen verhogen." if self.grow_only else room
+        room = f"{room} Je kunt deze waarde later alleen verhogen." if self.grow_only else room
+        return f"{room}{self.locked_sentence}{self.reason_sentence}"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -356,11 +388,14 @@ class ChoiceSetting(ConfigSetting):
         if not isinstance(value, str) or value not in self.allowed:
             raise SettingError(
                 f"'{self.path}' moet een van deze waarden zijn: {', '.join(self.allowed)}; je gaf {value!r}."
+                f"{self.reason_sentence}"
             )
         return value
 
     def latitude(self) -> str:
-        return f"Een van: {', '.join(self.allowed)}. {self.default_sentence}"
+        return (
+            f"Een van: {', '.join(self.allowed)}. {self.default_sentence}{self.locked_sentence}{self.reason_sentence}"
+        )
 
 
 def wrong_layer_message(setting: ConfigSetting, layer: ConfigLayer) -> str:
@@ -453,8 +488,8 @@ def check_setting_changes(settings: Sequence[ConfigSetting], previous: Any, conf
     road to it. So each side is read the same way -- the value if it is there, the
     default if it is not -- and a field neither version mentions is not a change at all.
 
-    Only settings that declare a rule about changes (``grow_only``) do anything here, and
-    such a setting lives on exactly one layer -- ``ConfigSetting.__post_init__`` refuses
+    Only settings that declare a rule about changes (``locked``, ``grow_only``) do anything
+    here, and such a setting lives on exactly one layer -- ``ConfigSetting.__post_init__`` refuses
     the declaration otherwise. That is what makes comparing per BLOCK the same thing as
     comparing the EFFECTIVE value: with one layer open, the block at this PLACE is the
     only thing ``resolve_setting`` would consult for that field, so a value that does not

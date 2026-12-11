@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from opi.forms.wizard.save import _system_fields_for_new_deployment
+from opi.forms.editables.engine import _system_fields_for_new_deployment
 
 PROJECT = "cli-test-abc"
 

@@ -99,6 +99,7 @@ gauge op 0.
 | `rig_keycloak_login_errors_total` | counter | realm, idp_type, error, client_id | Failed logins |
 | `rig_keycloak_registrations_total` | counter | realm, idp_type, client_id | User registrations |
 | `rig_keycloak_logouts_total` | counter | realm | User logouts |
+| `rig_keycloak_idp_unreachable_total` | counter | realm, idp | Logins die de pagina "niet bereikbaar" kregen in plaats van de redirect, zie [keycloak-foutmeldingen.md](keycloak-foutmeldingen.md) |
 
 ## Auto-Registration
 

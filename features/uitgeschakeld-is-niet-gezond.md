@@ -127,8 +127,20 @@ Geen. De toestand volgt uit `disabled` in het projectbestand.
 - `opi/web/router.py` -- `_deployment_inactivity`, `_derive_project_health`, `_dashboard_health_banner`
 - `opi/api/v2/router.py` -- `_collapse_argo_status`
 
+## Niet hetzelfde als bewust uitzetten
+
+`disabled` is **automatisch en per component**: het platform zet een component stil dat
+OOM gaat, zijn image niet kan ophalen of blijft herstarten, en de eerstvolgende uitrol zet
+hem weer aan. Het is dus geen manier om een applicatie offline te houden.
+
+Dat laatste is `deployments[].shutdown`: **bewust en per deployment**, en alleen een mens
+zet hem weer aan. Zie `features/applicatie-uitzetten.md`. Uitgezet telt in de banner, de
+projecthealth en de v2-status mee als `Disabled`, net als alles-uitgeschakeld; de gedeelde
+definitie is `stays_switched_off` in `opi/services/deployment_state.py`.
+
 ## Zie ook
 
+- `features/applicatie-uitzetten.md` - bewust uitzetten, per deployment, zonder weg terug
 - `features/deployment-state-and-health.md` - het haakpunt en de asymmetrie eronder
 - `features/sleep-mode.md` - de andere reden dat een deployment niets draait
 - `features/oom-kill-watcher.md` - wat componenten automatisch uitschakelt

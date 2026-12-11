@@ -358,7 +358,9 @@ class TestBuildPushes:
         """Volgorde: registry, build, overlay op de tag, dan pas de apply."""
         cmds = taskfile["tasks"][UPDATE_TASK]["cmds"]
         steps = [{"task": REGISTRY_TASK}, {"task": BUILD_TASK}, {"task": CONFIGURE_TASK}]
-        apply_index = next(i for i, cmd in enumerate(cmds) if isinstance(cmd, str) and "kubectl apply" in cmd)
+        apply_index = next(
+            i for i, cmd in enumerate(cmds) if isinstance(cmd, str) and "{{.SANDBOX_KUBECTL}} apply" in cmd
+        )
 
         indexes = [cmds.index(step) for step in steps]
         assert indexes == sorted(indexes)

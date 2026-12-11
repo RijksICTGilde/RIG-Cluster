@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
 AGE_SLEUTEL = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+# RC-540: the hybrid post-quantum key type, with its own PQ prefix.
+AGE_PQ_KEY = "AGE-SECRET-KEY-PQ-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
 # Middelste deel kort houden: secret-scan herkent een geldige JWT-header gevolgd door twee
 # delen van 10+ tekens als een kubeconfig-token (zie tests/test_logging_redact.py).
 JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.kort.handtekening"
@@ -97,6 +99,7 @@ class TestHetRedactiefilter:
             ("DSN: postgresql://u@host/db?password=geheimwachtwoord", "geheimwachtwoord"),
             ('Payload: {"password": "geheimwachtwoord"}', "geheimwachtwoord"),
             (f"Sleutelbestand bevat {AGE_SLEUTEL} op regel 3", AGE_SLEUTEL),
+            (f"Sleutelbestand bevat {AGE_PQ_KEY} op regel 3", AGE_PQ_KEY),
             # Basic hoort bij het schema: anders bleef de base64-credential naast het
             # merkteken staan en meldde de regel een redactie die niet gebeurd was.
             ("Request headers: {'Authorization': 'Basic dXNlcjpnZWhlaW0='}", "dXNlcjpnZWhlaW0="),
@@ -206,3 +209,24 @@ class TestDeTracebackEnDeSqlSamenvatting:
         duur = time.perf_counter() - begin
         assert resultaat == tekst
         assert duur < 0.5, f"redact_text deed {duur:.2f}s over {len(tekst)} tekens"
+
+
+class TestLineBreaks:
+    """A value from outside must not be able to start a new, forged log line."""
+
+    def test_a_line_break_in_an_argument_is_escaped(self, logstroom) -> None:
+        buffer = logstroom("DEBUG")
+        logging.getLogger("opi.x").info("Project %s requested", "demo\r\n2026-01-01 - opi - INFO - forged")
+        lines = buffer.getvalue().splitlines()
+        assert len(lines) == 1
+        assert "demo\\r\\n2026-01-01 - opi - INFO - forged requested" in lines[0]
+
+    def test_a_traceback_keeps_its_lines(self, logstroom) -> None:
+        buffer = logstroom("DEBUG")
+        try:
+            raise ValueError("boom")
+        except ValueError:
+            logging.getLogger("opi.x").exception("Failed for %s", "a\nb")
+        output = buffer.getvalue()
+        assert "Failed for a\\nb" in output
+        assert "Traceback (most recent call last):\n" in output

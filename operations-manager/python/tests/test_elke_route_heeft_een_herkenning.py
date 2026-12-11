@@ -56,6 +56,7 @@ PUBLIEKE_ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/eigen-domein"): "vaste uitleg over domeinnamen",
     ("GET", "/weergave"): "vaste uitleg over de weergave",
     ("GET", "/security"): "het beveiligingsbeleid; wie een kwetsbaarheid meldt is meestal niet ingelogd",
+    ("GET", "/privacy"): "the privacy statement; tells visitors what is recorded before they sign in",
     ("GET", "/permission-denied"): "de pagina waar de middleware naartoe stuurt bij een weigering",
     # De proefopstelling van de componentbibliotheek. De router zegt zelf dat hij publiek is
     # en dat er daarom alleen verzonnen waarden in mogen (opi/web/lotc_router.py).
@@ -117,6 +118,12 @@ HANDGESCHREVEN_CONTROLES: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         "twee bewijsmiddelen zijn legitiem (het wake-token van de waker of een token van een lid); "
         "_presented_token laat het eerste door naar flow en handhaaft het tweede",
         ("_presented_token(",),
+    ),
+    ("POST", "/api/internal/events/{source_name}"): (
+        "de afzender is een pod op het platform en legitimeert zich met zijn service-accounttoken; "
+        "een TokenReview tegen het cluster is de herkenning, en de bron noemt welke accounts mogen "
+        "(internal_events_router.py)",
+        ("_calling_service_account(", "source.service_accounts"),
     ),
     ("POST", "/api/sleep-mode/{project_name}/{deployment_name}/wake"): (
         "twee bewijsmiddelen zijn legitiem (het wake-token van de waker of een token van een lid); "

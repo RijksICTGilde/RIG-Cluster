@@ -18,11 +18,15 @@ vault-achtige voorziening en niet in een map op een laptop. Waar precies is de v
 lopende onderzoek naar sleutelbeheer en blast radius (RC-222).
 
 ```bash
-age-keygen -o security/sops-key.txt
+age-keygen -pq -o security/sops-key.txt
 ```
 
-Dat bestand bevat de private sleutel (de regel die met `AGE-SECRET-KEY-` begint) en de publieke
-helft als commentaar (`age1...`). `age-keygen -o` zet het meteen op mode `600`; schrijf je het
+`-pq` maakt een hybride post-quantum sleutel, en dat is wat ZAD gebruikt; het vraagt age 1.3 of
+nieuwer. Zie `features/age-post-quantum.md`. Zonder die vlag krijg je een klassieke X25519-sleutel.
+
+Dat bestand bevat de private sleutel (de regel die met `AGE-SECRET-KEY-` begint, bij een
+post-quantum sleutel `AGE-SECRET-KEY-PQ-1`) en de publieke helft als commentaar (`age1...`, bij
+een post-quantum sleutel `age1pq1...` en dan 1959 tekens lang in plaats van 62). `age-keygen -o` zet het meteen op mode `600`; schrijf je het
 bestand op een andere manier (een redirect, een `echo`, een download), zet de rechten dan zelf:
 
 ```bash

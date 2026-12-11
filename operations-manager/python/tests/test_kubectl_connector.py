@@ -3,12 +3,14 @@ Tests for the kubectl connector.
 """
 
 import asyncio
+import json
 import os
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from opi.connectors.kubectl import (
+    CRASH_LOOP_REASON,
     KubectlConnectionError,
     KubectlConnector,
     KubectlExecutionError,
@@ -157,6 +159,102 @@ async def test_resource_exists_none_on_an_unexpected_error(connector):
         assert await connector.resource_exists("role", "cmp-sops-key-reader", "rig-demo") is None
 
 
+def _pod_json(*init_container_statuses: dict) -> str:
+    return json.dumps(
+        {
+            "items": [
+                {
+                    "metadata": {"name": "dep-comp-abc"},
+                    "status": {"initContainerStatuses": list(init_container_statuses)},
+                }
+            ]
+        }
+    )
+
+
+class TestGetPodInitStates:
+    """What RC-528's sanitize check (``_still_starting``) reads: whether a pod's init
+    container is still on its way, stuck, or already finished."""
+
+    async def test_not_connected_yields_nothing(self, connector):
+        KubectlConnector.is_connected = False
+        assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
+
+    async def test_a_running_init_container_is_initializing(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"running": {"startedAt": "2026-11-28T10:00:00Z"}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": True, "init_crash_loop": False}]
+
+    async def test_a_crash_loop_is_not_initializing(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"waiting": {"reason": CRASH_LOOP_REASON}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": True}]
+
+    async def test_waiting_on_something_other_than_a_crash_loop_is_initializing(self, connector):
+        """E.g. ``PodInitializing``: on its way, not broken."""
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (
+                _pod_json({"state": {"waiting": {"reason": "PodInitializing"}}}),
+                "",
+                0,
+            )
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": True, "init_crash_loop": False}]
+
+    async def test_a_finished_init_container_is_neither(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (_pod_json({"state": {"terminated": {"exitCode": 0}}}), "", 0)
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": False}]
+
+    async def test_a_pod_with_no_init_containers_at_all_is_neither(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (_pod_json(), "", 0)
+
+            states = await connector.get_pod_init_states("rig-sample", "app=dep-comp")
+
+        assert states == [{"name": "dep-comp-abc", "initializing": False, "init_crash_loop": False}]
+
+    async def test_a_failed_command_yields_an_empty_list_instead_of_raising(self, connector):
+        """Best-effort like the rest of this connector: a sanitize check must not crash on a
+        kubectl that cannot answer."""
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = ("", "Error from server (Forbidden): pods is forbidden", 1)
+
+            assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
+
+    async def test_unparsable_json_yields_an_empty_list(self, connector):
+        KubectlConnector.is_connected = True
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = ("not json", "", 0)
+
+            assert await connector.get_pod_init_states("rig-sample", "app=dep-comp") == []
+
+
 async def test_secret_exists_delegates_to_resource_exists_with_secret_as_the_type(connector):
     with patch.object(connector, "resource_exists", new_callable=AsyncMock) as mock_resource_exists:
         mock_resource_exists.return_value = True
@@ -230,6 +328,39 @@ async def test_get_namespaced_resource_is_none_when_the_result_is_not_an_object(
             await connector.get_namespaced_resource("clusters.postgresql.cnpg.io", "demo-db", "rig-demo-infrastructure")
             is None
         )
+
+
+async def test_get_cluster_resources_returns_the_parsed_items(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ('{"items": [{"metadata": {"name": "nginx"}}]}', "", 0)
+
+        resources = await connector.get_cluster_resources("ingressclass")
+
+        assert resources == [{"metadata": {"name": "nginx"}}]
+        args = mock_run_cmd.call_args[0][0]
+        assert args == ["get", "ingressclass", "-o", "json"]
+
+
+async def test_get_cluster_resources_is_none_on_a_failed_read(connector):
+    """None and not an empty list: a failed read may never pass as 'there are none'."""
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("", "Error from server (Forbidden): ingressclasses is forbidden", 1)
+
+        assert await connector.get_cluster_resources("ingressclass") is None
+
+
+async def test_get_cluster_resources_is_none_on_unparseable_json(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("not json", "", 0)
+
+        assert await connector.get_cluster_resources("ingressclass") is None
+
+
+async def test_get_cluster_resources_drops_non_object_items(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ('{"items": [{"metadata": {"name": "nginx"}}, "not-an-object"]}', "", 0)
+
+        assert await connector.get_cluster_resources("ingressclass") == [{"metadata": {"name": "nginx"}}]
 
 
 async def test_apply_labels_to_resource_sets_all_labels_in_one_call(connector):
@@ -480,6 +611,49 @@ async def test_namespace_absent_is_none_on_an_unrelated_error(connector):
         assert await connector.namespace_absent("rig-demo") is None
 
 
+_FORBIDDEN_DELETE = (
+    'Error from server (Forbidden): namespaces "rig-prd-demo" is forbidden: User '
+    '"system:serviceaccount:rig-prd-operations:namespace-manager" cannot delete resource "namespaces"'
+)
+_NOT_FOUND = 'Error from server (NotFound): namespaces "rig-prd-demo" not found'
+
+
+async def test_delete_namespace_is_true_when_a_forbidden_namespace_turns_out_to_be_gone(connector):
+    """In a tenant a namespace that is already gone answers Forbidden, not NotFound."""
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", _FORBIDDEN_DELETE, 1), ("", _NOT_FOUND, 1)]
+
+        assert await connector.delete_namespace("rig-prd-demo") is True
+
+
+async def test_delete_namespace_is_false_when_a_forbidden_namespace_is_still_there(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", _FORBIDDEN_DELETE, 1), ("namespace/rig-prd-demo", "", 0)]
+
+        assert await connector.delete_namespace("rig-prd-demo") is False
+
+
+async def test_list_tracked_resources_is_empty_and_complete_when_a_forbidden_namespace_is_gone(connector):
+    forbidden = (
+        "Error from server (Forbidden): serviceaccounts is forbidden: User "
+        '"system:serviceaccount:rig-prd-operations:namespace-manager" cannot list resource "serviceaccounts"'
+    )
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [("", forbidden, 1), ("", _NOT_FOUND, 1)]
+
+        assert await connector.list_tracked_resources("rig-prd-demo", ["serviceaccounts"]) == ([], True)
+
+
+async def test_list_tracked_resources_is_none_when_a_forbidden_namespace_is_still_there(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.side_effect = [
+            ("", "Error from server (Forbidden): forbidden", 1),
+            ("namespace/rig-prd-demo", "", 0),
+        ]
+
+        assert await connector.list_tracked_resources("rig-prd-demo", ["serviceaccounts"]) is None
+
+
 async def test_wait_for_namespace_deletion_stops_as_soon_as_it_is_gone(connector):
     with (
         patch.object(connector, "namespace_absent", new_callable=AsyncMock) as absent,
@@ -596,6 +770,56 @@ async def test_apply_labels_to_resource_lets_a_programming_error_through(connect
         await connector.apply_labels_to_resource(resource_type="namespace", resource_name="x", labels={"a": "b"})
 
 
+async def test_restart_deployment_runs_rollout_restart_in_the_namespace(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("", "", 0)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is True
+        mock_run_cmd.assert_called_once_with(["rollout", "restart", "deployment", "demo-web", "-n", "rig-demo"])
+
+
+async def test_restart_deployment_retries_then_succeeds(connector):
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        mock_run_cmd.side_effect = [("", "conflict", 1), ("", "", 0)]
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is True
+        assert mock_run_cmd.call_count == 2
+
+
+async def test_restart_deployment_fails_after_exhausting_retries(connector):
+    """The API server keeps refusing: report it, do not claim a restart that did not happen."""
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()),
+    ):
+        mock_run_cmd.return_value = ("", "Forbidden", 1)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is False
+
+
+async def test_restart_deployment_does_not_retry_a_deployment_that_does_not_exist(connector):
+    with (
+        patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+        patch("asyncio.sleep", new=AsyncMock()) as sleep,
+    ):
+        mock_run_cmd.return_value = ("", 'Error from server (NotFound): deployments.apps "demo-web" not found', 1)
+
+        result = await connector.restart_deployment("demo-web", "rig-demo")
+
+        assert result is False
+        assert mock_run_cmd.call_count == 1
+        sleep.assert_not_awaited()
+
+
 class TestConnectionGate:
     """``is_connected`` is class state: one failed probe blocks every connector instance."""
 
@@ -634,3 +858,44 @@ class TestConnectionGate:
 
         assert probe.await_count == 3
         assert delays == [30.0, 30.0], "a fixed pause between probes"
+
+
+async def test_review_token_returns_the_username_of_an_authenticated_token(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = (
+            json.dumps(
+                {"status": {"authenticated": True, "user": {"username": "system:serviceaccount:rig-system:zender"}}}
+            ),
+            "",
+            0,
+        )
+
+        username = await connector.review_token("the-token")
+
+        assert username == "system:serviceaccount:rig-system:zender"
+        args, kwargs = mock_run_cmd.call_args
+        assert args[0] == ["create", "--validate=false", "-o", "json", "-f", "-"]
+        assert json.loads(kwargs["stdin_input"])["spec"]["token"] == "the-token"
+
+
+async def test_review_token_is_none_when_the_cluster_does_not_authenticate_it(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = (json.dumps({"status": {"authenticated": False}}), "", 0)
+
+        assert await connector.review_token("bad-token") is None
+
+
+async def test_review_token_raises_when_kubectl_fails(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("", "Error from server (Forbidden)", 1)
+
+        with pytest.raises(KubectlConnectionError, match="Forbidden"):
+            await connector.review_token("the-token")
+
+
+async def test_review_token_raises_on_an_unreadable_answer(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("not json", "", 0)
+
+        with pytest.raises(KubectlConnectionError, match="no readable answer"):
+            await connector.review_token("the-token")

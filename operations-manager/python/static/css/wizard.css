@@ -348,49 +348,12 @@ c-fieldset c-fieldset {
    staan als HAAK - tests/e2e/test_lotc_pariteit.py en test_services_overview_help.py
    zoeken hem op. */
 
-/* Service help modal */
-.service-help-backdrop {
-    display: none;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.5);
-    z-index: 1000;
-}
-.service-help-backdrop.is-open {
-    display: block;
-}
-.service-help-modal {
-    display: none;
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%) scale(0.95);
-    z-index: 1001;
-    background: var(--semantics-surfaces-base-background-color, white);
-    border-radius: 8px;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
-    width: min(640px, 90vw);
-    max-height: 80vh;
-    overflow-y: auto;
-    padding: 1.5rem 2rem 2rem;
-}
-.service-help-modal.is-open {
-    display: block;
-    transform: translate(-50%, -50%) scale(1);
-}
-.service-help-modal__header {
-    display: flex;
-    justify-content: flex-end;
-    margin-bottom: 0.5rem;
-}
-.service-help-modal__close {
-    margin-left: auto;
-    cursor: pointer;
-}
-.service-help-modal__close:hover {
-    opacity: 0.7;
-}
+/* De inhoud van de uitleg-sheet: hij scrolt zelf, want de sheet laat zijn kinderen groeien. */
 .service-help-modal__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 1.5rem 1.5rem;
     line-height: 1.6;
 }
 .service-help-modal__body ul {

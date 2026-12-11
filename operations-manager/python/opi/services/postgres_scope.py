@@ -1,26 +1,21 @@
-"""Where a project's PostgreSQL database is placed: shared instance or dedicated cluster.
+"""Placement and version: which server (shared) or cluster image (dedicated) a database uses.
 
-Two services can ask for a dedicated (project-owned CNPG) cluster today:
-
-* ``namespace-postgresql-database`` -- the standalone service, destined for removal
-  once its projects migrate (plan RC-17, decision 10.1);
-* ``postgresql-database`` with ``scope: project`` -- the same placement expressed as a
-  field on the one PostgreSQL service.
-
-Both mean the same thing to every consumer (a dedicated cluster in the project's
-infrastructure namespace), so the "which placement?" decision and "read the cluster
-config" live here, once, instead of being re-derived at each gate. ``scope`` defaults
-to ``shared``, so a project that sets nothing gets the shared instance exactly as
-before.
+Shared by both the standalone ``namespace-postgresql-database`` and ``postgresql-database``
+with ``scope: project``. See ``features/postgresql-scope-and-schemas.md``.
 """
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
+from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION
+from opi.services.catalog.shared.postgres import postgres_image_for_version
 from opi.services.project import Project
 from opi.services.registry import get_service
 from opi.services.services_enums import ServiceType
+
+if TYPE_CHECKING:
+    from opi.core.cluster_config import PostgresVersion
 
 PostgresScope = Literal["shared", "project"]
 
@@ -42,6 +37,48 @@ def postgres_scope(project_data: dict[str, Any]) -> PostgresScope | None:
         # PostgresqlDatabaseProjectConfig is a RootModel; the member carries `scope`.
         return model.root.scope  # type: ignore[attr-defined,no-any-return]
     return None
+
+
+def postgres_version(project_data: dict[str, Any]) -> PostgresVersion:
+    """Which PostgreSQL major version this project's database runs on.
+
+    ``"17"`` for a project file that names no version, which is where every project stood
+    before the choice existed. Both scopes carry the field: it picks the shared server for a
+    shared database, and the image for a cluster of its own. The legacy
+    ``namespace-postgresql-database`` service has no version field, so it answers the default
+    and :func:`dedicated_postgres_image` reads its ``image`` instead.
+    """
+    default = POSTGRES_VERSION.default
+    view = Project(project_data)
+    if not view.uses_service(ServiceType.POSTGRESQL_DATABASE.value):
+        return default
+    model = view.service_config_model(ServiceType.POSTGRESQL_DATABASE.value)
+    if model is None:
+        return default
+    return getattr(model.root, "version", default)
+
+
+def dedicated_postgres_image(project_data: dict[str, Any]) -> str:
+    """The image a project's own PostgreSQL cluster runs.
+
+    An ``image`` the project file names itself wins: existing projects and private builds
+    point at their own registry, and ``version`` is then only judged against it
+    (``validate_dedicated_postgres_image``). Otherwise the image follows the version, so a
+    project that picks 18 gets the 18 cluster without naming an image.
+
+    A raw read, because the model default for ``image`` cannot be told apart from a value
+    somebody wrote. Same source order as :func:`get_dedicated_postgres_config`.
+    """
+    view = Project(project_data)
+    for service_type in (ServiceType.NAMESPACE_POSTGRESQL_DATABASE, ServiceType.POSTGRESQL_DATABASE):
+        if not view.uses_service(service_type.value):
+            continue
+        config = view.service_config(service_type.value)
+        named = config.get("image") if isinstance(config, dict) else None
+        if isinstance(named, str) and named:
+            return named
+        break
+    return postgres_image_for_version(postgres_version(project_data))
 
 
 def project_uses_dedicated_postgres(project_data: dict[str, Any]) -> bool:
@@ -101,6 +138,10 @@ def get_dedicated_postgres_config(project_data: dict[str, Any]) -> dict[str, Any
     or ``postgresql-database`` with ``scope: project``), so downstream cluster
     generation does not care which service asked. Must only be called when
     :func:`project_uses_dedicated_postgres` is True.
+
+    ``image`` is the EFFECTIVE one (:func:`dedicated_postgres_image`), so the version the
+    project picked reaches the cluster; ``version`` itself is dropped, because what the
+    cluster generator needs from it is the image.
     """
     view = Project(project_data)
     if view.uses_service(ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value):
@@ -119,4 +160,24 @@ def get_dedicated_postgres_config(project_data: dict[str, Any]) -> dict[str, Any
     config.pop("scope", None)
     config.pop("schemas", None)
     config.pop("connection_limit", None)
+    config.pop("version", None)
+    config["image"] = dedicated_postgres_image(project_data)
     return config
+
+
+def dedicated_postgres_registry_reference(project_data: dict[str, Any]) -> tuple[str, str] | None:
+    """The service that declares the dedicated PostgreSQL cluster and the registry it pulls
+    its image from, or None when there is no such reference.
+
+    A raw read and not :func:`get_dedicated_postgres_config`: this feeds a save-time guard,
+    which must not fail on an unrelated config error elsewhere in the block. Same source
+    order as that function, so both name the same registry.
+    """
+    view = Project(project_data)
+    for service_type in (ServiceType.NAMESPACE_POSTGRESQL_DATABASE, ServiceType.POSTGRESQL_DATABASE):
+        if not view.uses_service(service_type.value):
+            continue
+        config = view.service_config(service_type.value)
+        name = config.get("registry") if isinstance(config, dict) else None
+        return (service_type.value, name) if isinstance(name, str) and name else None
+    return None

@@ -124,6 +124,8 @@ class TaskType(StrEnum):
     ROTATE_CREDENTIALS = "rotate_credentials"
     SLEEP_DEPLOYMENT = "sleep_deployment"
     WAKE_DEPLOYMENT = "wake_deployment"
+    SHUTDOWN_DEPLOYMENT = "shutdown_deployment"
+    START_DEPLOYMENT = "start_deployment"
     REFRESH_PROJECT = "refresh_project"
     ROLLOUT_PROJECT = "rollout_project"
     ROTATE_PROJECT_KEY = "rotate_project_key"

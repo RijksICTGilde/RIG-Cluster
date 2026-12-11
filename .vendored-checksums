@@ -1,0 +1,13 @@
+# GEGENEREERD door python3 scripts/vendor_static.py. Wat er uit welk pakket in
+# static/ staat, bij de versie uit static/js/package-lock.json.
+# Vorm: <pakket> <versie> <pad onder static/> <sha256>.
+chart.js 4.5.1 js/chart.min.js 48444a82d4edcb5bec0f1965faacdde18d9c17db3063d042abada2f705c9f54a
+chartjs-plugin-annotation 3.1.0 js/chartjs-plugin-annotation.min.js ff03786a60f6c93ccacfe0fbb6c2e3c671d7930856a3689f2f393113d8d655ec
+htmx.org 1.9.12 js/htmx.min.js 449317ade7881e949510db614991e195c3a099c4c791c24dacec55f9f4a2a452
+idiomorph 0.3.0 js/idiomorph-ext.min.js 763ad5ebd0963ea9436cb480f303fc4b7e543c37c649925f032c568b4dbab7e6
+mermaid 10.9.8 js/mermaid.min.js 8d607d7ef1d077a8aa202e18e62212bfa992c68bfeabc5cf45d51a128fe6675d
+redoc 2.5.4 redoc/redoc.standalone.js dcaf76612bc4a3fbcc923a8966dee2f6146a5f32e5ce1b6f02dd60cbbf89500b
+redoc 2.5.4 redoc/redoc.standalone.js.LICENSE.txt eed602ec32e00b2b9df1984fbcc26a687b1b3193ec01961389c4b8439e6edf73
+swagger-ui-dist 5.33.3 swagger-ui/swagger-ui-bundle.js 3861ec4cc8e7b9fa9f250280da9350436e418137788282c753b9a2ac5fb7bd2f
+swagger-ui-dist 5.33.3 swagger-ui/swagger-ui-bundle.js.LICENSE.txt e5a4792feaa5332dfba37f1d7adf84308b93b4f2d8da0569a9f48a3cb61c969b
+swagger-ui-dist 5.33.3 swagger-ui/swagger-ui.css 1ac324f7dcd27e4b9386b4bd6421271ec147e922a22c05ba24b11515e9aa6321

@@ -66,6 +66,13 @@ Voorbeelden: {% for ex in field.examples %}<code>{{ ex|e }}</code>{% if not loop
   openServiceHelp() (static/js/wizard.js) plus the help modal
   (widgets/service_help_modal.html.j2) on the page.
 #}
+{% macro service_help_button(help_template, label) %}
+{%- if help_template -%}
+{% set help_js = "event.stopPropagation(); openServiceHelp('" ~ help_template ~ "')" %}
+<c-icon-button icon="question-mark-circle" accessible-label="Uitleg over {{ label }}" appearance="neutral-transparent" size="sm" @click="{{ help_js }}" :attrs="{'class': 'service-card__help-btn'}" />
+{%- endif -%}
+{% endmacro %}
+
 {#
   DE KEUZEKAART: de schil van een kaart die je aan kunt vinken.
 

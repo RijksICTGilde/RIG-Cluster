@@ -49,7 +49,7 @@ async def login(request: Request) -> Response:
             logger.error(f"OIDC_DISCOVERY_URL being used: {settings.OIDC_DISCOVERY_URL}")
             logger.error("Check if this URL is accessible from inside the Kubernetes pod")
             logger.error(
-                "For production, it should typically be an external URL like: https://keycloak.rijksapp.nl/realms/rig-platform/.well-known/openid-configuration"
+                "For production, it should typically be an external URL like: https://keycloak.rijksapp.nl/realms/operations-manager/.well-known/openid-configuration"
             )
 
         # The cause is in the log above, under the mark of this request. What the user gets
@@ -124,13 +124,11 @@ async def auth_callback(request: Request) -> Response:
         error_code = getattr(e, "error", "unknown_error")
         logger.warning(f"OAuth callback failed: {error_code} - {error_description}")
 
-        error_param = quote_plus(f"OAuth error: {error_description}")
-        return RedirectResponse(url=f"/?error={error_param}", status_code=302)
+        return RedirectResponse(url="/", status_code=302)
 
     except Exception as e:  # noqa: BLE001  # the outer boundary of this request; it must still answer
         logger.error(f"Unexpected error during OAuth callback: {e}")
-        error_param = quote_plus("Authentication failed. Please try again.")
-        return RedirectResponse(url=f"/?error={error_param}", status_code=302)
+        return RedirectResponse(url="/", status_code=302)
 
 
 @auth_router.get("/logout")
@@ -191,5 +189,4 @@ async def get_current_user_info(request: Request) -> dict:
     if not user:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    logger.debug(f"Retrieved user info for: {user.get('email', 'unknown')}")
     return user

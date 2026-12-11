@@ -18,7 +18,7 @@ zijn basisvorm") niet nakwam.
 from __future__ import annotations
 
 import copy
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from opi.forms.editables.processor import EditableFormProcessor
@@ -38,6 +38,9 @@ from opi.web.router_detail_edit import (
     _strip_attachment_content,
 )
 from opi.web.router_wizard import _extract_section_data, _split_data_across_sections
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def _project() -> dict[str, Any]:
@@ -221,11 +224,18 @@ def _allowed(path: str, before: Any, after: Any) -> bool:
     return bool(isinstance(before, str) and isinstance(after, dict) and service_entry_name(after) == before)
 
 
-async def _roundtrip(flow_id: str, selection: list[str] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+async def _roundtrip(
+    flow_id: str,
+    selection: list[str] | None = None,
+    tweak: Callable[[str, dict[str, Any]], None] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """(verwacht, resultaat) van een no-op save door *flow_id*.
 
     Met *selection* loopt dezelfde weg als een modal die op een selectie is geopend: het
     formulier draagt alleen die items, en de rest moet er na het opslaan nog net zo staan.
+
+    *tweak* krijgt per sectie (section_id, body) de inzending voor hij wordt verwerkt, zodat
+    een toets ook een ECHTE wijziging door deze weg kan sturen in plaats van een no-op.
     """
     original = _project()
     project_data = copy.deepcopy(original)
@@ -251,6 +261,7 @@ async def _roundtrip(flow_id: str, selection: list[str] | None = None) -> tuple[
     state.locked_services = _extract_services(project_data)
     owned = _fully_owned_list_keys(flow)
     state.base_data = {k: v for k, v in session_data.items() if k not in owned}
+    state.base_data["existing_services"] = state.locked_services
     for list_key, idx in _owned_item_selection_paths(flow):
         items = state.base_data.get(list_key)
         if isinstance(items, list) and 0 <= idx < len(items) and isinstance(items[idx], dict):
@@ -262,6 +273,8 @@ async def _roundtrip(flow_id: str, selection: list[str] | None = None) -> tuple[
 
     for section in flow.sections:
         body = _faithful_body(section, state.get_merged_data())
+        if tweak is not None:
+            tweak(section.section_id, body)
         submitted_data = _pad_sparse_submission(body, flow, section.section_id)
         yaml_data = state.get_merged_data()
         submitted_yaml, errors = await processor.process_json_submission(

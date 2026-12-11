@@ -46,6 +46,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
+    # De event-socket, alleen voor het audit device van OpenBao. Er zit geen token op de
+    # socket, dus deze regel IS de authenticatie.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8002
   egress:
     # Naar buiten op 443 en DNS. Op 443 zitten de Capsule-Proxy kube-API
     # (KUBERNETES_SERVICE_HOST in patches/deployment.yaml), Keycloak op zijn publieke
@@ -68,6 +77,15 @@ spec:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: rig-db
+      ports:
+        - protocol: TCP
+          port: 5432
+    # De tweede gedeelde server, PostgreSQL 18 (RC-515). OPI beheert daar de
+    # projectdatabases van de projecten die 18 kozen; zijn eigen metadatabase staat op rig-db.
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rig-db18
       ports:
         - protocol: TCP
           port: 5432
@@ -99,6 +117,16 @@ spec:
       ports:
         - protocol: TCP
           port: 9090
+    # De vault: OPI beheert daar de policies, de identity groups en de login-roles
+    # (RC-528). Zonder deze regel komt de connector niet verder dan een timeout, want de
+    # egress hierboven is per pod en per poort.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200
     # SeaweedFS: de S3-poort voor back-up, restore en kloon (mc), en de twee gRPC-poorten
     # waarover `weed shell` het beheer doet. Bron: seaweedfs_host in
     # opi/core/cluster_config.py en SEAWEEDFS_FILER_ADDRESS/SEAWEEDFS_MASTER_ADDRESS in

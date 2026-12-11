@@ -43,7 +43,8 @@ from opi.manager.project_manager import ProjectManager
 from opi.runtime.periodic.caa_reconciler import reconcile_caa_records
 from opi.runtime.periodic.no_mail_reconciler import reconcile_no_mail_records
 from opi.runtime.startup.keycloak_client_startup import ensure_keycloak_credentials
-from opi.runtime.startup.platform_database_access import restrict_platform_databases
+from opi.runtime.startup.platform_database_access import restrict_platform_databases, restrict_tenant_databases
+from opi.services.platform_startup import run_platform_startup_hooks
 from opi.services.project_key_secret import CMP_SOPS_ROLE_NAME, SOPS_SECRET_NAME, ProjectKeySecretHandler
 from opi.services.project_schema import check_schema_versions
 from opi.services.project_service import initialize_project_service
@@ -544,7 +545,7 @@ async def _setup_projects(readiness: ReadinessState, app: FastAPI, skip_checks: 
 
         all_allowed_emails = user_service.get_allowed_emails()
         if all_allowed_emails:
-            logger.info(f"Allowed user emails ({len(all_allowed_emails)}): {', '.join(sorted(all_allowed_emails))}")
+            logger.info(f"Allowed user emails: {len(all_allowed_emails)}")
 
         # The connector is the ProjectStore's warm working copy and is owned by
         # the store: closing it would delete the working directory that every
@@ -756,8 +757,10 @@ async def run_startup_tasks(app: FastAPI) -> bool:
     if readiness.database.ready:
         await _setup_projects(readiness, app, skip_checks)
 
-    # Phase 2b: the platform databases for their own role only
+    # Phase 2b: the platform databases for their own role only, and the project databases
+    # that already exist (provisioning only reaches those on their next processing round)
     await restrict_platform_databases()
+    await restrict_tenant_databases()
 
     # Phase 2c: the CMP key reader in existing namespaces, in the background so the
     # readiness does not wait on it.
@@ -784,6 +787,11 @@ async def run_startup_tasks(app: FastAPI) -> bool:
     # Phase 5: OAuth (requires Keycloak)
     if readiness.keycloak.ready:
         await _setup_oauth(readiness, app)
+
+    # Phase 5b: the platform side every service installs itself, for the cluster this OPI
+    # manages. In the background with its own backoff, so a dependency that is still coming
+    # up neither blocks nor fails the boot.
+    app.state.platform_startup_task = asyncio.create_task(run_platform_startup_hooks(settings.CLUSTER_MANAGER))
 
     # Phase 6: CAA records on our own DNS zones (non-critical)
     try:

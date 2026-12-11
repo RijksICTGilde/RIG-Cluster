@@ -28,6 +28,18 @@ if TYPE_CHECKING:
     from fastapi.testclient import TestClient
 
 
+def _aangeboden(mock: Any, project: str, **fields: Any) -> None:
+    """What the route offered: the asker with its project and caller, and the fields.
+
+    Since RC-530 a member change carries a ``MemberRequest`` as its first argument, holding
+    the authority the one use case weighs the change against.
+    """
+    mock.assert_awaited_once()
+    asker = mock.await_args.args[0]
+    assert (asker.project_name, asker.by) == (project, EMAIL)
+    assert mock.await_args.kwargs == fields
+
+
 def _bearer(email: str, key: Any) -> str:
     now = int(time.time())
     return jwt.encode(
@@ -107,7 +119,7 @@ def test_een_service_account_toevoegen(test_client: TestClient, realm: Any, vers
         )
 
     assert response.status_code == 201
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", roles=["developer"], by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat", roles=["developer"])
 
 
 def test_een_ontwikkelaar_krijgt_403_op_een_service_account(
@@ -133,7 +145,7 @@ def test_een_service_account_verwijderen(test_client: TestClient, realm: Any, ve
         )
 
     assert response.status_code == 200
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat")
 
 
 def test_een_service_account_verwijderen_geweigerd_is_een_403(
@@ -159,7 +171,7 @@ def test_een_rol_wijzigen(test_client: TestClient, realm: Any, verse_otp: Any) -
         )
 
     assert response.status_code == 200
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", roles=["admin", "ops"], by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat", roles=["admin", "ops"])
 
 
 def test_een_rol_wijzigen_geweigerd_is_een_403(test_client: TestClient, realm: Any, verse_otp: Any) -> None:
@@ -189,7 +201,7 @@ def test_een_token_uitgeven_geeft_de_waarde_een_keer_terug(test_client: TestClie
 
     assert response.status_code == 201
     assert response.json() == {"token": "zad_geheim", "lid": "bouwstraat", "naam": "pijplijn"}
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", token_name="pijplijn", days=30, by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat", token_name="pijplijn", days=30)
 
 
 def test_een_token_zonder_dagen_komt_er_niet_door(test_client: TestClient, realm: Any) -> None:
@@ -224,7 +236,7 @@ def test_een_token_roteren(test_client: TestClient, realm: Any, verse_otp: Any) 
 
     assert response.status_code == 200
     assert response.json()["token"] == "zad_nieuw"
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", token_name="pijplijn", days=30, by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat", token_name="pijplijn", days=30)
 
 
 def test_een_token_roteren_geweigerd_is_een_403(test_client: TestClient, realm: Any, verse_otp: Any) -> None:
@@ -249,7 +261,7 @@ def test_een_token_intrekken(test_client: TestClient, realm: Any, verse_otp: Any
         )
 
     assert response.status_code == 200
-    mock.assert_awaited_once_with(project_name="bouwput", name="bouwstraat", token_name="pijplijn", by=EMAIL)
+    _aangeboden(mock, "bouwput", name="bouwstraat", token_name="pijplijn")
 
 
 def test_een_token_intrekken_geweigerd_is_een_403(test_client: TestClient, realm: Any, verse_otp: Any) -> None:
@@ -278,3 +290,66 @@ def test_een_buitenstaander_komt_er_niet_bij(test_client: TestClient, realm: Any
             headers=_headers(realm),
         )
     assert response.status_code == 403
+
+
+class TestBothStepUpGatesReadOneFact:
+    """The route's gate and the demand the difference makes read one fact (RC-530).
+
+    Since the write goes through ``update_project``, a role change meets TWO step-up gates:
+    the route's always-on one, and ``save_requires_step_up`` reading the difference. Both ask
+    ``request.state.step_up_fresh``, so a caller who satisfied the first cannot be refused by
+    the second. Should that ever come apart, the entrance turns the second refusal into a
+    ``TokenRequestRefusedError`` so it answers 403 rather than escaping as a 500.
+    """
+
+    def test_a_role_change_with_a_fresh_factor_goes_through_both(
+        self, test_client: TestClient, realm: Any, verse_otp: Any
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        from opi.services.members import MemberKind
+        from opi.services.project_service import ProjectSummary, ProjectUser
+
+        def stored() -> dict[str, Any]:
+            return {
+                "name": "bouwput",
+                "users": [
+                    {"email": EMAIL, "roles": ["admin"]},
+                    {"type": "service-account", "name": "bouwstraat", "roles": ["developer"], "tokens": []},
+                ],
+            }
+
+        summary = ProjectSummary(
+            name="bouwput",
+            filename="projects/bouwput.yaml",
+            users=[
+                ProjectUser(email=EMAIL, roles=["admin"]),
+                ProjectUser(type=MemberKind.SERVICE_ACCOUNT, name="bouwstraat", role="developer"),
+            ],
+        )
+        store = MagicMock()
+        store.get.return_value = summary
+
+        saved: list[dict[str, Any]] = []
+
+        async def save(data: dict[str, Any], _message: str, **_kw: Any) -> None:
+            saved.append(data)
+
+        manager = MagicMock()
+        manager.get_contents = AsyncMock(side_effect=lambda **_kw: stored())
+        manager.save_and_commit_project = AsyncMock(side_effect=save)
+        manager.close = AsyncMock(return_value=None)
+
+        with (
+            patch("opi.services.api_token_service.get_project_store", return_value=store),
+            patch("opi.http.member_edit.ProjectManager", return_value=manager),
+        ):
+            response = test_client.put(
+                "/api/v2/projects/bouwput/leden/bouwstraat/rol",
+                json={"roles": ["ops"]},
+                headers=_headers(realm, verse_otp),
+            )
+
+        assert response.status_code == 200, response.text
+        account = next(lid for lid in saved[-1]["users"] if lid.get("name") == "bouwstraat")
+        assert account["roles"] == ["ops"]

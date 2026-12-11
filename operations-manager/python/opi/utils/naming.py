@@ -155,7 +155,7 @@ def sanitize_kubernetes_name(name: str, max_length: int = 63) -> str:
         return "unnamed"
 
     sanitized = re.sub(r"[^a-z0-9-]", "-", name.lower())
-    sanitized = re.sub(r"^-+|-+$", "", sanitized)
+    sanitized = sanitized.strip("-")
     sanitized = re.sub(r"-+", "-", sanitized)
 
     if len(sanitized) > max_length:
@@ -856,9 +856,15 @@ def generate_keycloak_client_id(project_name: str, deployment_name: str, compone
 #: collide with one.
 PROJECT_LEVEL_DIR = "_project"
 
+#: The vault secret every deployment of a project reads, next to the one per deployment.
+#: Here and not in the vault package, because the reserved name below needs it and
+#: ``opi/utils`` may not import the service catalog.
+SHARED_VAULT_SECRET_NAME = "alle-deployments"  # noqa: S105  # the name of a secret, not a secret
+
 #: Deployment names the platform uses itself. ``project`` collides with the ArgoCD
-#: application of the project level (``{project}-project``).
-RESERVED_DEPLOYMENT_NAMES: frozenset[str] = frozenset({"project"})
+#: application of the project level (``{project}-project``), and the shared vault secret
+#: would collide with the secret of a deployment of that name.
+RESERVED_DEPLOYMENT_NAMES: frozenset[str] = frozenset({"project", SHARED_VAULT_SECRET_NAME})
 
 
 def generate_project_service_account_name(project_name: str) -> str:
@@ -1476,6 +1482,20 @@ def generate_tls_secret_name(ingress_name: str) -> str:
     return f"{ingress_name}-tls"
 
 
+def generate_listener_name(hostname: str) -> str:
+    """The Gateway API listener name for a hostname.
+
+    Derived from the hostname and nothing else: several components can publish on one
+    hostname, and they must all attach to the SAME listener. A name per component would
+    give one hostname two listeners, which the Gateway refuses as a conflict.
+
+    Example:
+        >>> generate_listener_name("app.voorbeeld.nl")
+        'app-voorbeeld-nl'
+    """
+    return sanitize_kubernetes_name(hostname)
+
+
 def normalize_base_domain(base_domain: str, max_length: int = 50) -> str:
     """
     Normalize a base domain for use in Kubernetes resource names.
@@ -1788,6 +1808,64 @@ def generate_backup_prefix(cluster: str, namespace: str) -> str:
     cluster_clean = _sanitize_for_lowercase(cluster)
     namespace_clean = _sanitize_for_lowercase(namespace)
     return f"{cluster_clean}/{namespace_clean}"
+
+
+def normalize_bucket_name(name: str) -> str:
+    """
+    Normalize a string to be a valid S3 bucket name.
+
+    S3 bucket naming rules:
+    - 3-63 characters
+    - Lowercase letters, numbers, and hyphens only
+    - Must start and end with letter or number
+    - No consecutive hyphens
+    """
+    name = name.lower()
+    name = re.sub(r"[^a-z0-9-]", "-", name)
+    name = re.sub(r"-+", "-", name)
+    name = name.strip("-")
+    if len(name) > 63:
+        name = name[:63].rstrip("-")
+    return name
+
+
+def get_backup_bucket_name(
+    project_name: str | None = None,
+    cluster: str | None = None,
+) -> str:
+    """In "single" mode BACKUP_S3_BUCKET, in "per-project" mode backup-{org}-{project}-{cluster}.
+
+    Per-project mode needs ``project_name``; ``cluster`` falls back to CLUSTER_MANAGER.
+    """
+    bucket_mode = settings.BACKUP_S3_BUCKET_MODE
+
+    if bucket_mode == "single":
+        return settings.BACKUP_S3_BUCKET
+
+    if bucket_mode == "per-project":
+        if not project_name:
+            logger.warning("per-project bucket mode requires project_name, falling back to single bucket")
+            return settings.BACKUP_S3_BUCKET
+
+        effective_cluster = cluster or settings.CLUSTER_MANAGER
+        org_prefix = settings.BACKUP_S3_ORG_PREFIX
+
+        raw_name = f"backup-{org_prefix}-{project_name}-{effective_cluster}"
+        bucket_name = normalize_bucket_name(raw_name)
+
+        logger.debug(f"Generated per-project bucket name: {bucket_name}")
+        return bucket_name
+
+    logger.warning(f"Unknown BACKUP_S3_BUCKET_MODE '{bucket_mode}', using single bucket")
+    return settings.BACKUP_S3_BUCKET
+
+
+def generate_deployment_manifests_resource_name(cluster: str, project_name: str, deployment_name: str) -> str:
+    """The resource name under which one deployment's generated manifests are tracked.
+
+    Format: {cluster}/{project}/{deployment}.
+    """
+    return f"{cluster}/{project_name}/{deployment_name}"
 
 
 def generate_backup_snapshot_name(pvc_name: str, timestamp: str) -> str:

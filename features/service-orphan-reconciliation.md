@@ -78,6 +78,21 @@ classificeert tegen de live projectbestanden:
 | `in_use_anomaly` | lijkt wees maar heeft actieve connecties | nee — onderzoeken |
 | `unknown` | matcht geen naamgevingsconventie | nee |
 
+Voor een **realm** geldt de naamregel strikt: alleen een realm die precies
+`{project}-{cluster}` heet, met ervoor een naam die een project ook echt kan
+dragen (`validate_project_name`), kan `orphan_candidate` worden. Een met de hand
+aangemaakte realm zonder die vorm (bijvoorbeeld `amt-test`, of `a_b-{cluster}`
+met een underscore) is `unknown` en wordt nooit voorgesteld. `master`, de
+system-realms en het platformrealm blijven `system`.
+
+Een bevestigde realm wordt na de grace-periode door de reconciliation verwijderd,
+samen met zijn project-admin in het master-realm en zijn platform-client in
+`rig-platform`. Dat zijn exact de stappen die ook een projectverwijdering zet
+(`delete_project_realm_resources`). De purge weigert `master`, de system-realms
+en het platformrealm altijd, ook als er een mark op staat. Is de realm zelf al weg, dan
+draaien de andere twee stappen alsnog: een realm die eerder halverwege verdween liet zijn
+admin en platform-client achter, en geen rapport toont die twee.
+
 Het rapport bevat ook `stale_marks`: marks waarvan de resource al weg is of
 juist weer in de verwachte set zit.
 
@@ -88,8 +103,12 @@ curl -X POST "https://<opi>/api/v2/admin/orphans/confirm" \
   -H "Authorization: Bearer $ZAD_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"items": [{"type": "postgresql_database", "name": "regel_k4c_pr104"},
-                 {"type": "keycloak_client", "name": "regel-k4c-pr250-public", "realm": "regel-k4c-odcn-production"}]}'
+                 {"type": "keycloak_client", "name": "regel-k4c-pr250-public", "realm": "regel-k4c-odcn-production"},
+                 {"type": "keycloak_realm", "name": "bouwm-75c-odcn-production"}]}'
 ```
+
+Bevestigbare types: `postgresql_database`, `postgresql_user`, `minio_bucket`,
+`keycloak_client` (met `realm`) en `keycloak_realm`.
 
 Naast het token van de platformbeheerder vraagt de route een verse step-up
 (`features/platformbeheer-via-de-api.md`). Dat geldt ook voor het rapport.
@@ -99,10 +118,19 @@ De sweep wordt server-side opnieuw uitgevoerd; alleen items die op dat moment
 grace-periode (`DELETION_GRACE_PERIOD_DAYS`, 7 dagen) en verwijdert
 `POST /api/v2/admin/reconciliation/trigger?dry_run=false` ze definitief.
 
+De nachtelijke reconciliation (03:00) doet dat ook vanzelf: op sandbox, staging en
+productie staat `RECONCILIATION_DRY_RUN=false` in de configmap van de operations-manager.
+Zonder die regel is de standaard dry-run, en logt de nachtelijke run alleen wat hij zou
+verwijderen.
+
 ### Veiligheidslagen (lessen van waggl-9et)
 
-1. `_build_expected_resources` leest nu schema v1 én v2/v2.2 (catalog-
-   componenten + legacy deployment-level blokken + clone-generaties).
+1. `build_expected_resources` (`opi/services/expected_resources.py`) leest
+   schema v1 én v2/v2.2 (catalog-componenten + legacy deployment-level blokken +
+   clone-generaties), en dekt naast de dataresources ook `namespace`,
+   `deployment_manifests` en `keycloak_realm`. Die drie hebben daarmee dezelfde
+   bescherming als een database of bucket: ze staan in de verwachte set zolang
+   een live deployment ze claimt, en de purge raakt ze dan niet aan.
 2. Purge hercontroleert de verwachte set op het moment van verwijderen:
    een mark waarvan de resource weer in de YAML staat wordt ge-unmarkt.
 3. Een database met actieve connecties wordt NOOIT gedropt door de purge
@@ -110,14 +138,29 @@ grace-periode (`DELETION_GRACE_PERIOD_DAYS`, 7 dagen) en verwijdert
    mag connecties termineren.
 4. `cleanup/trigger` (project-scoped) heeft dezelfde bescherming als de
    volledige reconcile.
+5. Een mark verdwijnt zodra de deployment terug is: `process_project` haalt na
+   een geslaagde provisioning de marks van die deployment weg, voor zover het
+   projectbestand ze weer claimt. Je hoeft dus niet op de reconciliation te
+   wachten na een verwijderen-en-opnieuw-aanmaken met dezelfde naam. Mislukt de
+   provisioning, dan blijft de mark staan; is de marks-database onbereikbaar,
+   dan faalt de provisioning daar niet op en doet de reconciliation het later.
+
+### In het audit log
+
+Elke echte handeling van de reconciliation op een gemarkeerde resource staat als rij in
+het audit log: wat er verwijderd is, welke mark is weggehaald omdat de resource weer in
+gebruik is, en welke purge geweigerd werd. Een dry-run schrijft geen enkele rij. De
+velden, de uitkomsten en een voorbeeldsamenvatting staan in
+[`features/audit.md`](audit.md) onder "Rijen buiten een verzoek".
 
 ### Bekende beperking (geparkeerd)
 
 Resources van **volledig verwijderde projecten** (geen projectbestand meer)
-classificeren als `unknown` en zijn dus niet via confirm op te ruimen — er is
-geen actuele waarheid die de naam claimt. Concreet op productie:
-`bouwm_75c_main`, `bouwm_75c_production`, `bouwm_nr1_main` (+ bijbehorende
-Keycloak-realms) van de verwijderde projecten bouwm-75c/bouwm-nr1
+classificeren als `unknown` en zijn dus niet via confirm op te ruimen: er is
+geen actuele waarheid die de naam claimt. Dit geldt niet meer voor hun realms,
+die wel op naamvorm te herkennen zijn en sindsdien bevestigbaar zijn. Concreet
+op productie: `bouwm_75c_main`, `bouwm_75c_production`, `bouwm_nr1_main` van de
+verwijderde projecten bouwm-75c/bouwm-nr1
 (pre-#123 deletes; verwijdering aantoonbaar in zad-projects git-history:
 `git log --diff-filter=D --name-only -- projects/`).
 

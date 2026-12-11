@@ -713,8 +713,8 @@ class PostgresConnector:
         ``PUBLIC`` does not touch the owner.
 
         Repeatable: REVOKE and GRANT are idempotent in PostgreSQL, so every processing round
-        may do this again. The modes, and why ``dry-run`` is the default, are documented at
-        ``DATABASE_RESTRICT_PUBLIC_CONNECT`` in ``opi/core/config.py``.
+        may do this again. The modes are documented at ``DATABASE_RESTRICT_PUBLIC_CONNECT``
+        in ``opi/core/config.py``.
 
         Returns the mode, the statements, and on ``dry-run`` who is connected.
 
@@ -1001,7 +1001,8 @@ class PostgresConnector:
         return int(count or 0)
 
     async def list_databases(self) -> list[dict[str, Any]]:
-        """Every database on this server.
+        """Every database on this server, with its owner, that owner's superuser bit and
+        whether the database allows connections.
 
         Raises:
             PostgresExecutionError: the query failed.
@@ -1011,14 +1012,16 @@ class PostgresConnector:
             conn = await self._get_or_create_connection("postgres")
 
             databases = await conn.fetch("""
-                SELECT datname as name,
-                       pg_get_userbyid(datdba) as owner,
-                       encoding,
-                       datcollate as collate,
-                       datctype as ctype
-                FROM pg_database
-                WHERE datistemplate = false
-                ORDER BY datname
+                SELECT d.datname as name,
+                       o.rolname as owner,
+                       o.rolsuper as owner_is_superuser,
+                       d.datallowconn as allows_connections,
+                       d.encoding,
+                       d.datcollate as collate,
+                       d.datctype as ctype
+                FROM pg_database d JOIN pg_roles o ON o.oid = d.datdba
+                WHERE d.datistemplate = false
+                ORDER BY d.datname
             """)
 
             database_list = [dict(database) for database in databases]
@@ -1102,6 +1105,38 @@ class PostgresConnector:
             f"Set default search_path for role {validated_username} "
             f"in database {validated_database} to {', '.join(validated_schemas)}"
         )
+
+    #: The role settings OPI may set. ``ALTER ROLE ... SET`` takes no bind parameter,
+    #: so only an allowlist pattern keeps SQL injection out.
+    _ROLE_SETTING_VALUES: ClassVar[dict[str, re.Pattern[str]]] = {
+        "statement_timeout": re.compile(r"^[1-9][0-9]*(ms|s|min|h)?$"),
+    }
+
+    async def set_role_setting(self, username: str, setting: str, value: str) -> None:
+        """Set one server-wide default for a role.
+
+        Runs: ALTER ROLE <user> SET <setting> = '<value>'. Idempotent, so every processing
+        round may do this again. Only the settings in ``_ROLE_SETTING_VALUES`` are accepted.
+
+        Raises:
+            PostgresExecutionError: the ALTER ROLE failed.
+            PostgresValidationError: the name, the setting or the value does not hold up.
+        """
+        validated_username = self._validate_identifier(username, "username")
+        pattern = self._ROLE_SETTING_VALUES.get(setting)
+        if pattern is None:
+            raise PostgresValidationError(f"role setting '{setting}' is not one OPI sets")
+        if not pattern.match(value):
+            raise PostgresValidationError(f"value '{value}' does not hold up for role setting '{setting}'")
+
+        quoted_username = self._quote_identifier(validated_username)
+        conn = await self._get_or_create_connection("postgres")
+        try:
+            await conn.execute(f"ALTER ROLE {quoted_username} SET {setting} = '{value}'")
+        except asyncpg.PostgresError as e:
+            logger.exception(f"Failed to set {setting} for {validated_username} on {self._host}")
+            raise PostgresExecutionError(f"Setting {setting} failed: {e}") from e
+        logger.info(f"Role {validated_username} on {self._host} has {setting} = {value}")
 
     async def delete_schema(self, schema_name: str, database: str, cascade: bool = False) -> dict[str, Any]:
         """Delete a schema; ``cascade`` takes the objects in it with it.
@@ -1202,6 +1237,51 @@ class PostgresConnector:
         except Exception as e:
             logger.exception(f"Failed to list schemas in database {database} on {self._host}")
             raise PostgresExecutionError(f"Schema listing failed: {e}") from e
+
+    async def list_schemas_owned_by(self, database: str, owner: str) -> list[str]:
+        """Every schema in ``database`` that ``owner`` owns, system schemas excluded.
+
+        A name that ``_validate_identifier`` would refuse is left out: the application may
+        create ``"my-schema"``, and a caller that grants on every returned name would then
+        fail on every processing round.
+
+        Raises:
+            PostgresExecutionError: the query failed.
+            PostgresValidationError: the database or owner name does not hold up.
+        """
+        validated_database = self._validate_identifier(database, "database")
+        validated_owner = self._validate_identifier(owner, "owner")
+
+        conn = await self._get_or_create_connection(validated_database)
+        try:
+            rows = await conn.fetch(
+                """
+                SELECT n.nspname AS schema_name
+                FROM pg_namespace n JOIN pg_roles o ON o.oid = n.nspowner
+                WHERE o.rolname = $1
+                  AND n.nspname <> 'information_schema'
+                  AND n.nspname NOT LIKE 'pg\\_%'
+                ORDER BY n.nspname
+                """,
+                validated_owner,
+            )
+        except Exception as e:
+            logger.exception(f"Failed to list schemas owned by {owner} in database {database} on {self._host}")
+            raise PostgresExecutionError(f"Schema owner listing failed: {e}") from e
+
+        usable: list[str] = []
+        for row in rows:
+            name = str(row["schema_name"])
+            try:
+                self._validate_identifier(name, "schema name")
+            except PostgresValidationError:
+                logger.warning(
+                    f"Schema '{name}' owned by {validated_owner} in {validated_database} is not a name the platform "
+                    f"can grant on; skipped"
+                )
+                continue
+            usable.append(name)
+        return usable
 
     async def describe_schemas(self, database: str) -> SchemaInventory:
         """Inventory a database's schemas for a clone.
@@ -1309,13 +1389,19 @@ class PostgresConnector:
             )
             raise PostgresExecutionError(f"Permission granting failed: {e}") from e
 
-    async def grant_readonly_on_schema(self, database: str, schema_name: str, username: str) -> dict[str, Any]:
+    async def grant_readonly_on_schema(
+        self, database: str, schema_name: str, username: str, object_owner: str | None = None
+    ) -> dict[str, Any]:
         """Grant strictly read-only access on a schema to a role.
 
         Unlike ``grant_schema_permissions``, which grants ALL on the tables, this grants only
         CONNECT, USAGE and SELECT, and sets default privileges so a table created later stays
         readable. This is the server-side boundary for a read-only database console; the
         tool's own read-only flag is no more than a hint.
+
+        Default privileges only cover what the role running them creates, so ``object_owner``
+        (the deployment's own database user) is needed as well: without it a table the
+        application itself creates stays unreadable until the next processing round.
 
         Raises:
             PostgresExecutionError: a GRANT failed.
@@ -1325,6 +1411,7 @@ class PostgresConnector:
             validated_database = self._validate_identifier(database, "database")
             validated_schema_name = self._validate_identifier(schema_name, "schema name")
             validated_username = self._validate_identifier(username, "username")
+            validated_owner = self._validate_identifier(object_owner, "object owner") if object_owner else None
 
             conn = await self._get_or_create_connection(validated_database)
 
@@ -1351,6 +1438,14 @@ class PostgresConnector:
                 f"GRANT SELECT ON ALL SEQUENCES IN SCHEMA {quoted_schema} TO {quoted_username}",
                 f"ALTER DEFAULT PRIVILEGES IN SCHEMA {quoted_schema} GRANT SELECT ON TABLES TO {quoted_username}",
             ]
+            if validated_owner:
+                quoted_owner = self._quote_identifier(validated_owner)
+                statements += [
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} IN SCHEMA {quoted_schema} "
+                    f"GRANT SELECT ON TABLES TO {quoted_username}",
+                    f"ALTER DEFAULT PRIVILEGES FOR ROLE {quoted_owner} IN SCHEMA {quoted_schema} "
+                    f"GRANT SELECT ON SEQUENCES TO {quoted_username}",
+                ]
             for statement in statements:
                 await conn.execute(statement)
 

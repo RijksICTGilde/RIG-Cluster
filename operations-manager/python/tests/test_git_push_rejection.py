@@ -143,6 +143,69 @@ class TestARefusalByTheServer:
         assert not isinstance(caught.value, GitPushConflictError)
 
 
+#: What GitHub answers when it fails on a push itself; seen in production.
+GITHUB_SERVER_FAILURES = [
+    " ! [remote rejected] main -> main (fatal error in commit_refs_rules)",
+    " ! [remote rejected] main -> main (Internal Server Error)",
+]
+
+
+def _failing_pushes(connector: GitConnector, stderr_line: str, failures: int) -> list[list[str]]:
+    """Let the first ``failures`` pushes fail the way GitHub does; the rest go through."""
+    pushes: list[list[str]] = []
+    original = connector._run_git_command
+
+    async def failing(cmd: list[str], **kwargs: object) -> tuple[str, str, int]:
+        if cmd[:1] == ["push"]:
+            pushes.append(cmd)
+            if len(pushes) <= failures:
+                return "", f"{stderr_line}\nerror: failed to push some refs to 'https://github.com/x.git'\n", 1
+        return await original(cmd, **kwargs)  # type: ignore[arg-type]
+
+    connector._run_git_command = failing  # type: ignore[method-assign]
+    return pushes
+
+
+class TestAServerFailure:
+    """GitHub sometimes rejects a push because it failed itself. That is retried."""
+
+    @pytest.fixture(autouse=True)
+    def pauses(self, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+        pauses: list[float] = []
+
+        async def record(seconds: float) -> None:
+            pauses.append(seconds)
+
+        monkeypatch.setattr("opi.connectors.git.asyncio.sleep", record)
+        return pauses
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("stderr_line", GITHUB_SERVER_FAILURES)
+    @pytest.mark.parametrize("allow_rebase", [True, False])
+    async def test_it_lands_on_a_later_attempt(
+        self, bare: Path, served: str, tmp_path: Path, stderr_line: str, allow_rebase: bool
+    ) -> None:
+        connector = await _connector_with_a_commit(served, tmp_path / "work")
+        pushes = _failing_pushes(connector, stderr_line, failures=2)
+
+        await connector.push_changes(allow_rebase=allow_rebase)
+
+        assert _git(bare, "show", "main:ours.txt") == "van zad"
+        assert len(pushes) == 3
+
+    @pytest.mark.asyncio
+    async def test_it_gives_up_after_the_last_attempt(self, served: str, tmp_path: Path, pauses: list[float]) -> None:
+        connector = await _connector_with_a_commit(served, tmp_path / "work")
+        pushes = _failing_pushes(connector, GITHUB_SERVER_FAILURES[0], failures=99)
+
+        with pytest.raises(GitPushRejectedError) as caught:
+            await connector.push_changes(max_retries=5)
+
+        assert "commit_refs_rules" in str(caught.value)
+        assert len(pushes) == 5
+        assert pauses == [1.0, 2.0, 4.0, 8.0]
+
+
 class TestARealCollision:
     @pytest.mark.asyncio
     async def test_without_rebase_it_reaches_the_caller(self, bare: Path, served: str, tmp_path: Path) -> None:

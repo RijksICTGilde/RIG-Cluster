@@ -1,8 +1,7 @@
 {# De LOTC-tegenhanger van _db-console-modal.html.j2.
 
-   Waarom een tweede bestand en waarom het HIER staat: zie _job-modal.html.j2. Kort:
-   twee componentsystemen kunnen niet in een Jinja-omgeving, en een dienst draagt alles wat
-   hij is in zijn eigen map (RC-36).
+   Waarom een tweede bestand en waarom het HIER staat: twee componentsystemen kunnen niet
+   in een Jinja-omgeving, en een dienst draagt alles wat hij is in zijn eigen map (RC-36).
 
    WAT LETTERLIJK GELIJK MOET BLIJVEN, WANT ER HANGT GEDRAG AAN
 
@@ -39,21 +38,27 @@
     {# De kaart droeg hier backgroundColor="groen-150". Die naam komt uit de RVO-schaal en
        bestaat in NLDD niet; "Console actief" staat al in de kop. #}
     {% set stoppen_attrs = {
-        'hx-post': '/projects/' ~ project_name ~ '/db-console/' ~ session.session_id ~ '/stop',
+        'hx-post': '/projects/' ~ project_name ~ '/db-console/' ~ deployment_name ~ '/' ~ session.session_id ~ '/stop',
         'hx-headers': '{"X-CSRF-Token": "' ~ request.state.csrf_token ~ '"}',
-        'hx-vals': '{"deployment": "' ~ deployment_name ~ '"}',
         'hx-target': '#db-console-modal-body',
         'hx-swap': 'outerHTML',
     } %}
     <c-card outline padding="lg">
         <c-stack gap="md">
             <c-heading type="h5" label="Console actief" />
-            <c-paragraph>Tool: {{ session.tool }} &middot; Gestart door: {{ session.opened_by }}</c-paragraph>
-            <c-paragraph>Verloopt om {{ session.expires_at.strftime("%H:%M") }} UTC (max {{ (ttl_seconds // 60) }} min).</c-paragraph>
+            <c-paragraph>Tool: {{ session.tool }} &middot; Modus: {{ 'lezen en schrijven' if session.access == 'write' else 'alleen lezen' }} &middot; Gestart door: {{ session.opened_by }}</c-paragraph>
+            <c-paragraph>Verloopt om {{ session.expires_at | dutch_date(only_time=True) }} (max {{ (ttl_seconds // 60) }} min).</c-paragraph>
+            {# mag_openen is dezelfde lijst als de auth-wall van deze console (RC-541), dus
+               de link belooft nooit toegang die oauth2-proxy daarna weigert. #}
+            {% if not mag_openen %}
+            <c-paragraph>Je hebt geen toegang tot deze console. Een schrijf-console op productie laat alleen degene binnen die hem met een verse step-up startte.</c-paragraph>
+            {% endif %}
             <c-cluster gap="md">
-                <c-link href="{{ session.url }}" target="_blank" label="Console openen" />
-                {% if mag_uitvoeren %}
-                <c-button type="warning" size="sm" label="Nu stoppen" :attrs="stoppen_attrs" />
+                {% if mag_openen %}
+                <c-button type="primary" size="sm" label="Console openen" icon="external-link" show-icon="after" href="{{ session.url }}" target="_blank" />
+                {% endif %}
+                {% if mag_lezen %}
+                <c-button type="warning" size="sm" label="Console stoppen" icon="stop-filled" show-icon="before" :attrs="stoppen_attrs" />
                 {% endif %}
             </c-cluster>
         </c-stack>
@@ -67,7 +72,7 @@
         </c-stack>
     </c-card>
 
-{% elif not mag_uitvoeren %}
+{% elif not mag_lezen and not mag_schrijven %}
     {# De leesrol member mag geen console starten (RC-323): de console geeft interactieve
        toegang tot de database van de deployment. #}
     <c-card outline padding="lg">
@@ -78,23 +83,25 @@
     </c-card>
 
 {% else %}
-    {% set starten_attrs = {
-        'hx-post': '/projects/' ~ project_name ~ '/db-console',
+    {# De deployment zit in het pad van de startroutes (RC-541), dus de knop stuurt alleen
+       nog de gekozen tool mee. #}
+    {% set start_attrs = {
         'hx-headers': '{"X-CSRF-Token": "' ~ request.state.csrf_token ~ '"}',
         'hx-include': '#db-console-form-' ~ deployment_name,
-        'hx-vals': '{"deployment": "' ~ deployment_name ~ '"}',
         'hx-target': '#db-console-modal-body',
         'hx-swap': 'outerHTML',
         'hx-disabled-elt': 'this',
     } %}
+    {% set lezen_attrs = dict(start_attrs, **{'hx-post': '/projects/' ~ project_name ~ '/db-console/' ~ deployment_name}) %}
+    {% set schrijven_attrs = dict(start_attrs, **{'hx-post': '/projects/' ~ project_name ~ '/db-console/' ~ deployment_name ~ '/write'}) %}
     <c-card outline padding="lg">
         <c-stack gap="md">
             <c-heading type="h5" label="Nieuwe databaseconsole" />
-            <c-paragraph>Start tijdelijk (max {{ (ttl_seconds // 60) }} min) een webconsole voor de database van deze deployment. Alleen projectleden kunnen inloggen.</c-paragraph>
+            <c-paragraph>Start tijdelijk (max {{ (ttl_seconds // 60) }} min) een webconsole voor de database van deze deployment. Alleen wie deze console zelf mag starten, kan inloggen.</c-paragraph>
+            <c-paragraph>Sluit een <strong>BEGIN</strong> altijd af met <strong>COMMIT</strong> of <strong>ROLLBACK</strong>. Mislukt een query in een transactie, dan werkt de verbinding pas weer na het afsluiten of na een minuut zonder verdere pogingen.</c-paragraph>
             <div id="db-console-form-{{ deployment_name }}">
                 <c-stack gap="md">
-                    {# Voorlopig alleen pgweb. dbgate is al ondersteund in de backend; zet
-                       'm later weer als tweede <option> terug. #}
+                    {# pgweb only: dbgate env connection has no session settings for write mode. #}
                     <c-select-field
                         id="db-console-tool-{{ deployment_name }}"
                         name="tool"
@@ -102,7 +109,14 @@
                         native>
                         <option value="pgweb">pgweb</option>
                     </c-select-field>
-                    <c-button type="primary" size="sm" label="Console starten" :attrs="starten_attrs" />
+                    <c-cluster gap="md">
+                        {% if mag_lezen %}
+                        <c-button type="primary" size="sm" label="Alleen lezen" :attrs="lezen_attrs" />
+                        {% endif %}
+                        {% if mag_schrijven %}
+                        <c-button type="warning" size="sm" label="Lezen en schrijven" :attrs="schrijven_attrs" />
+                        {% endif %}
+                    </c-cluster>
                 </c-stack>
             </div>
         </c-stack>

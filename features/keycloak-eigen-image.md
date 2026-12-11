@@ -10,7 +10,7 @@ Bron: `images/keycloak-zad/Dockerfile`. Image: `ghcr.io/rijksictgilde/zad/keyclo
 | Provider | Waar hij vandaan komt |
 |---|---|
 | `keycloak-relay-email-sender` | `images/keycloak-zad/extensions/relay-email-sender/`, gebouwd tijdens de imagebouw |
-| `keycloak-saml-nameid-mapper` (vier SPI's) | `images/keycloak-zad/extensions/custom-mapper/`, gebouwd tijdens de imagebouw |
+| `keycloak-saml-nameid-mapper` (vijf SPI's) | `images/keycloak-zad/extensions/custom-mapper/`, gebouwd tijdens de imagebouw |
 | `nl-design-system` (thema) | `images/keycloak-zad/theme/`, gebouwd tijdens de imagebouw; zie `keycloak-nldd-thema.md` |
 
 De twee eigen jars komen dus uit de bron in deze repo. Een jar kan daarmee niet meer uit de
@@ -320,4 +320,5 @@ bestond.
 - **Een Keycloak-upgrade is nu ook een imagebouw.** De basisversie staat in de Dockerfile en
   moet gelijk blijven aan `keycloak.version` in allebei de poms; een toets pint dat. Wat er
   bij zo'n upgrade gemeten moet worden staat in `features/keycloak-26-upgrade.md`. De
-  basisversie is sinds RC-412 `26.8.1`.
+  basisversie is `26.8.2`; die sprong vraagt eerst een OPI die het service-account de scope
+  `kc-admin-api` geeft, zie `features/opi-keycloak-service-account.md`.

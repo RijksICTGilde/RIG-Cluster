@@ -130,9 +130,11 @@ peer-deployment hebben.
 
 De poort is die van de **ontvangende kant** en het is de **containerpoort**, niet de
 Service-poort — NetworkPolicy werkt op pod-niveau, na de DNAT van de Service. Bij ons zijn ze
-meestal gelijk, met één belangrijke uitzondering: staat er een **authorization-wall** voor een
-component, dan luistert de app zelf niet meer direct en is **4180** (de oauth2-proxy) de
-bereikbare poort.
+meestal gelijk, met één belangrijke uitzondering: staat er een sidecar voor een component, dan
+luistert de app zelf niet meer direct en is de poort van de buitenste sidecar de bereikbare
+poort: **4180** (de oauth2-proxy) bij een **authorization-wall**, **8095** bij een
+**web-application-firewall**, die voor de wall staat. De poortkeuze in het portaal rekent dat
+uit met `component_fronting_services`.
 
 ## Geen wildcards, geen brede grants
 
@@ -188,7 +190,7 @@ een regel wil toevoegen doet GET, lijst aanvullen, PUT.
 
 ## Configuratie
 
-Aanzetten doe je met de service-selectie (wizard-kaart of `POST /api/projects/{name}/services`);
+Aanzetten doe je met de service-selectie (wizard-kaart of `POST /api/v2/projects/{name}/services`);
 configureren met de UI-modal of de config-API hierboven. De service provisioneert niets
 server-side: het effect zit volledig in de gegenereerde manifests, en de generieke
 service-manifest-prune ruimt de policy-bestanden op zodra de service wordt uitgezet.

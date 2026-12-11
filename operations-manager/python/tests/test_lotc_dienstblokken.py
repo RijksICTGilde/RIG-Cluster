@@ -90,6 +90,9 @@ BLOKKEN: dict[str, dict[str, Any]] = {
             }
         ),
     },
+    "vault/section-detail.html.j2": {
+        "section": _section({"url": "https://vault.sandbox.rijksapp.dev/ui/vault/secrets/kv/list/projects/p/"}),
+    },
     "vlam/section-detail.html.j2": {
         "section": _section(
             {
@@ -167,6 +170,7 @@ _JOB = SimpleNamespace(
 )
 _SESSIE = SimpleNamespace(
     tool="pgweb",
+    access="read",
     opened_by="a@b.nl",
     session_id="sessie-2",
     url="https://console.voorbeeld/",
@@ -180,23 +184,26 @@ _DIALOOG_BASIS: dict[str, Any] = {
     "ttl_seconds": 1800,
     "enabled": True,
     # Starten en stoppen vragen een operationele rol (RC-323); de dialogen worden hier
-    # gemeten zoals wie dat mag ze ziet, want dat is de tak met de knoppen.
+    # gemeten zoals wie dat mag ze ziet, want dat is de tak met de knoppen. De
+    # consoledialoog weegt lezen en schrijven apart (RC-541).
     "mag_uitvoeren": True,
+    "mag_lezen": True,
+    "mag_schrijven": True,
 }
 DIALOGEN: list[tuple[str, str, dict[str, Any]]] = [
-    ("job/nieuw", "shared/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": None, "state": "none"}),
-    ("job/draait", "shared/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": _JOB, "state": "running"}),
+    ("job/nieuw", "bg/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": None, "state": "none"}),
+    ("job/draait", "bg/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": _JOB, "state": "running"}),
     (
         "job/mislukt",
-        "shared/_job-modal.html.j2",
+        "bg/_job-modal.html.j2",
         {**_DIALOOG_BASIS, "job": _JOB, "state": "failed"},
     ),
     (
         "job/fout",
-        "shared/_job-modal.html.j2",
+        "bg/_job-modal.html.j2",
         {**_DIALOOG_BASIS, "job": None, "state": "none", "error": "Het ging mis"},
     ),
-    ("job/uit", "shared/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": None, "state": "none", "enabled": False}),
+    ("job/uit", "bg/_job-modal.html.j2", {**_DIALOOG_BASIS, "job": None, "state": "none", "enabled": False}),
     ("console/nieuw", "shared/_db-console-modal.html.j2", {**_DIALOOG_BASIS, "session": None, "state": "none"}),
     (
         "console/actief",
@@ -212,6 +219,16 @@ DIALOGEN: list[tuple[str, str, dict[str, Any]]] = [
         "console/uit",
         "shared/_db-console-modal.html.j2",
         {**_DIALOOG_BASIS, "session": None, "state": "none", "enabled": False},
+    ),
+    (
+        "shutdown/nieuw",
+        "deployment_shutdown/_shutdown-modal.html.j2",
+        {**_DIALOOG_BASIS, "reason": "", "max_reason_length": 500},
+    ),
+    (
+        "shutdown/fout",
+        "deployment_shutdown/_shutdown-modal.html.j2",
+        {**_DIALOOG_BASIS, "reason": "", "max_reason_length": 500, "error": "Deze deployment staat al uit."},
     ),
 ]
 
@@ -299,13 +316,13 @@ def test_de_dialoogroutes_gaan_langs_de_gedeelde_render() -> None:
     Gemeten op de BRON van de routemodule en niet op een gerenderd antwoord, want de route
     erachter heeft een cluster nodig.
     """
-    routes = Path(__file__).resolve().parents[1] / "opi" / "services" / "catalog" / "shared"
-    for module in ("jobs", "db_console"):
-        bron = (routes / f"{module}.py").read_text()
+    wortel = Path(__file__).resolve().parents[1] / "opi"
+    for module in (wortel / "web" / "router_jobs.py", wortel / "services" / "catalog" / "shared" / "db_console.py"):
+        bron = module.read_text()
         assert "templates_lotc" not in bron, (
-            f"{module}.py rendert rechtstreeks; ga via opi.http.render.lotc_switch.render()"
+            f"{module.name} rendert rechtstreeks; ga via opi.http.render.lotc_switch.render()"
         )
-        assert "template=_MODAL_TEMPLATE" in bron, f"{module}.py geeft geen sjabloon mee aan render()"
+        assert "template=_MODAL_TEMPLATE" in bron, f"{module.name} geeft geen sjabloon mee aan render()"
 
 
 #: Welke dialoogtoestanden hun gegevens moeten kunnen WEGSTUREN, en welke niet. Als lijst
@@ -348,3 +365,15 @@ def test_de_dialoog_kan_nog_versturen(geval: str, naam: str, context: dict[str, 
         f"<form> NIET in - geef de knop zelf een hx-post met hx-include, zoals de "
         f"consoledialoog doet."
     )
+
+
+def test_the_vault_button_carries_its_label() -> None:
+    """An ``<nldd-button>`` renders its label from ``text``, never from its children.
+
+    With the label as a child the Services info tab showed an empty grey square: the link
+    worked, there was nothing to read (measured 07-12-2026 on the sandbox).
+    """
+    html = _render("vault/section-detail.html.j2", BLOKKEN["vault/section-detail.html.j2"])
+
+    assert 'text="Vault openen"' in html
+    assert ">Vault openen</nldd-button>" not in html

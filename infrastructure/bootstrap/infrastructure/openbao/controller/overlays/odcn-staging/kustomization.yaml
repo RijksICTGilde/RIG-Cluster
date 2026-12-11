@@ -1,0 +1,151 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: rig-system
+resources:
+  - ../../base
+  - network-policies/openbao-networkpolicy.yaml
+
+patches:
+  - target:
+      kind: Ingress
+      name: openbao
+    patch: |-
+      - op: replace
+        path: /spec/rules/0/host
+        value: vault.staging.rijksapp.dev
+      # Per sleutel, niet als hele map: een add op /metadata/annotations overschrijft die
+      # map en gooit de annotaties van de base weg, onzichtbaar in de render.
+      - op: add
+        path: /metadata/annotations/haproxy.router.openshift.io~1ip_whitelist
+        value: "0.0.0.0/0,::/0"
+      - op: add
+        path: /metadata/annotations/external-dns.alpha.kubernetes.io~1target
+        value: router.rijksapp.nl
+      # Het certificaat, van dezelfde issuer als Keycloak in deze namespace.
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1issuer
+        value: letsencrypt-keycloak
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1private-key-algorithm
+        value: ECDSA
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1private-key-size
+        value: "384"
+      - op: add
+        path: /metadata/annotations/cert-manager.io~1private-key-rotation-policy
+        value: Always
+      - op: remove
+        path: /spec/ingressClassName
+      - op: replace
+        path: /spec/tls
+        value:
+          - hosts:
+              - vault.staging.rijksapp.dev
+            secretName: openbao-staging-tls
+  - target:
+      kind: Deployment
+      name: openbao-wall
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/5/value
+        value: https://vault.staging.rijksapp.dev
+  # Het portaal waar de inlogstap naar verwijst als iemand zonder project binnenkomt.
+  - target:
+      kind: Deployment
+      name: openbao-login
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/env/3/value
+        value: https://zad.staging.rijksapp.dev
+  # De issuer die OpenShift in een serviceaccount-token zet, voor de zelf-initialisatie en
+  # voor de bootstrap-stap. Kind schrijft er .cluster.local achter, en een JWT-mount weigert
+  # op een string die niet exact klopt. Op naam en niet op index: de env-lijst van deze twee
+  # verandert mee met de instellingen die de bootstrap-stap zet.
+  - patch: |-
+      apiVersion: apps/v1
+      kind: StatefulSet
+      metadata:
+        name: openbao
+        namespace: rig-system
+      spec:
+        template:
+          spec:
+            containers:
+              - name: openbao
+                env:
+                  - name: TOKEN_ISSUER
+                    value: https://kubernetes.default.svc
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: openbao-bootstrap
+        namespace: rig-system
+      spec:
+        template:
+          spec:
+            containers:
+              - name: bootstrap
+                env:
+                  - name: TOKEN_ISSUER
+                    value: https://kubernetes.default.svc
+  # Geen vaste UID/GID: OpenShift kent er per namespace een toe uit de toegestane reeks.
+  - target:
+      kind: StatefulSet
+      name: openbao
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsGroup
+      - op: remove
+        path: /spec/template/spec/securityContext/fsGroup
+  # Dezelfde reden, voor de bootstrap-stap die hetzelfde image draait.
+  - target:
+      kind: Deployment
+      name: openbao-bootstrap
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsUser
+      - op: remove
+        path: /spec/template/spec/securityContext/runAsGroup
+  # Op de volumeClaimTemplates van de StatefulSet: een PersistentVolumeClaim is daar
+  # geen eigen resource, dus een patch op kind PersistentVolumeClaim raakt niets.
+  - target:
+      kind: StatefulSet
+      name: openbao
+    patch: |-
+      - op: add
+        path: /spec/volumeClaimTemplates/0/spec/storageClassName
+        value: ocs-storagecluster-ceph-rbd
+  # OpenBao en de bootstrap-stap draaien op een eigen serviceaccount, en de pull-secrets
+  # hangen alleen aan default. De rcr-proxy's voor Docker Hub en registry.k8s.io vragen
+  # authenticatie, dus zonder dit blok blijven ze in ImagePullBackOff.
+  - target:
+      kind: StatefulSet
+      name: openbao
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: dockerhub-rig-robot-pull-secret
+          - name: k8s-rig-robot-pull-secret
+  - target:
+      kind: Deployment
+      name: openbao-bootstrap
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: dockerhub-rig-robot-pull-secret
+
+# Zie de prometheus-overlay voor de reden: zonder het rcr-pad in git blijft ArgoCD OutOfSync.
+images:
+  - name: openbao/openbao
+    newName: rcr.rijksapps.nl/dockerhub-rig/openbao/openbao
+  - name: ghcr.io/minbzk/base-images/zad-vault-login
+    newName: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/zad-vault-login
+  - name: quay.io/oauth2-proxy/oauth2-proxy
+    newName: rcr.rijksapps.nl/quay-rig/oauth2-proxy/oauth2-proxy
+  - name: registry.k8s.io/kubectl
+    newName: rcr.rijksapps.nl/k8s-rig/kubectl

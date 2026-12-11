@@ -79,7 +79,7 @@ meerdere diensten wordt er niets geschreven als er één bij zit die het niet ma
 De weigering is de goede uitkomst, maar hij was alleen een *reden* en geen *volgende stap*:
 "they need project-level configuration that cannot be assumed". Wie de authorization-wall
 aan een component hing wist daarna dat er iets ontbrak, en niet welk verzoek het aanvult.
-De drie eisen van die dienst (`publish-on-web`, `keycloak`, en keycloaks `restrict-access`)
+De eisen van die dienst (toen `publish-on-web`, `keycloak`, en keycloaks `restrict-access`)
 vielen er daarna alsnog een voor een uit, elk als een eigen mislukte aanroep (zad-cli,
 bevinding 21).
 
@@ -130,6 +130,7 @@ bewaakt dat.
 | `aliases` | ja | Systeemdienst, idem. |
 | `publish-on-web` | ja (RC-103) | Draagt geen projectlaag: de domeinkeuze en de goedkeuringen (`domain`, `subdomain`) zitten op de **deployment**, niet op het project. Er was dus geen projectbesluit om op te wachten en ook geen endpoint om het te nemen - de weigering wees naar een laag die niet bestaat. De goedkeuring per deployment staat onveranderd. |
 | `vlam` | ja (RC-142) | Draagt op geen enkel niveau configuratie: een endpoint uit de clusterconfiguratie, een variabele, een netwerkregel. Er valt op projectniveau dus niets te beslissen. Of het cluster de dienst kan leveren is een andere vraag, en die weigert `available_on_cluster` bij het opslaan. |
+| `vault` | ja (RC-528) | Draagt alleen configuratie op deploymentniveau: welke sleutels de pods van die deployment als bestand lezen. Op projectniveau valt niets te beslissen, dus er is ook geen laag om een weigering naar te verwijzen. Wie erbij mag volgt uit de rollen en niet uit een keuze in het projectbestand. |
 | `keycloak` | **nee** | Realm en template zijn een keuze; een verzonnen realm is direct zichtbaar in de authenticatie van de gebruiker. |
 | `authorization-wall` | **nee** | Een muur voor de applicatie zetten is een beveiligingsbesluit op projectniveau, niet een bijeffect van een componentwijziging. |
 | `cross-domain-access` | **nee** | Legt vast welke domeinen elkaar mogen bereiken; zonder die keuze betekent de dienst niets. |

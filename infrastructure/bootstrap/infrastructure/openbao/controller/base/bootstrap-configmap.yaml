@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-bootstrap
+  namespace: rig-system
+data:
+  # De enige bron van de platforminstellingen. De init geeft alleen de login, al het andere
+  # staat hier en wordt bij elke sync opnieuw toegepast (zie docs/operations/openbao.md).
+  apply.sh: |
+    set -eu
+
+    SETTINGS_DIR=/etc/openbao-bootstrap
+    OPI_SUBJECT="system:serviceaccount:${POD_NAMESPACE}:${OPI_SERVICE_ACCOUNT}"
+
+    checksum() {
+      cat "${SETTINGS_DIR}"/*
+    }
+
+    login() {
+      BAO_TOKEN=$(bao write -field=token "auth/${JWT_MOUNT}/login" \
+        role="${BOOTSTRAP_ROLE}" jwt="@${BOOTSTRAP_TOKEN_FILE}")
+      export BAO_TOKEN
+    }
+
+    apply_settings() {
+      bao write "auth/${JWT_MOUNT}/config" \
+        jwks_url="${JWKS_URL}" bound_issuer="${TOKEN_ISSUER}"
+      bao write -f "sys/namespaces/${NAMESPACE_PARENT}"
+      bao policy write "${OPI_POLICY}" "${SETTINGS_DIR}/${OPI_POLICY}.hcl"
+      bao write "auth/${JWT_MOUNT}/role/${OPI_ROLE}" \
+        role_type=jwt \
+        user_claim=sub \
+        bound_audiences=openbao \
+        bound_issuer="${TOKEN_ISSUER}" \
+        bound_subject="${OPI_SUBJECT}" \
+        token_policies="${OPI_POLICY}" \
+        token_ttl=1h \
+        token_max_ttl=1h \
+        token_no_default_policy=true
+    }
+
+    until bao status >/dev/null 2>&1; do
+      echo "openbao-bootstrap: OpenBao is nog niet open, over ${POLL_SECONDS}s opnieuw"
+      sleep "${POLL_SECONDS}"
+    done
+
+    login
+    apply_settings
+    echo "openbao-bootstrap: de platforminstellingen staan"
+
+    # Opnieuw bij een wijziging in de ConfigMap.
+    before=$(checksum)
+    while [ "$(checksum)" = "${before}" ]; do
+      sleep "${POLL_SECONDS}"
+    done
+
+    # Via exec, zodat ook een wijziging IN dit script wordt opgepakt.
+    exec /bin/sh "$0"
+  # Het recht van OPI. Dit bestand is de bron; docs/operations/openbao.md verwijst erheen.
+  zad-operations-manager.hcl: |
+    # Alleen policies met het prefix zad-: OPI kan geen policy over iets anders schrijven.
+    path "sys/policies/acl/zad-*"        { capabilities = ["create", "update", "read", "delete", "list"] }
+    # De identity-kant: entities, hun aliases en de groepen die de policies dragen.
+    path "identity/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
+    # De twee auth-mounts en hun roles, plus het aanzetten van de OIDC-mount.
+    path "auth/jwt/*"                    { capabilities = ["create", "update", "read", "delete", "list"] }
+    path "auth/oidc/*"                   { capabilities = ["create", "update", "read", "delete", "list"] }
+    path "sys/auth"                      { capabilities = ["read"] }
+    # sudo nodig: root-protected pad bij OpenBao (403 zonder sudo, gemeten 01-12-2026).
+    path "sys/auth/*"                    { capabilities = ["create", "update", "read", "sudo"] }
+    path "sys/health"                    { capabilities = ["read"] }
+    # Project namespace, kv-mount, policies: alles onder zad/, niets daarbuiten. De ouder-namespace
+    # legt de bootstrap-stap aan, niet OPI (gemeten 2.7.2, RC-562 A-extra).
+    path "zad/sys/namespaces/*"          { capabilities = ["create", "read", "update", "delete", "list"] }
+    path "zad/+/sys/mounts/*"            { capabilities = ["create", "read", "update", "delete", "list"] }
+    path "zad/+/sys/policies/acl/*"      { capabilities = ["create", "read", "update", "delete", "list"] }
+    # Uitzondering: bij PROJECT DELETE exporteert OPI de inhoud en wist daarna.
+    # create en geen update: OpenBao weigert een schrijfactie op bestaande sleutels (403=UPDATE).
+    # OPI zet met check-and-set op versie 0, dus wat er al staat blijft staan.
+    path "zad/+/kv/data/*"               { capabilities = ["create", "read", "delete"] }
+    path "zad/+/kv/metadata/*"           { capabilities = ["list", "read", "delete"] }
+    path "zad/+/kv/metadata"             { capabilities = ["list"] }

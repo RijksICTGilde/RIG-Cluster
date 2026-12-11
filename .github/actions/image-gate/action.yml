@@ -31,6 +31,7 @@ inputs:
     # gelijk aan TRIVY_SCANNER_VERSION in security.yml.
     description: Trivy-versie, gepind zodat de gate hetzelfde meet als de uitzonderingslijst.
     required: false
+    # renovate: datasource=github-releases depName=aquasecurity/trivy
     default: v0.76.0
 
 runs:

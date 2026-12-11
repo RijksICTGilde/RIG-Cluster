@@ -329,3 +329,47 @@ def test_de_diensten_tonen_hun_naam_en_niet_hun_sleutel(app_server: str, auth_pa
 
     assert "Keycloak Authentication" in markup
     assert "PostgreSQL Database" in markup
+
+
+#: Widths the config panel is measured at: a desktop window and a phone.
+KEY_FIELD_WIDTHS = (1280, 400)
+
+
+@pytest.mark.parametrize("width", KEY_FIELD_WIDTHS)
+def test_the_long_public_key_stays_inside_its_field(app_server: str, auth_page: Page, width: int) -> None:
+    """A post-quantum recipient (1959 characters) stays inside its own field.
+
+    The recipient is shown unmasked, and 1959 monospace characters are about 15.000
+    pixels wide; ``lotc-secret-field`` ellipsises them onto one line. Measured on the
+    rendered width of the ``code`` element against its field, NOT on the width of the
+    document: ``nldd-page`` carries ``overflow-x: hidden``, so the shell clips the spill
+    and the page keeps its own width whether or not the value fits. Without the ellipsis
+    the key runs out of its card, unreadable and silently cut off by that clip.
+    """
+    recipient = _age_public_key()
+    assert len(recipient) > 1000, f"no post-quantum recipient to measure, only {len(recipient)} characters"
+
+    auth_page.set_viewport_size({"width": width, "height": 1000})
+    _open_project_tab(auth_page, app_server)
+
+    measured = auth_page.evaluate(
+        """() => {
+            const field = Array.from(document.querySelectorAll('lotc-secret-field'))
+                .find(e => (e.getAttribute('value') || '').startsWith('age1'));
+            if (!field) return null;
+            const code = field.querySelector('code');
+            return {
+                fieldWidth: Math.round(field.getBoundingClientRect().width),
+                codeWidth: Math.round(code.getBoundingClientRect().width),
+                fieldHeight: Math.round(field.getBoundingClientRect().height),
+                viewportWidth: document.documentElement.clientWidth,
+            };
+        }"""
+    )
+
+    assert measured is not None, "the public-key field is not on the page"
+    assert measured["codeWidth"] <= measured["fieldWidth"], f"the key runs out of its field: {measured}"
+    assert measured["fieldWidth"] <= measured["viewportWidth"], f"the field is wider than the page: {measured}"
+    # One line: the key is meant to be ellipsised, not wrapped over dozens of lines that
+    # push the rest of the panel off the screen.
+    assert measured["fieldHeight"] < 60, f"the field wraps over several lines: {measured}"

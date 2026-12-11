@@ -5,7 +5,6 @@
   in dezelfde volgorde, dezelfde gegevens, hetzelfde gedrag:
 
     _kop        -> page_head()
-    _melding    -> c-alert
     _aanvragen  -> per project een panel(), daarbinnen een groep per DIENST met een
                    c-table; de badges voor soort en status zijn c-tag geworden in plaats
                    van spans met eigen klassen
@@ -44,10 +43,6 @@
 
 {% block content %}
     {{ page_head("Aanvragen") }}
-
-    {% if success_message %}
-        <c-alert type="success" heading="{{ success_message }}" />
-    {% endif %}
 
     {# ---- Filteren op status --------------------------------------------------
        DEZELFDE VORM ALS HET SORTEREN OP /projects, en dat is geen smaakkwestie: hier

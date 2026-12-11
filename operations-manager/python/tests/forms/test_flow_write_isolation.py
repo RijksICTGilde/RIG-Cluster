@@ -28,7 +28,7 @@ from opi.forms.wizard.secrets import REDACTED, reachable_leaf_keys, redact_unrea
 from opi.forms.wizard.state import WizardState
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, domain_setting_path
 from opi.utils.yaml_util import dump_yaml_to_string
-from opi.web.router_detail_edit import _fully_owned_list_keys
+from opi.web.router_detail_edit import _fully_owned_list_keys, _owned_item_selection_paths
 from opi.web.router_wizard import _extract_section_data, _split_data_across_sections
 
 PROJECT_NAME = "netjes"
@@ -196,6 +196,12 @@ def _seed_state(flow: Any, flow_id: str, project_data: dict[str, Any]) -> Wizard
     state.populate_virt_mappings(flow.sections)
     owned = _fully_owned_list_keys(flow)
     state.base_data = {k: v for k, v in copy.deepcopy(project_data).items() if k not in owned}
+    # The same ownership rule one level down: a per-item selection an editable renders whole
+    # is authoritative in step_data, so base_data carries no shadow copy of it.
+    for list_key, idx in _owned_item_selection_paths(flow):
+        items = state.base_data.get(list_key)
+        if isinstance(items, list) and 0 <= idx < len(items) and isinstance(items[idx], dict):
+            items[idx].pop("services", None)
     return state
 
 
@@ -295,6 +301,13 @@ FLOW_EDITS: list[tuple[str, str, Any, dict[str, Any]]] = [
     ("modal-edit-team", "users[1]/roles", ["admin"], {}),
     ("modal-edit-components", "components[1]/resources/limits/memory", "1Gi", {}),
     ("modal-edit-services", "services/keycloak/config/template", "algoritmeregister", {}),
+    ("modal-edit-services", "services/keycloak/config/template", "algoritmeregister", {"component_count": 2}),
+    (
+        "modal-edit-services",
+        "components[1]/services",
+        ["publish-on-web", "namespace-postgresql-database", "keycloak"],
+        {"component_count": 2},
+    ),
     ("modal-edit-backup-schedule-0", "deployments[0]/backup/schedule", "0 3 * * *", {}),
 ]
 

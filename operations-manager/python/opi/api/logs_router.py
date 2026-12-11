@@ -77,6 +77,47 @@ async def resolve_component_pods(
     return [pod for pod in pods if pod.get("app") == unique_name]
 
 
+#: Containers whose log a project member cannot read, because a value out of a request
+#: lands in it. oauth2-proxy writes the full request URI, query string included, and its
+#: ``--request-logging-format`` has no field for the path alone (measured on v7.7.1).
+#: Offering it would hand a member the query strings of every visitor.
+CONTAINERS_WITHHELD = frozenset({"authorization-wall"})
+
+
+def component_container_names(pods: list[dict[str, Any]]) -> list[str]:
+    """The containers of a component's pods whose log may be read, application first.
+
+    That one leads the list and is in it even when there are no pods at all, so a component
+    scaled to zero keeps the choice it had before the sidecars got one.
+    """
+    names = {name for pod in pods for name in pod.get("containers") or []}
+    names.discard(APPLICATION_CONTAINER_NAME)
+    return [APPLICATION_CONTAINER_NAME, *sorted(names - CONTAINERS_WITHHELD)]
+
+
+async def resolve_component_containers(
+    kubectl: KubectlConnector,
+    *,
+    project_name: str,
+    deployment_name: str,
+    component: str,
+) -> list[str] | None:
+    """The containers a member of ``project_name`` may read the log of for one component.
+
+    ``None`` means the same as in :func:`resolve_component_pods`: the question does not
+    apply. This is what makes a container name from a client safe to put in a kubectl
+    command: it has to be a container of a pod of THIS project, deployment and component,
+    the same rule the pod name already follows.
+    """
+    pods = await resolve_component_pods(
+        kubectl,
+        project_name=project_name,
+        deployment_name=deployment_name,
+        component=component,
+    )
+    return None if pods is None else component_container_names(pods)
+
+
 logs_router: APIRouter = APIRouter(
     prefix="/api/logs",
     tags=["logs"],
@@ -96,6 +137,9 @@ async def get_deployment_logs(
     project_name: ProjectNamePath,
     deployment: str | None = Query(None, description="Filter by deployment name"),
     component: str | None = Query(None, description="Filter by component name"),
+    container: str = Query(
+        APPLICATION_CONTAINER_NAME, description="Container within the pod", max_length=MAX_NAME_LENGTH
+    ),
     lines: int = Query(10, description="Number of log lines to retrieve", ge=1, le=1000),
 ) -> JSONResponse:
     """Get the last log lines from deployments for a project on the current cluster.
@@ -149,10 +193,22 @@ async def get_deployment_logs(
 
                 k8s_deployment_name = generate_unique_name(depl_name, comp_ref)
 
+                if container != APPLICATION_CONTAINER_NAME:
+                    # Validate the container name before passing to kubectl.
+                    allowed = await resolve_component_containers(
+                        kubectl,
+                        project_name=project_name,
+                        deployment_name=depl_name,
+                        component=comp_ref,
+                    )
+                    if not allowed or container not in allowed:
+                        continue
+
                 try:
                     log_lines = await kubectl.get_deployment_logs(
                         deployment_name=k8s_deployment_name,
                         namespace=namespace,
+                        container=container,
                         lines=lines,
                     )
 
@@ -161,6 +217,7 @@ async def get_deployment_logs(
                             "project": project_name,
                             "deployment": depl_name,
                             "component": comp_ref,
+                            "container": container,
                             "namespace": namespace,
                             "k8s_deployment": k8s_deployment_name,
                             "lines": log_lines,
@@ -196,6 +253,7 @@ async def get_deployment_logs(
                 "filters": {
                     "deployment": deployment,
                     "component": component,
+                    "container": container,
                     "lines": lines,
                 },
                 "results": results,
@@ -218,7 +276,7 @@ async def get_component_pods(
     deployment: str = Query(..., description="Deployment name"),
     component: str = Query(..., description="Component reference name"),
 ) -> JSONResponse:
-    """The pods of one component, so the log panel can offer a choice between them.
+    """The pods of one component, and its containers, so the log panel can offer both choices.
 
     Session-authenticated rather than API-key authenticated: this is polled by the log panel
     in the browser, which carries a session cookie and no project key. The authorization
@@ -239,8 +297,9 @@ async def get_component_pods(
     if len(component) > MAX_NAME_LENGTH or len(deployment) > MAX_NAME_LENGTH:
         raise HTTPException(status_code=400, detail="Invalid name")
 
+    kubectl = KubectlConnector()
     pods = await resolve_component_pods(
-        KubectlConnector(),
+        kubectl,
         project_name=project_name,
         deployment_name=deployment,
         component=component,
@@ -258,6 +317,7 @@ async def get_component_pods(
             "project": project_name,
             "deployment": deployment,
             "component": component,
+            "containers": component_container_names(pods),
             "pods": [
                 {
                     "name": pod["name"],

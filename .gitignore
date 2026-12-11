@@ -22,6 +22,8 @@ __pycache__/
 /operations-manager/python/.env.secrets
 /operations-manager/python/.env.*.secrets
 /.env-taskfile-current
+# zadctl login writes the SSO token to the directory it runs in
+.env.zadctl
 /.sandbox-mode
 /.sandbox-sso
 
@@ -73,3 +75,6 @@ operations-manager/python/scripts/.sandbox-sessie.json
 # De bouwafhankelijkheden van het kaartelement. Het resultaat (static/js/zad-map.js)
 # staat wel in de repo, zoals codemirror-bundle.js.
 /operations-manager/zad-map/node_modules/
+
+# Lokale incidentlijsten met persoonsgegevens (ontvangers van mail), horen niet in git.
+/mail-weigeringen-*.txt

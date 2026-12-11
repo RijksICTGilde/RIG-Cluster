@@ -2,7 +2,7 @@
 
 Covers:
 - MarkedForDeletionService CRUD operations (via mocked DB pool)
-- _build_expected_resources resource inventory builder
+- build_expected_resources resource inventory builder
 - reconcile() flow: unmark restored, purge expired
 - cleanup_project() with SQL-level project filtering
 - _purge_backup_data mark retention on incomplete metadata
@@ -10,25 +10,29 @@ Covers:
 """
 
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from opi.jobs.reconciliation import _build_expected_resources, _purge_backup_data, cleanup_project, reconcile
+from opi.jobs.reconciliation import _purge_backup_data, cleanup_project, reconcile
+from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
+from opi.utils.naming import generate_deployment_manifests_resource_name, generate_project_realm_name
 from opi.utils.yaml_util import load_yaml_from_string
 from tests.jsonpath_counter import count_jsonpath_compiles
 
 # --- _row_to_dict tests ---
 
 
-# --- _build_expected_resources tests ---
+# --- build_expected_resources tests ---
 
 
 class TestBuildExpectedResources:
     def test_empty_input(self) -> None:
-        result = _build_expected_resources([])
+        result = build_expected_resources([])
         for resource_set in result.values():
             assert len(resource_set) == 0
 
@@ -46,7 +50,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         # Should have a postgresql_database and postgresql_user entry
         assert len(result["postgresql_database"]) == 1
         assert len(result["postgresql_user"]) == 1
@@ -68,7 +72,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["minio_bucket"]) == 1
         assert len(result["minio_user"]) == 1
         assert len(result["minio_policy"]) == 1
@@ -89,7 +93,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["seaweedfs_bucket"]) == 1
         assert len(result["seaweedfs_user"]) == 1
         assert len(result["seaweedfs_policy"]) == 1
@@ -119,10 +123,10 @@ class TestBuildExpectedResources:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         # Same name, different clusters -> 2 entries
         assert len(result["postgresql_database"]) == 2
         clusters = {entry[1] for entry in result["postgresql_database"]}
@@ -142,7 +146,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["postgresql_database"]) == 0
 
     def test_multiple_service_references(self) -> None:
@@ -163,7 +167,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert len(result["postgresql_database"]) == 1
         assert len(result["minio_bucket"]) == 1
 
@@ -184,7 +188,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert ("myproject_staging_v2", "local") in result["postgresql_database"]
         # The user never carries the generation suffix.
         assert ("myproject_staging", "local") in result["postgresql_user"]
@@ -212,7 +216,7 @@ class TestBuildExpectedResources:
                 ],
             }
         ]
-        result = _build_expected_resources(yamls)
+        result = build_expected_resources(yamls)
         assert ("myproject_staging_v3", "local") in result["postgresql_database"]
         assert ("myproject_staging", "local") in result["postgresql_user"]
 
@@ -339,6 +343,95 @@ class TestReconcile:
 
         assert len(results["unmarked"]) == 0
         mock_service.unmark_resource.assert_not_called()
+
+
+class TestReconcileNamespaceGapScenario:
+    """RC-552: the exact gap the task fixes. X's database, user, backup and namespace are
+    marked for deletion; X comes back under the same name; ``reconcile`` must drop every
+    mark without ever deleting the live namespace, even in the worst case where a mark still
+    reaches the purge stage (the safety net is the expected-set check inside ``_purge_marks``,
+    not just the earlier unmark loop)."""
+
+    def _yamls(self) -> list[dict]:
+        return [
+            {
+                "name": "myproject",
+                "deployments": [
+                    {
+                        "name": "staging",
+                        "cluster": "local",
+                        "namespace": "myproject",
+                        "services": [{"reference": "database"}],
+                    }
+                ],
+            }
+        ]
+
+    @staticmethod
+    def _namespace_patches() -> ExitStack:
+        stack = ExitStack()
+        stack.enter_context(
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"local-{ns}")
+        )
+        stack.enter_context(
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket")
+        )
+        return stack
+
+    def _marks_from_expected(self) -> list[dict]:
+        with self._namespace_patches():
+            expected = build_expected_resources(self._yamls())
+        marks = []
+        for rtype in ("postgresql_database", "postgresql_user", "backup_data", "namespace"):
+            (name, cluster) = next(iter(expected[rtype]))
+            marks.append(_make_mark_row(resource_type=rtype, resource_name=name, cluster=cluster))
+        return marks
+
+    @pytest.mark.asyncio
+    async def test_namespace_is_never_deleted_and_every_mark_is_dropped(self) -> None:
+        marks = self._marks_from_expected()
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_all_marks = AsyncMock(return_value=marks)
+        # Worst case: the marks still come back as expired, as if the expiry query ran
+        # before the earlier unmark loop's deletes had landed.
+        mock_service.get_expired_marks = AsyncMock(return_value=marks)
+        mock_kubectl = AsyncMock()
+
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService", return_value=mock_service),
+            self._namespace_patches(),
+            patch("opi.connectors.kubectl.KubectlConnector", return_value=mock_kubectl),
+        ):
+            results = await reconcile(self._yamls(), grace_period_days=0, dry_run=False)
+
+        mock_kubectl.delete_namespace.assert_not_called()
+        # Each of the 4 marks is unmarked twice: once by the earlier restored-resource
+        # loop, once more by _purge_marks's own expected-set check on the (stale) expired
+        # list. Both protections fire; the namespace is purged by neither.
+        assert len(results["unmarked"]) == 8
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_cleanup_project_also_never_deletes_the_namespace(self) -> None:
+        marks = self._marks_from_expected()
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_expired_marks = AsyncMock(return_value=marks)
+        mock_kubectl = AsyncMock()
+        store_project = Mock(data=self._yamls()[0])
+        store_mock = Mock()
+        store_mock.get_all.return_value = [store_project]
+
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService", return_value=mock_service),
+            patch("opi.jobs.reconciliation.get_project_store", return_value=store_mock),
+            self._namespace_patches(),
+            patch("opi.connectors.kubectl.KubectlConnector", return_value=mock_kubectl),
+        ):
+            results = await cleanup_project("myproject", grace_period_days=0, dry_run=False)
+
+        mock_kubectl.delete_namespace.assert_not_called()
+        assert len(results["unmarked"]) == 4
+        assert results["purged"] == []
 
 
 # --- cleanup_project() tests ---
@@ -550,10 +643,10 @@ class TestBuildExpectedResourcesV2:
 
     def test_component_catalog_service_is_seen(self) -> None:
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources([self._waggl_shape()])
+            result = build_expected_resources([self._waggl_shape()])
         assert ("waggl_9et_productie", "odcn-production") in result["postgresql_database"]
         assert ("waggl_9et_productie", "odcn-production") in result["postgresql_user"]
 
@@ -575,10 +668,10 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert ("regel_k4c_regelrecht", "odcn-production") in result["postgresql_database"]
 
     def test_generation_suffix_on_database_not_user(self) -> None:
@@ -599,10 +692,10 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert ("regel_k4c_pr748_v1", "odcn-production") in result["postgresql_database"]
         assert ("regel_k4c_pr748", "odcn-production") in result["postgresql_user"]
 
@@ -623,12 +716,90 @@ class TestBuildExpectedResourcesV2:
             }
         ]
         with (
-            patch("opi.core.cluster_config.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
-            patch("opi.manager.backup.base.get_backup_bucket_name", return_value="backup-bucket"),
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"rig-prd-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
         ):
-            result = _build_expected_resources(yamls)
+            result = build_expected_resources(yamls)
         assert len(result["minio_bucket"]) == 1
         assert len(result["minio_user"]) == 1
+
+
+class TestExpectedResourcesNamespaceManifestsAndRealm:
+    """RC-552 A1-A3: namespace, deployment_manifests and keycloak_realm in the expected set,
+    so the purge can never take down a deployment that is back under the same name."""
+
+    def _yaml(
+        self,
+        project: str = "myproject",
+        deployment: str = "main",
+        cluster: str = "local",
+        namespace: str = "myproject",
+    ) -> dict:
+        return {
+            "name": project,
+            "deployments": [
+                {
+                    "name": deployment,
+                    "cluster": cluster,
+                    "namespace": namespace,
+                    "services": [],
+                }
+            ],
+        }
+
+    def test_namespace_is_expected(self) -> None:
+        with (
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
+        ):
+            result = build_expected_resources([self._yaml()])
+        assert ("local-myproject", "local") in result["namespace"]
+
+    def test_deployment_manifests_is_expected(self) -> None:
+        result = build_expected_resources([self._yaml()])
+        assert (generate_deployment_manifests_resource_name("local", "myproject", "main"), "local") in result[
+            "deployment_manifests"
+        ]
+
+    def test_keycloak_realm_is_expected(self) -> None:
+        result = build_expected_resources([self._yaml()])
+        assert (generate_project_realm_name("myproject", "local"), "local") in result["keycloak_realm"]
+
+    def test_without_cluster_nothing_is_added(self) -> None:
+        result = build_expected_resources([self._yaml(cluster="")])
+        assert result["namespace"] == set()
+        assert result["deployment_manifests"] == set()
+        assert result["keycloak_realm"] == set()
+
+    def test_without_declared_namespace_only_namespace_is_absent(self) -> None:
+        """deployment_manifests and keycloak_realm need only a cluster; namespace needs
+        the deployment to declare one (it is only ever marked when it does)."""
+        result = build_expected_resources([self._yaml(namespace="")])
+        assert result["namespace"] == set()
+        assert (generate_deployment_manifests_resource_name("local", "myproject", "main"), "local") in result[
+            "deployment_manifests"
+        ]
+        assert (generate_project_realm_name("myproject", "local"), "local") in result["keycloak_realm"]
+
+    def test_namespace_shared_by_two_deployments_is_one_entry(self) -> None:
+        """A namespace two deployments declare stays expected once either is live, and each
+        deployment still gets its own deployment_manifests entry."""
+        yamls = [
+            {
+                "name": "myproject",
+                "deployments": [
+                    {"name": "main", "cluster": "local", "namespace": "shared", "services": []},
+                    {"name": "second", "cluster": "local", "namespace": "shared", "services": []},
+                ],
+            }
+        ]
+        with (
+            patch("opi.services.expected_resources.get_prefixed_namespace", side_effect=lambda c, ns: f"{c}-{ns}"),
+            patch("opi.services.expected_resources.get_backup_bucket_name", return_value="backup-bucket"),
+        ):
+            result = build_expected_resources(yamls)
+        assert result["namespace"] == {("local-shared", "local")}
+        assert len(result["deployment_manifests"]) == 2
 
 
 # --- purge safety gate tests ---
@@ -662,10 +833,10 @@ class TestPurgeSafetyGates:
         results: dict = {"purged": [], "errors": []}
         expected = {"postgresql_database": {("waggl_9et_productie", "odcn-production")}}
 
-        with patch("opi.jobs.reconciliation.create_postgres_connector") as mock_pg:
+        with patch("opi.jobs.reconciliation.shared_postgres_servers") as mock_servers:
             await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected=expected)
 
-        mock_pg.assert_not_called()
+        mock_servers.assert_not_called()
         mock_service.delete_mark.assert_awaited_once_with("mark-1")
         assert results["unmarked"] == [
             {"type": "postgresql_database", "name": "waggl_9et_productie", "cluster": "odcn-production"}
@@ -704,6 +875,326 @@ class TestPurgeSafetyGates:
         mock_connector.delete_database.assert_awaited_once_with("regel_k4c_pr375")
         mock_service.delete_mark.assert_awaited_once()
         assert results["purged"] == [{"type": "postgresql_database", "name": "regel_k4c_pr375"}]
+
+    def _server(self, version: str, host: str, *, names: list[str] = (), fails: bool = False) -> Any:  # type: ignore[assignment]
+        from opi.jobs.shared_postgres import SharedPostgresServer
+
+        connector = AsyncMock()
+        if fails:
+            connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+            connector.list_users = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        else:
+            connector.list_databases = AsyncMock(return_value=[{"name": n} for n in names])
+            connector.list_users = AsyncMock(return_value=[{"username": n} for n in names])
+            connector.count_active_connections = AsyncMock(return_value=0)
+        # ``databases``/``roles`` set directly too, so a test may use this server without
+        # going through ``load_inventory()`` first.
+        return SharedPostgresServer(
+            version=version,
+            host=host,
+            connector=connector,
+            databases=None if fails else set(names),
+            roles=None if fails else set(names),
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_mark_is_purged_against_the_server_that_actually_holds_it(self) -> None:
+        """RC-515: one of two shared servers, picked by which one has the database."""
+        from opi.jobs.reconciliation import _purge_marks
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server_17 = self._server("17", "h17")
+        server_18 = self._server("18", "h18", names=["waggl_9et_productie"])
+        servers = SharedPostgresServers(servers=[server_17, server_18])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.shared_postgres_servers", return_value=servers):
+            await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected={})
+
+        server_18.connector.delete_database.assert_awaited_once_with("waggl_9et_productie")
+        server_17.connector.delete_database.assert_not_called()
+        assert results["purged"] == [{"type": "postgresql_database", "name": "waggl_9et_productie"}]
+
+    @pytest.mark.asyncio
+    async def test_a_mark_is_left_when_no_server_is_known_to_hold_it(self) -> None:
+        """A server that did not answer makes the holder unknown; purging elsewhere would
+        delete the administration of a live database, so the mark is left for the next run."""
+        from opi.jobs.reconciliation import _purge_marks
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server_17 = self._server("17", "h17", fails=True)
+        server_18 = self._server("18", "h18")
+        servers = SharedPostgresServers(servers=[server_17, server_18])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.shared_postgres_servers", return_value=servers):
+            await _purge_marks([self._db_mark()], mock_service, results, dry_run=False, expected={})
+
+        server_17.connector.delete_database.assert_not_called()
+        server_18.connector.delete_database.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+        assert "geen antwoord" in results["errors"][0]
+
+    @pytest.mark.asyncio
+    async def test_purge_on_holder_skips_when_the_holder_is_unknown(self) -> None:
+        """Isolates the skip from ``_purge_marks``'s own exception handling."""
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[self._server("17", "h17", fails=True)])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        await _purge_on_holder(servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False)
+
+        servers.servers[0].connector.count_active_connections.assert_not_called()
+        servers.servers[0].connector.delete_database.assert_not_called()
+        mock_service.delete_mark.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_purge_on_holder_purges_against_the_server_that_has_it(self) -> None:
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        server = self._server("18", "h18", names=["waggl_9et_productie"])
+        servers = SharedPostgresServers(servers=[server])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        await _purge_on_holder(servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False)
+
+        server.connector.delete_database.assert_awaited_once_with("waggl_9et_productie")
+        assert results["purged"] == [{"type": "postgresql_database", "name": "waggl_9et_productie"}]
+
+
+class TestMarkOutcomeIsRecorded:
+    """RC-554: each purge function records the outcome in the audit log, except the
+    'try again next night' cases, which change nothing and would write the same row
+    every night otherwise."""
+
+    def _db_mark(self, name: str = "regel_k4c_pr375") -> dict:
+        return {
+            "id": "mark-1",
+            "resource_type": "postgresql_database",
+            "resource_name": name,
+            "project_name": "regel-k4c",
+            "deployment_name": "pr375",
+            "cluster": "odcn-production",
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_successful_purge_records_the_purged_outcome(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=0)
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "purged")
+
+    @pytest.mark.asyncio
+    async def test_active_connections_record_a_refused_outcome_with_its_cause(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=3)
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "refused", cause="active-connections")
+
+    @pytest.mark.asyncio
+    async def test_a_failed_purge_records_a_refused_outcome_with_cause_error(self) -> None:
+        from opi.jobs.reconciliation import _purge_postgres_database
+
+        mock_connector = AsyncMock()
+        mock_connector.count_active_connections = AsyncMock(return_value=0)
+        mock_connector.delete_database = AsyncMock(side_effect=RuntimeError("boom"))
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = self._db_mark()
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_postgres_database(mock_connector, mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "refused", cause="error")
+
+    @pytest.mark.asyncio
+    async def test_an_unanswering_shared_server_records_no_outcome(self) -> None:
+        """Will be retried next night without anything having changed: no row."""
+        from opi.jobs.reconciliation import _purge_on_holder, _purge_postgres_database
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[self._server_that_fails_to_answer()])
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_on_holder(
+                servers, self._db_mark(), _purge_postgres_database, mock_service, results, dry_run=False
+            )
+
+        record_mock.assert_not_called()
+
+    def _server_that_fails_to_answer(self) -> Any:
+        from opi.jobs.shared_postgres import SharedPostgresServer
+
+        connector = AsyncMock()
+        connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        connector.list_users = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        return SharedPostgresServer(version="17", host="h17", connector=connector, databases=None, roles=None)
+
+    @pytest.mark.asyncio
+    async def test_a_namespace_still_holding_other_marks_records_no_outcome(self) -> None:
+        """Will be retried next night once the other marks have been cleared: no row."""
+        from opi.jobs.reconciliation import _purge_namespace
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_marks_in_namespace = AsyncMock(
+            return_value=[{"id": "mark-1"}, {"id": "mark-2", "resource_type": "pvc"}]
+        )
+        results: dict = {"purged": [], "errors": []}
+        mark = {"id": "mark-1", "resource_type": "namespace", "resource_name": "regel-k4c-pr375", "cluster": "local"}
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock:
+            await _purge_namespace(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_namespace_purge_records_the_purged_outcome(self) -> None:
+        from opi.jobs.reconciliation import _purge_namespace
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mock_service.get_marks_in_namespace = AsyncMock(return_value=[])
+        results: dict = {"purged": [], "errors": []}
+        mark = {"id": "mark-1", "resource_type": "namespace", "resource_name": "regel-k4c-pr375", "cluster": "local"}
+
+        with (
+            patch("opi.connectors.kubectl.KubectlConnector.delete_namespace", AsyncMock(return_value=True)),
+            patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await _purge_namespace(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_awaited_once_with(mark, "purged")
+
+    @pytest.mark.asyncio
+    async def test_an_argocd_app_still_present_records_no_outcome(self) -> None:
+        """Will be retried next night once the app is actually gone: no row."""
+        from opi.jobs.reconciliation import _purge_deployment_manifests
+
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        mark = {
+            "id": "mark-1",
+            "resource_type": "deployment_manifests",
+            "resource_name": "regel-k4c-pr375",
+            "project_name": "regel-k4c",
+            "deployment_name": "pr375",
+            "cluster": "local",
+            "metadata": {"argocd_app_name": "regel-k4c-pr375", "repository_name": "main"},
+        }
+        mock_argo = AsyncMock()
+        mock_argo.application_exists = AsyncMock(return_value=True)
+
+        with (
+            patch("opi.connectors.create_argo_connector", return_value=mock_argo),
+            patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record_mock,
+        ):
+            await _purge_deployment_manifests(mark, mock_service, results, dry_run=False)
+
+        record_mock.assert_not_called()
+        assert results["purged"] == []
+
+    @pytest.mark.asyncio
+    async def test_cleanup_project_sets_the_run_before_purging(self) -> None:
+        from opi.jobs.reconciliation import cleanup_project
+
+        with (
+            patch("opi.jobs.reconciliation.set_run") as set_run_mock,
+            patch("opi.jobs.reconciliation.MarkedForDeletionService") as mock_service_cls,
+        ):
+            mock_service_cls.return_value.get_expired_marks = AsyncMock(return_value=[])
+            await cleanup_project("regel-k4c", grace_period_days=3, dry_run=True)
+
+        set_run_mock.assert_called_once_with(3, True)
+
+    @pytest.mark.asyncio
+    async def test_reconcile_sets_the_run_before_purging(self) -> None:
+        with (
+            patch("opi.jobs.reconciliation.MarkedForDeletionService") as mock_service_cls,
+            patch("opi.jobs.reconciliation.set_run") as set_run_mock,
+        ):
+            mock_service_cls.return_value.get_expired_marks = AsyncMock(return_value=[])
+            mock_service_cls.return_value.get_all_marks = AsyncMock(return_value=[])
+            await reconcile([], grace_period_days=5, dry_run=False)
+
+        set_run_mock.assert_called_once_with(5, False)
+
+
+class TestRealmPurgeSummary:
+    """RC-554: the summary of a realm purge that only had leftovers to remove."""
+
+    def _mark(self) -> dict:
+        return {"id": "mark-1", "resource_type": "keycloak_realm", "resource_name": "x", "project_name": "regel-k4c"}
+
+    def test_a_realm_already_gone_with_leftovers_gets_a_summary(self) -> None:
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[
+                {"type": "keycloak_realm_deletion", "target": "x", "status": "not_found"},
+                {"type": "keycloak_user_deletion", "target": "y", "status": "success"},
+                {"type": "keycloak_platform_client_deletion", "target": "z", "status": "success"},
+            ],
+        )
+
+        summary = _realm_purge_summary(self._mark(), "x", result)
+        assert summary == "regel-k4c: realm x was al weg, achtergebleven admin en platform-client verwijderd"
+
+    def test_a_realm_already_gone_without_leftovers_gets_no_summary(self) -> None:
+        """Nothing extra happened, so the default generated summary stands."""
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[{"type": "keycloak_realm_deletion", "target": "x", "status": "not_found"}],
+        )
+
+        assert _realm_purge_summary(self._mark(), "x", result) is None
+
+    def test_a_present_realm_gets_no_leftover_summary_even_with_other_successes(self) -> None:
+        """Only an absent realm justifies this summary; a normal purge uses the generic one."""
+        from opi.jobs.reconciliation import _realm_purge_summary
+        from opi.manager.keycloak_manager import RealmCleanupResult
+
+        result = RealmCleanupResult(
+            ran=True,
+            operations=[
+                {"type": "keycloak_realm_deletion", "target": "x", "status": "success"},
+                {"type": "keycloak_user_deletion", "target": "y", "status": "success"},
+                {"type": "keycloak_platform_client_deletion", "target": "z", "status": "success"},
+            ],
+        )
+
+        assert _realm_purge_summary(self._mark(), "x", result) is None
 
 
 class TestPurgeSeaweedfs:
@@ -840,7 +1331,7 @@ class TestMarkedForDeletionServiceRealDB:
         assert await svc.get_marks_in_namespace("ns1", "other-cluster") == []
 
 
-# --- _build_expected_resources houdt de event loop niet vast ---
+# --- build_expected_resources houdt de event loop niet vast ---
 
 
 class TestBuildExpectedResourcesHoudtDeLoopNietVast:
@@ -858,7 +1349,7 @@ class TestBuildExpectedResourcesHoudtDeLoopNietVast:
         assert project_data is not None
 
         with count_jsonpath_compiles() as compiles:
-            expected = _build_expected_resources([project_data])
+            expected = build_expected_resources([project_data])
 
         assert expected
         # Counted rather than timed: a time limit measures the machine, a compile per

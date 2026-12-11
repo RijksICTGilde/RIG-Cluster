@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
+from opi.http.flash import Notice, pop_notice
 from opi.services.step_up import STEP_UP_SESSION_KEY, StepUpAction
 from opi.web import router_user_admin
 from opi.web.router_user_admin import _FORM_FIELDS
@@ -97,19 +98,20 @@ async def _roep(route: str, verzoek: Any, beheer: Any, otp: Any) -> Any:
         return await handler(verzoek, USER_ID)
 
 
-#: De route, de handeling die hij oplegt, en de dienstaanroep die niet mag gebeuren.
+#: Route, action, the service call it must not make, and the notice it leaves behind for
+#: the list that follows (RC-529).
 ROUTES = [
-    ("create_user_submit", StepUpAction.USER_CREATE, "create_user"),
-    ("edit_user_submit", StepUpAction.USER_EDIT, "update_user"),
-    ("revoke_user_sessions", StepUpAction.USER_SESSIONS_REVOKE, None),
-    ("delete_user", StepUpAction.USER_DELETE, "delete_user"),
-    ("reset_user_otp", StepUpAction.USER_OTP_RESET, None),
+    ("create_user_submit", StepUpAction.USER_CREATE, "create_user", Notice.USER_CREATED),
+    ("edit_user_submit", StepUpAction.USER_EDIT, "update_user", Notice.USER_UPDATED),
+    ("revoke_user_sessions", StepUpAction.USER_SESSIONS_REVOKE, None, Notice.USER_SESSIONS_REVOKED),
+    ("delete_user", StepUpAction.USER_DELETE, "delete_user", Notice.USER_DELETED),
+    ("reset_user_otp", StepUpAction.USER_OTP_RESET, None, Notice.USER_OTP_RESET),
 ]
 
 
-@pytest.mark.parametrize(("route", "actie", "dienstaanroep"), ROUTES)
+@pytest.mark.parametrize(("route", "actie", "dienstaanroep", "_notice"), ROUTES)
 async def test_zonder_verse_step_up_gebeurt_er_niets(
-    route: str, actie: StepUpAction, dienstaanroep: str | None
+    route: str, actie: StepUpAction, dienstaanroep: str | None, _notice: Notice
 ) -> None:
     beheer, otp = _beheerdienst(), _otp_dienst()
 
@@ -123,17 +125,20 @@ async def test_zonder_verse_step_up_gebeurt_er_niets(
     otp.reset.assert_not_awaited()
 
 
-@pytest.mark.parametrize(("route", "actie", "dienstaanroep"), ROUTES)
+@pytest.mark.parametrize(("route", "actie", "dienstaanroep", "notice"), ROUTES)
 async def test_met_een_verse_step_up_loopt_de_route_door(
-    route: str, actie: StepUpAction, dienstaanroep: str | None
+    route: str, actie: StepUpAction, dienstaanroep: str | None, notice: Notice
 ) -> None:
     """De negatieve controle: zonder deze regel zou de toets hierboven ook groen zijn als
     de route om een heel andere reden weigert."""
     beheer, otp = _beheerdienst(), _otp_dienst()
+    request = _verzoek(verse_step_up=True)
 
-    antwoord = await _roep(route, _verzoek(verse_step_up=True), beheer, otp)
+    antwoord = await _roep(route, request, beheer, otp)
 
     assert antwoord.status_code == 303, f"{route} kwam niet door: {antwoord.status_code}"
+    assert antwoord.headers["location"] == "/admin/users", "no querystring carrying the notice"
+    assert pop_notice(request) == notice
     if dienstaanroep:
         getattr(beheer, dienstaanroep).assert_awaited_once()
 
@@ -201,9 +206,9 @@ def test_de_schil_heeft_alles_wat_edit_modal_js_zoekt() -> None:
         assert naam in tekst, f"de schil mist {naam}"
 
 
-@pytest.mark.parametrize(("route", "actie", "_dienstaanroep"), ROUTES)
+@pytest.mark.parametrize(("route", "actie", "_dienstaanroep", "_notice"), ROUTES)
 async def test_zonder_htmx_komt_de_beheerder_bij_een_invulbaar_codeveld(
-    route: str, actie: StepUpAction, _dienstaanroep: str | None
+    route: str, actie: StepUpAction, _dienstaanroep: str | None, _notice: Notice
 ) -> None:
     """De productievorm: een gewone POST krijgt een 403, dus de dialoog MOET van htmx komen.
 
@@ -234,8 +239,10 @@ def test_de_twee_leesroutes_vragen_geen_step_up() -> None:
         assert not hasattr(handler, REQUIRES_STEP_UP), f"{route} is een leesroute"
 
 
-@pytest.mark.parametrize(("route", "actie", "_dienstaanroep"), ROUTES)
-def test_elke_wijzigende_route_is_gemarkeerd(route: str, actie: StepUpAction, _dienstaanroep: str | None) -> None:
+@pytest.mark.parametrize(("route", "actie", "_dienstaanroep", "_notice"), ROUTES)
+def test_elke_wijzigende_route_is_gemarkeerd(
+    route: str, actie: StepUpAction, _dienstaanroep: str | None, _notice: Notice
+) -> None:
     """De markering die ``custom_openapi`` en ``test_step_up_routes.py`` lezen."""
     from opi.http.auth.auth_decorators import REQUIRES_STEP_UP
 

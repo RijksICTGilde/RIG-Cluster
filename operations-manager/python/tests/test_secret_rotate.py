@@ -604,6 +604,7 @@ GEWONE_CLUSTERCOMPONENTEN = {
     "platform-backup",
     "operations-manager-db",
     "chisel",
+    "openbao-wall-cookie",
 }
 
 

@@ -20,6 +20,7 @@ from opi.services.catalog.publish_on_web.domain_config import (
     set_domain_setting,
 )
 from opi.services.component_values import encode_with_key, to_block, validate_value_for_storage
+from opi.services.project_lists import entries_by_name
 from opi.services.project_members import expiry_date, hash_of, new_token
 from opi.services.project_roles import CREATOR_ROLES, roles_from_value
 from opi.services.project_service import get_project_service
@@ -389,8 +390,8 @@ def deployments_touched(before: dict[str, Any], after: dict[str, Any]) -> list[s
     }:
         return None
 
-    names_before = _by_name(before.get("deployments"))
-    names_after = _by_name(after.get("deployments"))
+    names_before = entries_by_name(before.get("deployments"))
+    names_after = entries_by_name(after.get("deployments"))
     if set(names_before) - set(names_after):
         return None
 
@@ -401,15 +402,10 @@ def deployments_touched(before: dict[str, Any], after: dict[str, Any]) -> list[s
     return sorted(touched & set(names_after))
 
 
-def _by_name(items: Any) -> dict[str, Any]:  # noqa: ANN401  # a project-file value
-    """The named entries of a project list, keyed by name. An unnamed entry is skipped."""
-    return {str(item["name"]): item for item in items or [] if isinstance(item, dict) and item.get("name")}
-
-
 def _changed_names(before: Any, after: Any) -> set[str]:  # noqa: ANN401  # a project-file value
     """The names whose entry appeared, disappeared or changed between the two lists."""
-    old = _by_name(before)
-    new = _by_name(after)
+    old = entries_by_name(before)
+    new = entries_by_name(after)
     return {name for name in old.keys() | new.keys() if old.get(name) != new.get(name)}
 
 
@@ -431,25 +427,6 @@ RESERVED_PROJECT_NAME_MESSAGE = (
     "Projectnaam '{name}' is niet beschikbaar: de namespace van dit project zou samenvallen "
     "met een namespace van het platform zelf. Kies een andere naam."
 )
-
-
-def namespace_level_deployment(
-    deployments: list[dict[str, Any]], cluster: str, namespace: str
-) -> dict[str, Any] | None:
-    """The deployment writing the NAMESPACE-wide manifests of this namespace, or None.
-
-    The same rule as ``project_level_deployment``, one layer down: the alphabetically first
-    deployment in the namespace is the owner. Without such an owner, two deployments in the
-    same namespace put the same object in two ArgoCD applications.
-    """
-    in_namespace = [
-        d
-        for d in deployments
-        if isinstance(d, dict) and d.get("name") and d.get("cluster") == cluster and d.get("namespace") == namespace
-    ]
-    if not in_namespace:
-        return None
-    return min(in_namespace, key=lambda d: str(d["name"]))
 
 
 # should_encrypt_user_env_var function removed - all user env vars are now always encrypted
@@ -476,6 +453,33 @@ def encrypted_repository_password() -> str:
     return ensure_base64_age_sync(stored, settings.SOPS_AGE_PRIVATE_KEY, settings.SOPS_AGE_PUBLIC_KEY)
 
 
+def add_project_api_account(users: list[dict[str, Any]], token_hash: str | None = None) -> None:
+    """Give a new project its ``project-api`` service account, unless the member list already has it.
+
+    The account carries the API access of the project with the roles of an admin. It only
+    gets a first token when the caller RECEIVES that value, which is the case on creation
+    through the API. The portal wizard does not, so there the account stays without a token:
+    a token nobody knows is a credential nobody can use and nobody cleans up. The admin
+    issues one on the Team tab.
+    """
+    if any(member.get("name") == PROJECT_API_ACCOUNT for member in users):
+        return
+    tokens = (
+        [
+            {
+                "name": "eerste",
+                "expires": expiry_date(settings.TOKEN_MAX_DAGEN_SERVICE_ACCOUNT).isoformat(),
+                "hash": token_hash,
+            }
+        ]
+        if token_hash
+        else []
+    )
+    users.append(
+        {"type": "service-account", "name": PROJECT_API_ACCOUNT, "roles": list(PROJECT_API_ROLES), "tokens": tokens}
+    )
+
+
 async def generate_self_service_project_yaml(project_data: Any, *, api_token: str | None = None) -> str:  # noqa: ANN401  # a project-file value
     """Build the project file for a self-service creation, as a YAML string.
 
@@ -493,11 +497,6 @@ async def generate_self_service_project_yaml(project_data: Any, *, api_token: st
     # The first credential of this project: a token of the ``project-api`` service account.
     # Only the hash goes into the file (schema version 2.12), so the value cannot be read
     # back afterwards and the caller is the one that has to keep it.
-    #
-    # Only when the caller actually RECEIVES that value, which is the case on creation
-    # through the API. The wizard does not receive it, so there the account stays without a
-    # token: a token nobody knows is a credential nobody can use and nobody cleans up. The
-    # admin issues one on the Team tab.
     token_hash = hash_of(api_token) if api_token else None
 
     repo_password = encrypted_repository_password()
@@ -617,26 +616,7 @@ async def generate_self_service_project_yaml(project_data: Any, *, api_token: st
                 chosen = sorted(role.value for role in roles_from_value(role_value))
                 users.append({"email": email.strip(), "roles": chosen or list(PROJECT_API_ROLES)})
 
-    # The service account carrying the API access of this project, with the roles of an
-    # admin: it opens the whole write side.
-    users.append(
-        {
-            "type": "service-account",
-            "name": PROJECT_API_ACCOUNT,
-            "roles": list(PROJECT_API_ROLES),
-            "tokens": (
-                [
-                    {
-                        "name": "eerste",
-                        "expires": expiry_date(settings.TOKEN_MAX_DAGEN_SERVICE_ACCOUNT).isoformat(),
-                        "hash": token_hash,
-                    }
-                ]
-                if token_hash
-                else []
-            ),
-        }
-    )
+    add_project_api_account(users, token_hash)
     project_config["users"] = users
 
     # Handle multiline password with literal block scalar

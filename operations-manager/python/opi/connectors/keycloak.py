@@ -37,6 +37,25 @@ REQUIRED_OTP_BROWSER_FLOW = "Browser with required OTP"
 #: Keycloak's own browser flow, for every blueprint that asks for nothing else.
 DEFAULT_BROWSER_FLOW = "browser"
 
+#: The normal browser flow of the platform realm: straight on to SSO Rijk.
+SSO_REDIRECT_BROWSER_FLOW = "External IDP Redirector"
+
+#: The outage browser flow of the platform realm: logging in by mail while SSO Rijk is down
+#: (built by ensure_magic_link_browser_flow). See features/sso-rijk-uitwijk.md.
+SSO_OUTAGE_BROWSER_FLOW = "SSO Rijk storing"
+
+#: The provider id of the magic-link authenticator in the zad Keycloak image
+#: (``images/keycloak-zad/extensions/custom-mapper/``).
+MAGIC_LINK_AUTHENTICATOR = "zad-magic-link-authenticator"
+
+#: The provider id of the check that shows a clear page when the identity provider does not
+#: answer. See features/keycloak-foutmeldingen.md.
+IDP_REACHABILITY_AUTHENTICATOR = "zad-idp-reachability"
+
+#: Since Keycloak 26.8.2 the admin API refuses a token without this scope's audience. Keycloak
+#: gives it to admin-cli only, and an upgrade does not add it to an existing client.
+ADMIN_API_CLIENT_SCOPE = "kc-admin-api"
+
 #: Browser flows that show a username/password form. A realm bound to anything else (such as
 #: "External IDP Redirector") redirects straight to the IdP, so a local account cannot log in
 #: there. Read by whoever decides whether a local account is a way in.
@@ -83,6 +102,15 @@ def role_gate_flow_alias(client_id: str) -> str:
     client passed the check unseen.
     """
     return f"browser-role-gate-{client_id}"
+
+
+#: Prefix of every post-broker login flow the access restriction creates.
+POST_BROKER_RESTRICTED_PREFIX = "post-broker-restricted-"
+
+
+def post_broker_restricted_flow_alias(client_id: str) -> str:
+    """Alias of the post-broker login flow that gates SSO logins for this client."""
+    return f"{POST_BROKER_RESTRICTED_PREFIX}{client_id}"
 
 
 def legacy_restricted_flow_alias(client_id: str) -> str:
@@ -1859,8 +1887,15 @@ class KeycloakConnector:
         except (KeycloakError, OSError, ValueError) as e:
             logger.warning(f"Error assigning custom client scope to client '{client_id}': {e}")
 
-    async def configure_sso_redirect_flow(self, realm_name: str, provider_alias: str) -> None:
-        """Point the realm at SSO-only authentication, redirecting to ``provider_alias``."""
+    async def configure_sso_redirect_flow(
+        self, realm_name: str, provider_alias: str, bind_browser_flow: bool = True
+    ) -> None:
+        """Point the realm at SSO-only authentication, redirecting to ``provider_alias``.
+
+        ``bind_browser_flow`` False builds the flow but leaves the realm's ``browserFlow``
+        alone, so a binding someone chose stays chosen; see
+        ``KeycloakYamlHandler._process_authentication_flows``.
+        """
         logger.info(f"Configuring External IDP Redirector flow for realm {realm_name}")
 
         self.admin.change_current_realm(realm_name)
@@ -1876,22 +1911,23 @@ class KeycloakConnector:
             "userManagedAccessAllowed": False,
             "verifyEmail": False,
             "registrationEmailAsUsername": False,
-            "bruteForceProtected": False,
         }
 
         self.admin.update_realm(realm_name=realm_name, payload=realm_update_data)
         logger.debug(f"Updated realm {realm_name} to disable local authentication")
 
         # Step 2: Create External IDP Redirector flow
-        await self._create_external_idp_redirector_flow(realm_name, provider_alias)
+        await self._create_external_idp_redirector_flow(realm_name, provider_alias, bind_browser_flow)
 
         self.admin.change_current_realm("master")
 
         logger.info(f"Successfully configured External IDP Redirector flow for realm {realm_name}")
 
-    async def _create_external_idp_redirector_flow(self, realm_name: str, provider_alias: str) -> None:
+    async def _create_external_idp_redirector_flow(
+        self, realm_name: str, provider_alias: str, bind_browser_flow: bool = True
+    ) -> None:
         """Create the External IDP Redirector flow, redirecting to ``provider_alias``."""
-        flow_alias = "External IDP Redirector"
+        flow_alias = SSO_REDIRECT_BROWSER_FLOW
 
         logger.info(f"Creating External IDP Redirector flow for realm {realm_name}")
 
@@ -1928,6 +1964,10 @@ class KeycloakConnector:
         await self._configure_redirector_execution(realm_name, flow_alias, provider_alias)
 
         # Step 5: Set as Browser Flow
+        if not bind_browser_flow:
+            logger.info(f"Left the browser flow of realm {realm_name} as it stands")
+            return
+
         realm_flow_update = {"browserFlow": flow_alias}
         self.admin.update_realm(realm_name=realm_name, payload=realm_flow_update)
         logger.info(f"Set '{flow_alias}' as Browser Flow for realm {realm_name}")
@@ -2504,6 +2544,45 @@ class KeycloakConnector:
             self.admin.change_current_realm("master")
             raise
 
+    async def clear_client_browser_flow_override(self, realm_name: str, client_id: str, only_if_alias: str) -> bool:
+        """Drop the client's browser flow override when it points at ``only_if_alias``.
+
+        Keycloak only removes an override when an empty value is sent; a key left out of the
+        payload keeps the stored one. An override naming another flow is left alone: someone
+        else put it there.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            client_uuid = self.admin.get_client_id(client_id)
+            if not client_uuid:
+                logger.debug(f"Client '{client_id}' is not in realm '{realm_name}', no override to clear")
+                return False
+
+            client = self.admin.get_client(client_id=client_uuid)
+            bound = (client.get("authenticationFlowBindingOverrides") or {}).get("browser")
+            if not bound:
+                return False
+
+            flow = next(
+                (f for f in self.admin.get_authentication_flows() if bound in (f.get("id"), f.get("alias"))), None
+            )
+            bound_alias = flow.get("alias") if flow else None
+            if bound_alias != only_if_alias:
+                logger.info(
+                    f"Client '{client_id}' overrides the browser flow with '{bound_alias or bound}' "
+                    f"instead of '{only_if_alias}', leaving it alone"
+                )
+                return False
+
+            self.admin.update_client(
+                client_id=client_uuid, payload={"authenticationFlowBindingOverrides": {"browser": ""}}
+            )
+            logger.info(f"Cleared browser flow override '{only_if_alias}' from client '{client_id}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
     async def ensure_auto_link_first_broker_login_flow(
         self,
         realm_name: str,
@@ -2675,6 +2754,97 @@ class KeycloakConnector:
             logger.info(f"Required-OTP browser flow '{flow_alias}' is in place in realm '{realm_name}'")
         finally:
             self.admin.change_current_realm("master")
+
+    async def ensure_magic_link_browser_flow(self, realm_name: str, flow_alias: str) -> bool:
+        """Ensure the outage browser flow: the realm session, or else a magic link by mail.
+
+        Two ALTERNATIVE steps and no nested subflow: the cookie lets an existing session
+        through, and whoever has none lands on the magic-link screen. That screen carries the
+        button to the identity provider itself (the ``socialProviders`` section of
+        ``zad-magic-link.ftl``), so SSO Rijk stays reachable for whoever it still works for.
+
+        Creating the flow does NOT bind it: switching the realm over is a deliberate act of a
+        platform administrator (``opi/services/sso_outage.py``).
+
+        Returns False and changes nothing when this Keycloak has no magic-link authenticator,
+        which is every Keycloak whose image is older than this release. Skipping is right:
+        this runs in the bootstrap of every start, and an exception there would stop OPI from
+        starting over a flow nobody can use yet. The admin page then says the realm has no
+        outage flow.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            if not self._has_authenticator(MAGIC_LINK_AUTHENTICATOR):
+                logger.warning(
+                    f"Keycloak does not have '{MAGIC_LINK_AUTHENTICATOR}', so realm '{realm_name}' gets no "
+                    f"flow '{flow_alias}'. Build and pin the keycloak-zad image (features/keycloak-eigen-image.md)."
+                )
+                return False
+
+            if not any(flow.get("alias") == flow_alias for flow in self.admin.get_authentication_flows()):
+                self.admin.create_authentication_flow(
+                    payload={
+                        "alias": flow_alias,
+                        "providerId": "basic-flow",
+                        "topLevel": True,
+                        "builtIn": False,
+                        "description": "Browser flow for an outage of the identity provider: logging in by mail",
+                    }
+                )
+                logger.info(f"Created magic-link browser flow '{flow_alias}' in realm '{realm_name}'")
+
+            await self._ensure_execution_in_flow(flow_alias, "auth-cookie", "ALTERNATIVE", priority=10)
+            await self._ensure_execution_in_flow(flow_alias, MAGIC_LINK_AUTHENTICATOR, "ALTERNATIVE", priority=20)
+            logger.info(f"Magic-link browser flow '{flow_alias}' is in place in realm '{realm_name}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
+    async def ensure_idp_reachability_check(self, realm_name: str, flow_alias: str) -> bool:
+        """Put the reachability check between the cookie and the redirector of ``flow_alias``.
+
+        Returns False and changes nothing on a Keycloak without the authenticator, as
+        ``ensure_magic_link_browser_flow`` does.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            if not self._has_authenticator(IDP_REACHABILITY_AUTHENTICATOR):
+                logger.warning(
+                    f"Keycloak does not have '{IDP_REACHABILITY_AUTHENTICATOR}', so flow '{flow_alias}' in realm "
+                    f"'{realm_name}' gets no reachability check. Build and pin the keycloak-zad image."
+                )
+                return False
+
+            # The redirector already exists, often right after the cookie, so the check only
+            # lands between them once the redirector has moved up as well.
+            executions = self.admin.get_authentication_flow_executions(flow_alias=flow_alias)
+            cookie = next(e for e in executions if e.get("providerId") == "auth-cookie")
+            wanted = {
+                IDP_REACHABILITY_AUTHENTICATOR: cookie.get("priority", 0) + 10,
+                "identity-provider-redirector": cookie.get("priority", 0) + 20,
+            }
+            await self._ensure_execution_in_flow(
+                flow_alias,
+                IDP_REACHABILITY_AUTHENTICATOR,
+                "ALTERNATIVE",
+                priority=wanted[IDP_REACHABILITY_AUTHENTICATOR],
+            )
+            for execution in self.admin.get_authentication_flow_executions(flow_alias=flow_alias):
+                priority = wanted.get(execution.get("providerId", ""))
+                if priority is not None and execution.get("priority") != priority:
+                    execution["priority"] = priority
+                    self.admin.update_authentication_flow_executions(payload=execution, flow_alias=flow_alias)
+            logger.info(f"Reachability check is in place in flow '{flow_alias}' of realm '{realm_name}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
+    def _has_authenticator(self, provider_id: str) -> bool:
+        """Whether this Keycloak carries this authenticator provider. Realm already switched."""
+        providers = self.admin.get_authenticator_providers()
+        return any(provider.get("id") == provider_id for provider in providers)
 
     async def ensure_configure_totp_required(
         self, realm_name: str, skip_usernames: frozenset[str] = frozenset()
@@ -3035,6 +3205,39 @@ class KeycloakConnector:
             self.admin.change_current_realm("master")
             raise
 
+    async def clear_identity_provider_post_broker_login_flow(
+        self, realm_name: str, provider_alias: str, only_if_prefix: str
+    ) -> bool:
+        """Empty an IdP's post-broker login flow when its alias starts with ``only_if_prefix``.
+
+        A binding to another flow stays: it was not put there by the access restriction.
+        """
+        try:
+            self.admin.change_current_realm(realm_name)
+
+            try:
+                idp = self.admin.get_idp(idp_alias=provider_alias)
+            except KeycloakGetError:
+                logger.debug(f"Identity provider '{provider_alias}' is not in realm '{realm_name}'")
+                return False
+
+            bound = idp.get("postBrokerLoginFlowAlias")
+            if not bound:
+                return False
+            if not bound.startswith(only_if_prefix):
+                logger.info(
+                    f"IdP '{provider_alias}' uses post-broker login flow '{bound}', which is not "
+                    f"one of the access restriction, leaving it alone"
+                )
+                return False
+
+            idp["postBrokerLoginFlowAlias"] = ""
+            self.admin.update_idp(idp_alias=provider_alias, payload=idp)
+            logger.info(f"Cleared post-broker login flow '{bound}' from IdP '{provider_alias}'")
+            return True
+        finally:
+            self.admin.change_current_realm("master")
+
     async def create_post_broker_login_flow_realm_role(
         self,
         realm_name: str,
@@ -3377,10 +3580,10 @@ class KeycloakConnector:
             self.admin.change_current_realm("master")
 
             if users and len(users) > 0:
-                logger.debug(f"Found user with email '{email}' in realm '{realm_name}'")
+                logger.debug(f"Found user in realm '{realm_name}'")
                 return users[0]
 
-            logger.debug(f"User with email '{email}' not found in realm '{realm_name}'")
+            logger.debug(f"User not found in realm '{realm_name}'")
             return None
 
         except KeycloakError as e:
@@ -3703,6 +3906,13 @@ class KeycloakConnector:
         service_account_user = self.admin.get_client_service_account_user(client["id"])
         await self.assign_realm_roles_to_user("master", service_account_user["id"], ["admin"])
         logger.info(f"Granted master 'admin' role to service account of client '{client_id}'")
+
+        admin_api_scope = next(
+            (s for s in self.admin.get_client_scopes() if s.get("name") == ADMIN_API_CLIENT_SCOPE), None
+        )
+        if admin_api_scope:
+            self.admin.add_client_default_client_scope(client["id"], admin_api_scope["id"], {})
+            logger.info(f"Gave client '{client_id}' the default client scope '{ADMIN_API_CLIENT_SCOPE}'")
 
 
 async def create_keycloak_connector(

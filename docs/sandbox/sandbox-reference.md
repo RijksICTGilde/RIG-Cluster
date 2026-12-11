@@ -32,19 +32,27 @@ COMMON TASK COMMANDS
   Destroy the cluster:
     task sandbox:destroy
 
+  Wissel de routing-stand (ingress-nginx of de Gateway API):
+    een regel in infrastructure/bootstrap/routing/sandboxed-local, dan task sandbox:sync
+    (zie docs/sandbox/routing-wisselen.md)
+
 USEFUL KUBECTL COMMANDS
 
+  De taken geven hun context zelf mee, dus task sandbox:setup laat je huidige
+  context waar hij staat. Noem de context ook in je eigen commando's: op een
+  machine met meer dan een cluster landen ze anders ergens anders.
+
   View all pods:
-    kubectl get pods -n rig-system
+    kubectl --context kind-rig-sandbox get pods -n rig-system
 
   Check ArgoCD applications:
-    kubectl get applications -n rig-system
+    kubectl --context kind-rig-sandbox get applications -n rig-system
 
   View ZAD logs:
-    kubectl logs -n rig-system -l app=operations-manager -f
+    kubectl --context kind-rig-sandbox logs -n rig-system -l app=operations-manager -f
 
   View Forgejo logs:
-    kubectl logs -n rig-system -l app=forgejo -f
+    kubectl --context kind-rig-sandbox logs -n rig-system -l app=forgejo -f
 
 HOW TO UNINSTALL
 

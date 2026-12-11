@@ -40,6 +40,7 @@ from key_rotation import (  # noqa: E402
     FinalCheck,
     Fingerprint,
     Form,
+    KeyExists,
     KeyFileTooOpen,
     MissingKey,
     check_value,
@@ -48,6 +49,7 @@ from key_rotation import (  # noqa: E402
     encrypted_candidates,
     files_with_ciphertext,
     form_of,
+    generate_key,
     is_real_ciphertext,
     loose_values,
     opens_with,
@@ -65,6 +67,8 @@ from key_rotation import (  # noqa: E402
     sops_recipients,
     write_loose_value,
 )
+
+needs_age_keygen = pytest.mark.skipif(shutil.which("age-keygen") is None, reason="requires the age-keygen binary")
 
 pytestmark = pytest.mark.skipif(shutil.which("age") is None, reason="requires the age binary")
 
@@ -149,6 +153,37 @@ def test_read_key_names_the_path_when_there_is_no_key_in_it(tmp_path: Path) -> N
 def test_public_key_is_derived_and_not_asked_for(key_pair_a: tuple[str, str]) -> None:
     private, public = key_pair_a
     assert public_key_of(private) == public
+
+
+# ---------------------------------------------------------------------------
+# generating the key file
+# ---------------------------------------------------------------------------
+
+
+@needs_age_keygen
+def test_generate_key_writes_a_post_quantum_key(tmp_path: Path) -> None:
+    """RC-540: the new platform key is post-quantum, by the ``-pq`` flag, like every other
+    new key -- a rotation that generated a classic one would be a step backwards.
+    """
+    path = tmp_path / "new_key.txt"
+
+    generate_key(path)
+
+    private = read_key(path)
+    public = public_key_of(private)
+    assert private.upper().startswith("AGE-SECRET-KEY-PQ-1")
+    assert public.startswith("age1pq1")
+
+
+@needs_age_keygen
+def test_generate_key_refuses_to_land_on_an_existing_file(tmp_path: Path) -> None:
+    """Landing on a key file destroys the only copy of that key."""
+    path = tmp_path / "new_key.txt"
+    path.write_text("already here\n")
+
+    with pytest.raises(KeyExists, match="refusing to overwrite"):
+        generate_key(path)
+    assert path.read_text() == "already here\n"
 
 
 # ---------------------------------------------------------------------------

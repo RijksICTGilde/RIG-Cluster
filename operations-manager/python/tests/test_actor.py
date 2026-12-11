@@ -15,6 +15,7 @@ from opi.core.actor import (
     project_api_key_actor,
     scheduler_actor,
     set_actor,
+    system_actor,
     user_actor,
 )
 
@@ -42,6 +43,12 @@ def test_project_api_key_actor_bevat_de_projectnaam() -> None:
 
 def test_scheduler_actor_bevat_de_naam() -> None:
     assert str(scheduler_actor("backup")) == "scheduler:backup"
+
+
+def test_system_actor_contains_the_source_name() -> None:
+    actor = system_actor("vault")
+    assert actor.kind is ActorKind.SYSTEM
+    assert str(actor) == "system:vault"
 
 
 def test_een_gebruiker_wordt_als_kaal_e_mailadres_geschreven() -> None:

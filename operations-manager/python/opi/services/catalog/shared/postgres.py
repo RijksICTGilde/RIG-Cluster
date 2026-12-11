@@ -1,24 +1,40 @@
-"""Shared building blocks for a dedicated (CNPG) PostgreSQL cluster.
-
-These field types describe the configuration of a project-owned PostgreSQL cluster:
-image, registry, instances, storage, privileges, postInitSQL and resource
-requests/limits. Both ``namespace-postgresql-database`` and ``postgresql-database``'s
-``scope: project`` variant (see ``postgresql_database/config_model.py``) use them, so they
-live here rather than in either service package.
-
-Defaults reproduce ``DatabaseManager.DEFAULT_CONFIG``, so an existing untyped config
-validates to the same merged result.
-"""
+"""Field types shared by both dedicated-cluster services: image, registry, instances, storage, etc."""
 
 from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Final
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from opi.core.cluster_config import DEFAULT_POSTGRES_VERSION
 from opi.utils.naming import CONTAINER_IMAGE_PATTERN
+
+#: The CNPG image per PostgreSQL major version. One template, so the version a project picks
+#: and the default of the ``image`` field below cannot name two different images.
+POSTGRES_IMAGE_TEMPLATE: Final = "ghcr.io/cloudnative-pg/postgresql:{version}"
+
+
+def postgres_image_for_version(version: str) -> str:
+    """The CNPG image a dedicated cluster of this PostgreSQL major version runs."""
+    return POSTGRES_IMAGE_TEMPLATE.format(version=version)
+
+
+def postgres_image_major(image: str) -> str | None:
+    """The PostgreSQL major version an image tag names, or None when the tag does not say.
+
+    None for an image without a tag, with a digest instead of a tag, or with a tag that does
+    not start with a number (a private build named after something else). The caller then has
+    nothing to compare and lets the image stand.
+    """
+    tail = image.split("@")[0].split("/")[-1]
+    if ":" not in tail:
+        return None
+    tag = tail.rsplit(":", 1)[1]
+    major = re.match(r"^(\d+)", tag)
+    return major.group(1) if major else None
+
 
 #: An identifier as PostgreSQL writes it: bare, or in double quotes because an extension name
 #: may carry a hyphen (``"uuid-ossp"``, see ``_precreate_extensions_for_clone`` in the postgres
@@ -110,11 +126,12 @@ class DedicatedPostgresFields(BaseModel):
     # allows private images. So the SHAPE, with the character set an image reference has
     # everywhere in a project file.
     image: str = Field(
-        default="ghcr.io/cloudnative-pg/postgresql:17",
+        default=postgres_image_for_version(DEFAULT_POSTGRES_VERSION),
         min_length=1,
         description=(
             "PostgreSQL image for the cluster. Must be CNPG-compatible (a postgres user with UID 26). "
-            "Letters, digits and . _ : / @ - only, starting with a letter or digit."
+            "Letters, digits and . _ : / @ - only, starting with a letter or digit. Left out, the image "
+            "follows the chosen version; named explicitly, it wins and its major version must match."
         ),
     )
     registry: str | None = Field(
@@ -126,9 +143,7 @@ class DedicatedPostgresFields(BaseModel):
     )
     # The bounds live in POSTGRES_STORAGE (shared/postgres_settings.py), not here: a bound on a
     # service field is a declaration, not an ``le=`` on the model.
-    # 1Gi and not more: the form's option list (StorageSizeOptionsProvider) runs to 1Gi, and a
-    # default outside that list cannot be chosen. It is the top of the list, because a database
-    # is where space runs out first.
+    # 1Gi and not more: a starting size, and a database volume can grow.
     storage: str = Field(default="1Gi", description="Size of the database volume as a Kubernetes quantity, e.g. 1Gi.")
     privileges: list[DatabasePrivilege] = Field(
         default_factory=list,

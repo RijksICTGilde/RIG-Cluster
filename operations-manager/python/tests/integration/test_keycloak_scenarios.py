@@ -15,6 +15,7 @@ test-keycloak`) and skips without it.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import time
 from typing import TYPE_CHECKING, Any
@@ -23,7 +24,12 @@ from uuid import uuid4
 
 import pyrage
 import pytest
-from opi.connectors.keycloak import PLATFORM_IDP_ALIAS, role_gate_flow_alias
+from opi.connectors.keycloak import (
+    PLATFORM_IDP_ALIAS,
+    POST_BROKER_RESTRICTED_PREFIX,
+    post_broker_restricted_flow_alias,
+    role_gate_flow_alias,
+)
 from opi.core.cluster_config import CLUSTER_CONFIG
 from opi.core.config import settings
 from opi.manager.delete_project_manager import DeleteProjectManager
@@ -35,6 +41,8 @@ from opi.services.catalog.keycloak.templates import (
 )
 from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
+from opi.services.services import service_entry_name
+from opi.services.services_enums import ManagerKey, ServiceType
 from opi.utils.naming import generate_project_admin_username, generate_project_realm_name
 from opi.utils.totp import totp_now
 from tests.integration.keycloak_image import (
@@ -101,6 +109,8 @@ class FakeProjectManager:
         self.commits: list[str] = []
         self._secrets: dict[str, dict[str, BaseSecret]] = {}
         self._project_file_handler = ProjectFileHandler()
+        # DeleteProjectManager resolves the service managers off the project manager.
+        self._keycloak_manager = KeycloakManager(self)  # type: ignore[arg-type]
 
     async def get_name(self) -> str:
         return str(self.project_data["name"])
@@ -128,6 +138,10 @@ class FakeProjectManager:
 
     def get_progress_manager(self) -> None:
         return None
+
+    async def get_manager(self, manager_key: ManagerKey) -> KeycloakManager:
+        assert manager_key is ManagerKey.KEYCLOAK, manager_key
+        return self._keycloak_manager
 
 
 def build_project_file(
@@ -357,6 +371,80 @@ async def test_restrict_access_switched_on_for_existing_deployments(make_harness
     harness.check("restrict-access switched on", ["one", "two"])
 
 
+def assert_no_restriction(harness: Harness, deployment: str, *, step: str) -> None:
+    """The realm as it stands when the restriction never ran, flows and IdP binding included."""
+    client_id = harness.client_id(deployment)
+    aliases = {flow["alias"] for flow in harness.api.flows(harness.realm)}
+    for alias in (role_gate_flow_alias(client_id), post_broker_restricted_flow_alias(client_id)):
+        assert alias not in aliases, f"{step}: flow '{alias}' is still in realm '{harness.realm}'"
+
+    for name in (client_id, f"{client_id}-public"):
+        client = harness.api.client(harness.realm, name)
+        bound = (client.get("authenticationFlowBindingOverrides") or {}).get("browser")
+        assert not bound, f"{step}: client '{name}' still overrides the browser flow with '{bound}'"
+
+    for idp in harness.api.identity_providers(harness.realm):
+        bound = idp.get("postBrokerLoginFlowAlias") or ""
+        assert not bound.startswith(POST_BROKER_RESTRICTED_PREFIX), (
+            f"{step}: IdP '{idp['alias']}' still runs post-broker login flow '{bound}', which is "
+            f"what refused every SSO user without the role on funda-xeq"
+        )
+
+
+async def test_restrict_access_switched_off_and_on_again(
+    make_harness: HarnessFactory, connector: KeycloakConnector, keycloak_url: str
+) -> None:
+    """Switching the restriction off has to open the door, and switching it back on close it.
+
+    The fault (#198): nothing ran under ``enabled: false``, so the gate stayed where it was
+    and the run still reported success. The post-broker binding on the IdP is the half that
+    kept SSO users out; a browser login measures the other half here, because the live setup
+    has no SSO user to log in with.
+    """
+    harness = make_harness(
+        template=SSO_SUPPORT_TEMPLATE, deployments=["one"], restrict="realm", with_browser_redirect=True
+    )
+    keycloak_config = harness.project_data["services"][0]["config"]
+    deployment_redirect = f"{keycloak_url}/rc433-done"
+
+    await harness.process(["one"])
+    harness.check("restriction on", ["one"])
+    await connector.create_user(
+        realm_name=harness.realm,
+        username="outsider",
+        password=USER_PASSWORD,
+        email="outsider@rijksoverheid.nl",
+        skip_email_verification=True,
+    )
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert not admitted(answer), "A user without the role got in while the restriction was on"
+
+    keycloak_config["restrict-access"]["enabled"] = False
+    await harness.process(["one"])
+    harness.check("restriction switched off", [])
+    assert_no_restriction(harness, "one", step="restriction switched off")
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert admitted(answer), f"The gate still refused after switching off: {answer.text[:1500]}"
+
+    keycloak_config["restrict-access"]["enabled"] = True
+    await harness.process(["one"])
+    harness.check("restriction switched on again", ["one"])
+
+    with browser_client(keycloak_url) as http:
+        answer = gate_login(
+            http, keycloak_url, harness.realm, harness.client_id("one"), "outsider", redirect_uri=deployment_redirect
+        )
+        assert not admitted(answer), "The gate did not come back when the restriction was switched on again"
+
+
 @pytest.mark.parametrize(
     ("first", "second"),
     [(SSO_SUPPORT_TEMPLATE, SSO_ONLY_TEMPLATE), (SSO_ONLY_TEMPLATE, SSO_SUPPORT_TEMPLATE)],
@@ -440,7 +528,6 @@ async def test_deleting_the_project_removes_the_realm_and_its_admin(
         cluster=CLUSTER,
         kc_config=kc_config,
         deletion_results=results,
-        only_if_present=True,
     )
 
     assert results["errors"] == []
@@ -448,6 +535,70 @@ async def test_deleting_the_project_removes_the_realm_and_its_admin(
     assert harness.api.get("/admin/realms/master/users", username=admin_username, exact="true") == []
     assert harness.api.client_or_none(platform_realm, platform_client_id) is None
     assert Project(harness.project_manager.project_data).get("services/keycloak/config/realms") == []
+
+
+def without_keycloak(project_data: dict[str, Any]) -> dict[str, Any]:
+    """The project file as the portal writes it when Keycloak is deselected.
+
+    The whole ``services[keycloak]`` block goes, ``config.realms`` with the credentials
+    included, and the components stop referring to the service.
+    """
+    stripped = copy.deepcopy(project_data)
+    stripped["services"] = [
+        entry for entry in stripped["services"] if service_entry_name(entry) != ServiceType.KEYCLOAK.value
+    ]
+    for component in stripped["components"]:
+        component["services"] = [name for name in component["services"] if name != ServiceType.KEYCLOAK.value]
+    return stripped
+
+
+async def test_removing_the_keycloak_service_removes_the_realm_and_its_admin(
+    make_harness: HarnessFactory, platform_realm: str
+) -> None:
+    """Deselecting Keycloak leaves no half-removed realm, and switching it back on needs no hand.
+
+    What happened on funda-xeq (#473): realm and master admin stayed behind while their
+    credentials left the project file, so adding Keycloak back hit the re-creation refusal.
+    """
+    harness = make_harness(template=SSO_SUPPORT_TEMPLATE, deployments=["one"], restrict="realm")
+    await harness.process(["one"])
+
+    admin_username = generate_project_admin_username(harness.project, CLUSTER)
+    platform_client_id = f"{harness.project}-{CLUSTER}-platform"
+    assert harness.api.user("master", admin_username)
+    assert harness.api.client_or_none(platform_realm, platform_client_id) is not None
+
+    previous = copy.deepcopy(harness.project_data)
+    current = without_keycloak(harness.project_data)
+    harness.project_manager.project_data = current
+    # _get_manager_for_service builds its whole mapping on every lookup; only Keycloak is
+    # resolved here, but every manager attribute has to be there.
+    for other in ("_minio_manager", "_seaweedfs_manager", "_redis_manager", "_pvc_manager", "_mail_manager"):
+        setattr(harness.project_manager, other, None)
+
+    manager = DeleteProjectManager(harness.project_manager)  # type: ignore[arg-type]
+    result = await manager.cleanup_removed_services_from_yaml_change(
+        project_name=harness.project, previous_yaml=previous, current_yaml=current
+    )
+
+    assert result["errors"] == []
+    assert harness.api.status(f"/admin/realms/{harness.realm}") == 404
+    assert harness.api.get("/admin/realms/master/users", username=admin_username, exact="true") == []
+    assert harness.api.client_or_none(platform_realm, platform_client_id) is None
+
+    # Switching it back on: the file carries Keycloak again, without the realm entry the
+    # cleanup took with it.
+    reenabled = copy.deepcopy(previous)
+    Project(reenabled).service_config(ServiceType.KEYCLOAK.value).pop("realms")
+    harness.project_manager.project_data = reenabled
+    # Switching it back on is a later run, which starts with an empty secrets map.
+    harness.project_manager.drop_secrets("one")
+
+    await harness.process(["one"])
+
+    assert harness.api.status(f"/admin/realms/{harness.realm}") == 200
+    assert harness.api.user("master", admin_username)
+    harness.check("keycloak switched back on", ["one"])
 
 
 # ==================== Behaviour: really logging in through the gate ====================

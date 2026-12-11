@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from urllib.parse import quote_plus
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -18,6 +17,7 @@ from opi.forms.renderer import FormRenderer
 from opi.forms.widgets.lotc import LOTCWidgetAdapter
 from opi.http.auth.auth_decorators import require_platform_admin, requires_sso, requires_step_up
 from opi.http.auth.step_up_conditions import always_requires_step_up
+from opi.http.flash import Notice, flash, pop_notice
 from opi.http.render.menu import get_menu_items
 from opi.services.session_revocation_service import revoke_sessions
 from opi.services.step_up import StepUpAction
@@ -72,17 +72,17 @@ def _render_form_html(
     return html
 
 
-def _back_to_list(request: Request, message: str) -> Response:
-    """Back to the list, as a full navigation under htmx.
+def _back_to_list(request: Request, notice: Notice) -> Response:
+    """Back to the list, as a full navigation under htmx, with the confirmation in the session.
 
     The forms post with htmx because the step-up puts a dialog in the place of the form. A 303
     would leave htmx hanging the whole page in that dialog, so the refresh goes as HX-Redirect,
     the same road as ``router_tokens._back_to_team``.
     """
-    url = f"/admin/users?success={quote_plus(message)}"
+    flash(request, notice)
     if request.headers.get("HX-Request"):
-        return HTMLResponse(content="", headers={"HX-Redirect": url})
-    return RedirectResponse(url=url, status_code=303)
+        return HTMLResponse(content="", headers={"HX-Redirect": "/admin/users"})
+    return RedirectResponse(url="/admin/users", status_code=303)
 
 
 def _user_form_response(
@@ -134,7 +134,7 @@ async def list_users(request: Request) -> Response:
 
     csrf_token = ensure_csrf_token(request)
 
-    success_message = request.query_params.get("success")
+    notice = pop_notice(request)
 
     from opi.http.render.lotc_switch import build_lotc_admin, render
 
@@ -146,7 +146,7 @@ async def list_users(request: Request) -> Response:
             "menu_items": get_menu_items(user),
             "users": users,
             "csrf_token": csrf_token,
-            "success_message": success_message,
+            "success_message": notice.text if notice else None,
             "eigen_email": str(user.get("email", "")).lower(),
             **build_lotc_admin(user=user, current_path="/admin/users"),
         },
@@ -216,7 +216,7 @@ async def create_user_submit(request: Request) -> Response:
 
     get_user_service().add_allowed_email(new_email)
 
-    return _back_to_list(request, "Gebruiker aangemaakt")
+    return _back_to_list(request, Notice.USER_CREATED)
 
 
 @user_admin_router.get("/{user_id}/edit", response_class=HTMLResponse)
@@ -302,7 +302,7 @@ async def edit_user_submit(request: Request, user_id: str) -> Response:
         user_service.remove_allowed_email(old_email)
     user_service.add_allowed_email(new_email)
 
-    return _back_to_list(request, "Gebruiker bijgewerkt")
+    return _back_to_list(request, Notice.USER_UPDATED)
 
 
 @user_admin_router.post("/{user_id}/revoke-sessions", response_model=None)
@@ -326,7 +326,7 @@ async def revoke_user_sessions(request: Request, user_id: str) -> Response:
         revoked_after.isoformat(),
     )
 
-    return _back_to_list(request, "Sessies beëindigd")
+    return _back_to_list(request, Notice.USER_SESSIONS_REVOKED)
 
 
 @user_admin_router.post("/{user_id}/delete", response_model=None)
@@ -348,7 +348,7 @@ async def delete_user(request: Request, user_id: str) -> Response:
 
     get_user_service().remove_allowed_email(existing["email"])
 
-    return _back_to_list(request, "Gebruiker verwijderd")
+    return _back_to_list(request, Notice.USER_DELETED)
 
 
 @user_admin_router.post("/{user_id}/otp-reset", response_model=None)
@@ -376,4 +376,4 @@ async def reset_user_otp(request: Request, user_id: str) -> Response:
         raise HTTPException(status_code=403, detail="Je eigen 2-factor reset je op /account/otp")
 
     await _get_otp_service().reset(existing["email"], by=by_email)
-    return _back_to_list(request, "Tweede factor gereset")
+    return _back_to_list(request, Notice.USER_OTP_RESET)

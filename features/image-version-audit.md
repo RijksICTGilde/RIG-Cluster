@@ -178,9 +178,11 @@ does not settle that.
 - **Impact**: none. The pinned tag was digest-identical to what `17-standard-bookworm` resolved to.
 - The platform database itself (`infrastructure/bootstrap/infrastructure/postgresql/database/`, base plus the two ODCN overlays) stands on `ghcr.io/cloudnative-pg/postgresql:17.11`, digest-identical to the `:17` it stood on (`sha256:70664ebc...`). CNPG numbers that image after the PostgreSQL release, so two digit groups is the full version there; `TestVasteVersies` carries it as a named exception. Rolling the pin replaces instance pods: CNPG's `checkPodImageIsOutdated` compares images as strings, not digests. Expect a switchover on the two-instance ODCN cluster, even though the content is identical.
 
+- Since RC-515 a second shared cluster stands beside it, `rig-db18` on `ghcr.io/cloudnative-pg/postgresql:18.6` (`infrastructure/bootstrap/infrastructure/postgresql/database18/`, base plus the two ODCN overlays), both tags named exceptions in `TestVasteVersies`. A project picks its version when it adds the database; see `features/postgresql-versie-kiezen.md`. Existing projects stay on 17.
+
 **Upgrade notes**:
 - CNPG publishes no patch digit in its tag, but it does publish a tag carrying the build timestamp, and that one never moves. The `packageRule` for this image in `renovate.json` uses a `versioning: "regex"` so updates stay inside the standard-bookworm line and no proposal jumps to bullseye or trixie.
-- PG 17 is supported until ~November 2029. Plan the PG 18 migration at convenience; that is a database migration, not an image bump.
+- PG 17 is supported until ~November 2029. Moving an EXISTING project from 17 to 18 is a dump and a restore, not an image bump; new projects land on 18 through the portal.
 
 ## Suggested Upgrade Order
 

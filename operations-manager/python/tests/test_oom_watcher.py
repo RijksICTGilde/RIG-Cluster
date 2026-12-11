@@ -606,6 +606,28 @@ class TestCreateHealthCheckCallback:
 
         assert exc_info.value.failures[0].failure_type == "crash_loop"
 
+    @patch("opi.services.oom_watcher.KubectlConnector")
+    @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
+    @pytest.mark.asyncio
+    async def test_the_captured_logs_name_the_main_container(self, mock_check, mock_kubectl_cls):
+        """RC-565: ``get_deployment_logs`` requires a container now. A failure here would be
+        swallowed by the except clause around this call and leave ``logs`` empty, so this
+        checks the kwarg AND that the lines actually reach the failure."""
+        mock_check.return_value = [
+            PodHealthResult("comp-a", crash_loop_detected=True, crash_loop_message="CrashLoopBackOff")
+        ]
+        mock_kubectl = MagicMock()
+        mock_kubectl.get_deployment_logs = AsyncMock(return_value=["FATAL out of memory"])
+        mock_kubectl_cls.return_value = mock_kubectl
+
+        callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=30)
+
+        with pytest.raises(DeploymentHealthError) as exc_info:
+            await callback(10)
+
+        assert exc_info.value.failures[0].logs == ["FATAL out of memory"]
+        mock_kubectl.get_deployment_logs.assert_awaited_once_with("comp-a", "rig-prd-ns", container="app", lines=20)
+
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
     @pytest.mark.asyncio
     async def test_raises_on_oom_after_grace(self, mock_check):

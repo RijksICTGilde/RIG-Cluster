@@ -22,7 +22,6 @@ from opi.manager.backup.base import (
     RestoreResult,
     SnapshotInfo,
     get_backup_bucket_name,
-    normalize_bucket_name,
     utc_now,
 )
 from opi.manager.backup.bucket_backup import (
@@ -49,6 +48,7 @@ from opi.manager.backup.runs import (
     clone_backup_items,
     group_snapshots_into_runs,
 )
+from opi.utils.naming import normalize_bucket_name
 
 __all__ = [
     "BackupConfig",

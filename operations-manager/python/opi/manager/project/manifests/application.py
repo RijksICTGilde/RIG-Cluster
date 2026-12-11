@@ -23,6 +23,7 @@ from opi.core.cluster_config import (
     get_namespace,
     get_ops_egress,
     get_prefixed_namespace,
+    renders_gateway_api,
     supports_vpa,
 )
 from opi.core.config import settings
@@ -35,6 +36,13 @@ from opi.manager.project.aliases import (
 )
 from opi.manager.project.emitters import emit_letsencrypt_issuer
 from opi.manager.project.manifests.contributions import apply_manifest_contributions, collect_manifest_contributions
+from opi.manager.project.manifests.routing import (
+    ROUTE_MANIFEST_TYPES,
+    ListenerSetBuilder,
+    PublicationRequest,
+    publication_for,
+    remove_listener_set,
+)
 from opi.manager.project.manifests.secrets import (
     attachment_secret_prefix,
     existing_secret_pairs,
@@ -65,6 +73,7 @@ from opi.services.catalog.publish_on_web.subdomain import (
     validate_bare_domain_allowed,
 )
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
+from opi.services.catalog.shared.storage_size import resolve_component_storage
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.project_file_handler import extract_service_names_from_component
 from opi.services.registry import deployment_manifest_services
@@ -158,6 +167,28 @@ def _issuer_for(settings: ComponentSettings, cluster: str, deployment_name: str)
             return generate_issuer_name(settings.base_domain, settings.issuer_config, deployment_name), None
         return settings.issuer_config, None
     return None, get_ingress_cluster_issuer(cluster)
+
+
+def _path_manifest_type(manifest_type: str, path: str) -> str:
+    """The manifest-file type for one publication path; the root path carries no suffix."""
+    if path == "/" or not path:
+        return manifest_type
+    return f"{manifest_type}-{path.lstrip('/').replace('/', '').lower()}"
+
+
+def _remove_stale_route_manifests(output_dir: str, component_name: str, suffix: str, reason: str) -> None:
+    """Remove this component's fixed-name publication file in every routing API.
+
+    Called when another component took over the root or the bare-domain address. Both
+    routing APIs have a file under that name, and only the one of the current API would be
+    regenerated, so both are removed here.
+    """
+    for route_type in ROUTE_MANIFEST_TYPES:
+        filename = f"{generate_manifest_name(component_name, f'{route_type}-{suffix}')}.yaml"
+        stale = os.path.join(output_dir, filename)
+        if os.path.exists(stale):
+            os.remove(stale)
+            logger.info(f"Removed stale publication manifest '{filename}' ({reason})")
 
 
 def _resolve_component_images(
@@ -300,6 +331,7 @@ class ApplicationManifests:
         private_key: str | None,
     ) -> None:
         """Emit the sleep-mode waker Deployment, ConfigMap and token Secret, or nothing."""
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
         from opi.services.catalog.sleep_mode import config as sleep_config
         from opi.services.catalog.sleep_mode import manifests as sleep_manifests
         from opi.services.catalog.sleep_mode import state as sleep_state
@@ -308,6 +340,10 @@ class ApplicationManifests:
         from opi.services.catalog.sleep_mode.state import STATE_SLEEPING, STATE_WAKING
 
         deployment_name = deployment.get("name", "")
+        # A switched-off deployment serves its own page and is not wakeable, so a waker
+        # there would offer a button that the API refuses.
+        if is_shut_down(project_data, deployment_name):
+            return
         config = sleep_config.load(project_data, cluster)
         if config is None or not config.waker:
             return
@@ -315,7 +351,7 @@ class ApplicationManifests:
         if current.state not in (STATE_SLEEPING, STATE_WAKING):
             return
         selected = sleep_manifests.select_waker_component(
-            project_data, deployment, config, self._host._project_file_handler
+            project_data, deployment, config.waker_component, self._host._project_file_handler
         )
         if selected != component_reference:
             return
@@ -366,7 +402,9 @@ class ApplicationManifests:
             project_name=project_name,
             deployment_name=deployment_name,
             component_reference=component_reference,
-            config=config,
+            title_template=config.title,
+            description=config.description,
+            wake_mode=config.wake_mode,
             cluster=cluster,
             port=service_port,
         )
@@ -400,6 +438,86 @@ class ApplicationManifests:
         )
         logger.info(
             "sleep-mode: emitted waker for %s/%s (component %s)", project_name, deployment_name, component_reference
+        )
+
+    async def emit_shutdown_manifests(
+        self,
+        *,
+        project_data: dict[str, Any],
+        deployment: dict[str, Any],
+        component_name: str,
+        component_reference: str,
+        unique_name: str,
+        namespace: str,
+        cluster: str,
+        project_name: str,
+        service_port: int | None,
+        output_dir: str,
+        created_files: list[str],
+    ) -> None:
+        """Emit the switched-off page's Deployment and ConfigMap, or nothing.
+
+        One pod per deployment, in front of the component a visitor reaches first, so the
+        hostname answers 503 with an explanation instead of the router's bare error. A
+        deployment without a web component gets nothing: there is no Service to sit behind.
+        """
+        from opi.services.catalog.deployment_shutdown import manifests as shutdown_manifests
+        from opi.services.catalog.deployment_shutdown.state import read as read_shutdown
+
+        deployment_name = deployment.get("name", "")
+        shutdown = read_shutdown(project_data, deployment_name)
+        if shutdown is None:
+            return
+        selected = shutdown_manifests.select_shutdown_component(
+            project_data, deployment, self._host._project_file_handler
+        )
+        if selected != component_reference:
+            return
+        if not service_port:
+            logger.warning(
+                "deployment-shutdown: component '%s' on %s/%s has no service port; skipping the switched-off page",
+                component_reference,
+                project_name,
+                deployment_name,
+            )
+            return
+
+        pod = shutdown_manifests.ShutdownPod(
+            app_name=unique_name,
+            namespace=namespace,
+            project_name=project_name,
+            deployment_name=deployment_name,
+            cluster=cluster,
+            port=service_port,
+            reason=shutdown.reason,
+        )
+        generated_at = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        deployment_values = shutdown_manifests.build_shutdown_deployment_values(pod, generated_at)
+        deployment_manifest_name = generate_manifest_name(component_name, "shutdown-deployment")
+        self._host._manifest_generator.create_manifest_file(
+            template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "deployment.yaml.jinja"),
+            values=deployment_values,
+            output_dir=output_dir,
+            output_filename=deployment_manifest_name,
+            use_sops=False,
+        )
+        created_files.append(f"{deployment_manifest_name}.yaml")
+
+        configmap_values = shutdown_manifests.build_shutdown_configmap_values(pod, component_reference)
+        configmap_manifest_name = generate_manifest_name(component_name, "shutdown-config")
+        self._host._manifest_generator.create_manifest_file(
+            template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "configmap.yaml.jinja"),
+            values=configmap_values,
+            output_dir=output_dir,
+            output_filename=configmap_manifest_name,
+            use_sops=False,
+        )
+        created_files.append(f"{configmap_manifest_name}.yaml")
+        logger.info(
+            "deployment-shutdown: emitted the switched-off page for %s/%s (component %s)",
+            project_name,
+            deployment_name,
+            component_reference,
         )
 
     async def write_secret_file(
@@ -504,6 +622,14 @@ class ApplicationManifests:
 
         created_issuers: set[str] = set()
 
+        # Gateway routing: the listeners this deployment claims are collected over all its
+        # components and written as one ListenerSet after the loop.
+        listeners = (
+            ListenerSetBuilder(cluster=cluster, deployment_name=deployment_name, namespace=namespace)
+            if renders_gateway_api(cluster)
+            else None
+        )
+
         for component in components:
             await self._emit_component(
                 project_data,
@@ -521,9 +647,14 @@ class ApplicationManifests:
                 root_component_name=root_component_name,
                 created_issuers=created_issuers,
                 created_files=created_files,
+                listeners=listeners,
             )
 
         output_dir = deployment_output_dir(working_dir, target_dir, project_name, deployment_name)
+        if listeners is None:
+            remove_listener_set(output_dir)
+        else:
+            listeners.emit(self._host._manifest_generator, output_dir, created_files)
         self._emit_tenant_baseline_policy(
             deployment_name=deployment_name,
             namespace=namespace,
@@ -564,6 +695,7 @@ class ApplicationManifests:
         root_component_name: str | None,
         created_issuers: set[str],
         created_files: list[str],
+        listeners: ListenerSetBuilder | None,
     ) -> None:
         """One component of a deployment, from its settings to its secrets.
 
@@ -663,6 +795,7 @@ class ApplicationManifests:
             root_component_name=root_component_name,
             output_dir=full_output_dir,
             created_files=created_files,
+            listeners=listeners,
         )
 
         await self.emit_waker_manifests(
@@ -678,6 +811,20 @@ class ApplicationManifests:
             output_dir=full_output_dir,
             created_files=created_files,
             private_key=private_key,
+        )
+
+        await self.emit_shutdown_manifests(
+            project_data=project_data,
+            deployment=deployment,
+            component_name=component_name,
+            component_reference=component_reference,
+            unique_name=settings.unique_name,
+            namespace=namespace,
+            cluster=cluster,
+            project_name=project_name,
+            service_port=variables.get("service_port"),
+            output_dir=full_output_dir,
+            created_files=created_files,
         )
 
         await self._emit_component_pvcs(
@@ -773,7 +920,10 @@ class ApplicationManifests:
         # the database console and jobs.
         image_url, image_pull_policy = resolve_image(image_url, component.get("imagePullPolicy", "Always"))
 
-        storage_configs = self._host._project_file_handler.extract_component_storage(project_data, component_reference)
+        # The EFFECTIVE size per volume, so the PVC and the sizeLimit both get what this
+        # deployment is actually allowed: the resolver applies the component's size, this
+        # deployment's override and the approval each needs (catalog/shared/storage_size.py).
+        storage_configs = resolve_component_storage(project_data, deployment_name, component_reference)
 
         publish_on_web = self._host._project_file_handler.extract_component_publish_on_web(
             project_data, component_reference
@@ -816,12 +966,20 @@ class ApplicationManifests:
         # image `disabled` always wins). `waking` keeps the app at 1 so it cold-starts
         # while the waker still serves the loading page. Applies to every component,
         # endpoint or not.
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
         from opi.services.catalog.sleep_mode import state as sleep_mode_state
 
         sleep_state = sleep_mode_state.read(project_data, deployment_name).state
         is_sleeping = sleep_state == sleep_mode_state.STATE_SLEEPING
-        replicas = 0 if (is_disabled or is_sleeping) else 1
-        if is_disabled:
+        # Switched off outranks both: it holds every component at zero whatever the sleep
+        # state says and whatever a rollout brings, until somebody switches it back on.
+        is_switched_off = is_shut_down(project_data, deployment_name)
+        replicas = 0 if (is_disabled or is_sleeping or is_switched_off) else 1
+        if is_switched_off:
+            logger.info(
+                f"Deployment '{deployment_name}' is switched off, setting component '{component_name}' replicas=0"
+            )
+        elif is_disabled:
             logger.info(f"Component '{component_name}' is disabled (reason: {disabled_reason}), setting replicas=0")
         elif is_sleeping:
             logger.info(f"Deployment '{deployment_name}' is sleeping, setting component '{component_name}' replicas=0")
@@ -1218,11 +1376,13 @@ class ApplicationManifests:
         root_component_name: str | None,
         output_dir: str,
         created_files: list[str],
+        listeners: ListenerSetBuilder | None,
     ) -> None:
-        """Render this component's Deployment, Service, ingresses and VerticalPodAutoscaler.
+        """Render this component's Deployment, Service, routes and VerticalPodAutoscaler.
 
-        Every template but the ingress renders once; the ingress renders per publication
-        path, plus a root and a bare-domain ingress where the layout asks for them.
+        Every template but the publication renders once; the publication renders per path,
+        plus a root and a bare-domain one where the layout asks for them. ``listeners`` is
+        None in ingress routing and the ListenerSet collector in gateway routing.
         """
         # tenant-baseline-network-policy.yaml.jinja is deliberately absent here: it is
         # rendered once per deployment, in _emit_tenant_baseline_policy.
@@ -1263,9 +1423,9 @@ class ApplicationManifests:
                     deployment_name=deployment_name,
                     namespace=namespace,
                     cluster=cluster,
-                    manifest_path=manifest_path,
                     output_dir=output_dir,
                     created_files=created_files,
+                    listeners=listeners,
                 )
                 self._emit_root_ingress(
                     project_data,
@@ -1274,10 +1434,10 @@ class ApplicationManifests:
                     component_name=component_name,
                     deployment_name=deployment_name,
                     cluster=cluster,
-                    manifest_path=manifest_path,
                     output_dir=output_dir,
                     created_files=created_files,
                     root_component_name=root_component_name,
+                    listeners=listeners,
                 )
                 self._emit_bare_domain_ingress(
                     project_data,
@@ -1286,9 +1446,9 @@ class ApplicationManifests:
                     component_name=component_name,
                     deployment_name=deployment_name,
                     cluster=cluster,
-                    manifest_path=manifest_path,
                     output_dir=output_dir,
                     created_files=created_files,
+                    listeners=listeners,
                 )
 
             else:
@@ -1317,31 +1477,23 @@ class ApplicationManifests:
         deployment_name: str,
         namespace: str,
         cluster: str,
-        manifest_path: str,
         output_dir: str,
         created_files: list[str],
+        listeners: ListenerSetBuilder | None,
     ) -> None:
-        """One ingress per publication path, for every hostname this component answers on.
+        """One publication per path, for every hostname this component answers on.
 
         The TLS mode decides who issues the certificate: ``passthrough`` leaves it to the
         pod, ``provided`` renders the customer's own certificate as a Secret, and otherwise
-        cert-manager issues it.
+        cert-manager issues it. In gateway routing the same matrix yields an HTTPRoute or a
+        TLSRoute plus a listener in the deployment's ListenerSet.
         """
-        manifest_name = "ingress"
-        manifest_file = "ingress.yaml.jinja"
         for ingress_base_name, ingress_hostname in settings.ingress_map.items():
             for path_config in settings.component_paths:
                 path_value = path_config["match"] or "/"
                 rewrite_value = path_config.get("rewrite")
 
                 ingress_name = generate_ingress_name_from_path(ingress_base_name, path_value)
-
-                if path_value == "/" or not path_value:
-                    unique_manifest_name = generate_manifest_name(component_name, manifest_name)
-                else:
-                    path_suffix = path_value.lstrip("/").replace("/", "").lower()
-                    unique_manifest_name = generate_manifest_name(component_name, f"{manifest_name}-{path_suffix}")
-
                 ingress_variables = variables.copy()
 
                 # Resolve the publish-on-web TLS mode for this component.
@@ -1427,8 +1579,29 @@ class ApplicationManifests:
                     }
                 )
 
+                # The Secret of the root path: the listener is per hostname, so the path
+                # suffix has no place in the certificate it serves.
+                publication = publication_for(
+                    listeners,
+                    PublicationRequest(
+                        cluster=cluster,
+                        hostname=ingress_hostname,
+                        tls_secret_name=generate_tls_secret_name(
+                            generate_ingress_name_from_path(ingress_base_name, "/")
+                        ),
+                        issuer_name=ingress_issuer_name,
+                        cluster_issuer=ingress_cluster_issuer,
+                        provided_tls_secret=provided_tls_secret_name,
+                        passthrough=ingress_passthrough,
+                    ),
+                )
+                ingress_variables["parent"] = publication.parent
+                unique_manifest_name = generate_manifest_name(
+                    component_name, _path_manifest_type(publication.manifest_type, path_value)
+                )
+
                 manifest_file_path = self._host._manifest_generator.create_manifest_file(
-                    template_path=manifest_path,
+                    template_path=os.path.join(MANIFEST_TEMPLATES_DIR, publication.template),
                     values=ingress_variables,
                     output_dir=output_dir,
                     output_filename=unique_manifest_name,
@@ -1436,7 +1609,7 @@ class ApplicationManifests:
                 )
                 created_files.append(f"{unique_manifest_name}.yaml")
                 logger.info(
-                    f"Successfully created {manifest_file} manifest for {ingress_hostname}{path_value}: {manifest_file_path}"
+                    f"Successfully created {publication.template} for {ingress_hostname}{path_value}: {manifest_file_path}"
                 )
 
     def _emit_root_ingress(
@@ -1448,10 +1621,10 @@ class ApplicationManifests:
         component_name: str,
         deployment_name: str,
         cluster: str,
-        manifest_path: str,
         output_dir: str,
         created_files: list[str],
         root_component_name: str | None,
+        listeners: ListenerSetBuilder | None,
     ) -> None:
         """The root address ``subdomain.base-domain`` of a dotted component-per-subdomain layout.
 
@@ -1481,7 +1654,6 @@ class ApplicationManifests:
         ):
             root_hostname = generate_root_hostname(settings.subdomain, settings.base_domain)
             root_ingress_name = f"{deployment_name}-root"
-            root_manifest_name = generate_manifest_name(component_name, "ingress-root")
 
             root_ingress_variables = variables.copy()
 
@@ -1500,8 +1672,21 @@ class ApplicationManifests:
                 }
             )
 
+            publication = publication_for(
+                listeners,
+                PublicationRequest(
+                    cluster=cluster,
+                    hostname=root_hostname,
+                    tls_secret_name=generate_tls_secret_name(root_ingress_name),
+                    issuer_name=root_issuer_name,
+                    cluster_issuer=root_cluster_issuer,
+                ),
+            )
+            root_ingress_variables["parent"] = publication.parent
+            root_manifest_name = generate_manifest_name(component_name, f"{publication.manifest_type}-root")
+
             root_manifest_file_path = self._host._manifest_generator.create_manifest_file(
-                template_path=manifest_path,
+                template_path=os.path.join(MANIFEST_TEMPLATES_DIR, publication.template),
                 values=root_ingress_variables,
                 output_dir=output_dir,
                 output_filename=root_manifest_name,
@@ -1518,14 +1703,12 @@ class ApplicationManifests:
             if previous_dep:
                 old_root = get_domain_setting(previous_dep, DomainSetting.ROOT_COMPONENT)
                 if old_root and old_root != root_component_name:
-                    old_manifest = f"{generate_manifest_name(old_root, 'ingress-root')}.yaml"
-                    old_manifest_path = os.path.join(output_dir, old_manifest)
-                    if os.path.exists(old_manifest_path):
-                        os.remove(old_manifest_path)
-                        logger.info(
-                            f"Removed stale root ingress manifest '{old_manifest}' "
-                            f"(root-component changed from '{old_root}' to '{root_component_name}')"
-                        )
+                    _remove_stale_route_manifests(
+                        output_dir,
+                        old_root,
+                        "root",
+                        f"root-component changed from '{old_root}' to '{root_component_name}'",
+                    )
 
     def _emit_bare_domain_ingress(
         self,
@@ -1536,9 +1719,9 @@ class ApplicationManifests:
         component_name: str,
         deployment_name: str,
         cluster: str,
-        manifest_path: str,
         output_dir: str,
         created_files: list[str],
+        listeners: ListenerSetBuilder | None,
     ) -> None:
         """The apex address of the project's own domain, for the component that serves it."""
         # Create bare domain ingress for expose-component-on-bare-domain mode.
@@ -1555,7 +1738,6 @@ class ApplicationManifests:
             validate_bare_domain_allowed(settings.base_domain, get_supported_base_domains(cluster), project_data)
             bare_hostname = generate_bare_domain_hostname(settings.base_domain)
             bare_ingress_name = f"{deployment_name}-bare-domain"
-            bare_manifest_name = generate_manifest_name(component_name, "ingress-bare-domain")
 
             bare_ingress_variables = variables.copy()
 
@@ -1574,8 +1756,21 @@ class ApplicationManifests:
                 }
             )
 
+            publication = publication_for(
+                listeners,
+                PublicationRequest(
+                    cluster=cluster,
+                    hostname=bare_hostname,
+                    tls_secret_name=generate_tls_secret_name(bare_ingress_name),
+                    issuer_name=bare_issuer_name,
+                    cluster_issuer=bare_cluster_issuer,
+                ),
+            )
+            bare_ingress_variables["parent"] = publication.parent
+            bare_manifest_name = generate_manifest_name(component_name, f"{publication.manifest_type}-bare-domain")
+
             bare_manifest_file_path = self._host._manifest_generator.create_manifest_file(
-                template_path=manifest_path,
+                template_path=os.path.join(MANIFEST_TEMPLATES_DIR, publication.template),
                 values=bare_ingress_variables,
                 output_dir=output_dir,
                 output_filename=bare_manifest_name,
@@ -1594,14 +1789,13 @@ class ApplicationManifests:
             if previous_dep:
                 old_bare = get_domain_setting(previous_dep, DomainSetting.BARE_DOMAIN_COMPONENT)
                 if old_bare and old_bare != settings.expose_on_bare_domain:
-                    old_manifest = f"{generate_manifest_name(old_bare, 'ingress-bare-domain')}.yaml"
-                    old_manifest_path = os.path.join(output_dir, old_manifest)
-                    if os.path.exists(old_manifest_path):
-                        os.remove(old_manifest_path)
-                        logger.info(
-                            f"Removed stale bare domain ingress manifest '{old_manifest}' "
-                            f"(expose-component-on-bare-domain changed from '{old_bare}' to '{settings.expose_on_bare_domain}')"
-                        )
+                    _remove_stale_route_manifests(
+                        output_dir,
+                        old_bare,
+                        "bare-domain",
+                        f"expose-component-on-bare-domain changed from '{old_bare}' "
+                        f"to '{settings.expose_on_bare_domain}'",
+                    )
 
     async def _emit_component_pvcs(
         self,

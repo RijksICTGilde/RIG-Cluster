@@ -2,7 +2,7 @@
 
 The page names the action by key, and this module turns that key plus the project's own data
 into the POST target, or into nothing at all. An endpoint carried in the request would be an
-open POST target, and one of these six endpoints deletes an entire project. A target that is
+open POST target, and one of these seven endpoints deletes an entire project. A target that is
 not a real deployment, component or attachment of this project never produces an action.
 """
 
@@ -23,6 +23,7 @@ from opi.services.project_file_handler import (
 #: Confirmation button appearance per kind of action.
 _DELETE_BUTTON = {"label": "Verwijderen", "icon": "verwijderen", "kind": "warning"}
 _REFRESH_BUTTON = {"label": "Herverwerken", "icon": "refresh", "kind": "primary"}
+_RESTART_BUTTON = {"label": "Herstarten", "icon": "refresh", "kind": "warning"}
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,43 @@ def _display_name(project_name: str, project_data: dict[str, Any]) -> str:
 
 def _names(entries: Any) -> list[str]:  # noqa: ANN401  # a project-file value
     return [e.get("name") for e in entries or [] if isinstance(e, dict) and e.get("name")]
+
+
+#: The actions on one deployment, with the path they POST to and what the dialog asks. In
+#: a table and not in a chain of ifs: they differ in nothing but these three strings.
+_DEPLOYMENT_ACTIONS = {
+    "refresh-deployment": (
+        "refresh",
+        'Weet je zeker dat je deployment "{target}" wilt herverwerken? '
+        "Dit synchroniseert alle onderdelen van deze deployment.",
+        _REFRESH_BUTTON,
+    ),
+    "delete-deployment": (
+        "delete-deployment",
+        'Weet je zeker dat je deployment "{target}" wilt verwijderen? '
+        "Dit verwijdert alle bijbehorende Kubernetes resources en ArgoCD configuratie.",
+        _DELETE_BUTTON,
+    ),
+    "restart-deployment": (
+        "restart-deployment",
+        'Weet je zeker dat je deployment "{target}" wilt herstarten? '
+        "De pods worden vervangen, dus de applicatie is even onderbroken. Er verandert niets in Git.",
+        _RESTART_BUTTON,
+    ),
+}
+
+_DEPLOYMENT_ACTION_KEYS = tuple(_DEPLOYMENT_ACTIONS)
+
+
+def _deployment_action(action_key: str, project_path: str, target: str) -> ProjectAction:
+    """The action with this key on deployment ``target``, which this project really has."""
+    segment, message, button = _DEPLOYMENT_ACTIONS[action_key]
+    return ProjectAction(
+        key=action_key,
+        endpoint=f"/projects/{project_path}/{segment}/{quote(target, safe='')}",
+        message=message.format(target=target),
+        **button,
+    )
 
 
 def build_project_action(
@@ -99,29 +137,10 @@ def build_project_action(
             **_DELETE_BUTTON,
         )
 
-    if action_key in ("refresh-deployment", "delete-deployment"):
+    if action_key in _DEPLOYMENT_ACTION_KEYS:
         if not target or target not in _names(project_data.get("deployments")):
             return None
-        deployment_path = quote(target, safe="")
-        if action_key == "refresh-deployment":
-            return ProjectAction(
-                key=action_key,
-                endpoint=f"/projects/{project_path}/refresh/{deployment_path}",
-                message=(
-                    f'Weet je zeker dat je deployment "{target}" wilt herverwerken? '
-                    "Dit synchroniseert alle onderdelen van deze deployment."
-                ),
-                **_REFRESH_BUTTON,
-            )
-        return ProjectAction(
-            key=action_key,
-            endpoint=f"/projects/{project_path}/delete-deployment/{deployment_path}",
-            message=(
-                f'Weet je zeker dat je deployment "{target}" wilt verwijderen? '
-                "Dit verwijdert alle bijbehorende Kubernetes resources en ArgoCD configuratie."
-            ),
-            **_DELETE_BUTTON,
-        )
+        return _deployment_action(action_key, project_path, target)
 
     if action_key == "delete-component":
         if not target or target not in _names(project_data.get("components")):

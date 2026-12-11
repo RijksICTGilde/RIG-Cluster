@@ -71,13 +71,38 @@ def store():
 
 @pytest.fixture(autouse=True)
 def created_task():
-    with patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
+    with patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
         yield mock
+
+
+@pytest.fixture(autouse=True)
+def saved(store):
+    """The write boundary: since RC-530 the delete writes in the request itself.
+
+    Reads the same project the route's existence check reads, so a test seeds one state.
+    """
+    import copy
+
+    writes: list[dict] = []
+
+    async def _save(data: dict, _message: str, **_kw: object) -> None:
+        writes.append(copy.deepcopy(data))
+
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(store.get.return_value.data))
+    manager.save_and_commit_project = AsyncMock(side_effect=_save)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+    ):
+        yield writes
 
 
 class TestTheRouteExists:
     def test_delete_sits_next_to_the_patch_on_the_same_path(self, client, store) -> None:
-        # The whole point of the shape: one resource, addressed one way, several verbs.
+        """One resource, addressed one way, several verbs. Both answer 202 with the rollout
+        task, also here where no deployment references 'web' and the round stays empty."""
         assert client.delete(ITEM_URL, headers=HEADERS).status_code == 202
         assert client.patch(ITEM_URL, headers=HEADERS, json={"image": "nginx:1"}).status_code == 202
 
@@ -89,12 +114,22 @@ class TestTheRouteExists:
         assert client.delete(ITEM_URL, headers={"X-API-Key": "nope"}).status_code == 401
         created_task.assert_not_awaited()
 
-    def test_it_runs_as_a_task(self, client, store, created_task) -> None:
-        response = client.delete(ITEM_URL, headers=HEADERS)
+    def test_the_rollout_runs_as_a_task(self, client, store, created_task, saved) -> None:
+        # A component a deployment really deploys: taking it out leaves that deployment a
+        # round to make, so there is a task to follow.
+        project = {
+            "name": "demo",
+            "components": [{"name": "web"}],
+            "deployments": [{"name": "staging", "components": [{"reference": "web"}]}],
+        }
+        store.get.return_value = _project_data(project)
 
+        response = client.delete(f"{ITEM_URL}?confirm_in_use=true", headers=HEADERS)
+
+        assert response.status_code == 202, response.text
         assert response.json()["task_id"] == "t-1"
-        assert created_task.await_args.kwargs["task_type"] == "delete_component"
-        assert created_task.await_args.kwargs["payload"]["component_name"] == "web"
+        assert created_task.await_args.kwargs["task_type"] == "rollout_project"
+        assert not any(c["name"] == "web" for c in saved[-1]["components"])
 
 
 class TestWhatIsNotThere:
@@ -140,7 +175,7 @@ class TestAComponentInUse:
         assert [u["label"] for u in detail["used_by"]] == ["component 'worker'", "deployment 'staging'"]
         assert "confirm_in_use" in detail["detail"]
 
-    def test_the_confirmation_lets_it_through(self, client, store, created_task) -> None:
+    def test_the_confirmation_lets_it_through(self, client, store, created_task, saved) -> None:
         project = {
             "name": "demo",
             "components": [{"name": "web"}],
@@ -150,15 +185,23 @@ class TestAComponentInUse:
 
         response = client.delete(f"{ITEM_URL}?confirm_in_use=true", headers=HEADERS)
 
-        assert response.status_code == 202
-        assert created_task.await_args.kwargs["payload"]["confirm_in_use"] is True
+        assert response.status_code == 202, response.text
+        # The references go with the definition in one write: half a deletion would leave
+        # a deployment pointing at a component that is no longer there.
+        assert not any(c["name"] == "web" for c in saved[-1]["components"])
+        assert saved[-1]["deployments"][0]["components"] == []
 
-    def test_without_the_flag_the_payload_says_so(self, client, store, created_task) -> None:
-        """It travels as what the caller stated, so the write layer decides on the same
-        fact rather than on a default it invented."""
-        client.delete(ITEM_URL, headers=HEADERS)
+    def test_without_the_flag_nothing_is_written(self, client, store, saved) -> None:
+        """The refusal is the default, and a refusal writes nothing at all."""
+        project = {
+            "name": "demo",
+            "components": [{"name": "web"}],
+            "deployments": [{"name": "staging", "components": [{"reference": "web"}]}],
+        }
+        store.get.return_value = _project_data(project)
 
-        assert created_task.await_args.kwargs["payload"]["confirm_in_use"] is False
+        assert client.delete(ITEM_URL, headers=HEADERS).status_code == 409
+        assert not saved
 
 
 class TestAComponentAWebAddressIsBuiltAround:

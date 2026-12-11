@@ -10,21 +10,14 @@ Hoe een nieuwe versie van de operations-manager (OPI) of van de CMP-sidecar van 
 | Staging | `odcn-staging` | `odcn-rig-production` | `rig-staging-operations` | `staging` |
 | Productie | `odcn-production` | `odcn-rig-production` | `rig-prd-operations` | `main` |
 
-Staging en productie draaien op hetzelfde fysieke ODCN-cluster, in een andere tenant, met dezelfde context. Het verschil zit in `CLUSTER_TYPE`: dat kiest `.env-taskfile-<cluster>`, en daarmee de namespace, de AGE-sleutel en de secrets-repo.
+Staging en productie draaien op hetzelfde fysieke ODCN-cluster, in een andere tenant, met dezelfde context. Het verschil zit in `CLUSTER_TYPE`: dat kiest `.env-taskfile-<cluster>`, en daarmee de namespace, de AGE-sleutel, de secrets-repo en de context die de taken meegeven (`KUBE_CONTEXT`).
 
 ## Spelregels
 
 - **Bouw en deploy vanuit `main` in de gewone checkout** (`~/IdeaProjects/RIG-Cluster`), schoon en gepusht. Geen worktree of clone voor een OPI-release: dan klopt het branchlabel in de voettekst niet en moet je sleutels kopiëren. Loopt de checkout achter of is hij dirty, zoek dan eerst uit waarom.
 - **Geef altijd `CLUSTER_TYPE=<cluster>` mee.** De taken weigeren als de geladen configuratie bij een ander cluster hoort.
-- **Zet de kubectl-context vast.** `deploy-operations-manager` en `bootstrap-argo-system` gebruiken de huidige context, en de gedeelde `~/.kube/config` kan door een andere sessie van context wisselen. Werk met een eigen kopie, en maak die aan het begin van elke reeks opnieuw, want het token in de kubeconfig roteert:
-
-  ```bash
-  install -m 600 ~/.kube/config /tmp/kubeconfig-odcn
-  KUBECONFIG=/tmp/kubeconfig-odcn kubectl config use-context odcn-rig-production
-  export KUBECONFIG=/tmp/kubeconfig-odcn
-  ```
-
-  Doe `use-context` nooit op de gedeelde `~/.kube/config`.
+- **De context hoef je niet meer vast te zetten.** Elke taak geeft zijn context mee (`kubectl --context <context>`), uit `KUBE_CONTEXT` in `.env-taskfile-<cluster>`. Je huidige context mag dus van een andere sessie wisselen, en `kubectl config use-context` op de gedeelde `~/.kube/config` hoort nergens meer bij een uitrol. Staat de context niet in je kubeconfig, dan stopt de taak daarop.
+- **Een taak die naar productie of staging schrijft, vraagt een bevestiging.** De grendel toetst eerst dat je account in de doelnamespace mag (`kubectl auth can-i`, en op staging de groep `rig-staging-admin-group`), toont context en namespace, en vraagt dan om het woord `productie` of `staging`. Onbeheerd draaien gaat met `PRODUCTION_CONFIRM=productie` of `STAGING_CONFIRM=staging` in de omgeving. Binnen een reeks wordt er eenmaal gevraagd; de publicatietaken (`publish-*`) schrijven niet naar een cluster en vallen erbuiten.
 - **Productie gaat altijd eerst langs staging**, en een uitrol naar productie is een besluit van een mens.
 - **De publicatietaken vragen interactief om bevestiging** (`Continue with publishing? [y/N]`). Een agent beantwoordt die alleen als er om de uitrol gevraagd is, met `printf 'y\n' | task ...`.
 
@@ -38,9 +31,13 @@ CLUSTER_TYPE=odcn-staging OVERLAY=odcn-staging task publish-operations-manager
 
 Bouwt `linux/amd64` en `linux/arm64`, pusht de CalVer-tag (plus `latest`) naar GHCR en pint de overlay van `OVERLAY` (standaard `odcn-production`) op tag plus digest. Alleen die ene overlay verandert; elk cluster heeft zijn eigen OPI-pin.
 
-### 2. De env-secret nalopen
+### 2. De env-secret
 
-`publish-operations-manager` en `deploy-operations-manager` versleutelen allebei de env-secret opnieuw: voor staging in `../zad-staging-secrets`, voor productie in RIG-Cluster zelf (`bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/operations-manager-env-secrets.yaml`). Loop dit dus na elke publish en na elke deploy na. SOPS versleutelt dan opnieuw, ook als de inhoud gelijk is, en een dirty secrets-repo laat de volgende publish of deploy weigeren. Vergelijk de ontsleutelde inhoud met `HEAD`: is die gelijk, zet het bestand dan terug met `git checkout`. Verschilt hij, dan is er echt iets veranderd en hoort dat in een eigen commit in die repo.
+`publish-operations-manager` en `deploy-operations-manager` maken allebei de env-secret aan uit `operations-manager/python/.env.<cluster>.secrets`: voor staging in `../zad-staging-secrets`, voor productie in RIG-Cluster zelf (`bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/operations-manager-env-secrets.yaml`). Dat `.env`-bestand is de enige bron.
+
+Is de inhoud gelijk aan het bestaande secret, dan blijft dat bestand ongemoeid (`env-secret ongewijzigd`) en blijft de secrets-repo schoon. Verschilt hij, dan noemt de taak de sleutelnamen die erbij komen, verdwijnen of veranderen, nooit de waarden, en versleutelt hij opnieuw.
+
+Is het secret buiten het `.env`-bestand om gewijzigd, bijvoorbeeld met `sops set`, dan stopt de taak met de betrokken sleutelnamen. Zet die waarde dan in het `.env`-bestand. Wil je de handmatige wijziging juist weggooien, draai dan opnieuw met `FORCE_ENV_SECRET=true`: het secret krijgt dan de waarde uit het `.env`-bestand.
 
 ### 3. De pin committen en deployen
 

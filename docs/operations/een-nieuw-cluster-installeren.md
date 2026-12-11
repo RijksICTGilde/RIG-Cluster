@@ -69,8 +69,10 @@ mappenlijst.
 ### Laag 3 — de taakketen (`Taskfile.yaml` en `.env-taskfile-*`)
 
 - `.env-taskfile-odcn-production` en `.env-taskfile-sandboxed-local`.
-  Elk zet `CLUSTER_TYPE`, `KIND_CLUSTER_NAME`, `RIG_NAMESPACE`,
-  `INFRASTRUCTURE_CLUSTER_FOLDER` en `BOOTSTRAP_CLUSTER_FOLDER`.
+  Elk zet `CLUSTER_TYPE`, `KIND_CLUSTER_NAME`, `KUBE_CONTEXT`, `RIG_NAMESPACE`,
+  `INFRASTRUCTURE_CLUSTER_FOLDER` en `BOOTSTRAP_CLUSTER_FOLDER`. Zonder `KUBE_CONTEXT` weet
+  geen enkele clustertaak met welk cluster hij praat; een toets in
+  `test_taskfile_clusterconfiguratie.py` eist hem per clusterbestand.
   **Valkuil:** ODCN gebruikt twee verschillende mapnamen — `INFRASTRUCTURE_CLUSTER_FOLDER=odcn`
   maar `BOOTSTRAP_CLUSTER_FOLDER=odcn-production`. Wie voor fundament één naam aanneemt, krijgt
   een kustomize-build die naar een niet-bestaande map wijst.
@@ -97,7 +99,7 @@ Dit hoeft alleen beantwoord te worden voor fundament; de code leest het al via e
 | `ingress_postfix` | `cluster_config.py:131` | `.rig.prd1.gn2.quattro.rijksapps.nl` | een defaultzone die de ingresscontroller serveert |
 | `namespace_prefix` / `namespace` / `argo_namespace` | `:132`, `:133`, `:134` | `rig-prd-` / `rig-prd-operations` | naamgevingsafspraak met het platformteam |
 | `keycloak_discovery_url` | `:135` | `https://keycloak.rijksapp.nl` | zie 3.6 (één Keycloak of twee) |
-| `database_server` / `minio_host` / `minio_port` / `redis_server` | `:136`-`:139` | `*.rig-prd-operations.svc.cluster.local` | de platformdiensten in dát cluster |
+| `postgres_servers` / `minio_host` / `minio_port` / `redis_server` | `:136`-`:139` | `*.rig-prd-operations.svc.cluster.local` | de platformdiensten in dát cluster; `postgres_servers` is een entry per PostgreSQL-major-versie, zie `features/postgresql-versie-kiezen.md` |
 | `backup_namespace` | `:140` | `rig-prd-backup` | waar de back-updoelbestemming landt |
 | `database_operator_namespace` | `:142` | `cnpg-system` | waar CloudNativePG draait (NetworkPolicy laat die ingress toe) |
 | `ingress_controller_selector` | `:143`-`:148` | ns `openshift-ingress`, podlabel `ingresscontroller.operator.openshift.io/deployment-ingresscontroller: rig` | de NetworkPolicy moet de juiste router kunnen aanwijzen |
@@ -261,7 +263,8 @@ nergens teruggegeven, hij staat als voorbeeldpayload in de endpointbeschrijving 
 de OpenAPI-spec en de API-documentatie terecht.
 
 **Oordeel: blijft staan, hooguit kosmetisch.** Een docstring kan geen `settings.REGISTRY_URL`
-lezen, dus "naar configuratie" is hier niet van toepassing. Wat wel kan: het voorbeeld
+lezen, dus "naar configuratie" is hier niet van toepassing. (Sinds RC-530 is die route weg:
+de v1-API is opgeheven.) Wat wel kan: het voorbeeld
 neutraler schrijven (`registry.example.internal/<org>`), zodat een fundament-lezer de
 ODCN-mirror niet voor de standaardwaarde aanziet. Lage prioriteit — het beïnvloedt geen enkel
 gegenereerd manifest en geen enkel antwoord. *Optioneel, bij het volgende docs-rondje.*

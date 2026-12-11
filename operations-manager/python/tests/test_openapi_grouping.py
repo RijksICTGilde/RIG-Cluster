@@ -120,3 +120,26 @@ class TestEveryServiceOperationExplainsItself:
         # configuring at component level selects the service at project level.
         key = "PUT /api/v2/projects/{project_name}/services/health-check/config/component/{component_name}"
         assert "selects it at project level" in service_operations[key]["description"]
+
+
+class TestADocumentedResponseIsOneTheRouteCanGive:
+    """A write route answers 202 only, so the spec may not also offer a 200 (RC-530, B7).
+
+    FastAPI documents its own ``status_code`` as the success response, and that default is
+    200. Taking the 200 entry out of ``responses`` therefore does not remove it from the
+    spec: it leaves a ``200`` with an empty schema next to the 202 that really happens, and
+    a generated client gets an untyped branch it can never reach. The route has to declare
+    ``status_code=202`` for the spec to say what the route does.
+    """
+
+    def test_no_operation_offers_an_unreachable_200_next_to_its_202(self, operations) -> None:
+        offenders = []
+        for path, method, operation in operations:
+            responses = operation.get("responses", {})
+            if "202" not in responses or "200" not in responses:
+                continue
+            schema = responses["200"].get("content", {}).get("application/json", {}).get("schema")
+            if schema == {}:
+                offenders.append(f"{method.upper()} {path}")
+
+        assert offenders == [], f"declare status_code=202 on: {sorted(offenders)}"

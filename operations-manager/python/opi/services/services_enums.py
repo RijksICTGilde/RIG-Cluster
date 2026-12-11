@@ -10,6 +10,8 @@ class ServiceType(Enum):
     AUTHORIZATION_WALL = "authorization-wall"
     METRICS_SCRAPER = "metrics-scraper"
     HEALTH_CHECK = "health-check"
+    # nginx + ModSecurity + the OWASP Core Rule Set as a sidecar in front of the pod
+    WEB_APPLICATION_FIREWALL = "web-application-firewall"
 
     # Storage services
     PERSISTENT_STORAGE = "persistent-storage"
@@ -58,6 +60,10 @@ class ServiceType(Enum):
     # state of a running deployment means, weighing what other services report about it.
     DEPLOYMENT_HEALTH = "deployment-health"
 
+    # Deployment shutdown: platform-owned system service that switches one deployment off
+    # on purpose and back on, with the reason recorded (not user-selectable).
+    DEPLOYMENT_SHUTDOWN = "deployment-shutdown"
+
     # Cross-domain network access: allow this project's pods to reach, and be reached by,
     # named deployments/components of other projects on explicit ports (NetworkPolicy).
     CROSS_DOMAIN_ACCESS = "cross-domain-access"
@@ -66,6 +72,11 @@ class ServiceType(Enum):
     # inside the cluster by the vlam project's internal proxy. Only exists on a cluster
     # whose configuration names a VLAM endpoint.
     VLAM = "vlam"
+
+    # A password vault per project, in OpenBao: project members manage the secrets through
+    # its own UI, and the pods of a deployment read the keys they named as files. Only
+    # exists on a cluster whose configuration names an OpenBao.
+    VAULT = "vault"
 
     # A component's own environment variables and its alias map. System services: every
     # component has them, so they are never in the picker and never in the services list.
@@ -90,7 +101,7 @@ class CleanupStrategy(Enum):
 class ManagerKey(Enum):
     """The manager a service delegates server-side cleanup to (``cleanup_manager_key``).
 
-    A closed set resolved by ``DeleteProjectManager._get_manager_for_service``; an enum
+    A closed set resolved by ``ProjectManager.get_manager``; an enum
     turns a typo into a pyright error instead of a runtime failure mid-teardown.
     """
 
@@ -101,6 +112,7 @@ class ManagerKey(Enum):
     KEYCLOAK = "keycloak"
     PVC = "pvc"
     MAIL = "mail"
+    VAULT = "vault"
 
 
 class ServiceKind(Enum):
@@ -126,6 +138,8 @@ class HookLevel(Enum):
     PROJECT = "project"
     DEPLOYMENT = "deployment"
     COMPONENT = "component"
+    #: The cluster this OPI manages: an event that fires once, for no project at all.
+    CLUSTER = "cluster"
 
 
 class ActionEvent(Enum):
@@ -153,10 +167,16 @@ class ActionEvent(Enum):
     exception. Without it every state needs its own ``if`` in ``project_manager``, which
     is how a component disabled for anything other than an image-pull error stayed
     switched off after its image was fixed (RC-37).
+
+    ``PLATFORM_STARTUP`` is the one event that belongs to no project: it fires when OPI
+    starts, for the cluster it manages, so a service can install the platform side of
+    itself (RC-556). There is no ``project_data``, so the no-commit rule above has nothing
+    to apply to; a handler still writes no project file.
     """
 
     AFTER_SYNC = "after-sync"
     REDEPLOY = "redeploy"
+    PLATFORM_STARTUP = "platform-startup"
 
     @property
     def level(self) -> HookLevel:
@@ -202,6 +222,7 @@ ServiceEvent = ActionEvent | UIEvent
 _EVENT_LEVELS: dict[ServiceEvent, HookLevel] = {
     ActionEvent.AFTER_SYNC: HookLevel.DEPLOYMENT,
     ActionEvent.REDEPLOY: HookLevel.COMPONENT,
+    ActionEvent.PLATFORM_STARTUP: HookLevel.CLUSTER,
     UIEvent.PROJECT_SECTIONS: HookLevel.PROJECT,
     UIEvent.DEPLOYMENT_SECTIONS: HookLevel.DEPLOYMENT,
     UIEvent.DEPLOYMENT_STATE: HookLevel.DEPLOYMENT,

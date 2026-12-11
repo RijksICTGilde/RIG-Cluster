@@ -46,6 +46,8 @@ from pathlib import Path
 
 import pytest
 from opi.generation.manifests import render_template
+from tests.platform_image_fixtures import TEST_IMAGES
+from tests.test_template_injection_sweep import BACKUP_CTX
 
 GOLDEN_DIR = Path(__file__).parent / "golden" / "manifests"
 
@@ -117,6 +119,16 @@ _AUTH_WALL = {
     "cookie_secret_name": "prod-web-oauth2-cookie",
     "banner": None,
 }
+
+# The namespace of default-deny-network-policy below, so the posture gate sees the run
+# pods as isolated, and the production cluster type like the deployment scenarios.
+_RUN_POD_CTX: dict[str, object] = {
+    **BACKUP_CTX,
+    "namespace": "rig-myproject",
+    "cluster": "odcn-production",
+    "service_account_name": "myproject-sa",
+}
+_BACKUP_IMAGE = TEST_IMAGES["rig-backup"]
 
 # Each scenario: (id, template_name, variables). The id is the golden filename stem.
 SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
@@ -297,6 +309,125 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
             "tls_secret_name": "prod-web-tls",
         },
     ),
+    # --- httproute/tlsroute/listenerset.yaml.jinja (gateway routing) -----------
+    (
+        # A hostname in the cluster zone: straight onto the shared listener of the Gateway.
+        "httproute-shared-listener",
+        "httproute.yaml.jinja",
+        {
+            "name": "prod-web",
+            "hostname": "web.example.com",
+            "service_name": "prod-web",
+            "service_port": 8080,
+            "path": "/api",
+            "rewrite": "/",
+            "enable_tls": True,
+            "external_dns_target": "lb.example.com",
+            "parent": {
+                "kind": "Gateway",
+                "name": "rig-gateway",
+                "namespace": "rig-gateway",
+                "section_name": "https",
+            },
+        },
+    ),
+    (
+        # A hostname with a certificate of its own: onto a listener of the project.
+        "httproute-own-listener",
+        "httproute.yaml.jinja",
+        {
+            "name": "prod-web",
+            "hostname": "app.example.nl",
+            "service_name": "prod-web",
+            "service_port": 8080,
+            "path": "/",
+            "enable_tls": True,
+            "parent": {
+                "kind": "ListenerSet",
+                "name": "prod-listeners",
+                "namespace": None,
+                "section_name": "app-example-nl",
+            },
+        },
+    ),
+    (
+        "tlsroute-passthrough",
+        "tlsroute.yaml.jinja",
+        {
+            "name": "prod-web",
+            "hostname": "app.example.nl",
+            "service_name": "prod-web",
+            "service_port": 8443,
+            "parent": {
+                "kind": "ListenerSet",
+                "name": "prod-own-listeners",
+                "namespace": None,
+                "section_name": "app-example-nl",
+            },
+        },
+    ),
+    (
+        # Both sets: cert-manager issues for the one, the customer brought the other.
+        "listenerset-both-sets",
+        "listenerset.yaml.jinja",
+        {
+            "namespace": "rig-myproject",
+            "gateway": {"name": "rig-gateway", "namespace": "rig-gateway"},
+            "listener_sets": [
+                {
+                    "name": "prod-listeners",
+                    "issuer_name": "letsencrypt-example-nl-prod",
+                    "cluster_issuer": None,
+                    "listeners": [
+                        {
+                            "name": "app-example-nl",
+                            "hostname": "app.example.nl",
+                            "port": 443,
+                            "tls_secret_name": "prod-web-tls",
+                            "passthrough": False,
+                        }
+                    ],
+                },
+                {
+                    "name": "prod-own-listeners",
+                    "issuer_name": None,
+                    "cluster_issuer": None,
+                    "listeners": [
+                        {
+                            "name": "eigen-example-nl",
+                            "hostname": "eigen.example.nl",
+                            "port": 443,
+                            "tls_secret_name": "prod-api-provided-tls",
+                            "passthrough": False,
+                        },
+                        {
+                            "name": "door-example-nl",
+                            "hostname": "door.example.nl",
+                            "port": 443,
+                            "passthrough": True,
+                        },
+                    ],
+                },
+            ],
+        },
+    ),
+    (
+        # The Let's Encrypt Issuer with the gateway solver instead of the ingress solver.
+        "issuer-letsencrypt-gateway",
+        "issuer-letsencrypt.yaml.jinja",
+        {
+            "issuer_name": "letsencrypt-example-nl-prod",
+            "issuer_secret_name": "letsencrypt-example-nl-prod-key",
+            "contact_email": "rig-platform@rijksoverheid.nl",
+            "staging": False,
+            "namespace": "rig-myproject",
+            "gateway": {
+                "name": "rig-gateway",
+                "namespace": "rig-gateway",
+                "http_listener": {"name": "http", "port": 80},
+            },
+        },
+    ),
     # --- pvc.yaml.jinja (persistent-storage) -----------------------------------
     (
         "pvc-persistent",
@@ -319,6 +450,74 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
             "name": "prod-web",
             "namespace": "rig-myproject",
             "project": {"name": "myproject"},
+        },
+    ),
+    # --- default-deny-network-policy.yaml.jinja (namespace-wide) ---------------
+    # The posture gate lints this directory: without it, kube-linter sees no policy
+    # for the workloads above and reports every pod as non-isolated.
+    (
+        "networkpolicy-default-deny",
+        "default-deny-network-policy.yaml.jinja",
+        {"name": "default-deny-network-policy", "namespace": "rig-myproject"},
+    ),
+    # --- run pods (backup, restore, job, db-console) ----------------------------
+    # Not part of the deployment pipeline, but the posture gate lints this directory,
+    # so every pod OPI starts in a tenant namespace belongs here too.
+    *[
+        (
+            template.removesuffix(".yaml.jinja"),
+            template,
+            {**_RUN_POD_CTX, "backup_image": _BACKUP_IMAGE},
+        )
+        for template in (
+            "backup-pod.yaml.jinja",
+            "backup-database-pod.yaml.jinja",
+            "backup-bucket-pod.yaml.jinja",
+            "backup-bucket-mirror-pod.yaml.jinja",
+            "restore-pod.yaml.jinja",
+            "restore-database-pod.yaml.jinja",
+            "restore-bucket-pod.yaml.jinja",
+        )
+    ],
+    (
+        "job-pod",
+        "job-pod.yaml.jinja",
+        {
+            **_RUN_POD_CTX,
+            "name": "job-myproject-prod-ab12",
+            "project": {"name": "myproject"},
+            "extra_labels": {"rig.zad/run": "ab12", "rig.zad/run-kind": "job"},
+            "extra_annotations": {"rig.zad/job-image": "ghcr.io/org/web:1.2.3"},
+            "target_deployment": "prod",
+            "ttl_seconds": 3600,
+            "image": "ghcr.io/org/web:1.2.3",
+            "command": "alembic upgrade head",
+            "db_secret_name": "prod-database",
+        },
+    ),
+    (
+        "db-console-pod",
+        "db-console-pod.yaml.jinja",
+        {
+            **_RUN_POD_CTX,
+            "name": "dbconsole-myproject-prod-abcd1234",
+            "project": {"name": "myproject"},
+            "extra_labels": {"rig.zad/db-console": "abcd1234"},
+            "extra_annotations": {"rig.zad/expires-at": "2026-06-26T22:00:00+00:00"},
+            "target_deployment": "prod",
+            "ttl_seconds": 3600,
+            "tool_image": f"ghcr.io/{TEST_IMAGES['pgweb']}",
+            "application_port": 8081,
+            "tool_args": ["--bind=0.0.0.0", "--listen=8081", "--readonly"],
+            "secret_name": "dbconsole-myproject-prod-abcd1234",
+            "hostname": "dbconsole-abcd1234.example.com",
+            "authorization_wall": {
+                "issuer_url": "https://keycloak.example.com/realms/operations-manager",
+                "client_id": "dbconsole-abcd1234",
+                "keycloak_secret_name": "dbconsole-myproject-prod-abcd1234",
+                "cookie_secret_name": "dbconsole-myproject-prod-abcd1234",
+                "authenticated_emails_configmap": "dbconsole-myproject-prod-abcd1234-emails",
+            },
         },
     ),
 ]

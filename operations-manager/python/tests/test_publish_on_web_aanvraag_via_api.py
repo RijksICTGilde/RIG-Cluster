@@ -32,7 +32,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from opi.api.v2.models import ApprovalNoticeResponse, ApprovalNoticeStatus
-from opi.manager.project.deployment_mutations import DeploymentMutations
 from opi.services.approvals import collect_approval_items, collect_deployment_approval_notices
 from opi.services.catalog.approval import ApprovalStatus
 from opi.services.catalog.base import ConfigLayer
@@ -52,8 +51,9 @@ def _accept_component_references():
     DeploymentMutations, one object further, so an instance stub would silently stop
     reaching it.
     """
-    with patch.object(
-        DeploymentMutations, "_validate_component_references", return_value={"success": True, "error": None}
+    with patch(
+        "opi.manager.project.deployment_mutations.validate_component_references",
+        return_value={"success": True, "error": None},
     ):
         yield
 
@@ -480,7 +480,7 @@ class TestDeStandIsLaterOpTeVragen:
         schemas = client.get("/openapi.json").json()["components"]["schemas"]
 
         assert "approvals" in schemas["DeploymentDetail"]["properties"]
-        assert "approvals" in schemas["ConfigureServiceResult"]["properties"]
+        assert "approvals" in schemas["ServiceConfigWrittenResponse"]["properties"]
         notice = schemas["ApprovalNoticeResponse"]["properties"]
         assert set(notice) >= {"service", "type", "label", "subject", "status", "text"}
         assert notice["status"]["description"]

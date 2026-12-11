@@ -1,0 +1,43 @@
+# De inlogstap praat met twee dingen en met niets anders: de wall komt bij hem binnen, en
+# hij gaat naar OpenBao om een id-token in te wisselen. podSelector + policyTypes maakt de
+# pod deny-by-default, dus wat hier niet staat komt er niet door.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-login-access
+  namespace: rig-system
+spec:
+  podSelector:
+    matchLabels:
+      app: openbao-login
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Alleen de wall. Van buiten komt niemand hier rechtstreeks: de ingress zet de wall
+    # ervoor, en deze regel is de tweede laag.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: openbao-wall
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # OpenBao, voor het inwisselen van het token.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200

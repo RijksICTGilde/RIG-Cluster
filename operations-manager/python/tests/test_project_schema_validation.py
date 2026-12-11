@@ -212,6 +212,30 @@ def test_project_name_with_path_traversal_is_rejected() -> None:
         validate_project_schema(project)
 
 
+def test_email_with_path_segments_is_rejected() -> None:
+    """An email address is an OpenBao path segment, so a slash or ``..`` must not pass.
+
+    Without the pattern such an address reaches ``identity/entity/name/<adres>`` and a
+    projectbeheerder picks the path of a call that carries OPI's management token.
+    """
+    project = _valid_project()
+    project["users"][0]["email"] = "a/../../../../sys/policies/acl/zad-evil?q@ex.nl"
+
+    with pytest.raises(ProjectSchemaError) as exc:
+        validate_project_schema(project)
+
+    assert "email" in str(exc.value)
+
+
+def test_ordinary_email_addresses_pass() -> None:
+    """The forms a real address takes stay valid under that pattern."""
+    for email in ("voornaam.achternaam@rijksoverheid.nl", "a_b+tag%x-y@odc-noord.nl"):
+        project = _valid_project()
+        project["users"][0]["email"] = email
+
+        validate_project_schema(project)
+
+
 def test_hostile_role_is_rejected() -> None:
     """A user role outside the allowed enum must be rejected."""
     project = _valid_project()

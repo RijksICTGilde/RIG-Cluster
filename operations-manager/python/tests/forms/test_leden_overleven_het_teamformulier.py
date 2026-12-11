@@ -207,7 +207,7 @@ async def test_het_token_van_het_weggehaalde_lid_legitimeert_niemand(flow_id: st
 #: hij schrijft, want zonder deze twee stappen schuift hij de tokens tussen de rijen.
 FORMULIERWEGEN = {
     "opi/web/router_detail_edit.py": "de bewerkmodaal op de detailpagina (prefill)",
-    "opi/forms/wizard/save.py": "de bewerkmodaal op de detailpagina (opslaan)",
+    "opi/forms/editables/engine.py": "de engine achter elke wijziging (opslaan)",
     "opi/web/router_wizard.py": "de volledige bewerkwizard (prefill en opslaan)",
 }
 

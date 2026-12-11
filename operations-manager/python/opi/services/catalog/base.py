@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from opi.services.catalog.actions import ServiceAction
     from opi.services.catalog.approval import ApprovalSpec
     from opi.services.catalog.config_settings import ConfigSetting
+    from opi.services.incoming_events.declaration import EventSource
     from opi.services.secrets import BaseSecret
     from opi.services.services_enums import ActionEvent, ManagerKey, ServiceEvent, ServiceType, UIEvent
 
@@ -136,11 +137,14 @@ def config_path(layer: ConfigLayer, service: ServiceType, *segments: str) -> str
 #: The REST counterpart of ``_LAYER_PATH_PREFIX``: the path suffix of the generated
 #: config-write route, per layer. Two callers need the same string: the v2 router, which
 #: registers the route, and an error message that tells a caller which request to make
-#: instead. ``DEPLOYMENT_COMPONENT`` is absent on purpose: no write route is generated for it.
+#: instead. ``DEPLOYMENT_COMPONENT`` is in here but is OPT-IN per service
+#: (``Service.config_api_write_layers``): most config on that layer is not a caller's to
+#: write, and user-env-vars may only be written through the step-up window.
 _LAYER_ENDPOINT_SUFFIX: dict[ConfigLayer, str] = {
     ConfigLayer.PROJECT: "/config/project",
     ConfigLayer.COMPONENT: "/config/component/{component_name}",
     ConfigLayer.DEPLOYMENT: "/config/deployment/{deployment_name}",
+    ConfigLayer.DEPLOYMENT_COMPONENT: "/config/deployment/{deployment_name}/component/{component_name}",
 }
 
 
@@ -162,6 +166,21 @@ ServiceConfigData = dict[str, Any] | list[Any]
 
 #: One migration step: takes a config of the previous version and returns it on the version it is stamped with.
 ConfigMigrationStep = Callable[[ServiceConfigData], ServiceConfigData]
+
+
+@dataclass(frozen=True)
+class ConfigWrite:
+    """One config write, as the API received it, for ``Service.validate_config_write``.
+
+    A context object and not five parameters: the write is one thing, and a rule about it
+    needs the project it lands in as much as the body itself.
+    """
+
+    project_data: dict[str, Any]
+    layer: ConfigLayer
+    config: ServiceConfigData
+    component_name: str | None = None
+    deployment_name: str | None = None
 
 
 @dataclass
@@ -187,6 +206,10 @@ class ProvisionContext:
     #: Services (``ServiceType`` values) whose secret has to be replaced this round instead of
     #: reused. Empty on an ordinary round.
     rotate_credentials: frozenset[str] = frozenset()
+    #: Async resolver for a manager by ``ManagerKey``, the same one ``RemovalContext``
+    #: carries. The named managers above are the older shape; a service added since reaches
+    #: its manager through this, so the context stops growing a field per service.
+    get_manager: Any = None
 
 
 @dataclass
@@ -194,7 +217,7 @@ class RemovalContext:
     """Inputs for cleaning up one service removed from one deployment.
 
     Carries the diff-driven removal args plus ``get_manager`` -- an async resolver
-    (``DeleteProjectManager._get_manager_for_service``) so a provider reaches its manager
+    (``ProjectManager.get_manager``) so a provider reaches its manager
     lazily by key. Every manager shares the ``handle_service_removal`` signature.
     """
 
@@ -204,6 +227,19 @@ class RemovalContext:
     project_data: dict[str, Any]
     marked_for_deletion_service: Any
     get_manager: Any  # async callable: (manager_key: str) -> manager
+
+
+@dataclass
+class ProjectRemovalContext:
+    """Inputs for cleaning up what a service owns for a whole PROJECT.
+
+    No deployment: what this cleans up belongs to the project and not to one of its
+    deployments. Same lazy ``get_manager`` as ``RemovalContext``.
+    """
+
+    project_name: str
+    project_data: dict[str, Any]
+    get_manager: Any  # async callable: (manager_key: ManagerKey) -> manager
 
 
 @dataclass
@@ -333,20 +369,39 @@ class SecretFileSpec:
 
 
 @dataclass
+class VolumeMountSpec:
+    """One extra mount a service adds to the APPLICATION container.
+
+    The volume itself comes from the ``volumes`` section of the service's own init or
+    sidecar template; this says where the application sees it.
+    """
+
+    name: str
+    mount_path: str
+    read_only: bool = True
+    #: Which single entry of the volume to mount, instead of the whole volume. For a mount
+    #: inside a directory the pod already gets from elsewhere, such as ``/run/secrets``.
+    sub_path: str | None = None
+
+
+@dataclass
 class ManifestContribution:
     """What a provider adds to a component's manifests.
 
     A declarative description the generic component loop merges into the template
-    context -- the provider never touches the manifest generator itself. Two merge
-    semantics, matching "a service may *add to* and *override* the base manifest":
+    context -- the provider never touches the manifest generator itself. Three merge
+    semantics, matching "a service may *add to*, *override* and *chain in front of* the
+    base manifest":
 
-    * ``env_from_secrets`` / ``sidecars`` are **additive** (the loop extends the base
-      lists, in ``manifest_order``).
+    * ``env_from_secrets`` / ``sidecars`` / ``init_containers`` / ``volume_mounts`` are
+      **additive** (the loop extends the base lists, in ``manifest_order``).
     * ``template_vars`` is an **override** (the loop ``update``s the base template
-      context, so e.g. auth-wall replaces ``service_port`` 8080 -> 4180).
+      context, so e.g. health-check replaces ``probe_scheme`` tcp -> http).
+    * ``front_port`` **chains** (see the field below).
 
-    ``manifest_order`` decides precedence when several providers override the same key
-    (e.g. two proxies chained in front).
+    ``manifest_order`` decides precedence when several providers override the same key.
+    Two proxies chained in front do NOT use that: each declares ``front_port``, and the
+    loop chains them so the inner one keeps the port of the outer one as its upstream.
     """
 
     #: Secret names to append to the pod's ``envFrom`` list, in ``manifest_order``.
@@ -361,8 +416,20 @@ class ManifestContribution:
     template_vars: dict[str, Any] = field(default_factory=dict)
     #: Sidecar names to append to the pod's ``sidecars`` list.
     sidecars: list[str] = field(default_factory=list)
+    #: Init-container names to append to the pod's ``init_containers`` list, in
+    #: ``manifest_order``. Each name points at ``init-<name>.yaml.jinja``, rendered with
+    #: ``section`` the way a sidecar template is, so one template carries the container and
+    #: the volumes it needs.
+    init_containers: list[str] = field(default_factory=list)
+    #: Extra mounts for the application container, in ``manifest_order``. The volume they
+    #: name is declared in the ``volumes`` section of the contributing service's template.
+    volume_mounts: list[VolumeMountSpec] = field(default_factory=list)
     #: SOPS secret manifests this service needs written.
     secret_files: list[SecretFileSpec] = field(default_factory=list)
+    #: The port this sidecar fronts the pod on. The loop records the ``service_port`` it
+    #: found as this sidecar's upstream and moves ``service_port`` here, so several
+    #: fronting sidecars chain in ``manifest_order`` instead of fighting over one key.
+    front_port: int | None = None
 
 
 @dataclass
@@ -539,6 +606,20 @@ class RedeployContext:
 
 
 @dataclass
+class PlatformStartupContext:
+    """Inputs a service needs to install its platform side when OPI starts
+    (``ActionEvent.PLATFORM_STARTUP``).
+
+    The one event without a project: it fires once per boot for the cluster this OPI
+    manages, and only for a service that ``available_on_cluster`` says the cluster can
+    deliver. A handler is idempotent, because every restart fires it again.
+    """
+
+    #: The cluster this OPI manages (``settings.CLUSTER_MANAGER``).
+    cluster: str
+
+
+@dataclass
 class DetailPageSection:
     """A read-only section a service renders on the project-details page.
 
@@ -556,6 +637,8 @@ class DetailPageSection:
     template: str
     #: Data the template reads, exposed to the include as ``section.context``.
     context: dict[str, Any] = field(default_factory=dict)
+    #: The help of the service that contributed it; ``collect_detail_page_sections`` fills it.
+    help_template: str | None = None
 
 
 @dataclass
@@ -745,6 +828,13 @@ class Service(ABC):
     #: ``tests/test_service_config_layers.py`` holds every service to this.
     form_exempt_layers: ClassVar[dict[ConfigLayer, str]] = {}
 
+    #: Layers beyond the three standard ones whose generated config-write route this service
+    #: asks for. Only ``DEPLOYMENT_COMPONENT`` can be added: a route there writes one
+    #: component's override inside one deployment, and for most services with config on that
+    #: layer that is the platform's own state rather than a caller's setting. Opt-in and not
+    #: automatic, so adding config on that layer never publishes an endpoint by accident.
+    config_api_write_layers: ClassVar[frozenset[ConfigLayer]] = frozenset()
+
     #: For a SYSTEM service that owns a plain project-file property instead of a block
     #: in a ``services:`` list (``user-env-vars``, ``aliases``), the property key it
     #: owns. Generic validation walks the layers this service declares editables for and
@@ -786,6 +876,11 @@ class Service(ABC):
     #: server-side resources to clean up. Resolved via RemovalContext.get_manager.
     cleanup_manager_key: ClassVar[ManagerKey | None] = None
 
+    #: Manager key for the cleanup of resources that belong to the PROJECT and not to one
+    #: deployment, or None when the service has none. Its manager carries
+    #: ``delete_resources_for_project``; resolved via ProjectRemovalContext.get_manager.
+    project_cleanup_manager_key: ClassVar[ManagerKey | None] = None
+
     #: Per-deployment secret whose name is added to the pod's ``envFrom`` when a
     #: component uses this service, or None. The base
     #: ``contribute_manifest_context`` derives the name via
@@ -795,6 +890,10 @@ class Service(ABC):
     #: first. The envFrom append order is db 10, minio 20, keycloak 30, redis 40,
     #: metrics 50.
     manifest_order: ClassVar[int] = 100
+    #: The port this service's sidecar fronts the pod on, or None when it does not front
+    #: the pod. Read by ``component_fronting_services`` so a caller holding only the project
+    #: file knows which port a component is reached on.
+    front_port: ClassVar[int | None] = None
     #: Service types that activate this provider's manifest contribution. Empty means
     #: "just my own service_type"; the shared postgres/redis providers override this to
     #: also fire for their namespace variant (mirroring the provisioning grouping), so
@@ -860,6 +959,26 @@ class Service(ABC):
         a model gets.
         """
         return self.config_model
+
+    def config_api_body_model(self, layer: ConfigLayer) -> type[BaseModel] | None:
+        """The request body of the generated config-write route at ``layer``.
+
+        ``config_model_for`` by default: what you write is what is stored. A service whose
+        stored shape at a layer is not what a caller writes returns its own model, and the
+        storage pair does: on the deployment-component layer each record also carries the
+        state the platform keeps for that volume, and a caller sets only the size.
+        """
+        return self.config_model_for(layer)
+
+    def validate_config_write(self, write: ConfigWrite) -> list[str]:
+        """This service's rules on one config WRITE, as messages (none by default).
+
+        For a rule the config model cannot judge because it needs the project: a storage
+        override names a volume, and whether that volume exists is a fact about the
+        component. Messages turn into a 422 before anything is enqueued, so the caller is
+        told instead of the write landing as a setting that does nothing.
+        """
+        return []
 
     def data_model_for(self, layer: ConfigLayer) -> type[BaseModel] | None:
         """The model that validates this service's DEFINE-side payload at ``layer``.
@@ -1191,6 +1310,16 @@ class Service(ABC):
         """
         return []
 
+    def event_sources(self) -> list[EventSource]:
+        """The event sources this service brings, so another system can report a change.
+
+        A source names the way in, who may use it and the handler that translates a raw
+        message into restarts; ``features/inkomende-events.md`` has the two ways in and
+        their guard. A source only exists on a cluster where the service does, because
+        ``available_on_cluster`` filters this list.
+        """
+        return []
+
     def config_component_layout(self) -> list[LayoutChild]:
         """Layout node(s) this service HOOKS INTO the per-component form (default none).
 
@@ -1438,6 +1567,11 @@ class Service(ABC):
     @overload
     async def handle_action(self, event: Literal[ActionEvent.REDEPLOY], payload: RedeployContext) -> list[str]: ...
 
+    @overload
+    async def handle_action(
+        self, event: Literal[ActionEvent.PLATFORM_STARTUP], payload: PlatformStartupContext
+    ) -> list[str]: ...
+
     async def handle_action(self, event: ActionEvent, payload: Any) -> list[Any]:
         """What this service does when something happens -- and what it reports back.
 
@@ -1474,6 +1608,19 @@ class Service(ABC):
             project_data=ctx.project_data,
             marked_for_deletion_service=ctx.marked_for_deletion_service,
         )
+
+    async def handle_project_removal(self, ctx: ProjectRemovalContext) -> dict[str, Any]:
+        """Clean up what this service owns for the project, when the PROJECT is deleted.
+
+        Generic: a service with a ``project_cleanup_manager_key`` resolves that manager and
+        delegates to its ``delete_resources_for_project``. A service without one returns an
+        empty result, because its resources hang off a deployment and
+        ``handle_service_removal`` has already removed those.
+        """
+        if self.project_cleanup_manager_key is None:
+            return {}
+        manager = await ctx.get_manager(self.project_cleanup_manager_key)
+        return await manager.delete_resources_for_project(ctx.project_data)
 
     def available_on_cluster(self, cluster: str) -> bool:
         """Whether this service can be used on ``cluster``. Default: yes, everywhere.
@@ -1568,7 +1715,9 @@ class Service(ABC):
         """
         return []
 
-    def validate_project_change(self, previous: dict[str, Any], project_data: dict[str, Any]) -> list[str]:
+    def validate_project_change(
+        self, previous: dict[str, Any], project_data: dict[str, Any], *, approval_decision: bool = False
+    ) -> list[str]:
         """This service's rules on what the save CHANGES, as messages (none by default).
 
         The sister of ``validate_project`` for a rule that can only judge with the version
@@ -1580,6 +1729,10 @@ class Service(ABC):
 
         ``previous`` is the recorded version, and ``{}`` on a create: a file replacing nothing
         has nothing stored, so every value in it is new.
+
+        ``approval_decision`` marks the save as an approver's verdict. A rule that bounds what
+        a PROJECT may change has to yield to it where the verdict itself is the change,
+        otherwise the approver can no longer withdraw a decision.
         """
         return []
 
@@ -1603,7 +1756,13 @@ class Service(ABC):
         return []
 
     def components_using_service(self, ctx: DeploymentManifestContext) -> list[str]:
-        """The names of this deployment's components that ticked this service, sorted.
+        """The names of this deployment's components that ticked this service, sorted."""
+        return self.components_of_deployment_using_service(ctx.project_data, ctx.deployment)
+
+    def components_of_deployment_using_service(
+        self, project_data: dict[str, Any], deployment: dict[str, Any]
+    ) -> list[str]:
+        """The names of that deployment's components that ticked this service, sorted.
 
         Read from the project's component definitions (that is where a component's
         ``services`` list lives), restricted to the components this deployment actually
@@ -1611,11 +1770,11 @@ class Service(ABC):
         """
         local: set[str] = {
             component.get("reference")
-            for component in ctx.deployment.get("components", []) or []
+            for component in deployment.get("components", []) or []
             if isinstance(component, dict) and component.get("reference")
         }
         using: set[str] = set()
-        for component in ctx.project_data.get("components", []) or []:
+        for component in project_data.get("components", []) or []:
             name = component.get("name")
             if name not in local:
                 continue

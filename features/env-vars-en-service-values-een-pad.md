@@ -21,6 +21,13 @@ opi/manager/service/
 opi/manager/project/service_config_mutations.py   de schrijfkern in het projectbestand
 ```
 
+Sinds RC-530 lopen de values-endpoints en het env-vars-venster niet meer door
+`set_component_values` maar door de editables-engine: `values_entrance`
+(`opi/http/component_values_edit.py`) zet de ronde decrypt -> bewerking -> encrypt in de
+merge, en `update_project` weegt en slaat op. De use case hieronder blijft staan voor een
+`configure_service_values`- of `configure_service`-taak die al in de rij stond, en voor de
+config-kant; zie [project-wijzigen-een-pad.md](project-wijzigen-een-pad.md).
+
 De use case raist typed exceptions uit `opi/manager/service/errors.py`; elke exception
 draagt het `error_type` dat de API en de taakuitslag altijd al gebruikten, zodat een ingang
 geen eigen tabel nodig heeft:
@@ -45,8 +52,8 @@ hij raakte. Payload:
 {"project_name": "demo", "deployment_names": ["prod"]}
 ```
 
-`deployment_names` afwezig of `null` betekent projectbreed. De scope komt van
-`affected_deployments` in de ingang en is dezelfde lijst die de taakscope vastlegt, zodat
+`deployment_names` afwezig of `null` betekent projectbreed. De scope komt uit het verschil
+(`deployments_touched` in `update_project`) en is dezelfde lijst die de taakscope vastlegt, zodat
 een wachtende taak niet wordt gesuperseded door een ronde die zijn deployments niet doet.
 
 Daarvoor leende een ingang die in het verzoek schrijft het task type `create_project` met

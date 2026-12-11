@@ -91,12 +91,17 @@ def restore_hidden_members(merged_data: dict[str, Any], stored_data: dict[str, A
     merged_data["users"] = people + copy.deepcopy(service_accounts)
 
 
-def guard_member_list(merged_data: dict[str, Any], stored_data: dict[str, Any], *, owns_users: bool) -> None:
+def guard_member_list(submission: dict[str, Any], stored_data: dict[str, Any], *, owns_users: bool) -> None:
     """Refuse a submission that writes ``users`` without owning that list.
 
     A flow that does not render the team form renders no roles either, so a submission that
     brings ``users`` along differently did not come out of a form. Refused rather than
     ignored, so a manipulated POST visibly bounces.
+
+    *submission* follows the absent rule of :mod:`opi.forms.wizard.mutation`: an entrance
+    that does not carry ``users`` at all changes no member, whatever the stored list holds.
+    An API entrance sends only the fields it writes, so without this a schema or values write
+    on any project WITH members read itself as a change to that list.
 
     The three rules ABOUT the roles themselves come from :mod:`opi.services.api_token_service`:
     the wizard writes the whole list at once and the role route one member at a time, but what
@@ -106,9 +111,9 @@ def guard_member_list(merged_data: dict[str, Any], stored_data: dict[str, Any], 
     on an unknown role, on a member without roles, or when the project would be left without
     an admin.
     """
-    submitted = merged_data.get("users")
+    submitted = submission.get("users")
     if not owns_users:
-        if member_list_changed(stored_data, merged_data):
+        if "users" in submission and member_list_changed(stored_data, submission):
             raise MemberListRefusedError("Deze stap bewerkt de projectleden niet.")
         return
 
@@ -124,6 +129,6 @@ def guard_member_list(merged_data: dict[str, Any], stored_data: dict[str, Any], 
             raise MemberListRefusedError(f"{exc} ({member.get('email') or member.get('name')})") from exc
 
     try:
-        require_an_admin(merged_data)
+        require_an_admin(submission)
     except TokenRequestRefusedError as exc:
         raise MemberListRefusedError(str(exc)) from exc

@@ -18,6 +18,7 @@ from opi.connectors import create_argo_connector
 from opi.core.actor import get_actor
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
+from opi.manager.keycloak_manager import delete_project_realm_resources, find_realm_entry_for_cluster
 from opi.manager.project.argocd_files import application_files
 from opi.manager.project.deployment_removal import (
     DeploymentNotFoundError,
@@ -27,15 +28,14 @@ from opi.manager.project.deployment_removal import (
     RemovalTrigger,
     remove_deployment,
 )
-from opi.services import ServiceAdapter
-from opi.services.catalog.base import RemovalContext
+from opi.services import ServiceAdapter, ServiceType
+from opi.services.catalog.base import ProjectRemovalContext, RemovalContext
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.postgres_scope import project_uses_dedicated_postgres
 from opi.services.project import Project
 from opi.services.project_store import get_project_store
 from opi.services.registry import get_service
 from opi.services.services import service_entry_name
-from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
 from opi.utils.argocd_tracking import LABEL_VALUE_MAX, may_be_cut_from
 from opi.utils.naming import generate_project_admin_username, generate_project_realm_name
@@ -269,6 +269,20 @@ class DeleteProjectManager:
         """
         kubectl = self.project_manager._kubectl_connector
         swept_partially = False
+
+        if await kubectl.argocd_application_deletion_underway(app_name) is False:
+            deletion_results["operations"].append(
+                {
+                    "type": "argocd_app_tracked_resource_deletion",
+                    "target": app_name,
+                    "status": "deletion_not_started",
+                }
+            )
+            deletion_results["errors"].append(
+                f"De verwijdering van '{app_name}' is nog niet opgepakt door de parent; "
+                "de resources worden met rust gelaten omdat auto-sync ze zou terugzetten"
+            )
+            return ForcedDeletion(finalizer_removed=False, swept_partially=False)
 
         destination = await kubectl.get_argocd_application_destination_namespace(app_name)
         if destination is None:
@@ -618,7 +632,9 @@ class DeleteProjectManager:
             }
         )
         argo_connector = create_argo_connector()
-        await argo_connector.refresh_application("user-applications")
+        # Hard: this follows our own commit, so HEAD has to be resolved again instead of
+        # read from the revision cache of the repo-server.
+        await argo_connector.refresh_application("user-applications", hard_refresh=True)
 
         # A file that could not be read could not be waited on either, and the directory goes
         # entirely after this, Application file and AppProject together, so it counts as an
@@ -719,7 +735,7 @@ class DeleteProjectManager:
                 # Refresh the root application so the orphaned AppProject and
                 # repository secret are pruned promptly
                 argo_connector = create_argo_connector()
-                await argo_connector.refresh_application("user-applications")
+                await argo_connector.refresh_application("user-applications", hard_refresh=True)
                 return True
             elif expect_folder:
                 # It was supposed to be there. Carrying on would throw the project file away
@@ -759,7 +775,6 @@ class DeleteProjectManager:
         cluster: str,
         kc_config: dict[str, Any],
         deletion_results: dict[str, Any],
-        only_if_present: bool = False,
     ) -> None:
         """Clean up the project-level Keycloak resources of a cluster: the project realm, the
         project admin in the master realm, the platform client in the RIG Platform realm, and
@@ -770,109 +785,96 @@ class DeleteProjectManager:
         Args:
             kc_config: Keycloak config entry with host, realm, username and password.
         """
-        from opi.connectors.keycloak import create_keycloak_connector
-        from opi.utils.naming import generate_project_platform_client_id
-
         realm_name = kc_config["realm"]
         admin_username = kc_config["username"]
         keycloak_host = kc_config["host"]
 
-        platform_client_id = generate_project_platform_client_id(project_name, cluster)
-
-        logger.info(f"Cleaning up project Keycloak realm {realm_name} for cluster {cluster}")
+        result = await delete_project_realm_resources(
+            project_name=project_name,
+            cluster=cluster,
+            realm_name=realm_name,
+            admin_username=admin_username,
+            keycloak_host=keycloak_host,
+        )
+        deletion_results["operations"].extend(result.operations)
+        deletion_results["errors"].extend(result.errors)
+        if not result.ran:
+            return
 
         try:
-            keycloak = await create_keycloak_connector(
-                keycloak_url=keycloak_host,
-                admin_username=settings.KEYCLOAK_ADMIN_USERNAME,
-                admin_password=settings.KEYCLOAK_ADMIN_PASSWORD,
-            )
+            project_data = await self.project_manager.get_contents()
+            # RC-5 B: keycloak connections live under the keycloak service config.
+            view = Project(project_data)
+            keycloak_list = view.get("services/keycloak/config/realms") or []
 
-            if only_if_present and not await keycloak.realm_exists(realm_name):
-                # Called with names derived from project + cluster rather than read from the
-                # file. A project that never used Keycloak has nothing here, and reporting
-                # three failed deletions for it would bury the failures that do matter.
-                logger.info(f"No Keycloak realm '{realm_name}' present; nothing to clean up")
-                return
+            updated_list = [kc for kc in keycloak_list if kc.get("realm") != realm_name]
 
-            try:
-                await keycloak.delete_realm(realm_name)
-                logger.info(f"Deleted project realm {realm_name}")
-                deletion_results["operations"].append(
-                    {"type": "keycloak_realm_deletion", "target": realm_name, "status": "success"}
+            if updated_list != keycloak_list:
+                view.set("services/keycloak/config/realms", updated_list)
+                # Central save: writes and commits as one locked operation. Do not write
+                # into the shared warm working copy without committing, or the change is
+                # swept up by whichever unrelated operation runs `git add -A` next.
+                await self.project_manager.save_and_commit_project(
+                    project_data,
+                    f"Remove keycloak config for realm {realm_name}",
+                    enforce_validation=False,
                 )
-            except Exception as e:
-                logger.exception(f"Failed to delete realm {realm_name}")
-                deletion_results["errors"].append(f"Realm deletion: {e}")
-
-            try:
-                deleted = await keycloak.delete_user_by_username("master", admin_username)
-                if deleted:
-                    logger.info(f"Deleted project admin {admin_username}")
-                else:
-                    logger.info(f"Project admin {admin_username} not found")
+                logger.info(f"Removed keycloak config for realm {realm_name} from project.yaml")
                 deletion_results["operations"].append(
                     {
-                        "type": "keycloak_user_deletion",
-                        "target": admin_username,
-                        "status": "success" if deleted else "not_found",
+                        "type": "project_config_update",
+                        "target": f"config.keycloak[{realm_name}]",
+                        "status": "success",
                     }
                 )
-            except Exception as e:
-                logger.exception(f"Failed to delete user {admin_username}")
-                deletion_results["errors"].append(f"User deletion: {e}")
-
-            try:
-                deleted = await keycloak.delete_client_by_client_id(settings.KEYCLOAK_DEFAULT_REALM, platform_client_id)
-                if deleted:
-                    logger.info(f"Deleted platform client {platform_client_id}")
-                else:
-                    logger.info(f"Platform client {platform_client_id} not found")
-                deletion_results["operations"].append(
-                    {
-                        "type": "keycloak_platform_client_deletion",
-                        "target": platform_client_id,
-                        "status": "success" if deleted else "not_found",
-                    }
-                )
-            except Exception as e:
-                logger.exception("Failed to delete platform client")
-                deletion_results["errors"].append(f"Platform client deletion: {e}")
-
-            try:
-                project_data = await self.project_manager.get_contents()
-                # RC-5 B: keycloak connections live under the keycloak service config.
-                view = Project(project_data)
-                keycloak_list = view.get("services/keycloak/config/realms") or []
-
-                # Remove entry matching this realm
-                updated_list = [kc for kc in keycloak_list if kc.get("realm") != realm_name]
-
-                if updated_list != keycloak_list:
-                    view.set("services/keycloak/config/realms", updated_list)
-                    # Central save: writes and commits as one locked operation. Do not write
-                    # into the shared warm working copy without committing, or the change is
-                    # swept up by whichever unrelated operation runs `git add -A` next.
-                    await self.project_manager.save_and_commit_project(
-                        project_data,
-                        f"Remove keycloak config for realm {realm_name}",
-                        enforce_validation=False,
-                    )
-                    logger.info(f"Removed keycloak config for realm {realm_name} from project.yaml")
-                    deletion_results["operations"].append(
-                        {
-                            "type": "project_config_update",
-                            "target": f"config.keycloak[{realm_name}]",
-                            "status": "success",
-                        }
-                    )
-            except Exception as e:
-                logger.exception("Failed to update project config")
-                deletion_results["errors"].append(f"Config update: {e}")
-
         except Exception as e:
-            logger.exception("Error during realm cleanup")
-            deletion_results["errors"].append(f"Realm cleanup: {e}")
+            logger.exception("Failed to update project config")
+            deletion_results["errors"].append(f"Config update: {e}")
+
+    async def cleanup_project_keycloak_realm_for_cluster(
+        self,
+        project_name: str,
+        cluster: str,
+        deletion_results: dict[str, Any],
+        project_data: dict[str, Any] | None = None,
+    ) -> None:
+        """Clean up the project-level Keycloak resources of *cluster*, reading the realm entry
+        from the project file and falling back to the deterministic names when it is gone.
+
+        Args:
+            project_data: The project YAML to read the realm entry from. None reads the
+                current project file; the service-removal path passes the PREVIOUS YAML,
+                which is the only place the credentials still exist.
+        """
+        keycloak_manager = self.project_manager._keycloak_manager
+
+        if project_data is None:
+            kc_config = await keycloak_manager._get_project_keycloak_config_for_cluster(cluster)
+        else:
+            kc_config = find_realm_entry_for_cluster(project_data, project_name, cluster)
+
+        if kc_config:
+            logger.info(f"Cleaning up project Keycloak realm for cluster {cluster}")
+            await self._cleanup_project_keycloak_realm(
+                project_name=project_name,
+                cluster=cluster,
+                kc_config=kc_config,
+                deletion_results=deletion_results,
+            )
+            return
+
+        # Deterministically-named realms and admins can be removed without a config entry;
+        # skipping leaves an orphaned admin account with an OTP credential behind.
+        await self._cleanup_project_keycloak_realm(
+            project_name=project_name,
+            cluster=cluster,
+            kc_config={
+                "realm": generate_project_realm_name(project_name, cluster),
+                "username": generate_project_admin_username(project_name, cluster),
+                "host": keycloak_manager._get_keycloak_url_for_cluster(cluster),
+            },
+            deletion_results=deletion_results,
+        )
 
     async def _cleanup_project_infrastructure(
         self,
@@ -958,7 +960,7 @@ class DeleteProjectManager:
                 )
 
             argo_connector = create_argo_connector()
-            refresh_success = await argo_connector.refresh_application("user-applications")
+            refresh_success = await argo_connector.refresh_application("user-applications", hard_refresh=True)
             if refresh_success:
                 deletion_results["operations"].append(
                     {
@@ -1210,6 +1212,68 @@ class DeleteProjectManager:
                 deletion_results["errors"].append(f"Namespace '{namespace}' was not confirmed gone after its delete")
                 deletion_results["success"] = False
 
+    def _project_cleanup_providers(self, project_data: dict[str, Any]) -> list[Any]:
+        """The services of this project that own something beyond their deployments.
+
+        Resolved through the provider registry, like the per-deployment removal: a service
+        that declares a ``project_cleanup_manager_key`` is in, so this list never names a
+        service.
+        """
+        providers: list[Any] = []
+        for entry in project_data.get("services", []) or []:
+            name = service_entry_name(entry)
+            if not name:
+                continue
+            try:
+                service_type = ServiceAdapter.get_service_by_value(name)
+            except ValueError:
+                continue
+            provider = get_service(service_type)
+            if provider.project_cleanup_manager_key is not None:
+                providers.append(provider)
+        return providers
+
+    async def _cleanup_project_services(
+        self, project_name: str, project_data: dict[str, Any], deletion_results: dict[str, Any], force: bool
+    ) -> bool:
+        """Give every such service its project-level cleanup, and say whether to carry on.
+
+        Before the deployments, because this is where data leaves the platform: the vault
+        exports its keys to the backup destination before it wipes them, and a failing
+        export has to stop the deletion rather than be overruled by the re-measurement
+        later on (that one decides on what still stands in the cluster, which says nothing
+        about an export). With ``force`` the failure is recorded and the deletion carries
+        on, the same as everywhere else in this flow.
+        """
+        providers = self._project_cleanup_providers(project_data)
+        if not providers:
+            return True
+
+        step = self._begin_step(steps.PROJECT_SERVICES_CLEANUP)
+        errors_before = len(deletion_results["errors"])
+        for provider in providers:
+            service_name = provider.service_type.value
+            try:
+                result = await provider.handle_project_removal(
+                    ProjectRemovalContext(
+                        project_name=project_name,
+                        project_data=project_data,
+                        get_manager=self.project_manager.get_manager,
+                    )
+                )
+            except Exception as e:  # a step of this flow records its failure in the result
+                error_msg = f"Error cleaning up {service_name} resources for project {project_name}: {e}"
+                deletion_results["errors"].append(error_msg)
+                deletion_results["success"] = False
+                logger.exception(error_msg)
+                continue
+            deletion_results["operations"].extend(result.get("operations", []))
+            if result.get("errors"):
+                deletion_results["errors"].extend(result["errors"])
+                deletion_results["success"] = False
+        self._end_step(step, self._new_errors(deletion_results, errors_before))
+        return deletion_results["success"] or force
+
     async def _judge_and_delete_project_file(
         self,
         project_name: str,
@@ -1293,6 +1357,9 @@ class DeleteProjectManager:
 
         This method implements the project deletion logic:
         1. Validate no deployments exist on other clusters
+        1b. Clean up what services own for the project itself and not for a deployment
+           (the vault: its keys are exported and then wiped). First, because this is where
+           data leaves the platform, and a failure here stops the deletion.
         2. Delete all deployments on the current cluster (deployment-level resources only)
         3. Clean up project-level infrastructure (namespace-specific PostgreSQL/Redis)
         4. Clean up project Keycloak realm(s)
@@ -1372,6 +1439,9 @@ class DeleteProjectManager:
                 )
                 return deletion_results
 
+            if not await self._cleanup_project_services(project_name, project_data, deletion_results, force):
+                return deletion_results
+
             #
             # Every deployment of this round knows the names of the others, so the gate on the
             # namespace does not take a sibling that is going away just as hard for one that
@@ -1443,37 +1513,11 @@ class DeleteProjectManager:
             if deletion_results["success"] or force:
                 step = self._begin_step(steps.KEYCLOAK_REALM_DELETE)
                 errors_before = len(deletion_results["errors"])
-                kc_config = await self.project_manager._keycloak_manager._get_project_keycloak_config_for_cluster(
-                    current_cluster
+                await self.cleanup_project_keycloak_realm_for_cluster(
+                    project_name=project_name,
+                    cluster=current_cluster,
+                    deletion_results=deletion_results,
                 )
-                if kc_config:
-                    logger.info(f"Cleaning up project Keycloak realm for cluster {current_cluster}")
-                    await self._cleanup_project_keycloak_realm(
-                        project_name=project_name,
-                        cluster=current_cluster,
-                        kc_config=kc_config,
-                        deletion_results=deletion_results,
-                    )
-                else:
-                    # No config entry does not mean nothing was created. The realm and the
-                    # master-realm admin user are named deterministically from project and
-                    # cluster, so they can be removed without reading the file. Skipping here
-                    # leaves both behind silently, and an orphaned admin account that still
-                    # carries an OTP credential should not stay behind because a config block
-                    # went missing.
-                    await self._cleanup_project_keycloak_realm(
-                        project_name=project_name,
-                        cluster=current_cluster,
-                        kc_config={
-                            "realm": generate_project_realm_name(project_name, current_cluster),
-                            "username": generate_project_admin_username(project_name, current_cluster),
-                            "host": self.project_manager._keycloak_manager._get_keycloak_url_for_cluster(
-                                current_cluster
-                            ),
-                        },
-                        deletion_results=deletion_results,
-                        only_if_present=True,
-                    )
                 self._end_step(step, self._new_errors(deletion_results, errors_before))
 
             # Steps 4.65 and 4.7 together are one visible step. The gates keep measuring per
@@ -1697,27 +1741,6 @@ class DeleteProjectManager:
         except DeploymentRemovalError as e:
             raise HTTPException(status_code=500, detail=f"Critical error during deployment deletion: {e!s}") from e
 
-    # The service-type to manager-key mapping lives on each provider as
-    # `cleanup_manager_key`; this only resolves a key to its manager instance, and is invoked
-    # via RemovalContext.get_manager.
-    async def _get_manager_for_service(self, manager_key: ManagerKey) -> Any:  # noqa: ANN401  # one of the service managers, which share no base
-        """Resolve the manager instance for a given manager key.
-
-        Database is special (an async ensure); the rest are plain attributes, so a dict lookup
-        does. The enum makes the set exhaustive at type-check time, so a bad key is a pyright
-        error and not a teardown-time crash.
-        """
-        if manager_key is ManagerKey.DATABASE:
-            return await self.project_manager._ensure_database_manager()
-        return {
-            ManagerKey.MINIO: self.project_manager._minio_manager,
-            ManagerKey.SEAWEEDFS: self.project_manager._seaweedfs_manager,
-            ManagerKey.REDIS: self.project_manager._redis_manager,
-            ManagerKey.KEYCLOAK: self.project_manager._keycloak_manager,
-            ManagerKey.PVC: self.project_manager._pvc_manager,
-            ManagerKey.MAIL: self.project_manager._mail_manager,
-        }[manager_key]
-
     async def cleanup_removed_services_from_yaml_change(
         self,
         project_name: str,
@@ -1763,8 +1786,9 @@ class DeleteProjectManager:
         results["deployments_checked"] = len(surviving)
 
         if not surviving:
+            # The realm check below still has to run: the last deployment using Keycloak can
+            # have been removed whole, and then there is nothing surviving to compare.
             logger.debug("No surviving deployments to check for service removal")
-            return results
 
         cleanable_services = ServiceAdapter.get_cleanable_service_types()
 
@@ -1802,7 +1826,7 @@ class DeleteProjectManager:
                                 deployment_data=prev_dep_data,
                                 project_data=previous_yaml,
                                 marked_for_deletion_service=marked_for_deletion_service,
-                                get_manager=self._get_manager_for_service,
+                                get_manager=self.project_manager.get_manager,
                             )
                         )
                         results["service_results"].append(svc_result)
@@ -1812,6 +1836,10 @@ class DeleteProjectManager:
                         error_msg = f"Error cleaning up {svc_type.value} for deployment {dep_name}: {e}"
                         results["errors"].append(error_msg)
                         logger.exception(error_msg)
+
+        # Project-level, so one level up from the per-deployment cleanup: the realm is
+        # shared by every deployment and goes once the last one lets it go.
+        await self._cleanup_project_realm_if_keycloak_unused(project_name, previous_yaml, current_yaml, results)
 
         results["success"] = len(results["errors"]) == 0
 
@@ -1824,3 +1852,63 @@ class DeleteProjectManager:
             )
 
         return results
+
+    def _keycloak_deployments_on_this_cluster(self, project_yaml: dict[str, Any]) -> set[str]:
+        """Names of the deployments in this file that use Keycloak on the managed cluster."""
+        cluster = settings.CLUSTER_MANAGER
+        file_handler = self.project_manager._project_file_handler
+        users: set[str] = set()
+        for deployment in project_yaml.get("deployments") or []:
+            if not isinstance(deployment, dict) or deployment.get("cluster", cluster) != cluster:
+                continue
+            name = deployment.get("name")
+            if name and file_handler.deployment_uses_service(project_yaml, name, [ServiceType.KEYCLOAK.value]):
+                users.add(str(name))
+        return users
+
+    async def _cleanup_project_realm_if_keycloak_unused(
+        self,
+        project_name: str,
+        previous_yaml: dict[str, Any],
+        current_yaml: dict[str, Any],
+        results: dict[str, Any],
+    ) -> None:
+        """Remove the project realm of this cluster once no deployment uses Keycloak any more.
+
+        The realm is one per project per cluster, so removing Keycloak from one of two
+        deployments leaves it standing. Only the comparison of the two YAMLs triggers this:
+        the previous one must have used Keycloak on this cluster and the current one must
+        not, whether the deployment dropped the service or disappeared whole. Reads the realm
+        entry from the PREVIOUS YAML, since the current one no longer carries the keycloak
+        block.
+        """
+        cluster = settings.CLUSTER_MANAGER
+
+        if not self._keycloak_deployments_on_this_cluster(previous_yaml):
+            return
+
+        still_using = self._keycloak_deployments_on_this_cluster(current_yaml)
+        if still_using:
+            logger.info(
+                "Keeping the Keycloak realm of project '%s': deployment(s) %s still use it",
+                project_name,
+                ", ".join(sorted(still_using)),
+            )
+            return
+
+        realm_results: dict[str, Any] = {
+            "service": ServiceType.KEYCLOAK.value,
+            "trigger": "project_service_removal",
+            "operations": [],
+            "errors": [],
+            "success": True,
+        }
+        await self.cleanup_project_keycloak_realm_for_cluster(
+            project_name=project_name,
+            cluster=cluster,
+            deletion_results=realm_results,
+            project_data=previous_yaml,
+        )
+        realm_results["success"] = len(realm_results["errors"]) == 0
+        results["service_results"].append(realm_results)
+        results["errors"].extend(realm_results["errors"])

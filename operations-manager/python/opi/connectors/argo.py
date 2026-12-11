@@ -518,7 +518,12 @@ class ArgoConnector:
         return await self.refresh_application(app_name)
 
     async def refresh_application(self, app_name: str | None = None, hard_refresh: bool = False) -> str | None:
-        """Refresh an application; ``hard_refresh`` also clears the manifest cache and is slower.
+        """Refresh an application; only a ``hard_refresh`` re-resolves HEAD of the tracked repo.
+
+        Pass ``hard_refresh=True`` after a commit of our own to that repo: a normal refresh
+        answers HEAD from the revision cache of the repo-server, which with concurrent commits
+        predates ours. Every other refresh (comparing a status again, waiting for health)
+        stays normal.
 
         Returns the ``reconciledAt`` timestamp on success and ``None`` on failure. Pass that
         value to ``wait_for_application_synced``, which uses it to tell a fresh status from a
@@ -540,10 +545,13 @@ class ArgoConnector:
                 response_data = json.loads(response_text)
                 status = response_data.get("status", {}) or {}
                 # ArgoCD sets an *Error condition (e.g. ComparisonError) when it cannot
-                # generate or compare the manifests. Logging it here puts the real cause in
-                # the OPI logs instead of only in the ArgoCD UI.
+                # generate or compare the manifests, and an *Warning one (e.g.
+                # ExcludedResourceWarning) for an object it leaves out of the rollout.
+                # Logging both here puts the real cause in the OPI logs instead of only in
+                # the ArgoCD UI. The message names a kind and a name, never manifest content.
                 for condition in status.get("conditions", []) or []:
-                    if str(condition.get("type", "")).endswith("Error"):
+                    condition_type = str(condition.get("type", ""))
+                    if condition_type.endswith(("Error", "Warning")):
                         logger.warning(
                             "Application '%s' has condition %s: %s",
                             app_name,
@@ -571,10 +579,10 @@ class ArgoConnector:
             return None
 
     async def hard_refresh_application(self, app_name: str | None = None) -> str | None:
-        """A hard refresh, which clears the cache and forces a re-render.
+        """A hard refresh, which re-resolves HEAD and re-renders the manifests.
 
-        Use sparingly: it is resource-intensive and can slow ArgoCD down. The default soft
-        refresh is enough for nearly everything.
+        The form to use after a commit of our own to the repo the application tracks; see
+        ``refresh_application``.
         """
         return await self.refresh_application(app_name, hard_refresh=True)
 

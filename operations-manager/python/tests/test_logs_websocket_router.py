@@ -16,6 +16,7 @@ import json
 import time
 import unittest
 from collections import defaultdict
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -209,6 +210,21 @@ class TestConnectionLimits(unittest.IsolatedAsyncioTestCase):
         result = await _register_connection("newuser@example.com", mock_websocket)
 
         self.assertFalse(result)
+
+    async def test_registration_logs_no_email(self):
+        """Registering and unregistering log no email address."""
+        from opi.api.logs_websocket_router import (
+            _register_connection,
+            _unregister_connection,
+        )
+
+        mock_websocket = MagicMock()
+        with self.assertLogs("opi.api.logs_websocket_router", level="DEBUG") as logs:
+            await _register_connection("user@example.com", mock_websocket)
+            await _unregister_connection("user@example.com", mock_websocket)
+
+        for line in logs.output:
+            self.assertNotIn("@", line)
 
     async def test_unregister_connection(self):
         """Test connection unregistration."""
@@ -424,12 +440,24 @@ class TestStreamDeploymentLogs(unittest.IsolatedAsyncioTestCase):
 
     @patch("opi.connectors.kubectl.asyncio.create_subprocess_exec")
     async def test_stream_without_a_pod_keeps_the_label_selector(self, mock_exec):
-        """Het bestaande gedrag blijft byte-voor-byte het bestaande gedrag."""
+        """De label-selector blijft, met de container erbij: een pod met sidecars heeft meer
+        dan een, en zonder -c kiest kubectl er zelf een."""
         cmd = await self._command(mock_exec)
 
         self.assertEqual(
             cmd,
-            ["kubectl", "logs", "-f", "-l", "app=test-deployment", "-n", "test-namespace", "--tail=100"],
+            [
+                "kubectl",
+                "logs",
+                "-f",
+                "-l",
+                "app=test-deployment",
+                "-c",
+                "app",
+                "-n",
+                "test-namespace",
+                "--tail=100",
+            ],
         )
 
     async def _command(self, mock_exec, **kwargs) -> list[str]:
@@ -481,6 +509,48 @@ class TestStreamDeploymentLogs(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertIsNone(result)
+
+
+class TestGetDeploymentLogsContainer(unittest.IsolatedAsyncioTestCase):
+    """RC-565: ``get_deployment_logs`` names the container, because a pod with sidecars
+    has more than one and kubectl would otherwise pick for us."""
+
+    def _connector(self) -> Any:
+        from opi.connectors.kubectl import KubectlConnector
+
+        connector = KubectlConnector()
+        if connector._retry_task:
+            connector._retry_task.cancel()
+            connector._retry_task = None
+        return connector
+
+    async def test_the_named_container_reaches_the_command(self):
+        connector = self._connector()
+        runner = AsyncMock(return_value=("line one\n", "", 0))
+        with patch.object(connector, "_run_kubectl_command", runner):
+            await connector.get_deployment_logs("test-deployment", "test-namespace", "web-application-firewall")
+
+        args = runner.await_args[0][0]
+        self.assertIn("-c", args)
+        self.assertEqual(args[args.index("-c") + 1], "web-application-firewall")
+
+    async def test_the_previous_attempt_fallback_keeps_the_same_container(self):
+        """Empty output falls back to --previous; that call must name the same container,
+        or the previous attempt reads the wrong one."""
+        connector = self._connector()
+        runner = AsyncMock(
+            side_effect=[
+                ("", "", 0),
+                ("previous line\n", "", 0),
+            ]
+        )
+        with patch.object(connector, "_run_kubectl_command", runner):
+            await connector.get_deployment_logs("test-deployment", "test-namespace", "web-application-firewall")
+
+        prev_args = runner.await_args_list[1][0][0]
+        self.assertIn("--previous", prev_args)
+        self.assertIn("-c", prev_args)
+        self.assertEqual(prev_args[prev_args.index("-c") + 1], "web-application-firewall")
 
 
 class TestWebSocketRouterValidation(unittest.TestCase):

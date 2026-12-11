@@ -22,7 +22,6 @@ from typing import Any
 from opi.core.cluster_config import (
     get_backup_namespace,
     get_cluster_cidrs,
-    get_database_operator_namespace,
     get_ingress_controller_selector,
     get_namespace,
     get_ops_egress,
@@ -32,6 +31,11 @@ from opi.core.cluster_config import (
 from opi.generation.manifests import render_template
 from opi.services.catalog.base import DeploymentManifestContext
 from opi.services.catalog.cross_domain_access.config_model import WILDCARD_PROJECT
+from opi.services.catalog.platform.network_policies import (
+    NAMESPACE_POLICY_PURPOSES,
+    NAMESPACE_POLICY_TEMPLATES,
+    namespace_network_policy_values,
+)
 from opi.services.registry import get_service
 from opi.services.services_enums import ServiceType
 from opi.utils.naming import generate_network_policy_name, get_infrastructure_namespace
@@ -56,6 +60,7 @@ TOP_LEVEL_NETWORK_POLICY_KIND = re.compile(r"^kind: NetworkPolicy\s*$", re.MULTI
 PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     # Via de production-infrastructure Application; de CMP zet de namespace.
     "infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn/network-policies/postgresql-networkpolicy.yaml": OPS_NAMESPACE,
+    "infrastructure/bootstrap/infrastructure/postgresql/database18/overlays/odcn/network-policies/postgresql18-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/minio/config/overlays/odcn/network-policies/minio-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/redis/controller/overlays/odcn/network-policies/redis-networkpolicy.yaml": OPS_NAMESPACE,
     "infrastructure/bootstrap/infrastructure/keycloak/controller/overlays/odcn/network-policies/keycloak-networkpolicy.yaml": OPS_NAMESPACE,
@@ -68,7 +73,15 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/acme-solver-network-policy.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/overlays/odcn-production/network-policies/emergency-restore-allow-all.yaml": OPS_NAMESPACE,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/network-policy.yaml": OPS_NAMESPACE,
-    # In clusters/odcn uitgecommentarieerd, dus niet op productie.
+    # In clusters/odcn uitgecommentarieerd, dus niet op productie. The openbao rules are
+    # absent for the same reason: on production the component only goes on once the
+    # secrets are generated and OpenBao has been initialised (RC-528, see
+    # docs/operations/openbao.md).
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn/network-policies/openbao-networkpolicy.yaml": None,
+    "infrastructure/bootstrap/infrastructure/openbao/controller/overlays/odcn-staging/network-policies/openbao-networkpolicy.yaml": None,
+    # In the base of the same component, but along the same path as the two above: not on
+    # production while clusters/odcn keeps the openbao overlay commented out.
+    "infrastructure/bootstrap/infrastructure/openbao/controller/base/login-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/vault/config/overlays/odcn/network-policies/vault-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/pgadmin/config/overlays/odcn/network-policies/pgadmin-networkpolicy.yaml": None,
     # Alleen de sandbox-overlay van de mailrelay.
@@ -84,6 +97,7 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     # production matrix hoorden. Zie features/restrictive-network-policies.md voor
     # de volle toelichting.
     "infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn-staging/network-policies/postgresql-networkpolicy.yaml": None,
+    "infrastructure/bootstrap/infrastructure/postgresql/database18/overlays/odcn-staging/network-policies/postgresql18-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/minio/config/overlays/odcn-staging/network-policies/minio-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/redis/controller/overlays/odcn-staging/network-policies/redis-networkpolicy.yaml": None,
     "infrastructure/bootstrap/infrastructure/mail/controller/overlays/odcn-staging/network-policies/mail-relay-networkpolicy.yaml": None,
@@ -96,6 +110,9 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/acme-solver-network-policy.yaml": None,
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/emergency-restore-allow-all.yaml": None,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-staging/network-policy.yaml": None,
+    # Sandbox only: the guard of the event socket, which admits only the OpenBao pods on
+    # that cluster (features/inkomende-events.md).
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/network-policy.yaml": None,
 }
 
 # Elke netpol-template, en of de matrix hem rendert. De grendel in test_policy_sources.py
@@ -165,40 +182,14 @@ def tenant_baseline(
 
 
 def namespace_policies(*, namespace: str, project_name: str) -> list[dict[str, Any]]:
-    """De namespace-brede policies, met de variabelen van ``emit_namespace_network_policies``.
+    """De namespace-brede policies, met de variabelen van het projectniveau.
 
     Een default-deny, de baseline voor pods zonder deployment-label en de toegang tot
     een toegewijd databasecluster in dezelfde namespace.
     """
+    values = namespace_network_policy_values(cluster=CLUSTER, project_name=project_name, namespace=namespace)
     rendered = [
-        render_template(
-            "default-deny-network-policy.yaml.jinja",
-            {"name": generate_network_policy_name("default-deny"), "namespace": namespace},
-        ),
-        render_template(
-            "tenant-baseline-network-policy.yaml.jinja",
-            {
-                "name": generate_network_policy_name("unlabeled-baseline"),
-                "namespace": namespace,
-                "deployment_selector": None,
-                "unlabeled_selector": True,
-                "ops_namespace": OPS_NAMESPACE,
-                "backup_namespace": BACKUP_NAMESPACE,
-                "ingress_controller_selector": get_ingress_controller_selector(CLUSTER),
-                "ops_egress": get_ops_egress(CLUSTER),
-                "cluster_cidrs": get_cluster_cidrs(CLUSTER),
-                "database_operator_namespace": None,
-                "project_infra_namespace": get_infrastructure_namespace(CLUSTER, project_name),
-            },
-        ),
-        render_template(
-            "dedicated-database-network-policy.yaml.jinja",
-            {
-                "name": generate_network_policy_name("dedicated-database"),
-                "namespace": namespace,
-                "database_operator_namespace": get_database_operator_namespace(CLUSTER),
-            },
-        ),
+        render_template(NAMESPACE_POLICY_TEMPLATES[purpose], values[purpose]) for purpose in NAMESPACE_POLICY_PURPOSES
     ]
     return [_load_documents(text)[0] for text in rendered]
 

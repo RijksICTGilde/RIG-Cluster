@@ -9,6 +9,7 @@ and error handling. They all ask this one now, and only differ in what they hand
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from opi.utils.naming import (
     generate_argocd_appproject_prefix,
     generate_backup_prefix,
     generate_deployment_manifest_path,
+    generate_deployment_manifests_resource_name,
     generate_gitops_argocd_application_path,
     get_output_filename_from_template,
 )
@@ -43,6 +45,12 @@ if TYPE_CHECKING:
     from opi.services.marked_for_deletion_service import MarkedForDeletionService
 
 logger = logging.getLogger(__name__)
+
+#: Three hard refreshes, each followed by a poll window of 12 x 5s: about three minutes in total.
+#: Beyond that the deletionTimestamp guard in _force_delete_stuck_application takes over.
+CASCADE_START_REFRESHES = 3
+CASCADE_START_POLLS_PER_REFRESH = 12
+CASCADE_START_POLL_INTERVAL = 5
 
 #: The two spellings each of these services has in a project file.
 _DATABASE_SERVICES = (ServiceType.POSTGRESQL_DATABASE.value, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value)
@@ -490,10 +498,11 @@ async def _remove_argocd_files(run: _Run) -> bool:
     return True
 
 
-async def _await_application_gone(run: _Run) -> None:
-    """Wait until ArgoCD has really removed the Application, and sweep it away when stuck."""
-    argo_connector = create_argo_connector()
+async def _refresh_user_applications(run: _Run, argo_connector: ArgoConnector) -> None:
+    """Hard-refresh the parent so it re-resolves HEAD instead of reading its cached revision.
 
+    A failed refresh is recorded but is not a defect of the removal.
+    """
     async with _recorded(
         run,
         "Error refreshing user-applications",
@@ -502,7 +511,7 @@ async def _await_application_gone(run: _Run) -> None:
         target="user-applications",
         status="error",
     ):
-        refreshed = await argo_connector.refresh_application("user-applications")
+        refreshed = await argo_connector.refresh_application("user-applications", hard_refresh=True)
         run.record(
             type="argocd_refresh",
             target="user-applications",
@@ -511,6 +520,47 @@ async def _await_application_gone(run: _Run) -> None:
         )
         if not refreshed:
             logger.warning("Failed to refresh user-applications - continuing anyway")
+
+
+async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector) -> None:
+    """Hard-refresh the parent, then poll until our Application has a deletionTimestamp.
+
+    The cascade starts with the auto-sync that follows the parent's reconcile, not with the
+    refresh itself, so each refresh gets a poll window before the next one. With several
+    projects committing to the argo repo at once, a normal refresh resolves HEAD from a cache
+    that predates our commit: the parent reports Synced without ever deleting our Application
+    (RC-576).
+    """
+    kubectl = run.deletes.project_manager._kubectl_connector
+    for attempt in range(1, CASCADE_START_REFRESHES + 1):
+        await _refresh_user_applications(run, argo_connector)
+        for _ in range(CASCADE_START_POLLS_PER_REFRESH):
+            if await kubectl.argocd_application_deletion_underway(run.app_name) is not False:
+                return
+            await asyncio.sleep(CASCADE_START_POLL_INTERVAL)
+        logger.info(
+            "ArgoCD application %s has no deletionTimestamp yet after %d hard refresh(es) of user-applications",
+            run.app_name,
+            attempt,
+        )
+    run.record(
+        type="argocd_app_cascade_start",
+        target=run.app_name,
+        cluster=run.cluster,
+        deployment=run.request.deployment_name,
+        status="timeout",
+    )
+    logger.warning(
+        "ArgoCD application %s still has no deletionTimestamp after %d hard refreshes of user-applications",
+        run.app_name,
+        CASCADE_START_REFRESHES,
+    )
+
+
+async def _await_application_gone(run: _Run) -> None:
+    """Wait until ArgoCD has really removed the Application, and sweep it away when stuck."""
+    argo_connector = create_argo_connector()
+    await _await_cascade_start(run, argo_connector)
 
     try:
         if await argo_connector.application_exists(run.app_name):
@@ -865,7 +915,9 @@ async def _mark_manifests_for_retry(run: _Run) -> None:
     async with _recorded(run, "Could not mark the manifests for deferred deletion") as marking:
         await MarkedForDeletionService().mark_resource(
             resource_type="deployment_manifests",
-            resource_name=f"{run.cluster}/{run.request.project_name}/{run.request.deployment_name}",
+            resource_name=generate_deployment_manifests_resource_name(
+                run.cluster, run.request.project_name, run.request.deployment_name
+            ),
             project_name=run.request.project_name,
             deployment_name=run.request.deployment_name,
             cluster=run.cluster,

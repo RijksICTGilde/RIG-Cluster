@@ -6,8 +6,9 @@ This module defines cluster-specific settings including ingress postfixes.
 
 import logging
 import subprocess
+from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Any, Final, Literal
 
 from opi.core.config import settings
 from opi.core.subprocess_env import child_env
@@ -20,6 +21,10 @@ MINIO_PORT = 9000
 #: The S3 API of SeaweedFS; sits in seaweedfs_port as well as in the egress rule below.
 SEAWEEDFS_S3_PORT = 8333
 
+#: The API and UI port of OpenBao; sits in the openbao block as well as in the egress rule
+#: a project's pods get towards it.
+OPENBAO_PORT = 8200
+
 # Pod and service CIDRs of the ODCN cluster, for the except of the internet rule.
 # Derived on 2026-10-21 because network.config/cluster is not readable.
 ODCN_CLUSTER_CIDRS = {
@@ -27,9 +32,8 @@ ODCN_CLUSTER_CIDRS = {
     "ipv6": ["2a04:9a00:1007:4000::/64"],
 }
 
-# Shared services in the operations namespace: each on its own port.
+# Shared services; PostgreSQL rules are generated from postgres_servers.
 OPS_EGRESS = [
-    {"endpoint": "database_server", "pod_labels": {"cnpg.io/cluster": "rig-db"}, "ports": [5432]},
     {"endpoint": "redis_server", "pod_labels": {"app": "rig-redis"}, "ports": [6379]},
     {"endpoint": "minio_host", "pod_labels": {"app": "minio"}, "ports": [MINIO_PORT]},
     {"endpoint": "operations_manager", "pod_labels": {"app": "operations-manager"}, "ports": [8000]},
@@ -45,6 +49,50 @@ SEAWEEDFS_OPS_EGRESS = {
     "ports": [SEAWEEDFS_S3_PORT],
 }
 
+#: Default PostgreSQL version.
+DEFAULT_POSTGRES_VERSION: Final = "17"
+#: Valid PostgreSQL versions. Typo becomes a type error.
+PostgresVersion = Literal["17", "18"]
+
+#: Shared CNPG cluster names. Add version: new entry here, infra manifests, and type in PostgresVersion.
+SHARED_POSTGRES_CLUSTERS: Final = {"17": "rig-db", "18": "rig-db18"}
+
+
+def postgres_servers_in(namespace: str) -> dict[str, dict[str, str]]:
+    """Shared PostgreSQL servers per major version in namespace."""
+    return {
+        version: {"host": f"{cnpg_cluster}-rw.{namespace}.svc.cluster.local", "cnpg_cluster": cnpg_cluster}
+        for version, cnpg_cluster in SHARED_POSTGRES_CLUSTERS.items()
+    }
+
+
+class RoutingApi(StrEnum):
+    """Which API OPI renders the public entrypoint of a project with."""
+
+    INGRESS = "ingress"
+    GATEWAY = "gateway"
+
+
+#: ip_whitelist values that restrict nothing. The gateway routing API has no equivalent of
+#: the HAProxy whitelist annotation, so a cluster that restricts here may not switch over.
+OPEN_IP_WHITELISTS = frozenset({"0.0.0.0/0,::/0", "0.0.0.0"})
+
+# The shared Gateway of the sandbox, its two listeners and the Envoy proxies in front of it.
+# Owned by the infrastructure, never by OPI; OPI only hangs routes and a ListenerSet on it.
+SANDBOX_GATEWAY = {
+    "name": "rig-gateway",
+    "namespace": "rig-gateway",
+    "http_listener": {"name": "http", "port": 80},
+    "https_listener": {"name": "https", "port": 443, "hostname": "*.sandbox.rijksapp.dev"},
+    "controller_selector": {
+        "namespace": "envoy-gateway-system",
+        "pod_labels": {
+            "gateway.envoyproxy.io/owning-gateway-name": "rig-gateway",
+            "gateway.envoyproxy.io/owning-gateway-namespace": "rig-gateway",
+        },
+    },
+}
+
 CLUSTER_CONFIG = {
     "local": {
         # Development offers a choice of target clusters in the create wizard; production
@@ -56,7 +104,7 @@ CLUSTER_CONFIG = {
         "argo_namespace": "rig-system",
         "namespace": "rig-system",
         "keycloak_discovery_url": "https://keycloak.kind",  # For pods in cluster
-        "database_server": "rig-db-rw.rig-system.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-system"),
         "minio_host": "minio.rig-system.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "redis_server": "rig-redis.rig-system.svc.cluster.local",
@@ -142,7 +190,7 @@ CLUSTER_CONFIG = {
         "argo_namespace": "rig-system",
         "namespace": "rig-system",
         "keycloak_discovery_url": "https://keycloak.sandbox.rijksapp.dev",
-        "database_server": "rig-db-rw.rig-system.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-system"),
         "minio_host": "minio.rig-system.svc.cluster.local",
         "minio_port": MINIO_PORT,
         # The switch of seaweedfs-storage (RC-331): only a cluster with these two keys offers
@@ -151,6 +199,18 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-system.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-system.svc.cluster.local",
+        # The switch of the vault service: only a cluster with this block offers it. One
+        # replica here (production runs three), and the UI hangs off the ingress postfix of
+        # this cluster. See features/vault.md.
+        "openbao": {
+            "host": "openbao.rig-system.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.sandbox.rijksapp.dev",
+            # Kind issues a different issuer than OpenShift, and a JWT mount refuses on
+            # exactly this string: measured 2026-11-28 with
+            # `kubectl get --raw /.well-known/openid-configuration`. Hence per cluster.
+            "token_issuer": "https://kubernetes.default.svc.cluster.local",
+        },
         "backup_namespace": "rig-backup-destination",
         "mail_relay_namespace": "rig-ron",
         "mail_relay_host": "rig-mail-relay.rig-ron.svc.cluster.local",
@@ -173,6 +233,10 @@ CLUSTER_CONFIG = {
         "ingress": {
             "enable_tls": True,
             "ip_whitelist": "0.0.0.0/0,::/0",
+            # Still "ingress": the gateway data below is here for the switch, which happens
+            # once the infrastructure task has put the Gateway on the cluster.
+            "routing": RoutingApi.INGRESS,
+            "gateway": SANDBOX_GATEWAY,
         },
         "storage": {
             "storage_class_name": "csi-hostpath-sc",
@@ -241,12 +305,22 @@ CLUSTER_CONFIG = {
         "namespace": "rig-prd-operations",
         "argo_namespace": "rig-prd-operations",
         "keycloak_discovery_url": "https://keycloak.rijksapp.nl",
-        "database_server": "rig-db-rw.rig-prd-operations.svc.cluster.local",  # Assuming production DB is in operations namespace
+        "postgres_servers": postgres_servers_in("rig-prd-operations"),
         "minio_host": "minio.rig-prd-operations.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "seaweedfs_host": "seaweedfs.rig-prd-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-prd-operations.svc.cluster.local",
+        # The switch of the vault service, see features/vault.md. The UI host is the ingress
+        # of infrastructure/bootstrap/infrastructure/openbao/controller/overlays.
+        "openbao": {
+            "host": "openbao.rig-prd-operations.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.rijksapps.nl",
+            # The iss claim of a service account token on ODCN, measured 2026-12-11 with
+            # `kubectl get --raw /.well-known/openid-configuration`.
+            "token_issuer": "https://kubernetes.default.svc",
+        },
         "backup_namespace": "rig-prd-backup",
         # ODCN requires a namespace on that cluster to start with the cluster prefix, so
         # there it is called rig-prd-ron; on local and sandbox rig-ron. The same shape as
@@ -427,12 +501,22 @@ CLUSTER_CONFIG = {
         "namespace": "rig-staging-operations",
         "argo_namespace": "rig-staging-operations",
         "keycloak_discovery_url": "https://keycloak.staging.rijksapp.dev",
-        "database_server": "rig-db-rw.rig-staging-operations.svc.cluster.local",
+        "postgres_servers": postgres_servers_in("rig-staging-operations"),
         "minio_host": "minio.rig-staging-operations.svc.cluster.local",
         "minio_port": MINIO_PORT,
         "seaweedfs_host": "seaweedfs.rig-staging-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-staging-operations.svc.cluster.local",
+        # The switch of the vault service, see features/vault.md. The UI host is the ingress
+        # of infrastructure/bootstrap/infrastructure/openbao/controller/overlays.
+        "openbao": {
+            "host": "openbao.rig-staging-operations.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.staging.rijksapp.dev",
+            # The iss claim of a service account token on ODCN, measured 2026-12-11 with
+            # `kubectl get --raw /.well-known/openid-configuration`.
+            "token_issuer": "https://kubernetes.default.svc",
+        },
         "backup_namespace": "rig-staging-backup",
         # A relay with the mail sink of the sandbox: no mail goes out.
         "mail_relay_namespace": "rig-staging-ron",
@@ -707,6 +791,90 @@ def get_ingress_ip_whitelist(cluster_name: str) -> str:
     return ingress_config["ip_whitelist"]
 
 
+#: The stand OPI renders in right now, per cluster, when it differs from the configuration.
+#: Set by ``RoutingModeWatcher`` once the ConfigMap ``zad-routing`` asks for another stand and
+#: the entrypoint of that stand is ready. Absent means the stand of ``CLUSTER_CONFIG``, which
+#: is what every cluster without that ConfigMap keeps.
+_rendered_routing_api: dict[str, RoutingApi] = {}
+
+
+def set_rendered_routing_api(cluster_name: str, routing: RoutingApi) -> None:
+    """Switch the stand OPI renders in, after the entrypoint of that stand was found ready.
+
+    Raises ``ValueError`` when the combination with ``ip_whitelist`` is not allowed, the same
+    as the configured stand.
+    """
+    _guard_gateway_against_ip_whitelist(cluster_name, routing)
+    _rendered_routing_api[cluster_name] = routing
+
+
+def _guard_gateway_against_ip_whitelist(cluster_name: str, routing: RoutingApi) -> None:
+    ingress_config = get_ingress_config(cluster_name)
+    if routing is RoutingApi.GATEWAY and ingress_config.get("ip_whitelist") not in OPEN_IP_WHITELISTS:
+        raise ValueError(
+            f"Cluster '{cluster_name}' combines routing '{RoutingApi.GATEWAY}' with ip_whitelist "
+            f"'{ingress_config.get('ip_whitelist')}'. The Gateway API has no equivalent of the "
+            f"HAProxy whitelist annotation, so the restriction would fall away unnoticed. Open the "
+            f"whitelist deliberately, or keep this cluster on '{RoutingApi.INGRESS}'."
+        )
+
+
+def get_configured_routing_api(cluster_name: str) -> RoutingApi:
+    """The stand of ``CLUSTER_CONFIG``, ignoring a stand adopted at runtime.
+
+    Raises:
+        ValueError: the cluster restricts ``ip_whitelist`` while asking for gateway. That
+            whitelist is an OpenShift Router annotation with no Gateway API equivalent, so
+            honouring the switch would silently drop the restriction.
+    """
+    routing = RoutingApi(get_ingress_config(cluster_name).get("routing", RoutingApi.INGRESS))
+    _guard_gateway_against_ip_whitelist(cluster_name, routing)
+    return routing
+
+
+def get_routing_api(cluster_name: str) -> RoutingApi:
+    """Whether this cluster gets Ingress resources or Gateway API resources.
+
+    Raises:
+        ValueError: see ``get_configured_routing_api``.
+    """
+    rendered = _rendered_routing_api.get(cluster_name)
+    if rendered is not None:
+        return rendered
+    return get_configured_routing_api(cluster_name)
+
+
+def renders_gateway_api(cluster_name: str) -> bool:
+    """Shorthand for the many callers that only need the branch."""
+    return get_routing_api(cluster_name) is RoutingApi.GATEWAY
+
+
+def get_declared_gateway_config(cluster_name: str) -> dict:
+    """The gateway block of this cluster, whatever stand OPI renders in right now.
+
+    For measuring the entrypoint of the gateway stand BEFORE OPI switches to it, which is
+    what ``RoutingModeWatcher`` does. Every other caller wants ``get_gateway_config``.
+
+    Raises:
+        ValueError: the cluster configures no gateway block.
+    """
+    gateway = get_ingress_config(cluster_name).get("gateway")
+    if not gateway:
+        raise ValueError(f"Cluster '{cluster_name}' asks for gateway routing without an ingress.gateway block")
+    return gateway
+
+
+def get_gateway_config(cluster_name: str) -> dict:
+    """The shared Gateway of this cluster: name, namespace, both listeners and the proxies.
+
+    Raises:
+        ValueError: the cluster is not in gateway routing, or configures no gateway block.
+    """
+    if not renders_gateway_api(cluster_name):
+        raise ValueError(f"Cluster '{cluster_name}' renders Ingress resources and so has no Gateway")
+    return get_declared_gateway_config(cluster_name)
+
+
 def get_ingress_cluster_issuer(cluster_name: str) -> str | None:
     """The cert-manager ClusterIssuer for TLS certificates, None when the cluster configures
     none.
@@ -751,13 +919,38 @@ def get_keycloak_demo_users(cluster_name: str) -> bool:
     return keycloak_config.get("demo_users", False)
 
 
-def get_database_server(cluster_name: str) -> str:
-    """The hostname pods use to reach the PostgreSQL database internally.
+def get_postgres_servers(cluster_name: str) -> dict[str, dict[str, str]]:
+    """The shared PostgreSQL per major version of this cluster, as the configuration lists it.
 
     Raises ``ValueError`` when the cluster is not in the configuration.
     """
-    cluster_config = get_cluster_config(cluster_name)
-    return cluster_config["database_server"]
+    return get_cluster_config(cluster_name)["postgres_servers"]
+
+
+def postgres_versions_on_cluster(cluster_name: str) -> tuple[str, ...]:
+    """The shared PostgreSQL versions this cluster runs, oldest first.
+
+    This list is the whole availability question: a project may ask for a version when its
+    clusters run it, and the tenant baseline gets an egress rule per entry, see
+    :func:`get_ops_egress`.
+    """
+    return tuple(sorted(get_postgres_servers(cluster_name), key=int))
+
+
+def get_database_server(cluster_name: str, version: PostgresVersion = DEFAULT_POSTGRES_VERSION) -> str:
+    """The hostname pods use to reach the shared PostgreSQL of ``version`` internally.
+
+    Each major version has its own shared cluster, so the version decides the host.
+
+    Raises ``ValueError`` when the cluster is not in the configuration, or when it does not
+    run the asked version.
+    """
+    servers = get_postgres_servers(cluster_name)
+    server = servers.get(version)
+    if server is None:
+        available = ", ".join(postgres_versions_on_cluster(cluster_name))
+        raise ValueError(f"Cluster '{cluster_name}' heeft geen PostgreSQL {version}-server; het heeft: {available}")
+    return server["host"]
 
 
 def get_minio_host(cluster_name: str) -> str:
@@ -836,11 +1029,26 @@ def get_database_operator_namespace(cluster_name: str) -> str:
 def get_ops_egress(cluster_name: str) -> list[dict[str, Any]]:
     """Shared services in the operations namespace per port, for the tenant baseline.
 
-    A cluster that offers seaweedfs-storage gets the S3 port of that service added; that
-    follows from ``seaweedfs_host`` and is not in the list per cluster.
+    One PostgreSQL rule per version in postgres_servers, plus the S3 port on a cluster that
+    offers seaweedfs-storage: both follow from a cluster key, so neither needs a copy of the
+    whole list per cluster.
+
+    Every tenant on the cluster gets every PostgreSQL rule, not only the one for the version
+    it picked: the baseline is rendered per namespace from the cluster, and narrowing it per
+    project would make the generated policy depend on a service config. Same trade-off as
+    seaweedfs; the rule opens one port on one labelled pod set, and the database refuses a
+    role that is not the project's own.
     """
     config = get_cluster_config(cluster_name)
-    egress: list[dict[str, Any]] = list(config["ops_egress"])
+    egress: list[dict[str, Any]] = [
+        {
+            "endpoint": f"postgres_{version}",
+            "pod_labels": {"cnpg.io/cluster": config["postgres_servers"][version]["cnpg_cluster"]},
+            "ports": [5432],
+        }
+        for version in postgres_versions_on_cluster(cluster_name)
+    ]
+    egress += config["ops_egress"]
     if config.get("seaweedfs_host"):
         egress.append(SEAWEEDFS_OPS_EGRESS)
     return egress
@@ -867,7 +1075,12 @@ def get_ingress_controller_selector(cluster_name: str) -> dict:
     ``ingresscontroller.operator.openshift.io/deployment-ingresscontroller`` label, so the
     NetworkPolicy admits the right customer router only. See
     docs/knowledge/odcn-ingress-controller.md.
+
+    On a cluster in gateway routing this is the Envoy proxy selector from the gateway block,
+    so every NetworkPolicy that admits the entrypoint follows the switch on its own.
     """
+    if renders_gateway_api(cluster_name):
+        return get_gateway_config(cluster_name)["controller_selector"]
     cluster_config = get_cluster_config(cluster_name)
     return cluster_config["ingress_controller_selector"]
 
@@ -1279,6 +1492,29 @@ def get_image_registries_config(cluster_name: str) -> dict[str, Any]:
     if not isinstance(config, dict):
         return {"backend": "direct-secret"}
     return config
+
+
+def get_openbao_config(cluster_name: str) -> dict[str, Any] | None:
+    """Where OpenBao runs on this cluster, or None when the cluster has none.
+
+    Absent is a normal answer: a cluster without this block neither offers the ``vault``
+    service in the wizard nor accepts a project that selected it. That is the whole
+    availability mechanism, and it lives here so the service itself names no cluster.
+
+    Keys: ``host`` and ``port`` of the in-cluster Service, ``ui_host``, the name the UI
+    answers to through the authorization wall, and ``token_issuer``, the ``iss`` claim this
+    cluster puts in a service-account token. That last one is per cluster and not a shared
+    default: Kind issues ``https://kubernetes.default.svc.cluster.local`` and OpenShift
+    ``https://kubernetes.default.svc``, and a JWT mount refuses anything but an exact match
+    (measured on both, 27 and 28-11-2026). The namespace OpenBao runs in is the cluster's
+    own operations namespace (``get_namespace``), so it is not repeated here.
+
+    ``opi/services/catalog/vault/endpoint.py`` turns this into a typed endpoint; the
+    addresses, the NetworkPolicy peer and the link on the project page all come out of
+    that one derivation.
+    """
+    config = get_cluster_config(cluster_name).get("openbao")
+    return config if isinstance(config, dict) else None
 
 
 def get_vlam_config(cluster_name: str) -> dict[str, Any] | None:

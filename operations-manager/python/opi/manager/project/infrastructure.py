@@ -827,7 +827,8 @@ class Infrastructure:
 
             logger.info(f"Infrastructure application '{infra_app_name}' has been created, refreshing it")
 
-            infra_reconciled_at = await argo_connector.refresh_application(infra_app_name)
+            # Hard: this follows our commit of the infrastructure manifests.
+            infra_reconciled_at = await argo_connector.refresh_application(infra_app_name, hard_refresh=True)
             if not infra_reconciled_at:
                 raise RuntimeError(f"Failed to refresh ArgoCD infrastructure application '{infra_app_name}'")
 

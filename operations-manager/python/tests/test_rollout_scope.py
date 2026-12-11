@@ -84,7 +84,18 @@ class TestTaakscopeVolgtDeVerwerking:
     )
     def test_zonder_lijst_blijft_de_scope_projectbreed(self, task_type: str) -> None:
         assert scope_of(task_type, None, {}) is None
-        assert scope_of(task_type, None, {"deployment_names": []}) is None
+
+    @pytest.mark.parametrize(
+        "task_type",
+        ["configure_service", "configure_service_values", "update_component", "add_service", "add_component"],
+    )
+    def test_an_empty_list_is_an_empty_scope(self, task_type: str) -> None:
+        """A round with nothing to do covers nothing, so it supersedes no waiting round."""
+        empty = scope_of(task_type, None, {"deployment_names": []})
+
+        assert empty == frozenset()
+        assert covers(empty, frozenset({"acceptatie"})) is False
+        assert covers(empty, None) is False
 
     def test_een_refresh_van_het_project_blijft_altijd_projectbreed(self) -> None:
         assert scope_of("refresh_project", "productie", {"deployment_names": ["productie"]}) is None

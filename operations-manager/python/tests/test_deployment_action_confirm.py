@@ -120,9 +120,14 @@ def test_the_key_is_a_url_safe_slug_of_the_label(label: str, expected: str) -> N
     assert re.fullmatch(r"[a-z0-9-]+", key)
 
 
-def test_the_actions_of_one_deployment_do_not_share_a_key() -> None:
-    """Two buttons with one key would let the confirmation post the wrong action."""
-    actions = collect_deployment_actions({"name": PROJECT, "services": ["postgresql-database"]}, DEPLOYMENT)
+def test_the_actions_of_one_deployment_do_not_share_a_key(service_with_an_action: None) -> None:
+    """Two buttons with one key would let the confirmation post the wrong action.
+
+    Two service providers at once, because the database service is down to one button
+    since the job runner became a fixed action on the deployment."""
+    actions = collect_deployment_actions(
+        {"name": PROJECT, "services": ["postgresql-database", "temp-storage"]}, DEPLOYMENT
+    )
     keys = [deployment_action_key(action) for action in actions]
     assert len(keys) > 1
     assert len(keys) == len(set(keys))

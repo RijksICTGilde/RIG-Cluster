@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Zet de literale sha256-sommen in de Dockerfiles gelijk aan de versies die ernaast staan.
+"""Zet de literale sha256-sommen gelijk aan de versies die ernaast staan.
 
-Renovate hoogt wel een `ARG <TOOL>_VERSION` op, maar niet de `ARG <TOOL>_SHA256_<ARCH>`
-ernaast, en dan faalt de bouw op `sha256sum -c`. Renovate draait dit als postUpgradeTasks,
+Renovate hoogt wel een `ARG <TOOL>_VERSION` in een Dockerfile of een pin in
+`.tool-versions` op, maar niet de som ernaast, en dan faalt de bouw op `sha256sum -c` of
+weigert `scripts/install_tools.py` de download. Renovate draait dit als postUpgradeTasks,
 zodat de nieuwe sommen in dezelfde PR staan. Met de hand ophogen gaat net zo, zie
 images/README.md.
 
@@ -10,6 +11,9 @@ Het raakt alleen de sommen van een versie die in deze werkboom wijzigt. Een som 
 pinnen zonder versiewijziging zou de grendel van RC-294 ontwapenen: dan valt een upstream
 dat zijn artefact onder een bestaande tag vervangt niet meer op `sha256sum -c`. Met
 `--alles` rekent het alles door, voor wie met de hand wil nalopen.
+
+Waar de artefacten staan, staat in `scripts/tool_releases.py`: dezelfde tabel die
+`install_tools.py` gebruikt.
 
 Alleen de standaardbibliotheek: op de Renovate-runner draait dit als `python3`.
 """
@@ -20,95 +24,27 @@ import hashlib
 import re
 import subprocess
 import sys
-import urllib.request
-from dataclasses import dataclass, field
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-TIMEOUT = 120
-
-
-@dataclass(frozen=True)
-class Release:
-    """Waar het artefact van een release staat, en waar de som ervan vandaan komt.
-
-    In de URL's staat `{versie}` voor de waarde van de ARG, `{kaal}` voor die waarde zonder
-    leidende `v`, en `{arch}` voor de architectuur zoals de bestandsnaam hem noemt.
-    """
-
-    artefact: str
-    archen: dict[str, str] = field(default_factory=lambda: {"AMD64": "amd64", "ARM64": "arm64"})
-    checksums: str | None = None
-    hash_orde: str | None = None
-
-
-GITHUB = "https://github.com"
-
-# Per ARG-voorvoegsel. `checksums=None` betekent: het project publiceert geen som bij de
-# release, dus het script rekent hem uit over het artefact en zegt dat in zijn uitvoer.
-RELEASES: dict[str, Release] = {
-    "KUBECTL": Release(
-        artefact="https://dl.k8s.io/release/{versie}/bin/linux/{arch}/kubectl",
-        checksums="https://dl.k8s.io/release/{versie}/bin/linux/{arch}/kubectl.sha256",
-    ),
-    "KUSTOMIZE": Release(
-        artefact=f"{GITHUB}/kubernetes-sigs/kustomize/releases/download/kustomize/v{{kaal}}/kustomize_v{{kaal}}_linux_{{arch}}.tar.gz",
-        checksums=f"{GITHUB}/kubernetes-sigs/kustomize/releases/download/kustomize/v{{kaal}}/checksums.txt",
-    ),
-    "SOPS": Release(
-        artefact=f"{GITHUB}/getsops/sops/releases/download/{{versie}}/sops-{{versie}}.linux.{{arch}}",
-        checksums=f"{GITHUB}/getsops/sops/releases/download/{{versie}}/sops-{{versie}}.checksums.txt",
-    ),
-    # yq publiceert geen sha256sum-bestand maar een tabel met 31 hashkolommen, met de volgorde
-    # van die kolommen in een bestand ernaast.
-    "YQ": Release(
-        artefact=f"{GITHUB}/mikefarah/yq/releases/download/{{versie}}/yq_linux_{{arch}}",
-        checksums=f"{GITHUB}/mikefarah/yq/releases/download/{{versie}}/checksums",
-        hash_orde=f"{GITHUB}/mikefarah/yq/releases/download/{{versie}}/checksums_hashes_order",
-    ),
-    "HELM": Release(
-        artefact="https://get.helm.sh/helm-{versie}-linux-{arch}.tar.gz",
-        checksums="https://get.helm.sh/helm-{versie}-linux-{arch}.tar.gz.sha256sum",
-    ),
-    "HELMFILE": Release(
-        artefact=f"{GITHUB}/helmfile/helmfile/releases/download/v{{kaal}}/helmfile_{{kaal}}_linux_{{arch}}.tar.gz",
-        checksums=f"{GITHUB}/helmfile/helmfile/releases/download/v{{kaal}}/helmfile_{{kaal}}_checksums.txt",
-    ),
-    "HELM_DIFF": Release(
-        artefact=f"{GITHUB}/databus23/helm-diff/releases/download/v{{kaal}}/helm-diff-linux-{{arch}}.tgz",
-    ),
-    "KSOPS": Release(
-        artefact=f"{GITHUB}/viaduct-ai/kustomize-sops/releases/download/v{{kaal}}/ksops_{{kaal}}_Linux_{{arch}}.tar.gz",
-        archen={"AMD64": "x86_64", "ARM64": "arm64"},
-        checksums=f"{GITHUB}/viaduct-ai/kustomize-sops/releases/download/v{{kaal}}/checksums.txt",
-    ),
-    "KOPIA": Release(
-        artefact=f"{GITHUB}/kopia/kopia/releases/download/v{{kaal}}/kopia-{{kaal}}-linux-{{arch}}.tar.gz",
-        archen={"AMD64": "x64", "ARM64": "arm64", "X64": "x64"},
-        checksums=f"{GITHUB}/kopia/kopia/releases/download/v{{kaal}}/checksums.txt",
-    ),
-    "CHISEL": Release(
-        artefact=f"{GITHUB}/jpillora/chisel/releases/download/v{{kaal}}/chisel_{{kaal}}_linux_{{arch}}.gz",
-        checksums=f"{GITHUB}/jpillora/chisel/releases/download/v{{kaal}}/chisel_{{kaal}}_checksums.txt",
-    ),
-    "MC": Release(
-        artefact=f"{GITHUB}/minio/mc/releases/download/{{versie}}/mc.linux-{{arch}}.{{versie}}",
-        checksums=f"{GITHUB}/minio/mc/releases/download/{{versie}}/mc.linux-{{arch}}.{{versie}}.sha256sum",
-    ),
-    "CODE_SERVER": Release(
-        artefact=f"{GITHUB}/coder/code-server/releases/download/v{{kaal}}/code-server_{{kaal}}_{{arch}}.deb",
-    ),
-}
+from tool_releases import (  # noqa: E402
+    CHECKSUM_ARCHES,
+    INSTALLABLE,
+    RELEASES,
+    REPO_ROOT,
+    TOOL_CHECKSUMS,
+    checksum_for,
+    fetch,
+    release_of,
+    tool_versions,
+)
+from tool_releases import Unknown as Onvindbaar  # noqa: E402
 
 ARG_VERSIE = re.compile(r"^ARG ([A-Z0-9_]+)_VERSION=(\S+)$", re.MULTILINE)
 ARG_SOM = re.compile(r"^ARG ([A-Z0-9_]+)_SHA256_([A-Z0-9]+)=([0-9a-f]{64})$", re.MULTILINE)
 LITERALE_SOM = re.compile(r'echo "([0-9a-f]{64}) {2}(\S+)"')
 URL_IN_INSTRUCTIE = re.compile(r'https?://[^\s"\'\\|)]+')
-
-
-class Onvindbaar(Exception):
-    """Het Dockerfile noemt iets waar dit script geen bron voor kent."""
 
 
 def toegevoegde_regels(pad: Path) -> list[str]:
@@ -125,55 +61,6 @@ def toegevoegde_regels(pad: Path) -> list[str]:
         check=True,
     )
     return [regel[1:] for regel in uit.stdout.splitlines() if regel.startswith("+") and not regel.startswith("+++")]
-
-
-def _haal(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as antwoord:  # noqa: S310
-        return antwoord.read()
-
-
-def som_uit_sha256sum(tekst: str, bestandsnaam: str) -> str:
-    """De som uit een `<som>  <naam>`-bestand, of uit een bestand met alleen de som.
-
-    Dekt zowel een goreleaser-`checksums.txt` met alle artefacten als een `.sha256sum` naast
-    een enkel artefact. Staat er maar een regel, dan telt de naam niet mee: minio noemt het
-    artefact daar anders dan de URL.
-    """
-    regels = [regel.split() for regel in tekst.splitlines() if regel.strip()]
-    if len(regels) == 1:
-        return regels[0][0]
-    for velden in regels:
-        if len(velden) >= 2 and velden[1].lstrip("*") == bestandsnaam:
-            return velden[0]
-    raise Onvindbaar(f"geen regel voor {bestandsnaam} in het checksumbestand")
-
-
-def som_uit_hash_tabel(tekst: str, orde: str, bestandsnaam: str) -> str:
-    """De SHA-256-kolom uit de hashtabel van yq, waarvan de kolomvolgorde ernaast staat."""
-    kolommen = orde.split()
-    if "SHA-256" not in kolommen:
-        raise Onvindbaar("de kolomvolgorde noemt geen SHA-256")
-    kolom = kolommen.index("SHA-256") + 1
-    for regel in tekst.splitlines():
-        velden = regel.split()
-        if velden and velden[0] == bestandsnaam and len(velden) > kolom:
-            return velden[kolom]
-    raise Onvindbaar(f"geen regel voor {bestandsnaam} in de hashtabel")
-
-
-def som_van_release(release: Release, versie: str, arch: str) -> tuple[str, str]:
-    """De sha256 voor een architectuur, met waar hij vandaan komt."""
-    sleutels = {"versie": versie, "kaal": versie.lstrip("v"), "arch": arch}
-    artefact = release.artefact.format(**sleutels)
-    bestandsnaam = artefact.rsplit("/", 1)[-1]
-    if release.checksums is None:
-        return hashlib.sha256(_haal(artefact)).hexdigest(), f"berekend over {artefact}"
-    checksums = release.checksums.format(**sleutels)
-    tekst = _haal(checksums).decode()
-    if release.hash_orde is not None:
-        orde = _haal(release.hash_orde.format(**sleutels)).decode()
-        return som_uit_hash_tabel(tekst, orde, bestandsnaam), checksums
-    return som_uit_sha256sum(tekst, bestandsnaam), checksums
 
 
 def instructies(inhoud: str) -> list[str]:
@@ -202,11 +89,11 @@ def _arg_sommen(inhoud: str, toegevoegd: list[str] | None) -> list[tuple[str, st
         if tool not in versies:
             raise Onvindbaar(f"ARG {tool}_SHA256_{achtervoegsel} zonder ARG {tool}_VERSION")
         release = RELEASES[tool]
-        if achtervoegsel not in release.archen:
+        if achtervoegsel not in release.arches:
             raise Onvindbaar(f"onbekende architectuur in ARG {tool}_SHA256_{achtervoegsel}")
         if toegevoegd is not None and not any(r.startswith(f"ARG {tool}_VERSION=") for r in toegevoegd):
             continue
-        nieuw, bron = som_van_release(release, versies[tool], release.archen[achtervoegsel])
+        nieuw, bron = checksum_for(release, versies[tool], release.arches[achtervoegsel])
         regel = f"ARG {tool}_SHA256_{achtervoegsel}="
         print(f"  {tool}_SHA256_{achtervoegsel} {versies[tool]}: {nieuw} ({bron})")
         if nieuw != oud:
@@ -233,7 +120,7 @@ def _literale_sommen(inhoud: str, toegevoegd: list[str] | None) -> list[tuple[st
         (oud, naam), url = treffers[0], urls[0]
         if toegevoegd is not None and not any(url in r for r in toegevoegd):
             continue
-        nieuw = hashlib.sha256(_haal(url)).hexdigest()
+        nieuw = hashlib.sha256(fetch(url)).hexdigest()
         print(f"  {naam}: {nieuw} (berekend over {url})")
         if nieuw != oud:
             wijzigingen.append((f'echo "{oud}  {naam}"', f'echo "{nieuw}  {naam}"'))
@@ -257,6 +144,50 @@ def werk_bij(pad: Path, toegevoegd: list[str] | None = None) -> bool:
     return True
 
 
+def _gelezen_sommen() -> dict[tuple[str, str, str], str]:
+    """`.tool-checksums` als (tool, versie, arch) -> sha256, of leeg als het nog niet bestaat."""
+    if not TOOL_CHECKSUMS.exists():
+        return {}
+    gelezen: dict[tuple[str, str, str], str] = {}
+    for regel in TOOL_CHECKSUMS.read_text(encoding="utf-8").splitlines():
+        velden = regel.split("#", 1)[0].split()
+        if len(velden) == 4:
+            gelezen[(velden[0], velden[1], velden[2])] = velden[3]
+    return gelezen
+
+
+def werk_tool_sommen_bij(alles: bool = False) -> bool:
+    """Zet `.tool-checksums` gelijk aan de pins in `.tool-versions`. Geeft terug of er iets wijzigde.
+
+    Een som van een versie die er al staat wordt NIET opnieuw opgehaald: dat zou de grendel
+    van RC-294 ontwapenen, waar een upstream zijn artefact onder een bestaande tag vervangt.
+    Een nieuwe versie heeft een nieuwe sleutel en wordt dus wel opgehaald.
+    """
+    gelezen = _gelezen_sommen()
+    print(f"{TOOL_CHECKSUMS}:")
+    regels = [
+        "# GEGENEREERD door python3 scripts/renovate_checksums.py. De sommen van het",
+        "# gereedschap dat scripts/install_tools.py in CI installeert, bij de versie uit",
+        "# .tool-versions. Vorm: <tool> <versie> <arch> <sha256>.",
+    ]
+    pins = tool_versions()
+    for tool in INSTALLABLE:
+        release, versie = release_of(tool)
+        for arch, achtervoegsel in CHECKSUM_ARCHES.items():
+            sleutel = (tool, pins[tool], arch)
+            if not alles and sleutel in gelezen:
+                som = gelezen[sleutel]
+            else:
+                som, bron = checksum_for(release, versie, release.arches[achtervoegsel])
+                print(f"  {tool} {versie} {arch}: {som} ({bron})")
+            regels.append(f"{tool} {pins[tool]} {arch} {som}")
+    nieuw = "\n".join(regels) + "\n"
+    if TOOL_CHECKSUMS.exists() and TOOL_CHECKSUMS.read_text(encoding="utf-8") == nieuw:
+        return False
+    TOOL_CHECKSUMS.write_text(nieuw, encoding="utf-8")
+    return True
+
+
 def dockerfiles() -> list[Path]:
     uit = subprocess.run(
         ["git", "ls-files", "*Dockerfile", "**/Dockerfile"],  # noqa: S607
@@ -270,9 +201,12 @@ def dockerfiles() -> list[Path]:
 
 def main(argumenten: list[str]) -> int:
     alles = "--alles" in argumenten
-    paden = [Path(a).resolve() for a in argumenten if a != "--alles"] or dockerfiles()
+    genoemd = [Path(a).resolve() for a in argumenten if a != "--alles"]
+    paden = genoemd or dockerfiles()
     gewijzigd = [pad for pad in paden if werk_bij(pad, None if alles else toegevoegde_regels(pad))]
-    print(f"gewijzigd: {len(gewijzigd)} van {len(paden)}")
+    if not genoemd and werk_tool_sommen_bij(alles):
+        gewijzigd.append(TOOL_CHECKSUMS)
+    print(f"gewijzigd: {len(gewijzigd)} van {len(paden) + (0 if genoemd else 1)}")
     for pad in gewijzigd:
         print(f"  {pad}")
     return 0

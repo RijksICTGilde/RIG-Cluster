@@ -63,7 +63,7 @@ Een losse taak voor één cluster kan ook zonder te selecteren: `CLUSTER_TYPE=od
 
 `staging:setup` is opnieuw te draaien: wat er al is, slaat hij over. Hij doet achter elkaar:
 
-1. controleert de context: je account moet in `rig-staging-admin-group` zitten, en je typt `staging` om door te gaan;
+1. controleert de context met `kube:check-context`: je account moet in `rig-staging-admin-group` zitten, en je typt `staging` om door te gaan (`STAGING_CONFIRM=staging` slaat de vraag over);
 2. maakt `security/odcn-staging-key.txt` als die ontbreekt, en clonet `zad-staging-secrets` naast het project (een afgebroken vorige run hervat hij; een clone die achterloopt op GitHub weigert hij);
 3. genereert de infra-, bootstrap- en backup-geheimen in die clone;
 4. vraagt het PAT van ArgoCD (lezen op `zad-staging-argo-applications`, `zad-staging-secrets` en `zad-staging-deployments`), het PAT van de OPI (schrijven op de drie datarepos), het client secret van `zad-staging` (leeg = geen SSO) en het TransIP-account van productie (accountnaam en het pad naar de PEM-sleutel) voor external-dns, en zet ze versleuteld op hun plek; het env-bestand van de OPI maakt hij alleen als het env-secret nog niet in de secrets-repo staat;
@@ -103,7 +103,7 @@ Lokaal is alles gebouwd en gerenderd; dit kan alleen op de cluster:
 - **TransIP.** Besloten: external-dns op staging gebruikt het TransIP-account van productie, met eigen filter en owner-id. TransIP kent geen sleutels per zone, dus wie staging overneemt kan met die sleutel ook `rijksapp.nl` en `rijks.app` wijzigen; een eigen TransIP-sleutel (in te trekken zonder productie te raken) is het minimum om later te regelen.
 - **`emergency-restore-allow-all`.** Productie draagt een allow-all-netpol in `rig-prd-operations` sinds de storing van 10 juni; staging heeft hem overgenomen om gelijk aan productie te zijn. Sinds RC-335 krimpt hij per component, en staging volgt dat: dezelfde uitsluitlijst en dezelfde netpols per component (OPI, Keycloak, Prometheus, kube-state-metrics, external-dns, de ACME-solver). Voor de pentest is dat een bewuste keuze: je toetst wat productie heeft.
 - **Wie er bij mag.** `ALLOWED_EMAILS` en `ADMIN_EMAILS` zijn die van productie.
-- **De kubecontext.** Staging en productie bereik je met dezelfde context. Het fundament pinde `KUBE_CONTEXT` per cluster en controleerde hem voor elke taak; hier is dat nog niet gebouwd. De overlays van staging noemen hun namespaces expliciet, maar een verkeerd geselecteerd cluster past de overlays van productie toe.
+- **De kubecontext.** Besloten en gebouwd (RC-547): `KUBE_CONTEXT` staat per cluster in `.env-taskfile-<cluster>`, en elke taak geeft die context mee aan kubectl. Staging en productie bereik je nog met dezelfde context, dus het verschil blijft `CLUSTER_TYPE`: dat kiest namespace, sleutel en secrets-repo. De grendel `kube:check-context` toetst voor een schrijfactie dat je account bij het doelcluster hoort en vraagt om `staging` of `productie`.
 
 ## Een release eerst op staging
 

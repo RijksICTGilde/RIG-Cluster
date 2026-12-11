@@ -39,6 +39,8 @@
                 <nldd-banner variant="critical">
                     <nldd-rich-text><p>${kcSanitize(message.summary)?no_esc}</p></nldd-rich-text>
                 </nldd-banner>
+                <#-- Het tijdstip vindt de regel in de log van Keycloak terug. -->
+                <nldd-text size="sm">${msg("errorTime", .now?string("dd-MM-yyyy HH:mm:ss z"))}</nldd-text>
                 <@nldd.backToApplication/>
             </nldd-container>
         </#if>

@@ -36,6 +36,7 @@ BACKUPS = "Back-up en herstel"
 OBSERVATION = "Observatie en resources"
 TASKS = "Taken"
 MEMBERS = "Leden en tokens"
+VAULT = "Vault"
 OPERATIONS = "Operationeel"
 PORTAL = "Het portaal"
 PLATFORM = "Platformbeheer"
@@ -91,6 +92,19 @@ for _action, _label in (
 rule(
     Action.DEPLOYMENT_DELETE,
     label="Deployment verwijderen",
+    section=DEPLOYMENTS,
+    grants=[
+        Grant(Role.DEVELOPER, NON_PRODUCTION),
+        Grant(Role.DEVELOPER_CI, NON_PRODUCTION),
+        Grant(Role.OPS, PRODUCTION, requires=STEP_UP),
+    ],
+)
+
+# Restarting the pods: same scopes as deleting, but it interrupts the application.
+# It touches no git and no project file.
+rule(
+    Action.DEPLOYMENT_RESTART,
+    label="Deployment herstarten",
     section=DEPLOYMENTS,
     grants=[
         Grant(Role.DEVELOPER, NON_PRODUCTION),
@@ -236,6 +250,15 @@ for _action, _label, _section in (
     )
 
 
+# Write access requires step-up on production because writes affect application data.
+rule(
+    Action.DATABASE_CONSOLE_WRITE,
+    label="De databaseconsole openen om te schrijven",
+    section=OPERATIONS,
+    grants=[Grant(Role.DEVELOPER, NON_PRODUCTION), Grant(Role.OPS, PRODUCTION, requires=STEP_UP)],
+)
+
+
 # Rows 17 through 19. Admin is user administration and not a top rung (B1): it reads the
 # project and manages who may come in, but does not build on it.
 
@@ -261,6 +284,28 @@ rule(
 # a step-up, because the CLI reads it on every list request.
 rule(Action.PROJECT_KEY_READ, label="Projectsleutel lezen", section=MEMBERS, grants=[Grant(Role.ADMIN)])
 rule(Action.AUDIT_READ, label="De audit van dit project lezen", section=MEMBERS, read=True, grants=[Grant(Role.ADMIN)])
+
+
+# The project's own vault. No route in ZAD asks for these: OpenBao enforces them, on the
+# policies that are generated from exactly these grants
+# (``opi/services/catalog/vault/policies.py``). So the matrix stays the one statement about
+# who reaches the vault, and changing a grant here changes the policy on the next provision.
+#
+# HUMAN_ONLY on every grant, which is what keeps the CI roles out: a service account has no
+# way into the vault at all (people log in with OIDC, and only people have an account in the
+# realm), and a policy for a role that can never hold one would claim otherwise.
+rule(
+    Action.VAULT_LIST,
+    label="Sleutelnamen in de vault bekijken",
+    section=VAULT,
+    read=True,
+    grants=[Grant(Role.VIEWER, requires=HUMAN_ONLY)],
+)
+for _action, _label in (
+    (Action.VAULT_READ, "Waarden uit de vault lezen"),
+    (Action.VAULT_WRITE, "Waarden in de vault schrijven"),
+):
+    rule(_action, label=_label, section=VAULT, grants=[Grant(Role.DEVELOPER, requires=HUMAN_ONLY)])
 
 
 # Not a project permission: these routes do not work on a project, so there is no role to
@@ -300,6 +345,7 @@ for _action, _label in (
     (Action.PLATFORM_FEDERATION, "Federatie met andere clusters"),
     (Action.PLATFORM_BACKUP, "De back-uptoestand van het platform"),
     (Action.PLATFORM_PROJECT_KEY, "De projectsleutel van een project vervangen"),
+    (Action.PLATFORM_SSO_OUTAGE, "De storingsstand van SSO Rijk aan- en uitzetten"),
 ):
     rule(_action, label=_label, section=PLATFORM, audience=Audience.PLATFORM_ADMIN)
 

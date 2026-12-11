@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "disabled-rules": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "CRS rule ids switched off for this component, the way out of a false positive: every hit names its rule id in the audit log. Only the CRS range (900000-999999) and the request-limit rules of the image (200000-200099), because the numbers are rendered into SecRuleRemoveById. A rule id may be sent as a string, and the list as one string separated by commas or spaces.",
+      "title": "Disabled-Rules"
+    },
+    "mode": {
+      "anyOf": [
+        {
+          "enum": [
+            "detect",
+            "block"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "'detect' logs a rule hit and lets the request through, 'block' answers it with a 403. Left out means block.",
+      "title": "Mode"
+    },
+    "rate-limit": {
+      "anyOf": [
+        {
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Requests per second per client IP, 0 to 100, 20 when left out; 0 switches rate limiting off. In detect mode an exceeded limit is only logged.",
+      "title": "Rate-Limit"
+    }
+  },
+  "title": "WebApplicationFirewallConfig",
+  "type": "object"
+}

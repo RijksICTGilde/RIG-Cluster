@@ -1,4 +1,4 @@
-{# Shared pod-level securityContext body for run pods (console, job). Included
+{# Shared pod-level securityContext body for run pods (console, job, backup, restore). Included
    under a `securityContext:` key (2-space indent), so this body is 4-space
    indented. On Kind clusters we pin a numeric UID (no SCC); on OpenShift we let
    the SCC assign one. Keeps the security "special" in one place.

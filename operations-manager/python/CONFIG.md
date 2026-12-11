@@ -121,6 +121,10 @@ kubectl create configmap operations-manager-config \
 - `SOPS_AGE_KEY_CONTENT`: Full SOPS age key content (fallback for local development)
 - `SOPS_AGE_PRIVATE_KEY`: SOPS age private key
 - `SOPS_AGE_PUBLIC_KEY`: SOPS age public key
+
+Both key types are read: the classic X25519 pair (`age1...` / `AGE-SECRET-KEY-1...`) and the
+hybrid post-quantum one (`age1pq1...` / `AGE-SECRET-KEY-PQ-1...`), picked on the prefix. Every
+key ZAD generates is post-quantum; see `features/age-post-quantum.md`.
 - `PROJECT_KEK_FILE`: Path to the mounted project-KEK, the key the project private keys are
   wrapped with. Only OPI holds it; absent means everything falls back to the platform key
 - `PROJECT_KEK_PRIVATE_KEY`, `PROJECT_KEK_PUBLIC_KEY`: parsed out of that file

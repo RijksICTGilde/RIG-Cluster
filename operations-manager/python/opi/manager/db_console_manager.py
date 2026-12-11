@@ -12,7 +12,8 @@ What that leans on:
 - a dedicated per-session OIDC client in the ZAD realm (derived from OIDC_DISCOVERY_URL),
   created on demand and deleted at teardown, so there is no redirect-URI wildcard and no
   shared client;
-- the deployment's own database credentials, so the access level is whatever those have;
+- the deployment's own database credentials: its read-only role for a console that reads,
+  its own database user for one that writes;
 - the target deployment's ``deployment`` label on the Pod, which the tenant NetworkPolicy
   already permits egress to PostgreSQL for;
 - the cluster's default wildcard ingress certificate, so an ephemeral hostname does not
@@ -29,16 +30,21 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any
+from urllib.parse import quote
 
 from opi.connectors.keycloak import create_keycloak_connector
 from opi.connectors.kubectl import create_kubectl_connector
+from opi.core.authz.actions import Action
 from opi.core.cluster_config import (
     get_ingress_ip_whitelist,
     get_ingress_postfix,
     get_namespace_prefix,
+    renders_gateway_api,
 )
 from opi.core.config import settings
 from opi.generation.manifests import render_template
+from opi.manager.bootstrap.keycloak_setup import extract_realm_from_discovery_url
+from opi.manager.project.manifests.routing import shared_https_parent
 from opi.manager.run_support import (
     ANNOT_EXPIRES,
     ANNOT_HOSTNAME,
@@ -52,7 +58,7 @@ from opi.manager.run_support import (
     find_deployment,
     resolve_image,
 )
-from opi.services.project_members import human_emails
+from opi.services.project_roles import members_allowed
 from opi.services.project_store import get_project_store
 from opi.services.runs_service import RunKind, RunStatus, get_runs_service
 from opi.services.runs_support import is_stale_starting, parse_expires
@@ -75,6 +81,7 @@ LABEL_DEPLOYMENT = LABEL_RUN_DEPLOYMENT
 
 # Console-specific annotations (carry everything teardown needs after a restart).
 ANNOT_TOOL = "rig.zad/db-console-tool"
+ANNOT_ACCESS = "rig.zad/db-console-access"
 ANNOT_REALM = "rig.zad/oidc-realm"
 ANNOT_CLIENT_ID = "rig.zad/oidc-client-id"
 ANNOT_DB_HOST = "rig.zad/db-host"
@@ -84,6 +91,28 @@ ANNOT_DB_NAME = "rig.zad/db-name"
 class DbConsoleTool(StrEnum):
     PGWEB = "pgweb"
     DBGATE = "dbgate"
+
+
+class DbConsoleAccess(StrEnum):
+    """What the console may do: read as the deployment's read-only role, or write as its own user."""
+
+    READ = "read"
+    WRITE = "write"
+
+
+#: The action a console of this access level takes. The auth wall admits whoever holds it.
+ACCESS_ACTIONS = {
+    DbConsoleAccess.READ: Action.DATABASE_CONSOLE,
+    DbConsoleAccess.WRITE: Action.DATABASE_CONSOLE_WRITE,
+}
+
+
+#: Session settings on every console connection, as PostgreSQL options and not as a role
+#: setting: both roles are used by the application too, and that may notice nothing of this.
+#: An abandoned transaction ends by itself, and a console never holds a lock for long.
+IDLE_IN_TRANSACTION_TIMEOUT = "60s"
+STATEMENT_TIMEOUT = "60s"
+WRITE_LOCK_TIMEOUT = "5s"
 
 
 # The oauth2-proxy sidecar (Service targetPort) port; the tool listens behind it.
@@ -132,6 +161,7 @@ class DbConsoleSession:
     project: str
     deployment: str
     tool: DbConsoleTool
+    access: DbConsoleAccess
     opened_by: str
     hostname: str
     url: str
@@ -144,13 +174,12 @@ class DbConsoleManager:
 
     @staticmethod
     def _zad_realm() -> str:
-        """Derive the ZAD realm from the platform OIDC discovery URL."""
-        discovery_url = settings.OIDC_DISCOVERY_URL
-        if not discovery_url or "/realms/" not in discovery_url:
+        realm = extract_realm_from_discovery_url(settings.OIDC_DISCOVERY_URL)
+        if not realm:
             raise DbConsoleError(
                 "Platform OIDC is not configured (OIDC_DISCOVERY_URL missing); cannot start a database console."
             )
-        return discovery_url.split("/realms/", 1)[1].split("/", 1)[0]
+        return realm
 
     @staticmethod
     def _issuer_url() -> str:
@@ -158,13 +187,50 @@ class DbConsoleManager:
         return (settings.OIDC_DISCOVERY_URL or "").replace("/.well-known/openid-configuration", "")
 
     @staticmethod
+    def _check_tool_supports(tool: DbConsoleTool, access: DbConsoleAccess) -> None:
+        """Writing is pgweb-only: dbgate's env connection carries no session settings.
+
+        Raises:
+            DbConsoleError: this tool cannot be opened at this access level.
+        """
+        if access is DbConsoleAccess.WRITE and tool is not DbConsoleTool.PGWEB:
+            raise DbConsoleError("Schrijven in de console kan alleen met pgweb.")
+
+    @staticmethod
+    def _credentials(db_secret: DatabaseSecret, access: DbConsoleAccess) -> tuple[str, str]:
+        """Username and password for the access level: write uses app user, read uses ro role.
+
+        Raises:
+            DbConsoleError: the deployment has no read-only role yet.
+        """
+        if access is DbConsoleAccess.WRITE:
+            return db_secret.username, db_secret.password
+        if not (db_secret.ro_username and db_secret.ro_password):
+            raise DbConsoleError(
+                "Deze deployment heeft nog geen read-only databaserol. Verwerk de deployment "
+                "opnieuw, dan maakt ZAD die rol aan."
+            )
+        return db_secret.ro_username, db_secret.ro_password
+
+    @staticmethod
+    def _session_options(access: DbConsoleAccess) -> str:
+        """The PostgreSQL ``options`` of a console connection, as a URL query value."""
+        options = [
+            f"-c idle_in_transaction_session_timeout={IDLE_IN_TRANSACTION_TIMEOUT}",
+            f"-c statement_timeout={STATEMENT_TIMEOUT}",
+        ]
+        if access is DbConsoleAccess.WRITE:
+            options.append(f"-c lock_timeout={WRITE_LOCK_TIMEOUT}")
+        return quote(" ".join(options), safe="")
+
+    @staticmethod
     def _tool_config(
-        tool: DbConsoleTool, db_secret: DatabaseSecret, user: str, password: str
+        tool: DbConsoleTool, db_secret: DatabaseSecret, user: str, password: str, access: DbConsoleAccess
     ) -> tuple[str, int, list[str], dict[str, str]]:
         """Return (image, container_port, args, connection_secret_data) per tool.
 
-        The caller passes the deployment's read-only role, so the console is read-only
-        server-side; the read-write password never reaches the console pod.
+        The caller passes the role for ``access``; no search_path is set here, so the
+        role's own default search_path holds and the console sees every schema it may read.
         """
         port = _TOOL_PORTS[tool]
         if tool == DbConsoleTool.PGWEB:
@@ -175,9 +241,12 @@ class DbConsoleManager:
             args = ["--bind=0.0.0.0", f"--listen={port}", "--no-ssh", "--lock-session"]
             url = (
                 f"postgresql://{user}:{password}@{db_secret.host}:{db_secret.port}/{db_secret.database}"
-                f"?options=--search_path%3D{db_secret.schema},public"
+                f"?options={DbConsoleManager._session_options(access)}"
             )
             return image, port, args, {"DATABASE_URL": url}
+
+        # dbgate reads a connection out of separate env vars, and those carry no session
+        # options; writing is therefore pgweb-only (``features/database-console.md``).
 
         image = settings.DB_CONSOLE_DBGATE_IMAGE
         conn: dict[str, str] = {
@@ -200,6 +269,7 @@ class DbConsoleManager:
         project_name: str,
         deployment_name: str,
         tool: DbConsoleTool,
+        access: DbConsoleAccess,
         opened_by: str,
     ) -> DbConsoleSession:
         """Validate + register a console run (status 'starting'); fast, no provisioning.
@@ -207,6 +277,8 @@ class DbConsoleManager:
         Raises DbConsoleError on validation problems so the start click gets
         immediate feedback. The slow provisioning runs in provision().
         """
+        self._check_tool_supports(tool, access)
+
         project = get_project_store().get(project_name)
         if not project or not project.data:
             raise DbConsoleError(f"Project '{project_name}' not found")
@@ -274,7 +346,7 @@ class DbConsoleManager:
                 deployment=deployment_name,
                 namespace=namespace,
                 name=name,
-                spec={"tool": tool.value},
+                spec={"tool": tool.value, "access": access.value},
                 url=f"https://{hostname}/",
                 started_by=opened_by,
                 expires_at=expires_at,
@@ -290,6 +362,7 @@ class DbConsoleManager:
             project=project_name,
             deployment=deployment_name,
             tool=tool,
+            access=access,
             opened_by=opened_by,
             hostname=hostname,
             url=f"https://{hostname}/",
@@ -302,6 +375,7 @@ class DbConsoleManager:
         deployment_name: str,
         session_id: str,
         tool: DbConsoleTool,
+        access: DbConsoleAccess,
         opened_by: str,
     ) -> None:
         """Slow provisioning for a console registered by begin() (runs in the background).
@@ -309,7 +383,7 @@ class DbConsoleManager:
         Marks the run failed and cleans up on any error; never raises.
         """
         try:
-            await self._provision_bundle(project_name, deployment_name, session_id, tool, opened_by)
+            await self._provision_bundle(project_name, deployment_name, session_id, tool, access, opened_by)
         except Exception as exc:
             logger.exception(
                 "Failed to provision database console %s for %s/%s", session_id, project_name, deployment_name
@@ -334,6 +408,7 @@ class DbConsoleManager:
         deployment_name: str,
         session_id: str,
         tool: DbConsoleTool,
+        access: DbConsoleAccess,
         opened_by: str,
     ) -> None:
         """Render + apply the console bundle (the slow part). Raises on failure."""
@@ -348,16 +423,7 @@ class DbConsoleManager:
         )
         if not db_secret:
             raise DbConsoleError("Geen database om mee te verbinden.")
-        # The console connects as the deployment's read-only role, so writing is impossible
-        # server-side. No fallback to the read-write user: a console that says read-only and
-        # can write is worse than a console that does not open. The check sits here, before
-        # the first resource is created.
-        if not (db_secret.ro_username and db_secret.ro_password):
-            raise DbConsoleError(
-                "Deze deployment heeft nog geen read-only databaserol. Verwerk de deployment "
-                "opnieuw, dan maakt ZAD die rol aan."
-            )
-        conn_user, conn_password = db_secret.ro_username, db_secret.ro_password
+        conn_user, conn_password = self._credentials(db_secret, access)
         name = generate_db_console_name(project_name, deployment_name, session_id)
         hostname = generate_db_console_hostname(project_name, session_id, get_ingress_postfix(cluster))
         client_id = generate_db_console_client_id(session_id)
@@ -380,7 +446,7 @@ class DbConsoleManager:
         mark_client_created(client_id)
 
         tool_image, application_port, tool_args, conn_secret = self._tool_config(
-            tool, db_secret, conn_user, conn_password
+            tool, db_secret, conn_user, conn_password, access
         )
         # Shared local/ image handling (Kind-loaded tool images -> pull policy Never).
         tool_image, image_pull_policy = resolve_image(tool_image)
@@ -398,6 +464,7 @@ class DbConsoleManager:
         extra_annotations = {
             ANNOT_EXPIRES: expires_at.isoformat(),
             ANNOT_TOOL: tool.value,
+            ANNOT_ACCESS: access.value,
             ANNOT_OPENED_BY: opened_by,
             ANNOT_HOSTNAME: hostname,
             ANNOT_REALM: realm,
@@ -415,9 +482,11 @@ class DbConsoleManager:
             "banner": "Tijdelijke databaseconsole",
         }
 
-        # People only: a service account logs in nowhere, so it does not belong in the list
-        # of addresses allowed to open the console.
-        emails = sorted({e.lower() for e in human_emails(project)})
+        # Only whoever may START this console gets through the auth wall. Admitting every
+        # member would let a read-only role write through a running write console (RC-541).
+        # The opener is on the list because the gate just allowed them this exact console.
+        allowed = members_allowed(project, ACCESS_ACTIONS[access], deployment=deployment_name)
+        emails = sorted({*allowed, opened_by} - {""})
 
         common = {
             "name": name,
@@ -446,7 +515,14 @@ class DbConsoleManager:
             cluster=cluster,
         )
         logger.info(
-            "Provisioned %s database console '%s' for %s/%s by %s", tool, name, project_name, deployment_name, opened_by
+            "Provisioned %s database console '%s' with %s access on database '%s' for %s/%s by %s",
+            tool,
+            name,
+            access,
+            db_secret.database,
+            project_name,
+            deployment_name,
+            opened_by,
         )
 
     async def _apply_bundle(
@@ -491,22 +567,28 @@ class DbConsoleManager:
                 "authorization_wall": authorization_wall,
             },
         )
-        manifests["ingress"] = render_template(
-            "ingress.yaml.jinja",
-            {
-                **common,
-                "hostname": hostname,
-                "service_port": AUTH_WALL_PORT,
-                "enable_tls": True,
-                "ip_whitelist": get_ingress_ip_whitelist(cluster),
-                "path": "/",
-            },
-        )
+        route_values = {
+            **common,
+            "hostname": hostname,
+            "service_port": AUTH_WALL_PORT,
+            "enable_tls": True,
+            "path": "/",
+        }
+        if renders_gateway_api(cluster):
+            # The console hostname sits in the cluster zone, so the wildcard certificate of
+            # the shared Gateway covers it and no ListenerSet is needed.
+            manifests["route"] = render_template(
+                "httproute.yaml.jinja", {**route_values, "parent": shared_https_parent(cluster)}
+            )
+        else:
+            manifests["route"] = render_template(
+                "ingress.yaml.jinja", {**route_values, "ip_whitelist": get_ingress_ip_whitelist(cluster)}
+            )
 
         # One-time action: apply the whole bundle as a single multi-document
         # manifest. Every resource carries the rig.zad/run=<session> label, so
         # teardown removes the bundle with a single label-scoped delete.
-        order = ["secret", "emails", "signin", "service", "pod", "ingress"]
+        order = ["secret", "emails", "signin", "service", "pod", "route"]
         ok, stderr = await apply_bundle(self._kubectl, namespace, [manifests[key] for key in order], cluster)
         if not ok:
             raise DbConsoleError(f"Kon de databaseconsole niet aanmaken: {stderr.strip() or 'onbekende fout'}")
@@ -522,7 +604,7 @@ class DbConsoleManager:
         ended_by: str | None = None,
     ) -> None:
         """Remove an entire console bundle in one action (by shared label). Idempotent."""
-        # Label-scoped delete removes Pod, Service, Ingress, Secret and both ConfigMaps.
+        # Label-scoped delete removes Pod, Service, the publication, Secret and both ConfigMaps.
         await delete_bundle(self._kubectl, namespace, session_id)
 
         if realm and client_id:
@@ -540,15 +622,19 @@ class DbConsoleManager:
 
         logger.info(f"Tore down database console session '{session_id}' in namespace '{namespace}'")
 
-    async def teardown_session(self, project_name: str, session_id: str, ended_by: str | None = None) -> str | None:
+    async def teardown_session(
+        self, project_name: str, deployment_name: str, session_id: str, ended_by: str | None = None
+    ) -> str | None:
         """Tear down a console by session id (reads teardown info from the pod).
 
         Returns the deployment name, or None if no matching console was found.
-        Used by the manual "stop" action, so the run is recorded as stopped.
+        The session must belong to ``deployment_name``: that deployment is what the
+        route gate weighed on, so a session of another deployment finds no console.
         """
         cluster = settings.CLUSTER_MANAGER
         namespace = f"{get_namespace_prefix(cluster)}{project_name}"
-        pods = await self._kubectl.get_resources_by_label("pod", namespace, f"{LABEL_SESSION}={session_id}")
+        selector = f"{LABEL_SESSION}={session_id},{LABEL_DEPLOYMENT}={deployment_name}"
+        pods = await self._kubectl.get_resources_by_label("pod", namespace, selector)
         if not pods:
             return None
         meta = pods[0].get("metadata", {})
@@ -594,6 +680,7 @@ class DbConsoleManager:
         expires_at = parse_expires(annotations.get(ANNOT_EXPIRES)) or datetime.now(UTC)
         hostname = annotations.get(ANNOT_HOSTNAME, "")
         tool = _enum_or_default(DbConsoleTool, annotations.get(ANNOT_TOOL), DbConsoleTool.PGWEB)
+        access = _enum_or_default(DbConsoleAccess, annotations.get(ANNOT_ACCESS), DbConsoleAccess.READ)
         return DbConsoleSession(
             session_id=labels.get(LABEL_SESSION, ""),
             name=meta.get("name", ""),
@@ -601,6 +688,7 @@ class DbConsoleManager:
             project=project_name,
             deployment=labels.get(LABEL_DEPLOYMENT, ""),
             tool=tool,
+            access=access,
             opened_by=annotations.get(ANNOT_OPENED_BY, ""),
             hostname=hostname,
             url=f"https://{hostname}/" if hostname else "",

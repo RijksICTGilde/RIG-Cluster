@@ -17,10 +17,14 @@ spec:
   serviceAccountName: {{ service_account_name | yaml_scalar }}
   restartPolicy: Never
   activeDeadlineSeconds: {{ timeout_seconds | default(3600) | int }}
+  securityContext:
+{% include 'pod-security-context.yaml.jinja' %}
   containers:
     - name: backup
       image: {{ backup_image }}
       imagePullPolicy: IfNotPresent
+      securityContext:
+{% include 'container-security-context.yaml.jinja' %}
       command:
         - /bin/sh
         - -c

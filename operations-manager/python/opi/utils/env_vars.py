@@ -20,6 +20,13 @@ logger = logging.getLogger(__name__)
 #: ``$defs/env-var-map`` in project_v2.json carries the same text.
 ENV_VAR_NAME_PATTERN: Final[str] = r"^[A-Za-z_][A-Za-z0-9_]*\Z"
 
+#: The same shape, but only in capitals: the form a name has when it is written out in a
+#: manifest or a shell. Used where a name is also a filename, so two names that differ in
+#: case alone cannot become two files on a case-insensitive filesystem. Ends on ``$`` and
+#: not ``\Z`` like the pattern above: a ``StringConstraints`` pattern is compiled by
+#: pydantic's Rust engine, which refuses ``\Z``.
+UPPERCASE_ENV_VAR_NAME_PATTERN: Final[str] = r"^[A-Z_][A-Z0-9_]*$"
+
 _ENV_VAR_NAME: Final = re.compile(ENV_VAR_NAME_PATTERN)
 
 

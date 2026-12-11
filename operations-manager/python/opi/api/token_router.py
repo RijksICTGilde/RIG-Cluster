@@ -33,17 +33,17 @@ from opi.core.request_user import get_current_user
 from opi.http.auth.auth_decorators import requires_step_up
 from opi.http.auth.step_up_conditions import always_requires_step_up
 from opi.http.auth.user_token_auth import validate_user_token
-from opi.services.api_token_service import (
-    DEFAULT_ROLES,
-    TokenRequestRefusedError,
+from opi.http.member_edit import (
+    MemberRequest,
     add_service_account,
     issue_token,
-    members_overview,
     remove_service_account,
     revoke_token,
     rotate_token,
     set_member_roles,
 )
+from opi.http.project_edit import ApiAuthority
+from opi.services.api_token_service import DEFAULT_ROLES, TokenRequestRefusedError, members_overview
 from opi.services.project_authorization import is_user_authorized_for_project
 from opi.services.step_up import StepUpAction
 
@@ -82,6 +82,11 @@ class UitgegevenToken(BaseModel):
     token: str
     lid: str
     naam: str
+
+
+def _asker(request: Request, project_name: str, email: str) -> MemberRequest:
+    """This API request as the asker of a member change."""
+    return MemberRequest(project_name=project_name, by=email, authority=ApiAuthority(request, project_name))
 
 
 def _email(request: Request) -> str:
@@ -143,7 +148,7 @@ async def voeg_lid_toe(
     """
     email = _require_membership(project_name, _email(request))
     try:
-        await add_service_account(project_name=project_name, name=aanvraag.naam, roles=aanvraag.roles, by=email)
+        await add_service_account(_asker(request, project_name, email), name=aanvraag.naam, roles=aanvraag.roles)
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
     return JSONResponse(content={"status": "toegevoegd", "naam": aanvraag.naam}, status_code=201)
@@ -157,7 +162,7 @@ async def verwijder_lid(request: Request, project_name: ProjectNamePath, naam: s
     """Take a service account out of the members. Its tokens go in the same commit."""
     email = _require_membership(project_name, _email(request))
     try:
-        await remove_service_account(project_name=project_name, name=naam, by=email)
+        await remove_service_account(_asker(request, project_name, email), name=naam)
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
     return JSONResponse(content={"status": "verwijderd", "naam": naam})
@@ -173,7 +178,7 @@ async def zet_rol(
     """Give a member other roles. Its existing tokens follow those roles at once."""
     email = _require_membership(project_name, _email(request))
     try:
-        await set_member_roles(project_name=project_name, name=naam, roles=aanvraag.roles, by=email)
+        await set_member_roles(_asker(request, project_name, email), name=naam, roles=aanvraag.roles)
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
     return JSONResponse(content={"status": "gewijzigd", "naam": naam, "roles": aanvraag.roles})
@@ -193,7 +198,7 @@ async def maak_token(
     email = _require_membership(project_name, _email(request))
     try:
         value = await issue_token(
-            project_name=project_name, name=naam, token_name=aanvraag.naam, days=aanvraag.dagen, by=email
+            _asker(request, project_name, email), name=naam, token_name=aanvraag.naam, days=aanvraag.dagen
         )
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
@@ -213,7 +218,7 @@ async def roteer(
     email = _require_membership(project_name, _email(request))
     try:
         value = await rotate_token(
-            project_name=project_name, name=naam, token_name=tokennaam, days=aanvraag.dagen, by=email
+            _asker(request, project_name, email), name=naam, token_name=tokennaam, days=aanvraag.dagen
         )
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
@@ -228,7 +233,7 @@ async def trek_in(request: Request, project_name: ProjectNamePath, naam: str, to
     """Revoke a token. That is a commit, so it stands in the history of the project."""
     email = _require_membership(project_name, _email(request))
     try:
-        await revoke_token(project_name=project_name, name=naam, token_name=tokennaam, by=email)
+        await revoke_token(_asker(request, project_name, email), name=naam, token_name=tokennaam)
     except TokenRequestRefusedError as exc:
         raise _refused(exc) from exc
     return JSONResponse(content={"status": "ingetrokken", "lid": naam, "naam": tokennaam})

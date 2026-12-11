@@ -19,6 +19,11 @@ from opi.utils.manifest_render import render_template_source
 
 logger = logging.getLogger(__name__)
 
+#: The waiting reason of a container the kubelet has given up restarting for now. Read on
+#: an INIT container, where it is the one state that tells a pod that is broken apart from a
+#: pod that is still waiting for something it needs.
+CRASH_LOOP_REASON = "CrashLoopBackOff"
+
 
 #: What kubectl answers when a pod has no previous attempt to read. Measured on
 #: production, 28 August 2026:
@@ -33,12 +38,16 @@ _PREVIOUS_ATTEMPT_MISSING_MARKER = "previous terminated container"
 #: Pause between two probes of the background connection recovery.
 _CONNECTION_PROBE_SECONDS = 30.0
 
-#: What a label failure says when trying again will not help.
-_PERMANENT_LABEL_MARKERS = ("not found", "unable to recognize", "no matches for kind")
+#: What a failed label or restart says when trying again will not help.
+_PERMANENT_FAILURE_MARKERS = ("not found", "unable to recognize", "no matches for kind")
 
 #: Budget for the Capsule webhook of a namespace that was just created: its admin
 #: RoleBinding takes about a second to propagate and denies the apply until it has.
 _LABEL_RETRY_SECONDS = 3.0
+
+#: Budget for a restart the API server refuses for the moment. Short, because a user is
+#: waiting in the dialog for the answer.
+_RESTART_RETRY_SECONDS = 10.0
 
 #: Types left out of the ArgoCD-ownership inventory. Events are never applied by ArgoCD,
 #: so they carry no ownership mark, but a busy namespace holds thousands of them.
@@ -121,12 +130,33 @@ class KubectlExecutionError(Exception):
     """A kubectl command exited non-zero."""
 
 
-def _label_failure_is_transient(error: BaseException) -> bool:
-    """Whether a failed label apply is worth another attempt."""
+def _kubectl_failure_is_transient(error: BaseException) -> bool:
+    """Whether a failed kubectl write is worth another attempt."""
     if not isinstance(error, KubectlExecutionError | KubectlConnectionError):
         return False
     message = str(error).lower()
-    return not any(marker in message for marker in _PERMANENT_LABEL_MARKERS)
+    return not any(marker in message for marker in _PERMANENT_FAILURE_MARKERS)
+
+
+def _event_last_seen(event: dict[str, Any]) -> str:
+    """When an event last occurred, as an ISO timestamp.
+
+    A repeating event keeps the creationTimestamp of its first occurrence, so a pod that has
+    been failing for hours would otherwise look old. Events created through events.k8s.io leave
+    lastTimestamp empty and carry eventTime and series instead.
+    """
+    return (
+        (event.get("series") or {}).get("lastObservedTime")
+        or event.get("lastTimestamp")
+        or event.get("eventTime")
+        or event.get("metadata", {}).get("creationTimestamp")
+        or ""
+    )
+
+
+def _deletion_underway(resource: dict[str, Any]) -> bool:
+    """Whether the cascade of this object has started: it carries a deletionTimestamp."""
+    return bool((resource.get("metadata") or {}).get("deletionTimestamp"))
 
 
 class KubectlConnector:
@@ -410,6 +440,35 @@ class KubectlConnector:
         logger.warning(f"Could not determine existence of {resource_type} '{resource_name}' in '{namespace}': {stderr}")
         return None
 
+    async def review_token(self, token: str) -> str | None:
+        """The username behind a Kubernetes token, or None when the cluster rejects it.
+
+        A TokenReview, so a caller inside the cluster can prove who it is with the token
+        its own pod already carries. The token goes in through stdin and is never logged.
+
+        Raises:
+            KubectlConnectionError: the API server did not answer, so the token is
+                neither valid nor invalid and the caller may not be let in.
+        """
+        review = json.dumps({"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": {"token": token}})
+        # --validate=false: the client-side validation lists the CRDs of the cluster first,
+        # which OPI's service account may not do. Measured on the sandbox: without the flag
+        # every TokenReview fails with Forbidden on customresourcedefinitions.
+        stdout, stderr, code = await self._run_kubectl_command(
+            ["create", "--validate=false", "-o", "json", "-f", "-"], stdin_input=review
+        )
+        if code != 0:
+            raise KubectlConnectionError(f"TokenReview failed: {' '.join(stderr.split())}")
+
+        try:
+            status = json.loads(stdout).get("status") or {}
+        except json.JSONDecodeError as unreadable:
+            raise KubectlConnectionError(f"TokenReview gave no readable answer: {unreadable}") from unreadable
+
+        if not status.get("authenticated"):
+            return None
+        return str((status.get("user") or {}).get("username") or "") or None
+
     async def get_sops_secret_from_namespace(self, namespace: str, secret_name: str) -> str | None:
         """The SOPS AGE private key out of ``secret_name``, or None when it is not readable.
 
@@ -557,9 +616,13 @@ class KubectlConnector:
         if code == 0:
             logger.debug(f"Successfully deleted namespace: {namespace}")
             return True
-        else:
-            logger.error(f"Failed to delete namespace {namespace}: {stderr}")
-            return False
+        # In a tenant the service account's rights live in a RoleBinding inside the namespace,
+        # so once it is gone the API answers Forbidden instead of NotFound.
+        if await self.namespace_absent(namespace):
+            logger.debug(f"Namespace {namespace} was already gone")
+            return True
+        logger.error(f"Failed to delete namespace {namespace}: {stderr}")
+        return False
 
     async def remove_argocd_application_finalizers(self, app_name: str, namespace: str | None = None) -> bool:
         """Strip the finalizers off an Application CR; True when it is gone or was never there.
@@ -666,6 +729,17 @@ class KubectlConnector:
             return None
         return application if isinstance(application, dict) else None
 
+    async def argocd_application_deletion_underway(self, app_name: str, namespace: str | None = None) -> bool | None:
+        """Whether the cascade of an ArgoCD Application has started.
+
+        ``None`` when the Application is absent or could not be read, which is not the same
+        answer as False: see ``get_argocd_application``.
+        """
+        application = await self.get_argocd_application(app_name, namespace)
+        if application is None:
+            return None
+        return _deletion_underway(application)
+
     async def argocd_application_deletion_progress(
         self, app_name: str, namespace: str | None = None, resource_types: list[str] | None = None
     ) -> tuple[bool, int, bool] | None:
@@ -696,8 +770,7 @@ class KubectlConnector:
         if application is None:
             return None
 
-        metadata = application.get("metadata") or {}
-        underway = bool(metadata.get("deletionTimestamp"))
+        underway = _deletion_underway(application)
         destination = ((application.get("spec") or {}).get("destination") or {}).get("namespace")
         if not destination:
             logger.debug(
@@ -928,6 +1001,9 @@ class KubectlConnector:
         )
         if not stdout.strip():
             if code != 0:
+                # A namespace that is gone answers Forbidden in a tenant; see delete_namespace.
+                if await self.namespace_absent(namespace):
+                    return [], True
                 logger.error(f"Failed to inventory tracked resources in namespace '{namespace}': {stderr}")
                 return None
             return [], True
@@ -1057,13 +1133,41 @@ class KubectlConnector:
                 _label,
                 _LABEL_RETRY_SECONDS,
                 f"labels on {resource_type}/{resource_name}",
-                retry_on=_label_failure_is_transient,
+                retry_on=_kubectl_failure_is_transient,
             )
         except (KubectlExecutionError, KubectlConnectionError) as e:
             logger.error(f"Failed to apply labels to {resource_type}/{resource_name}: {e}")
             return False
 
         logger.info(f"Successfully applied labels {description} to {resource_type}/{resource_name}")
+        return True
+
+    async def restart_deployment(self, deployment_name: str, namespace: str) -> bool:
+        """Roll the pods of one Deployment, as ``kubectl rollout restart`` does.
+
+        A transient refusal of the API server is tried again within
+        ``_RESTART_RETRY_SECONDS``; False when it keeps failing, so a caller never reports
+        a restart that did not happen.
+        """
+        args = ["rollout", "restart", "deployment", deployment_name, "-n", namespace]
+
+        async def _restart() -> None:
+            _stdout, stderr, code = await self._run_kubectl_command(args)
+            if code != 0:
+                raise KubectlExecutionError(stderr)
+
+        try:
+            await retry_on_connect_error(
+                _restart,
+                _RESTART_RETRY_SECONDS,
+                f"rollout restart of deployment/{deployment_name} in {namespace}",
+                retry_on=_kubectl_failure_is_transient,
+            )
+        except (KubectlExecutionError, KubectlConnectionError) as e:
+            logger.error(f"Failed to restart deployment/{deployment_name} in {namespace}: {e}")
+            return False
+
+        logger.info(f"Restarted deployment/{deployment_name} in {namespace}")
         return True
 
     async def apply_annotation_to_resource(
@@ -1102,16 +1206,19 @@ class KubectlConnector:
             logger.error(f"Error applying annotation to {resource_type}/{resource_name}: {e}")
             return False
 
-    async def get_deployment_logs(self, deployment_name: str, namespace: str, lines: int = 100) -> list[str]:
+    async def get_deployment_logs(
+        self, deployment_name: str, namespace: str, container: str, lines: int = 100
+    ) -> list[str]:
         """The last ``lines`` log lines of every pod of a deployment, empty on any failure.
 
         Through a label selector and not ``deployment/``, so this needs only the pods and
-        pods/log permissions and not get on the deployment.
+        pods/log permissions and not get on the deployment. The caller names the container,
+        because a pod with sidecars has more than one and kubectl would pick for us.
         """
         logger.debug(f"Getting logs for deployment {deployment_name} in namespace {namespace}")
 
         try:
-            args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}"]
+            args = ["logs", "-l", f"app={deployment_name}", "-c", container, "-n", namespace, f"--tail={lines}"]
             stdout, stderr, code = await self._run_kubectl_command(args)
 
             if code != 0:
@@ -1122,7 +1229,17 @@ class KubectlConnector:
             # No lines at all means there is no running container (a CrashLoopBackOff), and
             # then the previous attempt is what the reader wants.
             if not log_lines:
-                prev_args = ["logs", "-l", f"app={deployment_name}", "-n", namespace, f"--tail={lines}", "--previous"]
+                prev_args = [
+                    "logs",
+                    "-l",
+                    f"app={deployment_name}",
+                    "-c",
+                    container,
+                    "-n",
+                    namespace,
+                    f"--tail={lines}",
+                    "--previous",
+                ]
                 prev_stdout, _, prev_code = await self._run_kubectl_command(prev_args)
                 if prev_code == 0 and prev_stdout.strip():
                     log_lines = ["[previous container logs]"] + [
@@ -1198,6 +1315,8 @@ class KubectlConnector:
                     "-f",
                     "-l",
                     f"app={deployment_name}",
+                    "-c",
+                    container,
                     "-n",
                     namespace,
                     f"--tail={lines}",
@@ -1241,7 +1360,7 @@ class KubectlConnector:
         logger.debug(f"Getting events for namespace {namespace}")
 
         try:
-            args = ["get", "events", "-n", namespace, "--sort-by=.metadata.creationTimestamp", "-o", "json"]
+            args = ["get", "events", "-n", namespace, "-o", "json"]
             if event_type:
                 args.extend(["--field-selector", f"type={event_type}"])
             stdout, stderr, code = await self._run_kubectl_command(args)
@@ -1255,8 +1374,9 @@ class KubectlConnector:
             events_data = json.loads(stdout)
             now = datetime.now(UTC)
             events: list[dict[str, str]] = []
-            for event in reversed(events_data.get("items", [])):
-                timestamp = event.get("metadata", {}).get("creationTimestamp", "")
+            items = sorted(events_data.get("items", []), key=_event_last_seen, reverse=True)
+            for event in items:
+                timestamp = _event_last_seen(event)
                 if timestamp and max_age_hours > 0:
                     try:
                         event_dt = datetime.fromisoformat(timestamp)
@@ -1292,6 +1412,61 @@ class KubectlConnector:
             logger.error(f"Error getting namespace events: {e}")
             return []
 
+    async def get_pod_init_states(self, namespace: str, selector: str) -> list[dict[str, Any]]:
+        """Per pod matching *selector*, what its init containers are doing.
+
+        One dict per pod with ``name``, ``initializing`` (an init container is still running
+        or waiting for something other than a crash loop) and ``init_crash_loop``. A pod
+        whose init containers have all finished yields both False.
+
+        Best-effort like the rest of this connector: a failing command or unparsable output
+        logs and yields an empty list, never raises.
+        """
+        if not KubectlConnector.is_connected:
+            logger.debug("kubectl not available; no init states for %s", selector)
+            return []
+
+        args = ["get", "pods", "-n", namespace, "-l", selector, "-o", "json"]
+        try:
+            stdout, stderr, code = await self._run_kubectl_command(args, timeout=15)
+        except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as exc:
+            logger.warning(f"Could not list init states for {namespace} ({selector}): {exc}")
+            return []
+
+        if code != 0:
+            logger.warning(f"Could not list init states for {namespace} ({selector}): {stderr}")
+            return []
+
+        try:
+            items = json.loads(stdout).get("items", []) or []
+        except (json.JSONDecodeError, AttributeError) as exc:
+            logger.warning(f"Unparsable pod list for {namespace} ({selector}): {exc}")
+            return []
+
+        states: list[dict[str, Any]] = []
+        for item in items:
+            running = False
+            crash_loop = False
+            for status in (item.get("status", {}) or {}).get("initContainerStatuses", []) or []:
+                state = status.get("state", {}) or {}
+                if state.get("running"):
+                    running = True
+                reason = (state.get("waiting", {}) or {}).get("reason", "")
+                if reason == CRASH_LOOP_REASON:
+                    crash_loop = True
+                elif reason:
+                    running = True
+            states.append(
+                {
+                    "name": (item.get("metadata", {}) or {}).get("name", ""),
+                    "initializing": running and not crash_loop,
+                    "init_crash_loop": crash_loop,
+                }
+            )
+
+        logger.debug("Read init state of %d pod(s) in %s for %s", len(states), namespace, selector)
+        return states
+
     async def get_application_pods(self, namespace: str, selector: str, container: str) -> list[dict[str, Any]]:
         """The application pods of one deployment, with what each of them is actually doing.
 
@@ -1305,8 +1480,9 @@ class KubectlConnector:
         decided in one place above this connector.
 
         One dict per pod with ``name``, ``app`` (the component's unique name),
-        ``pod_template_hash``, ``deleting``, and from the ``app`` container's status
-        ``ready``, ``image``, ``restart_count``, ``started_at`` and ``has_previous_attempt``.
+        ``pod_template_hash``, ``deleting``, ``containers`` (every container of the pod, in
+        spec order) and from the ``app`` container's status ``ready``, ``image``,
+        ``restart_count``, ``started_at`` and ``has_previous_attempt``.
         Best-effort like the rest of this connector: a failing command or unparsable output
         logs and yields an empty list, never raises.
         """
@@ -1349,6 +1525,11 @@ class KubectlConnector:
                 "app": labels.get("app", ""),
                 "pod_template_hash": labels.get("pod-template-hash", ""),
                 "deleting": bool(metadata.get("deletionTimestamp")),
+                "containers": [
+                    spec_container["name"]
+                    for spec_container in (item.get("spec", {}) or {}).get("containers", []) or []
+                    if spec_container.get("name")
+                ],
                 "ready": False,
                 "image": "",
                 "restart_count": 0,
@@ -1599,6 +1780,23 @@ class KubectlConnector:
             logger.error(f"Could not parse {resource_type} '{resource_name}': {e}")
             return None
         return resource if isinstance(resource, dict) else None
+
+    async def get_cluster_resources(self, resource_type: str) -> list[dict[str, Any]] | None:
+        """Every resource of a cluster-scoped type, or ``None`` when the read itself failed.
+
+        None and not an empty list: 'could not look' must never read as 'there are none'.
+        """
+        stdout, stderr, code = await self._run_kubectl_command(["get", resource_type, "-o", "json"])
+        if code != 0:
+            logger.warning(f"Could not list {resource_type}: {stderr}")
+            return None
+        try:
+            parsed = json.loads(stdout)
+        except json.JSONDecodeError as e:
+            logger.error(f"Could not parse the {resource_type} listing: {e}")
+            return None
+        items = parsed.get("items", []) if isinstance(parsed, dict) else []
+        return [item for item in items if isinstance(item, dict)]
 
     async def get_resources_by_label(
         self, resource_type: str, namespace: str, label_selector: str

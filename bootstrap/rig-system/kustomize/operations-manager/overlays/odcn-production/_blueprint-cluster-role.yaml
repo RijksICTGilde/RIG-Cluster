@@ -40,6 +40,16 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, replicasets]
     verbs: [get, list]
+  # Herstartknop: patcht de pod-template van de Deployment. Zonder dit recht: Forbidden.
+  # (kubectl rollout restart zet een restartedAt-annotatie.)
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [patch]
+  # TokenReview guard voor HTTP events endpoint. Capsule's admin-RoleBinding dekt
+  # dit niet (cluster-scoped), dus moet dit recht los op odcn worden gegeven.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
   # Events voor deploy-progress en diagnostics.
   - apiGroups: [""]
     resources: [events]
@@ -77,6 +87,11 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [create, get, list, delete, patch]
+  # De grendel van :reprocess-all leest of er een IngressClass is, voordat hij elk project
+  # laat herverwerken. Alleen lezen, en cluster-breed omdat een IngressClass dat is.
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses]
+    verbs: [get, list]
   # Lezen, niet schrijven: ArgoCD beheert het netwerkbeleid. De verwijderroute telt een
   # namespace ermee leeg voordat hij hem weghaalt; zonder deze regel bleef die inventaris
   # onvolledig ("1 of 4 types could not be listed"). Op productie geeft Capsule dit al.

@@ -1,8 +1,8 @@
 """authorization-wall service.
 
 Owns its project-level ``banner`` field: the wizard/edit layer sources its config
-section from here. Also contributes the oauth2-proxy sidecar + service_port override
-to the manifests. Depends on keycloak (see ServiceDefinition.requires).
+section from here. Also contributes the oauth2-proxy sidecar to the manifests and fronts
+the pod on 4180. Depends on keycloak (see ServiceDefinition.requires).
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ class AuthorizationWallService(Service):
         requires=[
             "services/publish-on-web",
             "services/keycloak",
-            "services/keycloak/config/restrict-access",
         ],
     )
     config_model = AuthorizationWallConfig
@@ -67,9 +66,10 @@ class AuthorizationWallService(Service):
     allows_implicit_project_selection = True
     config_section_id = "auth-wall-config"
     modal_flow_id = "modal-edit-auth-wall-config"
-    # After the secret services (10-50); an auth wall fronts the pod, so its
-    # service_port override applies last.
+    # After the secret services (10-50); an auth wall fronts the pod, so its front-port
+    # chaining applies late. The WAF (70) fronts the wall in turn.
     manifest_order = 60
+    front_port = 4180
 
     # auth-wall owns its single project-level field (banner), and the wizard/edit layer
     # sources this section from here. Forms building blocks are imported lazily so the
@@ -140,7 +140,7 @@ class AuthorizationWallService(Service):
 
     def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribution:
         # An auth wall sits in front of the pod: it adds the oauth2-proxy sidecar and
-        # overrides service_port to 4180 (the proxy port). Needs the deployment's
+        # fronts the pod on 4180 (the proxy port). Needs the deployment's
         # already-provisioned keycloak secret for the proxy's issuer/client config.
         keycloak_secret = ctx.get_secret(ctx.deployment_name, "keycloak", KeycloakSecret)
         if keycloak_secret is None:
@@ -166,10 +166,12 @@ class AuthorizationWallService(Service):
                     "cookie_secret_name": cookie_secret_name,
                     "banner": banner_text,
                 },
-                # The ingress goes through the auth proxy on 4180; the app's own primary
-                # port stays behind it (extra inbound ports keep their Service entries).
-                "service_port": 4180,
             },
+            # The ingress goes through the auth proxy on 4180; the app's own primary port
+            # stays behind it (extra inbound ports keep their Service entries). The upstream
+            # is whatever sits in front of the app so far, so a WAF in front of the wall
+            # still reaches the wall and not the app.
+            front_port=self.front_port,
             sidecars=["authorization-wall"],
             # The oauth2-proxy needs a random cookie-signing secret; the shared writer
             # SOPS-encrypts it. Its <deployment>-<component>- prefix survives the prune.

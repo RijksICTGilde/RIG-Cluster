@@ -27,12 +27,10 @@ from opi.services.step_up import StepUpAction
 ROUTES_MET_STEP_UP = {
     ("POST", "/projects/delete/{project_name}"): StepUpAction.PROJECT_DELETE,
     ("POST", "/projects/{project_name}/delete-deployment/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
+    ("POST", "/projects/{project_name}/restart-deployment/{deployment_name}"): StepUpAction.DEPLOYMENT_RESTART,
     ("POST", "/projects/{project_name}/delete-component/{component_name}"): StepUpAction.COMPONENT_DELETE,
-    ("DELETE", "/api/projects/{project_name}"): StepUpAction.PROJECT_DELETE,
-    ("DELETE", "/api/projects/{project_name}/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/{deployment_name}"): StepUpAction.DEPLOYMENT_DELETE,
     ("DELETE", "/api/v2/projects/{project_name}/components/{component_name}"): StepUpAction.COMPONENT_DELETE,
-    ("POST", "/api/projects/{project_name}/:upsert-deployment"): StepUpAction.MARKING_SET,
     ("POST", "/api/v2/projects/{project_name}/:upsert-deployment"): StepUpAction.MARKING_SET,
     # Platformbeheer (RC-377): elke beheerroute die iets verandert. De twee leesroutes
     # (GET /marked-for-deletion en GET /orphans/report) staan er met opzet niet bij.
@@ -41,6 +39,7 @@ ROUTES_MET_STEP_UP = {
     ("DELETE", "/api/v2/admin/marked-for-deletion/{mark_id}"): StepUpAction.MARKING_REVOKE,
     ("POST", "/api/v2/admin/orphans/confirm"): StepUpAction.ORPHANS_CONFIRM,
     ("POST", "/api/v2/admin/projects/:reconcile"): StepUpAction.PROJECTS_RELOAD,
+    ("POST", "/api/v2/admin/projects/:reprocess-all"): StepUpAction.PROJECTS_REPROCESS_ALL,
     ("POST", "/api/v2/projects/{project_name}/:rotate-project-key"): StepUpAction.PROJECT_KEY_REPLACE,
     # Leden en tokens (RC-387): elke handeling die een bewijsmiddel geeft of afneemt, in
     # de API en in het portaal. De leesroute (GET .../leden) staat er met opzet niet bij.
@@ -56,6 +55,9 @@ ROUTES_MET_STEP_UP = {
     ("POST", "/projects/{project_name}/leden/{naam}/tokens"): StepUpAction.TOKEN_ISSUE,
     ("POST", "/projects/{project_name}/leden/{naam}/tokens/{tokennaam}/roteren"): StepUpAction.TOKEN_ROTATE,
     ("POST", "/projects/{project_name}/leden/{naam}/tokens/{tokennaam}/intrekken"): StepUpAction.TOKEN_REVOKE,
+    # The database console that writes (RC-541): on production with a fresh step-up. The
+    # read route next to it is deliberately absent.
+    ("POST", "/projects/{project_name}/db-console/{deployment_name}/write"): StepUpAction.DB_CONSOLE_WRITE,
     # Omgevingsvariabelen (RC-388): al het lezen en schrijven van waarden, dus ook de
     # GET die het venster opent.
     ("GET", "/projects/{project_name}/componenten/{component_name}/env-vars"): StepUpAction.ENV_VARS_MANAGE,

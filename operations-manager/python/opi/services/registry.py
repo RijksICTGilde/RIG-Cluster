@@ -22,6 +22,7 @@ from opi.services.catalog.authorization_wall import AuthorizationWallService
 from opi.services.catalog.base import ConfigLayer, DeploymentPageContext, ProjectPageContext, Service
 from opi.services.catalog.cross_domain_access import CrossDomainAccessService
 from opi.services.catalog.deployment_health import DeploymentHealthService
+from opi.services.catalog.deployment_shutdown import DeploymentShutdownService
 from opi.services.catalog.health_check import HealthCheckService
 from opi.services.catalog.image_registries import ImageRegistriesService
 from opi.services.catalog.invite import InviteService
@@ -41,7 +42,10 @@ from opi.services.catalog.send_email import SendEmailService
 from opi.services.catalog.sleep_mode import SleepModeService
 from opi.services.catalog.temp_storage import TempStorageService
 from opi.services.catalog.user_env_vars import UserEnvVarsService
+from opi.services.catalog.vault import VaultService
 from opi.services.catalog.vlam import VlamService
+from opi.services.catalog.web_application_firewall import WebApplicationFirewallService
+from opi.services.services import service_entry_name
 from opi.services.services_enums import ActionEvent, ServiceEvent, ServiceType, UIEvent
 
 if TYPE_CHECKING:
@@ -57,6 +61,7 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.AUTHORIZATION_WALL: AuthorizationWallService(),
     ServiceType.METRICS_SCRAPER: MetricsScraperService(),
     ServiceType.HEALTH_CHECK: HealthCheckService(),
+    ServiceType.WEB_APPLICATION_FIREWALL: WebApplicationFirewallService(),
     ServiceType.IMAGE_REGISTRIES: ImageRegistriesService(),
     ServiceType.PERSISTENT_STORAGE: PersistentStorageService(),
     ServiceType.TEMP_STORAGE: TempStorageService(),
@@ -74,7 +79,9 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.RESOURCE_TUNING: ResourceTuningService(),
     ServiceType.CROSS_DOMAIN_ACCESS: CrossDomainAccessService(),
     ServiceType.VLAM: VlamService(),
+    ServiceType.VAULT: VaultService(),
     ServiceType.DEPLOYMENT_HEALTH: DeploymentHealthService(),
+    ServiceType.DEPLOYMENT_SHUTDOWN: DeploymentShutdownService(),
     ServiceType.USER_ENV_VARS: UserEnvVarsService(),
     ServiceType.ALIASES: AliasesService(),
 }
@@ -236,6 +243,24 @@ def manifest_services() -> list[Service]:
     return sorted(contributing, key=lambda s: s.manifest_order)
 
 
+def component_fronting_services(component: dict[str, Any]) -> list[Service]:
+    """The services whose sidecar sits in front of this component, outermost last.
+
+    A fronting sidecar moves the port the Service targets to its own ``front_port``, so the
+    outermost one decides which port the component is reached on. Reads the component's own
+    services list, which makes the project file enough: no deployment or rendered manifest
+    needed.
+    """
+    selected = {service_entry_name(entry) for entry in component.get("services") or []}
+    fronting = [s for s in SERVICES.values() if s.front_port is not None and s.service_type.value in selected]
+    return sorted(fronting, key=lambda s: s.manifest_order)
+
+
+def fronting_service_ports(component: dict[str, Any]) -> set[int]:
+    """Every port the sidecars in front of this component claim."""
+    return {port for service in component_fronting_services(component) if (port := service.front_port)}
+
+
 def collect_deployment_actions(project_data: dict, deployment_name: str) -> list:
     """All deployment-level action buttons the project's services contribute.
 
@@ -297,7 +322,9 @@ def collect_detail_page_sections(project_data: dict, can: Callable[[Action], boo
     payload = ProjectPageContext(project_data=project_data, can=can)
     sections: list[DetailPageSection] = []
     for service in listeners(UIEvent.PROJECT_SECTIONS, project_data):
-        sections.extend(service.handle_ui(UIEvent.PROJECT_SECTIONS, payload))
+        for section in service.handle_ui(UIEvent.PROJECT_SECTIONS, payload):
+            section.help_template = section.help_template or service.definition.help_template
+            sections.append(section)
     return sections
 
 

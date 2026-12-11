@@ -34,6 +34,7 @@ from opi.forms.wizard.resolver import (
     resolve_active_section_ids,
     resolve_active_sections,
 )
+from opi.forms.wizard.save import section_editables
 from opi.forms.wizard.session import (
     clear_wizard_state,
     get_wizard_state,
@@ -57,8 +58,9 @@ from opi.services.project_file_handler import merge_staged_attachments
 from opi.services.project_roles import CREATOR_ROLES
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError, validate_project_schema
 from opi.services.project_store import ConflictError
-from opi.services.project_utils import apply_literal_scalars
+from opi.services.project_utils import add_project_api_account, apply_literal_scalars
 from opi.services.schema_migration import normalize_service_entries
+from opi.services.services import merge_config_advice
 from opi.utils.csrf import reject_misfired_form_get
 from opi.utils.nldd_iconen import to_nldd_icon
 from opi.utils.yaml_util import dump_yaml_to_string
@@ -151,7 +153,11 @@ def _render_step_html(
     from opi.forms.editables.service_path import smart_get_value, smart_set_value
 
     errors = _defuse_template_syntax(errors)
-    warnings = _defuse_template_syntax(warnings)
+    # Also on a GET of this step: a modal opened on an existing project runs no processor,
+    # so without this the advice only showed after a save of that same step.
+    advised: dict[str, list[str]] = {path: list(texts) for path, texts in (warnings or {}).items()}
+    merge_config_advice(yaml_data, advised)
+    warnings = _defuse_template_syntax(advised)
 
     renderer = _create_renderer()
     if not section.layout:
@@ -1607,18 +1613,14 @@ def _extract_section_data(
                         # UNLESS the section renders the whole selection, as the component
                         # form's services checklist does: then the submitted list IS the user's
                         # decision and every ticked name has to survive, because a newly ticked
-                        # service exists in no other copy. A foreign config dict is still
-                        # demoted to its bare name: the selection is this section's, another
-                        # service's config is not.
+                        # service exists in no other copy. An entry of a service the section
+                        # does not configure keeps its config, because this list is written
+                        # whole: reducing it to the bare name drops config that no field in
+                        # the flow shows (a component's image-registries choice).
                         entries = pruned_item.get(field_name)
                         if isinstance(entries, list):
                             if field_name in selection_fields.get(key, set()):
-                                kept = [
-                                    copy.deepcopy(entry)
-                                    if not isinstance(entry, dict) or service_entry_name(entry) in services
-                                    else (service_entry_name(entry) or copy.deepcopy(entry))
-                                    for entry in entries
-                                ]
+                                kept = [copy.deepcopy(entry) for entry in entries]
                             else:
                                 kept = [entry for entry in entries if service_entry_name(entry) in services]
                             pruned_item[field_name] = kept
@@ -2401,7 +2403,7 @@ async def _save_existing_project(
     # seeded when the wizard opened, and a shallow merge of that snapshot reverted whatever
     # landed in git since. The flow declares ``clusters`` and may submit it unchanged, so the
     # immutable fields are guarded on the VALUE and not on the declaration.
-    write_paths = flow_write_paths(active_sections)
+    write_paths = flow_write_paths(section_editables(active_sections))
 
     def apply(stored: dict[str, Any]) -> dict[str, Any]:
         refuse_immutable_changes(stored, data)
@@ -2463,6 +2465,9 @@ async def _start_project_creation(
 
     # Ensure multiline AGE-encrypted values use literal block scalars
     apply_literal_scalars(data)
+
+    # The same API account as a creation through the API, without a token: the wizard hands none out.
+    add_project_api_account(data.setdefault("users", []))
 
     # A new project can be created in a state that already asks for an approval, so creating it
     # records that request, with the same function as the edit wizard.

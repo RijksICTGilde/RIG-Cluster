@@ -1,6 +1,6 @@
 # Upsert Deployment API
 
-The upsert deployment API (`POST /api/projects/{project_name}/:upsert-deployment`) creates or updates deployments within an existing project. It is the primary mechanism used by CI/CD pipelines to deploy preview environments and update running deployments.
+The upsert deployment API (`POST /api/v2/projects/{project_name}/:upsert-deployment`) creates or updates deployments within an existing project. It is the primary mechanism used by CI/CD pipelines to deploy preview environments and update running deployments.
 
 ## How It Works
 
@@ -58,7 +58,7 @@ While `subdomain` is excluded from the general clone, there is one exception: if
 ## API Request
 
 ```bash
-curl -X POST "https://operations-manager/api/projects/my-project/:upsert-deployment" \
+curl -X POST "https://operations-manager/api/v2/projects/my-project/:upsert-deployment" \
   -H "Content-Type: application/json" \
   -H "X-API-Key: <project-api-key>" \
   -d '{

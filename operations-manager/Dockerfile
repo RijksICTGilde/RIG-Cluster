@@ -26,6 +26,9 @@ ARG SOPS_VERSION=v3.13.3
 ARG KOPIA_VERSION=0.23.1
 # renovate: datasource=github-releases depName=jpillora/chisel extractVersion=^v(?<version>.+)$
 ARG CHISEL_VERSION=1.12.0
+# Alleen voor de registratie van het Fundament-fieldlab (RC-505); gaat eruit als dat voorbij is.
+# renovate: datasource=github-releases depName=go-acme/lego extractVersion=^v(?<version>.+)$
+ARG LEGO_VERSION=5.6.0
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -116,6 +119,21 @@ RUN case "${TARGETARCH}" in \
     && chmod +x "chisel_${CHISEL_VERSION}_linux_${TARGETARCH}" \
     && mv "chisel_${CHISEL_VERSION}_linux_${TARGETARCH}" /usr/local/bin/chisel
 
+# Install lego - layer cached unless LEGO_VERSION ARG changes
+ARG LEGO_SHA256_AMD64=f02fc11b6f56b97e387fa7caa0268f86f5a336953b22458e6430e4651fea439a
+ARG LEGO_SHA256_ARM64=34d87a6552d69390c4a4560237045c47713a8e148d899e16db0e97040894ed1f
+RUN case "${TARGETARCH}" in \
+      amd64) LEGO_SHA256="${LEGO_SHA256_AMD64}" ;; \
+      arm64) LEGO_SHA256="${LEGO_SHA256_ARM64}" ;; \
+      *) echo "geen lego-checksum voor TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSLO "https://github.com/go-acme/lego/releases/download/v${LEGO_VERSION}/lego_v${LEGO_VERSION}_linux_${TARGETARCH}.tar.gz" \
+    && echo "${LEGO_SHA256}  lego_v${LEGO_VERSION}_linux_${TARGETARCH}.tar.gz" | sha256sum -c - \
+    && tar -xzf "lego_v${LEGO_VERSION}_linux_${TARGETARCH}.tar.gz" lego \
+    && chmod +x lego \
+    && mv lego /usr/local/bin/lego \
+    && rm -f "lego_v${LEGO_VERSION}_linux_${TARGETARCH}.tar.gz"
+
 # Install uv - cached unless uv version changes
 COPY --from=uv /uv /usr/local/bin/uv
 
@@ -126,11 +144,49 @@ WORKDIR /app
 
 # Copy uv configuration files - this triggers dependency installation only when these change
 COPY operations-manager/python/pyproject.toml operations-manager/python/uv.lock ./
+# pyrage komt uit onze eigen boom (vendor/pyrage/README.md), dus uv bouwt hem hier met
+# cargo. Zonder deze map mislukt de uv sync eronder; hetzelfde RUN gooit hem weg, dus het
+# bestandssysteem van de pod draagt hem niet. Deze COPY blijft wel een eigen laag in de
+# gepushte image.
+COPY operations-manager/python/vendor ./vendor
 
 # Install only production dependencies (exclude dev and test groups)
 # UV_PROJECT_ENVIRONMENT=/usr/local installs into system Python directly
 # Then clean up cache and unnecessary files to reduce image size
-RUN uv sync --frozen --no-install-project --no-dev --no-group test && \
+#
+# Rust staat in DEZE laag en nergens anders: hij wordt in hetzelfde RUN weer weggegooid,
+# dus de eindimage heeft geen cargo en geen rustc. Dat kan hier niet via een aparte
+# build-stage met alleen het wheel: `uv sync --frozen` bouwt een path-dependency zelf, en
+# een voorgeïnstalleerd wheel wordt daardoor overschreven. De versie staat in
+# vendor/pyrage/rust-toolchain.toml; rustup leest die bij het bouwen.
+#
+# rustup komt als een op versie en checksum vastgepinde rustup-init binnen, niet via
+# `curl https://sh.rustup.rs | sh`: dat script is altijd de nieuwste en is niet te pinnen.
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=rust-lang/rustup
+ARG RUSTUP_VERSION=1.29.3
+# Checksums staan literaal; zie images/README.md.
+ARG RUSTUP_SHA256_AMD64=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55
+ARG RUSTUP_SHA256_ARM64=9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    case "${TARGETARCH}" in \
+      amd64) RUSTUP_TRIPLE=x86_64-unknown-linux-gnu; RUSTUP_SHA256="${RUSTUP_SHA256_AMD64}" ;; \
+      arm64) RUSTUP_TRIPLE=aarch64-unknown-linux-gnu; RUSTUP_SHA256="${RUSTUP_SHA256_ARM64}" ;; \
+      *) echo "geen rustup-checksum voor TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac && \
+    export RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/cargo && \
+    apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && \
+    curl --proto '=https' --tlsv1.2 -fsSLO \
+      "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${RUSTUP_TRIPLE}/rustup-init" && \
+    echo "${RUSTUP_SHA256}  rustup-init" | sha256sum -c - && \
+    chmod +x rustup-init && \
+    ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none && \
+    rm -f rustup-init && \
+    PATH=/opt/cargo/bin:$PATH uv sync --frozen --no-install-project --no-dev --no-group test && \
+    apt-get purge -y gcc libc6-dev && apt-get autoremove -y && \
+    rm -rf /var/lib/apt/lists/* /opt/rust /opt/cargo /root/.cargo /root/.rustup && \
+    rm -rf /app/vendor && \
     rm -rf /root/.cache/uv && \
     (find /usr/local/lib/python3.14/site-packages -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true) && \
     (find /usr/local/lib/python3.14/site-packages -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true) && \
@@ -164,8 +220,8 @@ COPY --chown=appuser:appuser operations-manager/python/alembic.ini /app/
 COPY --chown=appuser:appuser operations-manager/docker-entrypoint.sh /app/entrypoint.sh
 RUN chmod +x /app/entrypoint.sh
 
-# Het beveiligingsbeleid uit de root van de repo, voor de pagina /security.
-COPY --chown=appuser:appuser SECURITY.md /app/
+# The security policy and privacy statement from the repo root, for /security and /privacy.
+COPY --chown=appuser:appuser SECURITY.md PRIVACY.md /app/
 
 # Copy application code and resources, van zelden naar vaak wijzigend: een laag die
 # opnieuw gebouwd wordt sleept elke laag eronder mee. Zet je iets nieuws in static/, dan

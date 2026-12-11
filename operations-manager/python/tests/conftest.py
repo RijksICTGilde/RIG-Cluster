@@ -8,6 +8,7 @@ This module provides common fixtures used across unit and integration tests.
 # run that collects security_tests beside tests, because that directory's conftest imports
 # opi.core.config first.
 
+import asyncio
 import os
 import subprocess
 import time
@@ -35,6 +36,7 @@ from sqlalchemy import Engine, create_engine, text
 from tests.docker_runtime import DockerError, container_state, docker
 from tests.image_pins import REPO_ROOT, pinned_image
 from tests.kubectl_probe import kubectl_arrangement_for
+from tests.platform_image_fixtures import IMAGE_SETTINGS, TEST_IMAGES
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable, Iterator
@@ -82,6 +84,20 @@ def make_age_keypair() -> Callable[[], tuple[str, str]]:
 def age_keypair(make_age_keypair: Callable[[], tuple[str, str]]) -> tuple[str, str]:
     """One throwaway AGE keypair as ``(private_key, public_key)``, for the whole run."""
     return make_age_keypair()
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Captures asyncio.sleep durations without actually waiting."""
+    captured: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def _fake_sleep(delay: float, *args: Any, **kwargs: Any) -> None:
+        captured.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    return captured
 
 
 @pytest.fixture
@@ -229,13 +245,16 @@ def clone_route_without_guard_and_encryption() -> Iterator[None]:
 
     De guard doet een naamsopzoeking en de versleuteling vraagt de AGE-sleutel van het
     cluster. Beide hebben hun eigen tests in ``test_external_clone_source.py``.
+
+    v1 heeft geen ``clone_source_refusal`` meer zodra zijn kloonroutes weg zijn (RC-530,
+    B12); ``_encrypt_for_task`` blijft wel, want de v2-kloonroutes hergebruiken v1's
+    requestmodellen (en daarmee die versleuteling).
     """
 
     async def _unencrypted(secret: str) -> str:
         return secret
 
     with (
-        patch("opi.api.router.clone_source_refusal", AsyncMock(return_value=None)),
         patch("opi.api.v2.router.clone_source_refusal", AsyncMock(return_value=None)),
         patch("opi.api.router._encrypt_for_task", _unencrypted),
     ):
@@ -343,6 +362,21 @@ def stub_platform_repo_sync(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def platform_images_for_tests() -> Any:
+    """Let every render and every setting use the test versions instead of the real ones."""
+    from opi.core.config import settings
+
+    # Its own context and not the `monkeypatch` fixture: that fixture would then exist for
+    # every test, and its undo runs after `reset_kubectl_singleton` closes the cluster gate,
+    # which leaves the gate's subprocess wrapper in place for the rest of the session.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("opi.core.platform_images.platform_images", lambda: dict(TEST_IMAGES))
+        for setting, key in IMAGE_SETTINGS.items():
+            mp.setattr(settings, setting, TEST_IMAGES[key])
+        yield
+
+
+@pytest.fixture(autouse=True)
 def reset_kubectl_singleton(request: pytest.FixtureRequest) -> Any:
     """Reset the KubectlConnector singleton between tests, and keep its cluster probe out of
     the layers that have no cluster (see ``tests/kubectl_probe.py``)."""
@@ -408,6 +442,17 @@ def reset_actor_context() -> Any:
     token = actor.set(ACTOR_UNKNOWN)
     yield
     actor.reset(token)
+
+
+@pytest.fixture(autouse=True)
+def reset_mark_audit_run() -> Any:
+    """Reset the reconciliation-run contextvar between tests, so one test's ``set_run``
+    (a dry-run, a grace period) can never leak into another test's audit rows."""
+    from opi.services.mark_audit import _run
+
+    token = _run.set(None)
+    yield
+    _run.reset(token)
 
 
 @pytest.fixture(autouse=True)
@@ -832,6 +877,9 @@ BREDE_BESTANDEN = frozenset(
         "test_resource_tuning_service.py",
         "test_rotation_ci_wiring.py",
         "test_sandbox_build_push.py",
+        "test_sandbox_configure_coredns.py",
+        "test_sandbox_routing_apply.py",
+        "test_sandbox_routing_kustomize.py",
         "test_schema_migration.py",
         "test_schrijvers_inventaris.py",
         "test_schrijvers_tegen_het_schema.py",

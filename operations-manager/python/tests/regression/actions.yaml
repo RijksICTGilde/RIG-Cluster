@@ -24,12 +24,16 @@ phases:
   "1-postgres-minio-forgejo": "gedaan: PostgreSQL, MinIO en git/Forgejo, de kaart en de dekkingstoetsen"
   "2-kubernetes-argocd": "gedaan: kind met de gepinde node-image en de ArgoCD van het platform, en de kubectl- en Argo-connectoren methode voor methode"
   "3-opstarten": "gedaan: het hele opstarten (lifespan en run_startup_tasks) tegen alle echte afhankelijkheden tegelijk, in drie rondes plus een storing (groep startup_live)"
-  "4-taken": "gedaan: elk TaskType als scenario tegen de echte afhankelijkheden, via de echte taakweg met een invariant per taak (groep tasks_live)"
+  "4-taken": "gedaan: elk TaskType als scenario tegen de echte afhankelijkheden, via de echte taakweg met een invariant per taak, plus elke muterende ingang die het projectbestand in het verzoek schrijft en dus geen eigen TaskType heeft (groep tasks_live, twee bestanden)"
   "5-in-cluster": "OPI en zijn afhankelijkheden als pod in het testcluster, zodat ook een taak die zelf een pod start echt gemeten wordt (issue #362)"
+  "6-deployment-shutdown-taak": "RC-524: SHUTDOWN_DEPLOYMENT en START_DEPLOYMENT toevoegen aan de keten in test_tasks_live.py, zoals SLEEP_DEPLOYMENT en WAKE_DEPLOYMENT er al in staan"
   later: "SeaweedFS, de mailconnector buiten het opstarten, metrics, DNS en wat de periodieke schedulers op hun interval doen"
 
 startup:
   - step: print_boot_banner
+    where: lifespan
+    dependencies: {}
+  - step: reset_drain
     where: lifespan
     dependencies: {}
   - step: start_probe_server
@@ -165,10 +169,22 @@ startup:
     where: lifespan
     dependencies:
       mail: {status: planned, phase: later}
+  - step: RoutingModeWatcher
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
+      postgres: {status: planned, phase: later}
   - step: ImagePullObserver
     where: lifespan
     dependencies:
       kubernetes: {status: measured, test: test_the_whole_boot_runs_three_times_without_changing_anything}
+  - step: incoming_events
+    where: lifespan
+    dependencies: {}
+  - step: start_socket_listeners
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
   - step: OomPodWatcher
     where: lifespan
     dependencies:
@@ -257,6 +273,10 @@ startup:
     where: run_startup_tasks
     dependencies:
       postgres: {status: measured, test: test_restrict_platform_databases_locks_every_database_to_its_own_role}
+  - step: restrict_tenant_databases
+    where: run_startup_tasks
+    dependencies:
+      postgres: {status: measured, test: test_restrict_tenant_databases_closes_a_database_that_already_existed}
   - step: ensure_cmp_key_readers
     where: run_startup_tasks
     dependencies:
@@ -292,6 +312,11 @@ startup:
     where: run_startup_tasks
     dependencies:
       keycloak: {status: measured, test: test_the_whole_boot_runs_three_times_without_changing_anything}
+  - step: run_platform_startup_hooks
+    where: run_startup_tasks
+    dependencies:
+      keycloak: {status: planned, phase: later}
+      vault: {status: planned, phase: later}
   - step: reconcile_caa_records
     where: run_startup_tasks
     dependencies:
@@ -320,6 +345,14 @@ startup:
 
 # Een taakregel gaat over de taak van BEGIN TOT EIND, dus met de handler, git en ArgoCD
 # erbij. Waar fase 1 de stap van de manager al meet, staat dat als measured met een note.
+#
+# Sinds RC-530 schrijft een muterende ingang het projectbestand in het VERZOEK en zet alleen
+# de uitrol als taak in de rij. Zo'n ingang heeft dus geen eigen TaskType en staat niet in
+# deze lijst; hij wordt gemeten in ``tests/integration/test_ingangen_live.py``, in dezelfde
+# groep en met dezelfde opstelling: leden en tokens over de API en het portaal, het
+# goedkeuringsbesluit, de portaalverwijderingen van een component, een deployment en een
+# bijlage, de resourcewens, de bewerkmodal, de config-PATCH en -DELETE, het verversen over de
+# API, de portaalwizard, en een taak van een oud type die nog in de rij staat.
 tasks:
   - task: CREATE_PROJECT
     dependencies:
@@ -430,6 +463,16 @@ tasks:
       git: {status: measured, test: test_wake_deployment_scales_it_back_up}
       argocd: {status: measured, test: test_wake_deployment_scales_it_back_up}
       kubernetes: {status: measured, test: test_wake_deployment_scales_it_back_up}
+  - task: SHUTDOWN_DEPLOYMENT
+    dependencies:
+      git: {status: planned, phase: "6-deployment-shutdown-taak"}
+      argocd: {status: planned, phase: "6-deployment-shutdown-taak"}
+      kubernetes: {status: planned, phase: "6-deployment-shutdown-taak"}
+  - task: START_DEPLOYMENT
+    dependencies:
+      git: {status: planned, phase: "6-deployment-shutdown-taak"}
+      argocd: {status: planned, phase: "6-deployment-shutdown-taak"}
+      kubernetes: {status: planned, phase: "6-deployment-shutdown-taak"}
   - task: REFRESH_PROJECT
     dependencies:
       git: {status: measured, test: test_refresh_project_syncs_everything}

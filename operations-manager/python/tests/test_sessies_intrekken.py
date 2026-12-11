@@ -188,6 +188,7 @@ def _verzoek(email: str | None) -> Any:
     user = {"email": email} if email else None
     return SimpleNamespace(
         state=SimpleNamespace(user=user),
+        session={},
         query_params={},
         url=SimpleNamespace(path="/admin/users/x/revoke-sessions"),
         headers={},

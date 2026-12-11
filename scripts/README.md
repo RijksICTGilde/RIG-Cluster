@@ -17,6 +17,15 @@ Zie `features/sops-sleutel-roteren.md` voor het hele verhaal, inclusief de metin
 | `replace-git-pat.py` | de PAT-ronde, en die is even breed als de sleutelronde: de projectbestanden, de losse waarden die de token DRAGEN, en de ArgoCD repository-secrets (`--argo-applications`, verplicht). Neemt TWEE tokenbestanden (`security/pat_current.txt` en `security/pat_new.txt`) en vervangt alleen waar de waarde de huidige token IS |
 | `set-sops-key-secret.py` | het k8s-secret `sops-age-key` wisselen en de operations-manager herstarten; met `--target project-kek` de project-KEK van het gekozen cluster plaatsen in de OPI-namespace van dat cluster |
 | `rewrap-project-keys.py` | `config.age-private-key` per projectbestand, en de `age-key.txt.age`-back-ups in een clone van zad-deployments, van de platformsleutel naar de project-KEK (RC-334) |
+| `rotate-project-keys-to-pq.py` | bestaande projecten in porties naar een post-quantum sleutel, door de route `:rotate-project-key` per project aan te roepen. Geen eigen rotatielogica; `--limit` is verplicht en in de praktijk 1, want de portie moet binnen een step-up venster van vijf minuten passen (`features/age-post-quantum.md`) |
+
+Bestaande projecten naar een post-quantum sleutel, per portie (`features/age-post-quantum.md`).
+Eerst kijken wat er nog op een klassieke sleutel staat, dan die portie echt; `ZAD_TOKEN` is het
+token van een platformbeheerder:
+
+```bash
+uv run --project operations-manager/python python scripts/rotate-project-keys-to-pq.py --projects <clone>/projects --limit 1 --dry-run
+```
 
 De KEK-ronde, in die orde: eerst het secret, dan de bestanden. Een projectbestand dat op een
 KEK staat die niet in de pod zit kan OPI niet lezen. De KEK is per cluster een andere sleutel, dus
@@ -39,6 +48,8 @@ de toetsen moeten bij de logica kunnen:
 | `project_rotation.py` | de ronde over de projectbestanden, met beide ingangen (sleutel en PAT), en de twee plekken die de PAT-ronde er verder bij heeft |
 | `argo_rotation.py` | de ArgoCD repository-secrets: ze lezen, aan hun projectbestand koppelen, en terugschrijven zoals `argo_manager` dat doet |
 | `sops_key_secret.py` | het cluster-secret |
+| `database_rotation.py` | de vijfde plek van de platformsleutel: de drie versleutelde kolommen in de eigen database van OPI, achter `--database` |
+| `pq_rotation.py` | de lus van `rotate-project-keys-to-pq.py`: welke projecten nog klassiek zijn, en wachten op de taak per project |
 
 Toetsen: `operations-manager/python/tests/test_key_rotation_*.py`,
 `test_sops_rotation_round.py`, `test_argo_repository_secrets.py`, `test_pat_loose_values.py`,

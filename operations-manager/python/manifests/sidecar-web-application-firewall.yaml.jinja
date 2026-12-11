@@ -1,0 +1,156 @@
+{# De upstream komt uit de keten van voorliggende sidecars: staat er ook een authorization
+   wall op dit component, dan stuurt de WAF naar de wall en de wall naar de app. #}
+{% set waf_upstream = sidecar_upstreams['web-application-firewall'] %}
+{% set waf_port = web_application_firewall.port %}
+{% set waf_configmap = name ~ "-waf-conf" %}
+{% if section == 'container' %}
+        - name: web-application-firewall
+          image: {{ image('web-application-firewall') }}
+          env:
+            - name: PORT
+              value: {{ waf_port | string | tojson }}
+            - name: BACKEND
+              value: {{ ("http://localhost:" ~ waf_upstream) | tojson }}
+            {# DetectionOnly weert niets: elke treffer staat in de auditlog en het verzoek
+               gaat gewoon door naar de upstream. #}
+            - name: MODSEC_RULE_ENGINE
+              value: {{ ("On" if web_application_firewall.blocking else "DetectionOnly") | tojson }}
+            - name: BLOCKING_PARANOIA
+              value: "1"
+            {# Eén worker: het image zet er standaard één per core van de node neer, en een
+               sidecar naast één applicatiecontainer heeft die niet nodig. #}
+            - name: NGINX_WORKER_PROCESSES
+              value: "1"
+            {# CRS standaard: GET HEAD POST OPTIONS; voeg PUT PATCH DELETE toe voor REST. #}
+            - name: ALLOWED_METHODS
+              value: "GET HEAD POST OPTIONS PUT PATCH DELETE"
+            {# Grootte blokkeert niet: ProcessPartial in plaats van Reject. #}
+            - name: MODSEC_REQ_BODY_LIMIT_ACTION
+              value: "ProcessPartial"
+            {# Dezelfde limiet als body: 12,5 MB. #}
+            - name: MODSEC_REQ_BODY_NOFILES_LIMIT
+              value: "13107200"
+            {# Groter limiet voor formulieren en JSON. #}
+            - name: MODSEC_ARGUMENTS_LIMIT
+              value: "10000"
+            {# Geen responses inspecteren: kost CPU en latency. #}
+            - name: MODSEC_RESP_BODY_ACCESS
+              value: "off"
+            {# Parts: A (method/path/status), H (rule IDs), Z (stats). #}
+            - name: MODSEC_AUDIT_LOG_PARTS
+              value: "AHZ"
+            {# The image logs every request; access-log-blocked-only.conf logs only the
+               requests the rate limit rejects. #}
+            - name: ACCESSLOG
+              value: "/dev/null"
+            {# Config revision: changes trigger pod replacement. #}
+            - name: ZAD_WAF_CONFIG_REVISION
+              value: {{ web_application_firewall.revision | tojson }}
+          ports:
+            - containerPort: {{ waf_port }}
+              name: waf
+          volumeMounts:
+            {# Elk bestand in de ConfigMap op een pad binnen een image-map met subPath. #}
+            - name: waf-conf
+              mountPath: /etc/nginx/conf.d/zad-rate-limit.conf
+              subPath: rate-limit.conf
+              readOnly: true
+            - name: waf-conf
+              mountPath: /opt/owasp-crs/plugins/zad-disabled-rules-after.conf
+              subPath: disabled-rules.conf
+              readOnly: true
+            - name: waf-conf
+              mountPath: /opt/owasp-crs/plugins/zad-log-only-blocked-after.conf
+              subPath: log-only-blocked.conf
+              readOnly: true
+            - name: waf-cache
+              mountPath: /var/cache/nginx
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            {# Groep 0: het image geeft zijn mappen die rechten, zodat de entrypoint kan renderen. #}
+            runAsGroup: 0
+            {# Dit image rendert /etc/nginx bij opstarten, dus read-only staat op false. #}
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          {# tcpSocket: nginx bindt de poort pas als de configuratie geladen is. #}
+          readinessProbe:
+            tcpSocket:
+              port: {{ waf_port }}
+            initialDelaySeconds: 3
+            {# 2s: de sidecar moet ook Ready zijn voordat de pod meetelt; zelfde afweging als
+               de readinessProbe in deployment.yaml.jinja. #}
+            periodSeconds: 2
+          livenessProbe:
+            tcpSocket:
+              port: {{ waf_port }}
+            initialDelaySeconds: 3
+            periodSeconds: 30
+{% elif section == 'volumes' %}
+        {# nginx buffert uploads hier; 1Gi voorkomt dat een pod verdrongen wordt. #}
+        - name: waf-cache
+          emptyDir:
+            sizeLimit: "1Gi"
+        - name: waf-conf
+          configMap:
+            name: {{ waf_configmap | tojson }}
+{% elif section == 'configmap' %}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ waf_configmap | tojson }}
+  namespace: {{ namespace | tojson }}
+  labels:
+    app: {{ name | tojson }}
+    project: {{ project.name | tojson }}
+    component: application
+{% for k, v in (extra_labels or {}).items() %}
+    {{ k }}: {{ v | tojson }}
+{% endfor %}
+data:
+  rate-limit.conf: |
+{% filter indent(4, first=True) %}{% include 'waf/access-log-blocked-only.conf' %}{% endfilter %}
+{% if web_application_firewall.rate_limit %}
+    # De sleutel is het MEEST RECHTSE adres in X-Forwarded-For: dat is het adres dat de
+    # router er zelf bij zette. Het linkse kiest de client zelf. Een verzoek zonder die
+    # header krijgt een lege sleutel, en die telt nginx niet mee, dus verkeer van andere
+    # componenten en de probes van de kubelet blijven buiten de telling.
+    map $http_x_forwarded_for $zad_client_ip {
+        default                        "";
+        ~,\s*(?<last>[^,\s]+)\s*$      $last;
+        ~^\s*(?<only>[^,\s]+)\s*$      $only;
+    }
+    limit_req_zone $zad_client_ip zone=zad_per_ip:10m rate={{ web_application_firewall.rate_limit | int }}r/s;
+    limit_req zone=zad_per_ip burst={{ web_application_firewall.rate_limit_burst | int }} nodelay;
+    limit_req_status 429;
+{% if not web_application_firewall.blocking %}
+    # detect: de overschrijding wordt alleen gelogd, het verzoek gaat door.
+    limit_req_dry_run on;
+{% endif %}
+{% else %}
+    # Rate limiting staat uit (rate-limit 0).
+{% endif %}
+  disabled-rules.conf: |
+{% if web_application_firewall.disabled_rules %}
+    # Per component uitgezette CRS-regels, gevalideerd tegen de twee toegestane bereiken in
+    # WebApplicationFirewallConfig.
+{% for rule_id in web_application_firewall.disabled_rules %}
+    SecRuleRemoveById {{ rule_id | int }}
+{% endfor %}
+{% else %}
+    # Geen uitgezette regels.
+{% endif %}
+  log-only-blocked.conf: |
+{% filter indent(4, first=True) %}{% include 'waf/log-only-blocked.conf' %}{% endfilter %}
+{% endif %}

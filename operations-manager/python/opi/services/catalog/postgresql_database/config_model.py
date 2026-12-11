@@ -1,23 +1,7 @@
 """Typed config models for the ``postgresql-database`` service.
 
-This service carries config at two layers, with two different shapes:
-
-* **Project layer** (``services[{postgresql-database}].config``): the user-facing
-  ``scope`` decision plus, for a project-scoped database, the CNPG-cluster settings.
-  Modelled as a Pydantic *discriminated union* on ``scope`` so that a field that only
-  belongs to a dedicated cluster (``storage``, ``instances``, ...) fails loudly on a
-  ``shared`` database instead of being silently ignored. ``scope`` defaults to
-  ``shared``, so a bare ``postgresql-database`` entry, or one with no ``scope`` key, is a
-  shared database.
-* **Deployment layer** (``deployments[*].services[{postgresql-database}].config``):
-  clone state, written and read by ``opi/manager/revision_manager.py``, plus the
-  user's ``connection-limit`` override for that deployment.
-
-``config_model_for(layer)`` in the service picks the right one per layer.
-
-The CNPG field set lives in ``catalog/shared/postgres.py`` (shared with
-``namespace-postgresql-database``); this service only decides that ``scope: project``
-uses it.
+Two layers: project (scope, version, CNPG fields) and deployment (clone state, connection limit).
+See ``features/postgresql-scope-and-schemas.md`` for placement (shared vs dedicated).
 """
 
 from __future__ import annotations
@@ -26,6 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, model_validator
 
+from opi.core.cluster_config import DEFAULT_POSTGRES_VERSION, PostgresVersion
 from opi.services.catalog.postgresql_database.connection_limit import CONNECTION_LIMIT
 from opi.services.catalog.shared.postgres import DedicatedPostgresFields
 from opi.services.catalog.shared.revisions import CloneState
@@ -138,6 +123,14 @@ class SharedScopeConfig(ConnectionLimitConfig):
     scope: Literal["shared"] = Field(
         default="shared", description="A database on the shared cluster instance; the default."
     )
+    version: PostgresVersion = Field(
+        default=DEFAULT_POSTGRES_VERSION,
+        description=(
+            "The PostgreSQL major version, each on its own shared cluster. Absent means 17, which "
+            "is what every project had before the choice existed. Fixed once the service is in the "
+            "project file: a major upgrade is a dump and a restore, not a change of this field."
+        ),
+    )
     schemas: list[SchemaEntry] = Field(
         default_factory=list, description="Extra schemas alongside the default one, shared by every deployment."
     )
@@ -152,6 +145,15 @@ class ProjectScopeConfig(ConnectionLimitConfig, DedicatedPostgresFields):
 
     scope: Literal["project"] = Field(
         description="One dedicated PostgreSQL cluster for this project, shared by all its deployments."
+    )
+    version: PostgresVersion = Field(
+        default=DEFAULT_POSTGRES_VERSION,
+        description=(
+            "The PostgreSQL major version the dedicated cluster runs, which decides its image. "
+            "Absent means 17, which is what every project with its own cluster had before the choice "
+            "existed. An explicit 'image' wins over it. Fixed once the service is in the project file: "
+            "a major upgrade is a dump and a restore, not a change of this field."
+        ),
     )
     schemas: list[SchemaEntry] = Field(
         default_factory=list, description="Extra schemas alongside the default one, shared by every deployment."

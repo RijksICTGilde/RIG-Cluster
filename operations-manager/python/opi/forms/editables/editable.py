@@ -276,9 +276,9 @@ class Editable:
     defer_when: EditableCondition | None = None
     remove_when_none: bool = False
     """When True, the processor removes this key from YAML output if the
-    (possibly converter-produced) value is empty (None, empty string,
-    False, etc.).  Use on optional fields where an empty value should
-    result in the key being absent."""
+    (possibly converter-produced) value is empty, as ``value_is_empty``
+    judges it (None, empty string, False, but not 0).  Use on optional
+    fields where an empty value should result in the key being absent."""
     transient_value_when_none: TransientValueResolver | None = None
     """When set and the field value is None, resolves a transient value
     used during processing (validation, enforcers, dependent field
@@ -300,6 +300,19 @@ class Editable:
 
 
 _SEGMENT_KEY_RE = re.compile(r"^([^\[\{]+)")
+
+
+def value_is_empty(value: Any) -> bool:  # noqa: ANN401  # a project-file value
+    """Whether ``remove_when_none`` should drop the key for this value.
+
+    A number is a value, 0 included: a rate limit of 0 means "no limit" and has to reach the
+    project file. A bool is not a number here, so an unticked checkbox still drops its key.
+    """
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int | float):
+        return False
+    return not value
 
 
 def apply_virtualize(path: str, virtualize: tuple[str, str] | None) -> str:

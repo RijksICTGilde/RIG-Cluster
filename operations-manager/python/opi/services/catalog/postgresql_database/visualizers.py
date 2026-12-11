@@ -8,6 +8,8 @@ produces, so a consumer does not have to guess the generated name.
 
 from __future__ import annotations
 
+import dataclasses
+
 from opi.forms.editables.editable import WidgetType
 from opi.forms.visualizers.config_setting_fields import setting_field
 from opi.forms.visualizers.visualizer import EditableVisualizer
@@ -19,6 +21,9 @@ from opi.services.catalog.postgresql_database.editables import (
     SCHEMA_POSTFIX_EDITABLE,
     SCHEMAS_EDITABLE,
 )
+from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE, postgres_database_stands
+from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION
+from opi.services.catalog.shared.postgres_settings import POSTGRES_STORAGE
 from opi.services.services_enums import ServiceType
 
 SCHEMA_POSTFIX = EditableVisualizer(
@@ -66,6 +71,69 @@ POSTGRESQL_SCHEMAS = EditableVisualizer(
 )
 
 POSTGRESQL_SCHEMAS_VISUALIZERS = [POSTGRESQL_SCHEMAS]
+
+# No prefill through the editable default: the preselect is the FIRST option of
+# PostgresVersionOptionsProvider, which offers the newest version while the database is
+# being added and only the standing one once it exists.
+_VERSION_FIELD = setting_field(
+    POSTGRES_VERSION,
+    ServiceType.POSTGRESQL_DATABASE,
+    ConfigLayer.PROJECT,
+    widget=WidgetType.SELECT,
+    values_provider="PostgresVersionOptionsProvider",
+    inherits=True,
+    description=(
+        "Welke PostgreSQL-versie je database krijgt: de gedeelde server van die versie, of het image van "
+        "je eigen cluster. Een nieuwe database krijgt de nieuwste versie die je clusters aanbieden, en de "
+        "keuze ligt daarna vast: overstappen gaat via een dump en restore."
+    ),
+)
+
+# Read-only once the database stands, so the processor skips it and the stored version (or its
+# absence, which means 17) stays as it was. Not ``readonly_on_edit``: adding the database to an
+# existing project also runs in a modal, with edit_mode=True, and the choice is made there.
+POSTGRES_VERSION_FIELD = dataclasses.replace(_VERSION_FIELD, readonly_when=postgres_database_stands)
+
+_SCOPE_FIELD = setting_field(
+    POSTGRES_SCOPE,
+    ServiceType.POSTGRESQL_DATABASE,
+    ConfigLayer.PROJECT,
+    widget=WidgetType.SELECT,
+    values_provider="PostgresScopeOptionsProvider",
+    inherits=True,
+    description=(
+        "Een gedeelde database staat op de server van het platform: zuinig, meteen klaar en door het "
+        "platform beheerd. Een eigen databasecluster draait in de namespace van je project: eigen "
+        "resources en opslag, en het kost quotum van je tenant. De keuze ligt vast zodra de database "
+        "er staat: overstappen gaat via een migratie."
+    ),
+)
+
+# ``data-rerender``: the fields of a cluster of its own sit behind this choice, and without the
+# live redraw they would only appear on the next step.
+POSTGRES_SCOPE_FIELD = dataclasses.replace(
+    _SCOPE_FIELD,
+    attributes={"data-rerender": "true"},
+    readonly_when=postgres_database_stands,
+)
+
+_SCOPE_PATH = POSTGRES_SCOPE.yaml_path(ServiceType.POSTGRESQL_DATABASE, ConfigLayer.PROJECT)
+
+_STORAGE_FIELD = setting_field(
+    POSTGRES_STORAGE,
+    ServiceType.POSTGRESQL_DATABASE,
+    ConfigLayer.PROJECT,
+    widget=WidgetType.SELECT,
+    values_provider="PostgresStorageSizeOptionsProvider",
+)
+
+# Only for a cluster of its own; a shared database has no volume of its own and its config
+# model forbids the key. The guard sits on the editable, so the processor also drops a value
+# that was filled in before the choice fell back to shared.
+POSTGRES_STORAGE_FIELD = dataclasses.replace(
+    _STORAGE_FIELD,
+    editable=dataclasses.replace(_STORAGE_FIELD.editable, depends_on=_SCOPE_PATH, show_when={"value": ["project"]}),
+)
 
 CONNECTION_LIMIT_FIELD = setting_field(
     CONNECTION_LIMIT,

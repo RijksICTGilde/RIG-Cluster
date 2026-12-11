@@ -17,13 +17,25 @@ from opi.core.config import settings
 from opi.core.dns_config import ROUTER_HOSTNAMES, router_addresses_for, router_hostname_for
 from opi.core.errors import current_reference, log_render_failure, reference_for, with_reference
 from opi.core.request_user import get_current_user
+from opi.forms.editables.editable import Editable
+from opi.forms.editables.engine import EditContext, EditFlow, apply_edit
 from opi.http.auth.auth_decorators import requires_sso, requires_step_up
 from opi.http.auth.authz import enforce_route_action, may
+from opi.http.auth.request_authority import RequestAuthority
+from opi.http.component_edit import (
+    ComponentChange,
+    ComponentOutcome,
+    component_refusal,
+    delete_component_entrance,
+)
+from opi.http.project_edit import portal_save_refusal, run_entrance
 from opi.http.render.lotc_switch import (
+    COMPONENT_RESOURCE_FIELDS,
     CONDITIONAL_TABS,
     DEFAULT_TAB,
     TABS_WITH_DEPLOYMENT,
     audit_page,
+    build_component_resource_rows,
     build_deployment_status_column,
     build_lotc_dashboard,
     build_lotc_introduction,
@@ -40,6 +52,9 @@ from opi.http.render.menu import get_menu_items
 from opi.http.render.navigation_lotc import get_navigation
 from opi.http.render.templates_lotc import templates_lotc
 from opi.http.task_helpers import require_removable_deployment
+from opi.http.task_progress import create_task_and_render_progress, on_complete_for, render_progress_fragment
+from opi.manager.project.errors import ProjectChangeError
+from opi.manager.project.update import ProjectChange, update_project
 from opi.services.api_token_service import is_project_admin
 from opi.services.argocd_operation import (
     STUCK_OPERATION_THRESHOLD_SECONDS,
@@ -51,18 +66,19 @@ from opi.services.argocd_operation import (
 )
 from opi.services.argocd_overview import get_project_argocd_statuses
 from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod_selector
-from opi.services.catalog.deployment_health.disabled import deployment_disabled_state
 from opi.services.component_values import ComponentValuesError
 from opi.services.component_values import decode as decode_component_values
 from opi.services.config_location import project_step_config_hint, selection_labels
-from opi.services.deployment_state import DeploymentState, collect_deployment_state
+from opi.services.deployment_restart import DeploymentOnOtherClusterError, RestartOutcome, restart_deployment
+from opi.services.deployment_state import DeploymentState, collect_deployment_state, stays_switched_off
 from opi.services.project import Project
 from opi.services.project_authorization import (
     get_user_roles_for_project,
     is_user_authorized_for_project,
 )
 from opi.services.project_members import human_members
-from opi.services.project_store import get_project_store
+from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
+from opi.services.project_store import ConflictError, get_project_store
 from opi.services.registry import collect_service_routers, find_deployment_action
 from opi.services.step_up import StepUpAction, is_elevated_admin
 from opi.services.user_otp_service import UserOtpService
@@ -78,9 +94,8 @@ from opi.utils.totp import totp_now
 from opi.utils.url_paths import local_redirect_path
 from opi.utils.yaml_util import load_yaml_from_string
 from opi.web.project_actions import build_project_action
-from opi.web.security_policy import security_policy_html
+from opi.web.security_policy import repo_markdown_html
 from opi.web.step_labels import step_label
-from opi.web.task_progress import create_task_and_render_progress, on_complete_for, render_progress_fragment
 
 from ..utils.age import decrypt_age_content, is_age_encrypted
 from .metrics_explorer_router import metrics_explorer_router
@@ -88,7 +103,9 @@ from .router_approvals import approvals_router
 from .router_attachments import attachments_router
 from .router_detail_edit import detail_edit_router
 from .router_env_vars import env_vars_web_router
+from .router_jobs import jobs_router
 from .router_otp import otp_router
+from .router_platform_admin import platform_admin_router
 from .router_rolmatrix import rolmatrix_router
 from .router_self_service import check_subdomain_availability_web
 from .router_shared_services import shared_services_router
@@ -124,6 +141,7 @@ web_router.include_router(metrics_explorer_router)
 web_router.include_router(detail_edit_router)
 web_router.include_router(wizard_router)
 web_router.include_router(user_admin_router)
+web_router.include_router(platform_admin_router)
 web_router.include_router(usage_router)
 web_router.include_router(shared_services_router)
 web_router.include_router(rolmatrix_router)
@@ -135,6 +153,7 @@ web_router.include_router(otp_router)
 web_router.include_router(step_up_router)
 web_router.include_router(token_web_router)
 web_router.include_router(env_vars_web_router)
+web_router.include_router(jobs_router)
 
 # The routers the services themselves deliver: a service that owns a page block owns the
 # endpoints that fill it, instead of leaving half the block behind in this router.
@@ -409,7 +428,7 @@ async def project_progress_page_fragment(request: Request, task_id: str) -> HTML
     if task is None:
         return HTMLResponse(content="<p>Taak niet gevonden</p>", status_code=404)
 
-    _require_task_access(request, task, task.get("project_name", ""))
+    _require_task_access(request, task, task.get("project_name", ""), audit=False)
 
     # Rendered once on purpose; see render_progress_fragment for why a second pass over the
     # rendered HTML would execute task text as Jinja.
@@ -475,15 +494,65 @@ async def delete_deployment_web(request: Request, project_name: str, deployment_
     )
 
 
+@web_router.post("/projects/{project_name}/restart-deployment/{deployment_name}", response_class=HTMLResponse)
+@action(Action.DEPLOYMENT_RESTART)
+@requires_sso
+@requires_step_up(action=StepUpAction.DEPLOYMENT_RESTART)
+async def restart_deployment_web(request: Request, project_name: str, deployment_name: str) -> Response:
+    """Restart the pods of one deployment from the UI, and report what that did per component.
+
+    Inside the request and not as a task: this is a patch per component, so the dialog can
+    show the outcome straight away. Nothing is committed, so there is no rollout to follow.
+    """
+    user_email = get_current_user(request).get("email", "").lower()
+    logger.info(f"Web deployment restart request for '{project_name}/{deployment_name}' by user: {user_email}")
+
+    project = get_project_store().get(project_name)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project niet gevonden")
+    _require_deployment(project.data or {}, project_name, deployment_name)
+
+    try:
+        result = await restart_deployment(project.data or {}, deployment_name, cause="portal button")
+    except DeploymentOnOtherClusterError as elsewhere:
+        logger.warning(f"Restart of '{project_name}/{deployment_name}' refused: {elsewhere}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Deployment '{deployment_name}' draait op een ander cluster; herstart hem daar.",
+        ) from elsewhere
+    if result.nothing_restarted:
+        # No component came back and at least one refused: a 200 with a green dialog would
+        # report a restart that did not happen.
+        raise HTTPException(
+            status_code=502,
+            detail=f"Deployment '{deployment_name}' kon niet worden herstart; de Kubernetes-API gaf geen antwoord.",
+        )
+
+    return render(
+        request,
+        template="bg/_restart-resultaat.html.j2",
+        context={
+            "request": request,
+            "deployment_name": deployment_name,
+            "herstart": result.named(RestartOutcome.RESTARTED),
+            "slapend": result.named(RestartOutcome.SLEEPING),
+            "ontbrekend": result.named(RestartOutcome.MISSING),
+            "mislukt": result.named(RestartOutcome.FAILED),
+        },
+    )
+
+
 @web_router.post("/projects/{project_name}/delete-component/{component_name}", response_class=HTMLResponse)
 @action(Action.COMPONENT_DELETE)
 @requires_sso
 @requires_step_up(action=StepUpAction.COMPONENT_DELETE)
 async def delete_component_web(request: Request, project_name: str, component_name: str) -> HTMLResponse:
-    """Delete a component from the UI, as a task you can follow.
+    """Delete a component from the UI, and roll the removal out as a task you can follow.
 
-    Removing the component from the project file and the reprocessing that applies it are one
-    task, so the dialog follows the whole thing instead of reporting success halfway.
+    The removal itself happens in this request, through the same entrance as the v2 DELETE
+    of the same component, so a refusal is the status code that fits it instead of a task
+    that fails a moment later. What stays a task is the round that takes the component out
+    of the cluster, and that is what the dialog follows.
     """
     user = get_current_user(request)
     user_email = user.get("email", "").lower()
@@ -495,17 +564,88 @@ async def delete_component_web(request: Request, project_name: str, component_na
         raise HTTPException(status_code=404, detail="Project niet gevonden")
     _require_component(project.data or {}, project_name, component_name)
 
+    outcome = ComponentOutcome()
+    # The confirmation dialog names every deployment and component that references this one
+    # and says those references go with it, so the user has confirmed confirm_in_use.
+    change = ComponentChange(project_name=project_name, component_name=component_name, confirm_in_use=True)
+    try:
+        result = await run_entrance(
+            project_name,
+            delete_component_entrance(change, outcome=outcome),
+            {},
+            RequestAuthority(request, project_name),
+        )
+    except ProjectChangeError as refusal:
+        raise component_refusal(refusal) from refusal
+    except (ProjectSchemaError, ProjectIntegrityError, ConflictError) as refusal:
+        raise portal_save_refusal(refusal) from refusal
+
+    logger.info(f"Component '{component_name}' removed from '{project_name}' by {user_email}")
     return await create_task_and_render_progress(
         request=request,
         project_name=project_name,
-        task_type="delete_component",
-        # The confirmation dialog names every deployment and component that references this
-        # one and says those references go with it, so the user has confirmed exactly what
-        # confirm_in_use states.
-        payload={"project_name": project_name, "component_name": component_name, "confirm_in_use": True},
-        current_step=f"Component '{component_name}' verwijderen gestart...",
+        task_type="rollout_project",
+        payload={"project_name": project_name, "deployment_names": result.rollout_deployments},
+        current_step=f"Component '{component_name}' verwijderd; project wordt verwerkt...",
         success_message=f"Component '{component_name}' succesvol verwijderd",
     )
+
+
+@web_router.post("/projects/{project_name}/componenten/{component_name}/resources/{field}/loslaten")
+@action(Action.COMPONENT_UPDATE)
+@requires_sso
+async def release_component_resource_pin(
+    request: Request, project_name: str, component_name: str, field: str
+) -> Response:
+    """Hand one pinned resource field back to the tuner.
+
+    No reprocessing: the value itself does not change, only who may change it from now on.
+    The commit is the record, as it is for every other change to a project file.
+    """
+    if field not in dict(COMPONENT_RESOURCE_FIELDS):
+        raise HTTPException(status_code=404, detail=f"Onbekend resourceveld '{field}'")
+
+    project = get_project_store().get(project_name)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project niet gevonden")
+    _require_component(project.data or {}, project_name, component_name)
+
+    from opi.manager.project_manager import ProjectManager
+    from opi.services.project_file_handler import ProjectFileHandler
+
+    released: list[str] = []
+
+    async def apply(stored: dict[str, Any]) -> dict[str, Any]:
+        submitted = copy.deepcopy(stored)
+        released.extend(
+            ProjectFileHandler().release_user_resource_intent(submitted, component_name, [field], origin="portal")
+        )
+        return await apply_edit(
+            stored,
+            submitted,
+            flow=EditFlow(editables=[Editable(yaml_path=f"components{{name={component_name}}}/resources")]),
+            context=EditContext(project_name=project_name),
+        )
+
+    change = ProjectChange(
+        project_name=project_name,
+        apply=apply,
+        commit_message=f"Resource {field} of component '{component_name}' in '{project_name}' released to the tuner",
+    )
+    project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")
+    try:
+        await update_project(change, RequestAuthority(request, project_name), project_manager)
+    finally:
+        await project_manager.close()
+
+    logger.info(
+        f"Resource pin {field} on '{component_name}' in '{project_name}' "
+        f"{'released' if released else 'was not set'} by {get_current_user(request).get('email', '')}"
+    )
+    url = project_tab_url(project_name, "componenten")
+    if request.headers.get("HX-Request"):
+        return HTMLResponse(content="", headers={"HX-Redirect": url})
+    return RedirectResponse(url=url, status_code=303)
 
 
 @web_router.post("/projects/{project_name}/refresh", response_class=HTMLResponse)
@@ -806,7 +946,7 @@ def _deployment_inactivity(project_data: dict[str, Any], deployment_name: str) -
     service parked (today: sleep-mode) comes back by itself on the first visit. One grey
     "niet actief" for both would leave a user unable to tell whether to act.
     """
-    if deployment_disabled_state(project_data, deployment_name).is_disabled:
+    if stays_switched_off(project_data, deployment_name):
         return "Disabled"
     if collect_deployment_state(project_data, deployment_name).expects_no_application_pods:
         return "Inactive"
@@ -1648,12 +1788,19 @@ async def render_project_page(request: Request, project_name: str, deployment_na
         # The ungranted approvals per deployment, asked of the catalog, where each service
         # writes its own notice, so this page holds no domain knowledge.
         from opi.services.approvals import collect_deployment_approval_notices
+        from opi.services.catalog.publish_on_web.urls import address_approval_notices
 
         approval_notices: dict[str, list[dict[str, Any]]] = {}
+        # The subset about the web ADDRESS, for the notice under the public links; the
+        # service that owns the address decides which notices those are.
+        address_notices: dict[str, list[dict[str, Any]]] = {}
         for deployment in project_details["deployments"]:
             notices = collect_deployment_approval_notices(project_data_decrypted, deployment)
             if notices:
                 approval_notices[deployment.get("name", "")] = notices
+                address = address_approval_notices(notices)
+                if address:
+                    address_notices[deployment.get("name", "")] = address
 
         backups_available = False
         if not map_tab:
@@ -1681,6 +1828,11 @@ async def render_project_page(request: Request, project_name: str, deployment_na
         # one page cannot disagree.
         for component in project_details["components"]:
             component_name = component.get("name")
+            # Which resource fields the tuner manages and which the user pinned. Read from
+            # the project file that is loaded here anyway.
+            component["resource_rows"] = build_component_resource_rows(
+                project_data, component_name, project_file_handler
+            )
             component["ingress_links"] = [
                 {**link, "deployment_name": deployment["name"], "cluster": deployment.get("cluster")}
                 for deployment in project_details["deployments"]
@@ -1848,7 +2000,10 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 "prometheus_available": prometheus_available,
                 "argocd_available": argocd_available,
                 "approval_notices": approval_notices,
+                "address_approval_notices": address_notices,
                 "backups_available": backups_available,
+                # Whether this cluster runs jobs at all; the action is on every deployment.
+                "jobs_enabled": settings.JOB_ENABLED,
                 "current_cluster": current_cluster,
                 "cluster_base_domains": cluster_base_domains,
                 "csrf_token": csrf_token,
@@ -1953,6 +2108,7 @@ async def _fetch_argocd_deployment_status(
         conditions_to_errors,
         describe_image_pull_failures,
         gather_deployment_errors,
+        gather_excluded_resources,
         gather_sync_deviations,
         summarize_component_pods,
     )
@@ -2056,6 +2212,9 @@ async def _fetch_argocd_deployment_status(
             "operation_duration": operation_duration,
             "operation_is_stuck": is_stuck(operation, threshold_seconds=STUCK_OPERATION_THRESHOLD_SECONDS),
             "errors": errors,
+            # A resource ArgoCD does not roll out, while it keeps the app Synced and Healthy.
+            # Read on both branches, at no extra API call.
+            "excluded_resources": gather_excluded_resources(status_data),
             "deviations": deviations,
             "pods": pod_summaries,
             # Costs no cluster call: the observer counted this cluster at most a minute ago.
@@ -2748,7 +2907,26 @@ async def security_policy(request: Request) -> HTMLResponse:
             "request": request,
             "menu_items": get_menu_items(user),
             "navigation": get_navigation(user, current_path="/security"),
-            "security_policy_html": security_policy_html(),
+            "security_policy_html": repo_markdown_html("SECURITY.md"),
+        },
+    )
+
+
+@web_router.get("/privacy", response_class=HTMLResponse)
+async def privacy_statement(request: Request) -> HTMLResponse:
+    """The privacy statement, ``PRIVACY.md`` as a page.
+
+    DELIBERATELY WITHOUT ``@requires_sso``: it tells visitors what is recorded before they sign in.
+    """
+    user = get_current_user(request)
+    return render(
+        request,
+        template="bg/privacy.html.j2",
+        context={
+            "request": request,
+            "menu_items": get_menu_items(user),
+            "navigation": get_navigation(user, current_path="/privacy"),
+            "privacy_html": repo_markdown_html("PRIVACY.md"),
         },
     )
 
@@ -2984,16 +3162,19 @@ def _build_task_hierarchy(subtasks: list[dict], task_status: str = "running") ->
     return main_tasks
 
 
-def _require_task_access(request: Request, task: dict, project_name: str) -> None:
+def _require_task_access(request: Request, task: dict, project_name: str, *, audit: bool = True) -> None:
     """Raise 403 unless this user may follow this task.
 
     Either the user is authorized for the project, or they started the task themselves, which
     is what keeps a delete followable, the project being gone from the store before the task
     ends, and a creation too, it not being in the store yet.
+
+    Pass ``audit=False`` from a POLLED fragment: the line would repeat per poll. The page
+    that opens keeps it, because following someone else's task is the privileged read here.
     """
     user_email = (get_current_user(request) or {}).get("email", "").lower()
     if (task.get("created_by") or "").lower() != user_email and not is_user_authorized_for_project(
-        project_name, user_email
+        project_name, user_email, audit=audit
     ):
         raise HTTPException(status_code=403, detail="Geen toegang tot dit project")
 
@@ -3012,7 +3193,7 @@ async def _require_task_of_project(
     if task is None or task.get("project_name") != project_name:
         return None
 
-    _require_task_access(request, task, project_name)
+    _require_task_access(request, task, project_name, audit=False)
     return task
 
 

@@ -1,0 +1,8 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Leeg, en met opzet. De configuratie IN OpenBao (de kv-engine, de twee auth-mounts, de
+# OIDC-login en de policies per project) zet OPI zelf, in VaultManager. Deze map houdt de
+# vorm van de andere componenten aan, zodat een latere configuratiestap die wel in git
+# hoort hier terechtkomt en niet ernaast.
+resources: []

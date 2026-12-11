@@ -115,6 +115,12 @@ van meten geen enkele projectcomponent, dus de pods uit `deployment.yaml.jinja` 
 helm- of helmfile-deployment staan nog niet in deze tabel. Die lijst hoort er eerst bij,
 uit een cluster waar wel componenten draaien.
 
+De backup- en restorepods hadden tot december 2026 geen securityContext; op ODCN vulde de
+SCC die aan, op een gewoon Kubernetes-cluster niet. Ze gebruiken nu dezelfde includes als de
+job- en consolepods (`pod-security-context.yaml.jinja` en
+`container-security-context.yaml.jinja`), en staan als golden in
+`tests/golden/manifests/`, zodat de kube-linter- en checkov-gate ze meet.
+
 ### De weigering en de waarschuwing in het echt
 
 Beide helften gemeten in een testnamespace met dezelfde drie labels:

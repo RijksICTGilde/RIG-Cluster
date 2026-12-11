@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from opi.services.catalog.base import DeploymentStateContext, DeploymentStateFact
+from opi.services.catalog.deployment_health.disabled import deployment_disabled_state
+from opi.services.catalog.deployment_shutdown.state import is_shut_down
 from opi.services.project import Project
 from opi.services.registry import listeners
 from opi.services.services_enums import UIEvent
@@ -75,6 +77,20 @@ class DeploymentState:
             for fact in sorted(self.facts, key=lambda fact: fact.service)
             if fact.badge and fact.expects_no_application_pods is expects_no_application_pods
         ]
+
+
+def stays_switched_off(project_data: dict[str, Any], deployment_name: str) -> bool:
+    """Whether this deployment runs nothing on purpose AND stays that way until a person acts.
+
+    The one definition behind the three displays that have to tell "switched off" from
+    "parked": the dashboard banner, the project health and the v2 ``Disabled`` status. Both
+    halves qualify: every component switched off (``disabled``), and the deployment switched
+    off as a whole (``shutdown``). A sleeping deployment does not: it comes back by itself on
+    the first visit, so it counts as healthy and gets its own sentence.
+    """
+    return deployment_disabled_state(project_data, deployment_name).is_disabled or is_shut_down(
+        project_data, deployment_name
+    )
 
 
 def collect_deployment_state(project_data: dict[str, Any], deployment_name: str) -> DeploymentState:

@@ -82,7 +82,6 @@ class TestTheRefusalIsActionable:
         message = str(excinfo.value)
         assert "services/publish-on-web" in message
         assert "services/keycloak" in message
-        assert "services/keycloak/config/restrict-access" in message
 
     def test_de_melding_gaat_over_de_eisen_en_niet_over_een_beslissing(self) -> None:
         """De twee redenen door elkaar halen stuurt de lezer de verkeerde kant op."""
@@ -105,6 +104,19 @@ class TestTheRefusalIsActionable:
         ServiceAdapter.ensure_project_selection(data, ServiceType.AUTHORIZATION_WALL.value)
 
         # Een kale selectie, geen leeg configblok: dat zou suggereren dat er iets staat.
+        assert data["services"][-1] == ServiceType.AUTHORIZATION_WALL.value
+
+    def test_keycloak_without_restrict_access_is_enough(self) -> None:
+        """RC-521: login required and then everyone in is a valid state.
+
+        ``services/keycloak/config/restrict-access`` was in ``requires`` and so demanded a
+        role gate before an auth wall could be selected. That requirement is gone: keycloak
+        without any ``restrict-access`` block is enough.
+        """
+        data = _project(["publish-on-web", "keycloak"])
+
+        ServiceAdapter.ensure_project_selection(data, ServiceType.AUTHORIZATION_WALL.value)
+
         assert data["services"][-1] == ServiceType.AUTHORIZATION_WALL.value
 
     async def test_de_component_api_meldt_dezelfde_eisen(self) -> None:

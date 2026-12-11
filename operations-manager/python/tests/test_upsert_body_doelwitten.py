@@ -16,15 +16,17 @@ HOOGSTE markering van het project, nooit tegen de laagste.
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from opi.api.router import UpsertDeploymentRequest
-from opi.api.v2.router import upsert_deployment_v2
+from opi.api.router import UpdateImageRequest, UpsertDeploymentRequest
+from opi.api.v2.router import update_image_v2, upsert_deployment_v2
 from opi.core.authz.actions import Action, action, deployment_from, deployment_of, marking_if_absent
+from opi.core.config import settings
 from opi.http.auth.endpoint_util import default_marking, deployment_in_body, enforce
 from opi.services.members import MemberKind
 from opi.services.project_members import hash_of
@@ -243,7 +245,13 @@ async def test_het_domeindrietal_weegt_alleen_op_een_bestaande_deployment(
 async def test_only_a_changed_domain_field_needs_ops(
     body: dict[str, Any], verwacht: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A repeated deploy that sends the stored hostname moves nothing."""
+    """A repeated deploy that sends the stored hostname moves nothing.
+
+    Also the test on the order inside ``update_project``: a subdomain on request makes the
+    approval guard create a publish-on-web block at project level. Recorded BEFORE the
+    weighing, the difference read that as "a service was selected" (``service.add``) and
+    refused a pipeline token the web address of its own deployment.
+    """
     domain = {"domain-format": "subdomain", "subdomain": "wies"}
     await _roep_de_upsert_aan(
         TOKEN_CI, body, verwacht, monkeypatch, _project(met_productie=False, domain_on_dev1=domain)
@@ -277,6 +285,11 @@ async def test_forceclone_weegt_de_kloon_die_al_op_de_deployment_staat(
     await _roep_de_upsert_aan(token, body, verwacht, monkeypatch, _project(kloon_op_dev1=kloon))
 
 
+async def _no_save(*_args: Any, **_kwargs: Any) -> None:
+    """The write boundary: these tests measure the gate, not what gets written."""
+    return None
+
+
 async def _roep_de_upsert_aan(
     token: str, body: dict[str, Any], verwacht: int, monkeypatch: pytest.MonkeyPatch, project: ProjectSummary
 ) -> None:
@@ -285,13 +298,28 @@ async def _roep_de_upsert_aan(
     store.get.return_value = project
 
     async def _taak(**_: Any) -> dict[str, Any]:
-        return {"task_id": "t-1", "status": "pending", "task_type": "upsert_deployment"}
+        return {"task_id": "t-1", "status": "pending", "task_type": "rollout_project"}
 
-    monkeypatch.setattr("opi.api.v2.router.create_async_task", _taak)
+    monkeypatch.setattr("opi.http.task_helpers.create_async_task", _taak)
+
+    # Since RC-530 the write happens in the request; what is measured here is the gate in
+    # front of it, so the save is mocked. The project carries a cluster and a repository,
+    # because a create fills those in from it.
+    async def _contents(**_: Any) -> dict[str, Any]:
+        data = dict(project.data or {})
+        data.setdefault("clusters", ["local"])
+        data.setdefault("repositories", [{"name": "main-repo"}])
+        return data
+
+    manager = MagicMock()
+    manager.get_contents = _contents
+    manager.save_and_commit_project = _no_save
+    manager.close = _no_save
     with (
         patch("opi.http.auth.endpoint_util.get_project_store", return_value=store),
         patch("opi.api.v2.router.get_project_store", return_value=store),
         patch("opi.http.auth.step_up_conditions.get_project_store", return_value=store),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
     ):
         try:
             antwoord = await upsert_deployment_v2(
@@ -305,7 +333,13 @@ async def _roep_de_upsert_aan(
         else:
             gekregen, reden = antwoord.status_code, antwoord.body
 
-    assert gekregen == verwacht, reden
+    # 202 in the expectation means "the gate lets it through". Since RC-530 the route writes
+    # in the request, so a request that is allowed and changes nothing answers 200: there is
+    # no rollout task to point at. What is measured here is the gate.
+    if verwacht == 202:
+        assert gekregen in (200, 202), reden
+    else:
+        assert gekregen == verwacht, reden
 
 
 _IMAGE = [{"reference": "web", "image": "ghcr.io/minbzk/web:2"}]
@@ -379,3 +413,58 @@ async def test_developer_ci_deletes_any_deployment_that_is_not_production(deploy
             with pytest.raises(HTTPException) as refused:
                 await enforce(request, TOKEN_CI, _delete_route, project)
             assert refused.value.status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"componentName": "web", "newImageUrl": "ghcr.io/minbzk/web:2"}, 202),
+        # ``registry`` is a documented field of this route: the merge writes it into the
+        # deployment component, so it has to weigh as image-replace too.
+        ({"componentName": "web", "newImageUrl": "ghcr.io/minbzk/web:2", "registry": "ghcr"}, 202),
+    ],
+)
+async def test_the_image_route_on_production_is_image_replace_registry_and_all(
+    body: dict[str, Any], expected: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """This is how an ops-ci pipeline deploys to production, also from a private registry."""
+    project = _project()
+    assert project.data is not None
+    project.data["services"] = [{"image-registries": {"config": {"registries": [{"name": "ghcr"}]}}}]
+    for deployment in project.data["deployments"]:
+        deployment["cluster"] = settings.CLUSTER_MANAGER
+    request = _request(TOKEN_OPS_CI)
+    store = MagicMock()
+    store.get.return_value = project
+
+    async def _task(**_: Any) -> dict[str, Any]:
+        return {"task_id": "t-1", "status": "pending", "task_type": "rollout_project"}
+
+    monkeypatch.setattr("opi.http.task_helpers.create_async_task", _task)
+
+    async def _contents(**_: Any) -> dict[str, Any]:
+        return deepcopy(project.data or {})
+
+    manager = MagicMock()
+    manager.get_contents = _contents
+    manager.save_and_commit_project = _no_save
+    manager.close = _no_save
+    with (
+        patch("opi.http.auth.endpoint_util.get_project_store", return_value=store),
+        patch("opi.api.v2.router.get_project_store", return_value=store),
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+    ):
+        try:
+            answer = await update_image_v2(
+                request=request,
+                project_name=project.name,
+                deployment_name="prod1",
+                image_data=UpdateImageRequest(**body),
+                rollout=True,
+            )
+        except HTTPException as refusal:
+            got, reason = refusal.status_code, refusal.detail
+        else:
+            got, reason = answer.status_code, answer.body
+    assert got == expected, reason

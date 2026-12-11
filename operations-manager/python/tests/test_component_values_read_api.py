@@ -84,8 +84,27 @@ def store():
 
 @pytest.fixture(autouse=True)
 def created_task():
-    with patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
+    with patch("opi.http.task_helpers.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})) as mock:
         yield mock
+
+
+@pytest.fixture(autouse=True)
+def write_boundary():
+    """The one write in this file happens in the request since RC-530, so the save is mocked.
+
+    ``encode`` is replaced by a marker: the encryption needs the project's own AGE key and is
+    measured in tests/test_component_values.py.
+    """
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: _project_data())
+    manager.save_and_commit_project = AsyncMock(return_value=None)
+    manager.close = AsyncMock(return_value=None)
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        patch("opi.http.component_values_edit.encode", side_effect=lambda values, _data: dict(values)),
+    ):
+        yield manager
 
 
 class TestReadingAliases:

@@ -169,6 +169,11 @@ def resolve_lotc_static(rel: str) -> Path | None:
     The ``is_relative_to`` check keeps path traversal out: ``rel`` comes out of the URL and
     may not point outside its root.
     """
+    # A null byte is no filename, and resolve()/is_file() raise a ValueError that
+    # turns the request into a 500.
+    if "\x00" in rel:
+        return None
+
     for root in LOTC_STATIC_ROOTS:
         candidate = (root / "lotc" / rel).resolve()
         if candidate.is_relative_to(root) and candidate.is_file():

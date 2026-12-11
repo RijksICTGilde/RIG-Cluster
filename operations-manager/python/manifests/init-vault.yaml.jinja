@@ -1,0 +1,130 @@
+{% if section == 'container' %}
+        - name: vault
+          {# Het OpenBao-image zelf: het draagt de bao-CLI, en meer dan inloggen en lezen
+             doet deze stap niet. Een eigen image zou een tweede ding zijn om te
+             onderhouden en bij te werken. #}
+          image: {{ vault.image | tojson }}
+          command: ["/bin/sh", "-eu", "-c"]
+          args:
+            {# Wachten en niet falen zolang de vault er niet is: de pod staat dan op
+               Init:0/1 en niet in CrashLoopBackOff, en de draaiende versie van de
+               applicatie merkt er niets van. Falen doet deze stap alleen op een definitief
+               antwoord: geen recht. Een secret dat niet bestaat levert geen sleutels en is
+               geen fout. Zie features/vault.md. #}
+            - |
+              umask 077
+              {# De kubelet mount het serviceaccount-token van de pod op
+                 /var/run/secrets/kubernetes.io/serviceaccount, en in de meeste images is
+                 /var/run een symlink naar /run. Die mount is dus genest in onze map, en de
+                 runtime kan er geen map voor aanmaken omdat de applicatiecontainer ons
+                 volume alleen-lezen mount: de pod kwam dan niet verder dan
+                 "read-only file system" (gemeten op de sandbox, 08-12-2026). Daarom bestaat
+                 het punt waarop die mount landt al voordat de applicatiecontainer start. #}
+              mkdir -p "$SECRETS_PATH/kubernetes.io/serviceaccount"
+              until token=$(bao write -field=token "auth/$JWT_MOUNT/login" role="$ROLE" jwt=@"$TOKEN_FILE" 2>&1); do
+                echo "vault-init: inloggen lukt nog niet, over 5s opnieuw: $token"
+                sleep 5
+              done
+              export VAULT_TOKEN="$token"
+              {# Pas NA het inloggen: de auth-mount staat in de root van OpenBao, de map van
+                 het project is een namespace eronder, en de CLI leest deze variabele voor
+                 elk commando. #}
+              export VAULT_NAMESPACE="$NAMESPACE"
+              for secret in $SECRETS; do
+                {# subkeys geeft de NAMEN met null als waarde, dus hier staat nooit inhoud
+                   van een sleutel in de uitvoer die we parsen. #}
+                until names=$(bao read -format=json "$KV_MOUNT/subkeys/$secret" 2>&1); do
+                  case "$names" in
+                    *"No value found"*) names=""; break ;;
+                    *"permission denied"*|*"Code: 403"*)
+                      echo "vault-init: geen recht op secret '$secret'" >&2; exit 1 ;;
+                  esac
+                  echo "vault-init: secret '$secret' nog niet te lezen, over 5s opnieuw"
+                  sleep 5
+                done
+                {# Alleen het blok subkeys: het antwoord draagt ook een metadata-blok met
+                   "custom_metadata": null, die anders als sleutel meekomt (gemeten op
+                   OpenBao 2.7.2). Regel per regel en niet via $(...), zodat een naam met
+                   een spatie een naam blijft en de filter eronder hem overslaat in plaats
+                   van hem in twee te knippen. De lus loopt in een subshell, dus een exit
+                   erin faalt de pod via set -e op de pipeline. #}
+                echo "$names" | sed -n '/"subkeys": {/,/^ *}/ s/^ *"\(.*\)": null,\{0,1\}$/\1/p' |
+                while IFS= read -r key; do
+                  case "$key" in
+                    {# kubernetes.io is de map waarin het serviceaccount-token van de pod
+                       landt, dus daar mag geen bestand met die naam overheen. #}
+                    ''|kubernetes.io|*[!A-Za-z0-9_.-]*|.*|-*)
+                      echo "vault-init: sleutel '$key' overgeslagen: geen bruikbare bestandsnaam" >&2
+                      continue ;;
+                  esac
+                  {# Waarde rechtstreeks naar bestand; $(...) zou afsluitende newline van meerregelige waarden wegstrippen. #}
+                  until output=$(bao kv get -mount="$KV_MOUNT" -field="$key" "$secret" 2>&1 >"$SECRETS_PATH/$key"); do
+                    case "$output" in
+                      *"permission denied"*|*"preflight capability check"*)
+                        echo "vault-init: geen recht op sleutel '$key'" >&2; exit 1 ;;
+                      *"not present in"*)
+                        echo "vault-init: sleutel '$key' heeft geen gewone waarde" >&2; exit 1 ;;
+                    esac
+                    echo "vault-init: sleutel '$key' nog niet te lezen, over 5s opnieuw"
+                    sleep 5
+                  done
+                  echo "vault-init: sleutel '$key' uit '$secret' staat klaar"
+                done
+              done
+          env:
+            - name: VAULT_ADDR
+              value: {{ vault.address | tojson }}
+            - name: JWT_MOUNT
+              value: {{ vault.jwt_mount | tojson }}
+            - name: ROLE
+              value: {{ vault.role | tojson }}
+            - name: KV_MOUNT
+              value: {{ vault.kv_mount | tojson }}
+            {# De map van het project IS zijn namespace, dus elk kv-pad hierboven is
+               relatief aan de kv-mount daarin. #}
+            - name: NAMESPACE
+              value: {{ vault.namespace | tojson }}
+            - name: SECRETS
+              {# Het secret van de deployment staat achteraan, dus een sleutel die in beide
+                 staat wordt overschreven door die van de deployment. #}
+              value: {{ vault.secret_names | join(' ') | tojson }}
+            - name: SECRETS_PATH
+              value: {{ vault.secrets_path | tojson }}
+            - name: TOKEN_FILE
+              value: {{ (vault.token_path ~ "/token") | tojson }}
+          volumeMounts:
+            - name: {{ vault.secrets_volume | tojson }}
+              mountPath: {{ vault.secrets_path | tojson }}
+            - name: {{ vault.token_volume | tojson }}
+              mountPath: {{ vault.token_path | tojson }}
+              readOnly: true
+          resources:
+            requests:
+              memory: "32Mi"
+              cpu: "10m"
+            limits:
+              memory: "64Mi"
+              cpu: "100m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+{% elif section == 'volumes' %}
+        {# In geheugen en niet op schijf: de waarden staan nergens op een node. #}
+        - name: {{ vault.secrets_volume | tojson }}
+          emptyDir:
+            medium: Memory
+            sizeLimit: "1Mi"
+        - name: {{ vault.token_volume | tojson }}
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ vault.token_audience | tojson }}
+                  expirationSeconds: 3600
+{% endif %}

@@ -7,7 +7,7 @@ toetsen dan daar: niet of ``verify_api_step_up`` klopt (dat staat in
 ``test_otp_step_up.py``), maar of de EIGENAAR van het token echt de persoon is tegen wie
 de code wordt getoetst, met een token dat als token binnenkomt.
 
-Vijf uitkomsten, over de echte ``delete_project``, dus door ``validate_api_token``,
+Vijf uitkomsten, over de echte ``delete_deployment_v2``, dus door ``validate_api_token``,
 ``enforce`` en ``requires_step_up`` heen:
 
 1. token van een mens, productie, zonder code  -> 403 ``otp-missing``
@@ -29,8 +29,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
-from opi.api.router import delete_project
 from opi.api.step_up_router import StepUpRequest, StepUpWindow, activate_token_step_up, end_token_step_up
+from opi.api.v2.router import delete_deployment_v2
+from opi.core.config import settings
 from opi.http.auth.otp_step_up import STEP_UP_PROBLEM_TYPE, StepUpCause
 from opi.services.api_step_up_service import personal_token_credential
 from opi.services.members import MemberKind
@@ -47,7 +48,12 @@ TOKEN_BOUWSTRAAT = "zad_vaneenbouwstraat"
 OUDE_SLEUTEL = "de-oude-projectsleutel"
 
 #: Productie, want alleen daar vraagt het verwijderen van een project een step-up.
-PRODUCTIE: dict[str, Any] = {"name": "demo", "deployments": [{"name": "prod", "environment": "productie"}]}
+#: The deployment being removed, on THIS cluster: otherwise it is not removable.
+DEPLOYMENT = "prod"
+PRODUCTIE: dict[str, Any] = {
+    "name": "demo",
+    "deployments": [{"name": DEPLOYMENT, "cluster": settings.CLUSTER_MANAGER, "environment": "productie"}],
+}
 
 
 def _token(naam: str, waarde: str) -> ProjectToken:
@@ -79,7 +85,7 @@ def _verzoek(headers: dict[str, str]) -> Request:
         {
             "type": "http",
             "method": "DELETE",
-            "path": "/api/v1/projects/demo",
+            "path": "/api/v2/projects/demo/prod",
             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
             "client": ("10.0.0.1", 1234),
         }
@@ -97,36 +103,34 @@ def _lid_heeft_platformtoegang():
 
 def _patches(project: ProjectSummary):
     store = MagicMock(get=MagicMock(return_value=project))
-    manager = MagicMock()
-    manager.delete_project = AsyncMock(return_value={"success": True})
-    manager.close = AsyncMock(return_value=None)
     return (
         patch("opi.http.auth.endpoint_util.get_project_store", return_value=store),
         patch("opi.http.auth.step_up_conditions.get_project_store", return_value=store),
         patch("opi.http.auth.step_up_conditions.is_user_authorized_for_project", return_value=True),
-        patch("opi.api.router.create_project_manager", return_value=manager),
-        manager,
+        patch("opi.http.task_helpers.get_project_store", return_value=store),
+        patch("opi.api.v2.router.create_async_task", new=AsyncMock(return_value={"task_id": "t-1"})),
     )
 
 
 async def _verwijder(headers: dict[str, str], *, project: ProjectSummary, fresh: bool = False):
-    p1, p2, p3, p4, manager = _patches(project)
+    p1, p2, p3, p4, p5 = _patches(project)
     with (
         p1,
         p2,
         p3,
         p4,
+        p5 as queued,
         patch(
             "opi.http.auth.endpoint_util.ApiStepUpService",
             return_value=MagicMock(is_fresh=AsyncMock(return_value=fresh)),
         ),
     ):
-        antwoord = await delete_project(
+        antwoord = await delete_deployment_v2(
             request=_verzoek(headers),
             project_name="demo",
-            delete_data=MagicMock(confirmDeletion=True, force=False),
+            deployment_name=DEPLOYMENT,
         )
-    return antwoord, manager
+    return antwoord, queued
 
 
 def _probleem(antwoord) -> dict[str, Any]:
@@ -134,43 +138,43 @@ def _probleem(antwoord) -> dict[str, Any]:
     assert antwoord.media_type == "application/problem+json"
     inhoud = json.loads(antwoord.body)
     assert inhoud["type"] == STEP_UP_PROBLEM_TYPE
-    assert inhoud["action"] == StepUpAction.PROJECT_DELETE.value
+    assert inhoud["action"] == StepUpAction.DEPLOYMENT_DELETE.value
     return inhoud
 
 
 @pytest.mark.asyncio
 async def test_een_token_van_een_mens_zonder_code_weigert_met_een_problem_detail() -> None:
-    antwoord, manager = await _verwijder({"X-API-Key": TOKEN_MENS}, project=_project())
+    antwoord, queued = await _verwijder({"X-API-Key": TOKEN_MENS}, project=_project())
 
     inhoud = _probleem(antwoord)
     assert inhoud["cause"] == StepUpCause.OTP_MISSING.value
-    manager.delete_project.assert_not_awaited()
+    queued.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_a_personal_token_with_a_fresh_step_up_goes_through() -> None:
-    antwoord, manager = await _verwijder({"X-API-Key": TOKEN_MENS}, project=_project(), fresh=True)
+    antwoord, queued = await _verwijder({"X-API-Key": TOKEN_MENS}, project=_project(), fresh=True)
 
-    assert antwoord.status_code == 200
-    manager.delete_project.assert_awaited_once()
+    assert antwoord.status_code == 202
+    queued.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_a_service_account_cannot_have_a_step_up() -> None:
-    antwoord, manager = await _verwijder({"X-API-Key": TOKEN_BOUWSTRAAT}, project=_project(), fresh=True)
+    antwoord, queued = await _verwijder({"X-API-Key": TOKEN_BOUWSTRAAT}, project=_project(), fresh=True)
 
     assert _probleem(antwoord)["cause"] == StepUpCause.PRINCIPAL_KIND_NOT_ALLOWED.value
-    manager.delete_project.assert_not_awaited()
+    queued.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_the_old_project_key_cannot_have_a_step_up() -> None:
-    antwoord, manager = await _verwijder(
+    antwoord, queued = await _verwijder(
         {"X-API-Key": OUDE_SLEUTEL}, project=_project(met_oude_sleutel=True), fresh=True
     )
 
     assert _probleem(antwoord)["cause"] == StepUpCause.PRINCIPAL_KIND_NOT_ALLOWED.value
-    manager.delete_project.assert_not_awaited()
+    queued.assert_not_awaited()
 
 
 async def _activate(headers: dict[str, str], *, verification: OtpVerification = OtpVerification.OK) -> tuple[Any, Any]:

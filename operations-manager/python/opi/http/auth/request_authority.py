@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from opi.core.request_user import get_current_user
 from opi.http.auth.authz import authorize
@@ -25,8 +25,22 @@ class RequestAuthority:
     request: Request
     project_name: str
 
-    def require(self, action: Action, *, deployment: str | None = None) -> None:
-        authorize(self.request, action=action, project_name=self.project_name, deployment=deployment)
+    def require(
+        self,
+        action: Action,
+        *,
+        deployment: str | None = None,
+        component: str | None = None,
+        project_data: dict[str, Any] | None = None,
+    ) -> None:
+        authorize(
+            self.request,
+            action=action,
+            project_name=self.project_name,
+            deployment=deployment,
+            component=component,
+            project_data=project_data,
+        )
 
     def step_up_is_fresh(self) -> bool:
         return has_fresh_step_up(self.request)

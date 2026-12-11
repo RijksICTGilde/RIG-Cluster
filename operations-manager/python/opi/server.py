@@ -17,6 +17,7 @@ from opi.api.auth_routes import auth_router
 from opi.api.backup_router import backup_router
 from opi.api.federation_router import federation_router
 from opi.api.image_router import image_router, push_image
+from opi.api.internal_events_router import internal_events_router
 from opi.api.invite_routes import invite_router
 from opi.api.logs_router import logs_router
 from opi.api.logs_websocket_router import logs_websocket_router
@@ -46,9 +47,10 @@ from opi.core.errors import (
     with_reference,
 )
 from opi.core.logging_redact import redact_invite_key_in_path
+from opi.fundament_registration import register_fundament_registration
 from opi.http.auth.auth_decorators import REQUIRES_STEP_UP, requires_sso
 from opi.http.auth.endpoint_util import check_route_actions
-from opi.http.auth.otp_step_up import STEP_UP_403_RESPONSE, StepUpProblem
+from opi.http.auth.otp_step_up import STEP_UP_403_RESPONSE, StepUpProblem, StepUpRequired, step_up_problem_response
 from opi.http.auth.user_token_auth import REQUIRES_PLATFORM_ADMIN_TOKEN, REQUIRES_USER_TOKEN
 from opi.http.render.lotc_switch import render
 from opi.http.render.static_files import CacheControlledStaticFiles, lotc_cache_control
@@ -84,6 +86,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     from opi.runtime.startup.startup import print_boot_banner
 
     print_boot_banner()
+
+    # A second lifespan in one process (the live test groups) has to accept tasks again.
+    from opi.core.shutdown import reset_drain
+
+    reset_drain()
 
     # The probe server FIRST, on its own thread: it has to answer whatever the event loop
     # is doing, so also during the rest of this startup (opi/core/probe_server.py).
@@ -274,6 +281,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
             logger.error("Failed to start mail relay watcher: %s", e)
 
+    # Follow the routing stand of this cluster. Only with a task service: the switch queues a
+    # reprocess of every project, and without a worker there is nothing to queue it on.
+    _routing_task_service = getattr(app.state, "task_service", None)
+    if _routing_task_service is not None:
+        try:
+            from opi.runtime.periodic.routing_mode_watcher import RoutingModeWatcher
+
+            _routing_mode_watcher = RoutingModeWatcher(_routing_task_service, settings.CLUSTER_MANAGER)
+            await _routing_mode_watcher.start()
+            app.state.routing_mode_watcher = _routing_mode_watcher
+        except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+            logger.error("Failed to start routing mode watcher: %s", e)
+
     if settings.CAPACITY_WATCH_ENABLED and settings.CAPACITY_WATCH_TENANT:
         try:
             from opi.runtime.periodic.capacity_watcher import CapacityWatcher
@@ -314,6 +334,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         app.state.image_pull_observer = _image_pull_observer
     except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
         logger.error("Failed to start the image-pull observer: %s", e)
+
+    # Open the socket way in for every event source that declares a port. The HTTP way in
+    # needs nothing started: it is a router.
+    try:
+        from opi.services.incoming_events.listener import start_socket_listeners
+        from opi.services.incoming_events.runner import incoming_events
+
+        app.state.event_socket_listeners = await start_socket_listeners(incoming_events())
+    except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+        logger.error("Failed to start the event socket listeners: %s", e)
 
     # Start the sleep-mode sweeper if enabled
     if settings.SLEEP_MODE_SCHEDULER_ENABLED:
@@ -375,6 +405,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if image_pull_observer is not None:
         await image_pull_observer.stop()
 
+    # Stop the socket way in of the event sources, and drop what is still in its window
+    for listener in getattr(app.state, "event_socket_listeners", []):
+        await listener.stop()
+    from opi.services.incoming_events.runner import incoming_events
+
+    await incoming_events().stop()
+
     # Stop sleep-mode sweeper
     sleep_mode_scheduler = getattr(app.state, "sleep_mode_scheduler", None)
     if sleep_mode_scheduler is not None:
@@ -388,6 +425,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     mail_relay_watcher = getattr(app.state, "mail_relay_watcher", None)
     if mail_relay_watcher is not None:
         await mail_relay_watcher.stop()
+
+    routing_mode_watcher = getattr(app.state, "routing_mode_watcher", None)
+    if routing_mode_watcher is not None:
+        await routing_mode_watcher.stop()
 
     capacity_watcher = getattr(app.state, "capacity_watcher", None)
     if capacity_watcher is not None:
@@ -676,6 +717,11 @@ def create_app() -> FastAPI:
         logger.exception("Unhandled exception on %s %s", request.method, redact_invite_key_in_path(request.url.path))
         return _error_response(request, 500, None)
 
+    @app.exception_handler(StepUpRequired)
+    async def _step_up_required(request: Request, exc: StepUpRequired) -> Response:
+        """A change refused deep inside, answered as the step-up problem detail."""
+        return step_up_problem_response(exc.problem)
+
     @app.exception_handler(StarletteHTTPException)
     async def _error_page(request: Request, exc: StarletteHTTPException) -> Response:
         """Serve an error as a page to a browser and as JSON to everything else.
@@ -768,9 +814,11 @@ def create_app() -> FastAPI:
     app.include_router(federation_router, include_in_schema=True)  # Federation peers/health
     app.include_router(admin_router, include_in_schema=True)  # Admin cleanup/reconciliation API
     app.include_router(step_up_api_router, include_in_schema=True)  # Step-up state of a bearer token
+    app.include_router(internal_events_router, include_in_schema=False)  # Incoming events from the platform
     app.include_router(prometheus_router, include_in_schema=False)  # Prometheus /metrics scrape endpoint
     app.include_router(invite_router, include_in_schema=False)  # Exclude from OpenAPI docs (public invite flow)
     app.include_router(web_router, include_in_schema=False)  # Exclude from OpenAPI docs
+    register_fundament_registration(app)  # Fieldlab registration; only where its code is set
 
     # The assets of the component system are spread over several installed packages (the
     # core plus each design system), hence a route with several roots instead of a mount.
@@ -902,7 +950,7 @@ if __name__ == "__main__":
         logger.info("🐛 Debug mode: Waiting for debugger to attach on port 5678...")
         debugpy.wait_for_client()
         logger.info("🐛 Debugger attached! Starting server...")
-        uvicorn.run("opi.server:app", host="0.0.0.0", port=8000, reload=False)
+        uvicorn.run("opi.server:app", host="0.0.0.0", port=8000, reload=False, server_header=False)
     elif settings.DEBUG_MODE == "reload":
         # Reload mode: Fast iteration, no debugging
         logger.info("🔥 Hot-reload mode: File changes will auto-reload (debounce: 2.5s)")
@@ -913,10 +961,11 @@ if __name__ == "__main__":
             reload=True,
             reload_delay=2.5,  # Wait 2.5s for file changes to settle before reloading
             reload_dirs=["/app/opi", "/app/templates", "/app/manifests"],
+            server_header=False,
         )
     else:
         # Production mode: No reload, no debugging
         # Use asyncio event loop instead of uvloop to avoid zombie process accumulation
         # when running as PID 1 in a container (uvloop's libuv-based child reaping is
         # unreliable without a proper init process)
-        uvicorn.run(app, host="0.0.0.0", port=8000, loop="asyncio")
+        uvicorn.run(app, host="0.0.0.0", port=8000, loop="asyncio", server_header=False)

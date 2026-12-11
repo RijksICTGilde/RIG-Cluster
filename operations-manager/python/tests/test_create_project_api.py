@@ -26,7 +26,6 @@ from opi.services.project_schema import validate_project_schema
 from opi.services.project_validation import validate_project_structure
 from opi.utils import age, api_keys
 from opi.utils.age import generate_age_key_pair
-from opi.utils.yaml_util import load_yaml_from_string
 
 ISSUER = "https://keycloak.example.test/realms/operations-manager"
 AUDIENCE = "zad-api"
@@ -98,16 +97,30 @@ def bearer_token() -> Any:
     get_metadata_cache().clear()
 
 
-@pytest.fixture
-def empty_store() -> Any:
-    """A project store in which no project exists yet."""
+def _store(existing: list[Any] | None = None) -> MagicMock:
+    """A project store holding the given projects and accepting a create."""
     store = MagicMock()
     store.reconcile = AsyncMock(return_value=None)
     store.read_path = AsyncMock(return_value=None)
     # The endpoint generates the technical name and asks the store which names are
-    # already taken, so an empty store has to answer that question too.
-    store.get_all = MagicMock(return_value=[])
-    with patch("opi.api.v2.router.get_project_store", return_value=store):
+    # already in use, so an empty store has to answer that question too.
+    store.get_all = MagicMock(return_value=existing or [])
+    store.create = AsyncMock(return_value=None)
+    return store
+
+
+@pytest.fixture
+def empty_store() -> Any:
+    """A project store in which no project exists yet.
+
+    Patched in both places since RC-530: the route asks it for the names in use, and
+    ``create_project_file`` writes the first version through it, in this request.
+    """
+    store = _store()
+    with (
+        patch("opi.api.v2.router.get_project_store", return_value=store),
+        patch("opi.manager.project.update.get_project_store", return_value=store),
+    ):
         yield store
 
 
@@ -186,12 +199,13 @@ class TestCreateProject:
             {"display_name": "CLI Test", "description": "Nog een test"},
         )
         assert response.status_code == 202, response.text
-        payload = captured_task[0]["payload"]
         return {
             "response": response.json(),
             "task_kwargs": captured_task[0],
-            "project": load_yaml_from_string(payload["yaml_content"]),
-            "payload": payload,
+            # The file as the create offered it to the store: the write happens in the
+            # request since RC-530, so the task payload no longer carries the YAML.
+            "project": empty_store.create.await_args.args[1],
+            "payload": captured_task[0]["payload"],
             "keys": sops_keys,
         }
 
@@ -290,11 +304,12 @@ class TestCreateProject:
         validate_project_schema(created["project"])
         asyncio.run(validate_project_structure(created["project"]))
 
-    def test_the_task_is_a_create_that_does_not_roll_out(self, created: Any) -> None:
-        """There is nothing to roll out, and processing would call that a failure."""
+    def test_the_task_only_reports_on_a_file_that_is_already_there(self, created: Any) -> None:
+        """The write happened in the request, and there is nothing to roll out."""
         assert created["task_kwargs"]["task_type"] == "create_project"
-        assert created["payload"]["is_new_project"] is True
+        assert created["payload"]["project_file_already_saved"] is True
         assert created["payload"]["rollout"] is False
+        assert "yaml_content" not in created["payload"]
 
     def test_the_technical_name_is_derived_from_the_display_name(
         self,
@@ -309,7 +324,7 @@ class TestCreateProject:
             test_client, bearer_token["token"], {"display_name": "API Gateway Service", "description": "x"}
         )
         assert response.status_code == 202, response.text
-        project = load_yaml_from_string(captured_task[0]["payload"]["yaml_content"])
+        project = empty_store.create.await_args.args[1]
         assert re.fullmatch(r"ags-[a-z0-9]{3}", project["name"])
         assert project["display-name"] == "API Gateway Service"
 
@@ -330,18 +345,61 @@ class TestNameCollisions:
         never have been choosing. The generator avoids the names already in the store,
         so the second project simply gets a different suffix.
         """
-        taken = MagicMock()
-        taken.name = "ct-aaa"
-        store = MagicMock()
-        store.reconcile = AsyncMock(return_value=None)
-        store.read_path = AsyncMock(return_value=None)
-        store.get_all = MagicMock(return_value=[taken])
-        with patch("opi.api.v2.router.get_project_store", return_value=store):
+        claimed = MagicMock()
+        claimed.name = "ct-aaa"
+        store = _store([claimed])
+        with (
+            patch("opi.api.v2.router.get_project_store", return_value=store),
+            patch("opi.manager.project.update.get_project_store", return_value=store),
+        ):
             response = _post(test_client, bearer_token["token"], {"display_name": "CLI Test", "description": "x"})
 
         assert response.status_code == 202, response.text
         assert response.json()["project_name"] != "ct-aaa"
         assert re.fullmatch(r"ct-[a-z0-9]{3}", response.json()["project_name"])
+
+
+class TestTheWriteHappensInTheRequest:
+    """Since RC-530 the first version of the file is written here, not in the task.
+
+    What that buys is this: a refusal from the store is the answer to this call. The name is
+    generated around the names already in use, so a collision needs a concurrent create, and
+    that one is caught under the store's own lock.
+    """
+
+    def test_a_name_claimed_in_between_is_a_409_and_no_task(
+        self, test_client: TestClient, sops_keys: Any, bearer_token: Any, captured_task: Any
+    ) -> None:
+        from opi.services.project_store import ProjectExistsError
+
+        store = _store()
+        store.create = AsyncMock(side_effect=ProjectExistsError("bestaat al"))
+        with (
+            patch("opi.api.v2.router.get_project_store", return_value=store),
+            patch("opi.manager.project.update.get_project_store", return_value=store),
+        ):
+            response = _post(test_client, bearer_token["token"], {"display_name": "CLI Test", "description": "x"})
+
+        assert response.status_code == 409
+        assert "bestaat al" in response.json()["detail"]
+        assert captured_task == [], "a file that was not created has nothing to report on"
+
+    def test_a_file_the_schema_refuses_is_a_422_and_no_task(
+        self, test_client: TestClient, sops_keys: Any, bearer_token: Any, captured_task: Any
+    ) -> None:
+        from opi.services.project_schema import ProjectSchemaError
+
+        store = _store()
+        store.create = AsyncMock(side_effect=ProjectSchemaError("schema-version ontbreekt"))
+        with (
+            patch("opi.api.v2.router.get_project_store", return_value=store),
+            patch("opi.manager.project.update.get_project_store", return_value=store),
+        ):
+            response = _post(test_client, bearer_token["token"], {"display_name": "CLI Test", "description": "x"})
+
+        assert response.status_code == 422
+        assert "schema-version" in str(response.json()["detail"])
+        assert captured_task == []
 
 
 class TestRefusedRequests:

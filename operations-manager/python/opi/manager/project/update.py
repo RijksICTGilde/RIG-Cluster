@@ -16,24 +16,28 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from opi.core.authz.actions import Action
 from opi.forms.wizard.members import restore_hidden_members
 from opi.manager.project.errors import StepUpRequiredError
+from opi.manager.project.weighing import required_actions
 from opi.services.approvals import ensure_approval_requests
-from opi.services.clone_validation import new_or_changed_clone_sources
-from opi.services.members import member_list_changed
 from opi.services.project_environment import environment_markings, log_production_downgrades
+from opi.services.project_store import get_project_store
 from opi.services.project_utils import deployments_touched
 from opi.services.services import ServiceAdapter
-from opi.services.step_up import log_step_up_refusal, production_marking_change, save_requires_step_up
+from opi.services.step_up import log_step_up_refusal, save_requires_step_up
 
 if TYPE_CHECKING:
+    from opi.core.actor import Actor
     from opi.manager.project.edit_authority import EditAuthority
     from opi.manager.project_manager import ProjectManager
 
 #: An entrance's merge, run on the project as it stands in git at save time. Sync or async,
 #: so a merge that awaits its hooks and one that does not both fit.
 type ApplyChange = Callable[[dict[str, Any]], dict[str, Any] | Awaitable[dict[str, Any]]]
+
+#: A commit message, or a callable asked for it after the merge so it can name what the
+#: merge actually wrote. The store takes the same two shapes.
+type CommitMessage = str | Callable[[], str]
 
 
 class EditGuard(StrEnum):
@@ -45,12 +49,8 @@ class EditGuard(StrEnum):
     HIDDEN_MEMBERS = "hidden-members"
     #: Record an approval request for everything the result asks for and has not been granted.
     APPROVAL_REQUESTS = "approval-requests"
-    #: Weigh ``member.manage`` when the change touches the member list.
-    MEMBER_ROLE = "member-role"
-    #: Weigh ``environment.set`` when the change touches a production marking.
-    MARKING = "marking"
-    #: Weigh ``deployment.clone-from`` on the source of every clone-from the change sets.
-    CLONE_SOURCE = "clone-source"
+    #: Weigh every action the change asks for, read off the areas it moved.
+    WEIGHING = "weighing"
     #: Demand a fresh second factor for a change that touches production.
     STEP_UP = "step-up"
 
@@ -64,8 +64,12 @@ class ProjectChange:
 
     project_name: str
     apply: ApplyChange
-    commit_message: str
+    commit_message: CommitMessage
     guards: frozenset[EditGuard] = ALL_GUARDS
+
+    def message(self) -> str:
+        """The commit message, asked after the merge ran."""
+        return self.commit_message() if callable(self.commit_message) else self.commit_message
 
 
 @dataclass(frozen=True)
@@ -105,8 +109,23 @@ async def update_project(
         HTTPException: raised by ``authority`` when the caller's roles fall short.
     """
     before, after = await _merge_and_weigh(change, authority, project_manager)
-    await project_manager.save_and_commit_project(after, change.commit_message)
+    await project_manager.save_and_commit_project(after, change.message())
     return _finish(change, authority, before, after)
+
+
+async def create_project_file(project_name: str, project_data: dict[str, Any], *, actor: Actor) -> None:
+    """Write the FIRST version of a project file: the one write that has no before.
+
+    The engine's merge has nothing to land on and the weighing has no difference to read, so
+    a create is its own use case next to :func:`update_project`. What the store adds is the
+    part that matters: it refuses a name that is already in use, under its own lock and
+    re-checked on every push retry, so a concurrent create cannot overwrite another tenant.
+
+    Raises:
+        ProjectExistsError: when a project of this name is already there.
+        ProjectSchemaError, ProjectIntegrityError: raised by the validation in the store.
+    """
+    await get_project_store().create(project_name, project_data, message=f"Create project {project_name}", actor=actor)
 
 
 async def record_approval_decision(
@@ -120,7 +139,7 @@ async def record_approval_decision(
     the only one that can set ``approved`` or ``denied``.
     """
     before, after = await _merge_and_weigh(change, authority, project_manager)
-    await project_manager.save_and_commit_project(after, change.commit_message, approval_decision=True)
+    await project_manager.save_and_commit_project(after, change.message(), approval_decision=True)
     return _finish(change, authority, before, after)
 
 
@@ -138,10 +157,15 @@ async def _merge_and_weigh(
         ServiceAdapter.enforce_platform_managed_fields(after, before)
     if EditGuard.HIDDEN_MEMBERS in change.guards:
         restore_hidden_members(after, before)
+
+    # Weighed on what the ENTRANCE did, so before the approval requests are recorded: a
+    # request is the platform's own bookkeeping and asks nothing of the caller. Recording it
+    # first made a subdomain on request read as "a service was selected" (``service.add``),
+    # which refused a pipeline token its own deployment's web address.
+    _weigh(change, authority, before, after)
+
     if EditGuard.APPROVAL_REQUESTS in change.guards:
         ensure_approval_requests(after)
-
-    _weigh(change, authority, before, after)
     return before, after
 
 
@@ -165,27 +189,27 @@ def _finish(
 def _weigh(change: ProjectChange, authority: EditAuthority, before: dict[str, Any], after: dict[str, Any]) -> None:
     """Weigh everything the change asks of the caller, before anything is written.
 
-    Each of these reads the AFTER state, so they can only run once the merge is done; a
-    refusal here leaves nothing behind.
+    What it asks comes from the difference, not from what the entrance says it is doing:
+    :func:`~opi.manager.project.weighing.required_actions` names the action of every area
+    that moved. A refusal here leaves nothing behind.
     """
-    if EditGuard.MEMBER_ROLE in change.guards and member_list_changed(before, after):
-        authority.require(Action.MEMBER_MANAGE)
-
-    if EditGuard.MARKING in change.guards and production_marking_change(
-        environment_markings(before), environment_markings(after)
-    ):
-        authority.require(Action.ENVIRONMENT_SET)
-
-    if EditGuard.CLONE_SOURCE in change.guards:
-        for source in new_or_changed_clone_sources(before, after):
-            authority.require(Action.DEPLOYMENT_CLONE_FROM, deployment=source)
+    if EditGuard.WEIGHING in change.guards:
+        for weighed in required_actions(before, after):
+            authority.require(
+                weighed.action,
+                deployment=weighed.deployment,
+                component=weighed.component,
+                project_data=after,
+            )
 
     if EditGuard.STEP_UP not in change.guards:
         return
-    handeling = save_requires_step_up(before, after)
-    if handeling is None or authority.step_up_is_fresh():
+    demand = save_requires_step_up(before, after)
+    if demand is None or authority.step_up_is_fresh():
         return
     raise StepUpRequiredError(
-        handeling,
-        log_step_up_refusal(handeling, project_name=change.project_name, actor=authority.actor),
+        demand,
+        log_step_up_refusal(
+            demand.phrase, project_name=change.project_name, actor=authority.actor, target=demand.target or None
+        ),
     )

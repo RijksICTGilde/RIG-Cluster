@@ -160,7 +160,6 @@ class TestBackups:
 SERVICE_ROUTES = (
     "/projects/details/{project_name}/backups",
     "/projects/{project_name}/db-console/{deployment_name}/modal",
-    "/projects/{project_name}/jobs/{deployment_name}/modal",
 )
 
 
@@ -245,9 +244,9 @@ def test_the_debt_list_has_no_stale_entries() -> None:
 
 
 class TestDatabaseModalActions:
-    """The database console and the job runner are the PostgreSQL services' buttons.
-    The page used to render them itself, one behind its own hardcoded service-name
-    check and one unconditionally."""
+    """The database console is the PostgreSQL services' button. The page used to render it
+    itself, behind its own hardcoded service-name check. The job runner is NOT a service
+    button: every deployment has that action, so it sits with the fixed buttons."""
 
     def _actions(self, services: list[Any]) -> list[Any]:
         from opi.services.registry import collect_deployment_actions
@@ -256,23 +255,24 @@ class TestDatabaseModalActions:
 
     def test_buttons_for_a_project_with_a_database(self) -> None:
         actions = self._actions(["postgresql-database"])
-        assert [a.label for a in actions] == ["Databaseconsole", "Job uitvoeren"]
+        assert [a.label for a in actions] == ["Databaseconsole"]
         assert actions[0].modal_endpoint == "/projects/proj/db-console/dep-1/modal"
-        assert actions[1].modal_endpoint == "/projects/proj/jobs/dep-1/modal"
         assert all(a.modal_title for a in actions)
+
+    def test_the_job_button_is_not_a_service_button(self) -> None:
+        """It would otherwise stand twice on a project with a database: once as a fixed
+        button and once from the service."""
+        assert "Job uitvoeren" not in [a.label for a in self._actions(["postgresql-database"])]
 
     def test_no_buttons_without_a_database(self) -> None:
         assert self._actions(["publish-on-web"]) == []
 
     def test_the_namespace_variant_is_an_owner_too(self) -> None:
-        assert [a.label for a in self._actions(["namespace-postgresql-database"])] == [
-            "Databaseconsole",
-            "Job uitvoeren",
-        ]
+        assert [a.label for a in self._actions(["namespace-postgresql-database"])] == ["Databaseconsole"]
 
-    def test_both_database_services_still_give_one_pair_of_buttons(self) -> None:
+    def test_both_database_services_still_give_one_button(self) -> None:
         labels = [a.label for a in self._actions(["postgresql-database", "namespace-postgresql-database"])]
-        assert labels == ["Databaseconsole", "Job uitvoeren"]
+        assert labels == ["Databaseconsole"]
 
     def test_an_action_cannot_be_both_a_post_and_a_modal(self) -> None:
         from opi.services.services import DeploymentAction

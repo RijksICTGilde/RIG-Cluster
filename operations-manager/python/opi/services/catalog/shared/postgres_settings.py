@@ -13,24 +13,38 @@ from __future__ import annotations
 from typing import Final
 
 from opi.services.catalog.base import ConfigLayer
-from opi.services.catalog.config_settings import ConfigSetting, QuantityKind, QuantitySetting
+from opi.services.catalog.config_settings import ConfigSetting, IntegerSetting, QuantityKind, QuantitySetting
 from opi.services.catalog.shared.postgres import DatabaseResources
-from opi.services.catalog.shared.storage import STORAGE_SIZES
+from opi.services.catalog.shared.storage import MIN_STORAGE_SIZE
 
 #: ``grow_only``, because a PVC does not shrink: a smaller value either does nothing or jams
-#: the rollout. The lower bound is the smallest size the platform offers. The upper bound is
-#: NOT that list: it runs to 1Gi, while a database volume in practice already carries 2Gi.
-#: 20Gi is the largest size written down for this field anywhere, in
-#: features/namespace-postgresql-database.md.
+#: the rollout. The lower bound is the smallest volume the platform accepts anywhere
+#: (``MIN_STORAGE_SIZE``). The upper bound is a number of its own and not the top of the
+#: series the storage services offer: 20Gi is the largest size written down for this field
+#: anywhere, in features/namespace-postgresql-database.md.
 POSTGRES_STORAGE: Final = QuantitySetting(
     path="storage",
     layers=(ConfigLayer.PROJECT,),
     default="1Gi",
-    minimum=STORAGE_SIZES[0],
+    minimum=MIN_STORAGE_SIZE,
     maximum="20Gi",
     kind=QuantityKind.MEMORY,
     grow_only=True,
     label="Opslag",
+)
+
+#: One instance and no more. Kyverno on ODCN demands a PodDisruptionBudget as soon as a
+#: cluster has two or more instances, and the platform clusters switch ``enablePDB`` off (the
+#: feature doc on a single platform-database instance), so a project that fills in 2 only hits
+#: the wall at rollout time. Every project on the platform stands on 1.
+POSTGRES_INSTANCES: Final = IntegerSetting(
+    path="instances",
+    layers=(ConfigLayer.PROJECT,),
+    default=1,
+    minimum=1,
+    maximum=1,
+    label="Aantal instanties",
+    reason="Een eigen databasecluster draait op dit platform met een instance.",
 )
 
 #: The upper bounds are those of an ordinary pod on this platform: ``max_memory_request_mi``,
@@ -84,4 +98,8 @@ POSTGRES_RESOURCES: Final[tuple[ConfigSetting, ...]] = (
 #: derived from what is written (production runs its own CNPG image with its own tag, and
 #: features/namespace-postgresql-database.md allows private images). The shape of that field is
 #: checked on the model itself.
-DEDICATED_POSTGRES_SETTINGS: Final[tuple[ConfigSetting, ...]] = (POSTGRES_STORAGE, *POSTGRES_RESOURCES)
+DEDICATED_POSTGRES_SETTINGS: Final[tuple[ConfigSetting, ...]] = (
+    POSTGRES_STORAGE,
+    POSTGRES_INSTANCES,
+    *POSTGRES_RESOURCES,
+)

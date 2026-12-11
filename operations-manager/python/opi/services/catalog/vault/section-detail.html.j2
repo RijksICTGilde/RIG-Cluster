@@ -1,0 +1,48 @@
+{# Het blok dat de dienst Vault op de projectpagina levert: de weg naar de eigen vault.
+
+   WAAROM DIT BLOK BESTAAT. De vault staat buiten ZAD, dus zonder een link hiernaartoe moet
+   een gebruiker het adres kennen. De link gaat naar de inlogstap met dit project erachter,
+   die het lid in de namespace van dit project zet: niemand mag de namen van andere
+   projecten zien, dus de vault-UI biedt geen bruikbare navigatie van boven af.
+
+   Hier staan geen sleutels en geen waarden. OPI heeft geen leesrecht op de inhoud van de
+   vault, en dat is het hele punt van de dienst (features/vault.md). #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
+{% set ctx = section.context %}
+<nldd-card outline>
+    <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
+        <nldd-icon icon="lock-closed" size="32"></nldd-icon>
+        <nldd-title size="5">
+            <h3>Vault</h3>
+            <span slot="supporting-text">De secrets van dit project</span>
+        </nldd-title>
+        {{ service_help_button(section.help_template, 'Vault') }}
+    </nldd-container>
+    <nldd-container padding="16" layout="column" gap="12">
+        <nldd-rich-text>
+            <p>
+                Je kunt secrets van dit project beheren in deze vault. In het secret
+                <strong>alle-deployments</strong> zet je wat elke deployment krijgt, en in het secret
+                met de naam van een deployment wat alleen die deployment krijgt. Staat een sleutel in
+                beide, dan wint die van de deployment. Elke sleutel komt als bestand in de pods van
+                de componenten die de vault hebben aangevinkt.
+            </p>
+            <p>
+                Een sleutel die je opslaat staat binnen enkele seconden in de pods: ze herstarten
+                vanzelf. Gebeurt dat niet, dan haal je het in met de knop
+                <strong>Deployment herstarten</strong> op de pagina van de deployment.
+            </p>
+            <p>
+                Een deployment op <strong>Productie</strong> herstart niet vanzelf: een herstart
+                onderbreekt de applicatie, dus daar gebruik je de knop
+                <strong>Deployment herstarten</strong> zelf, op het moment dat het kan.
+            </p>
+            <p>
+                Je rol in het project bepaalt wat je in de vault mag: viewers zien alleen de namen,
+                developers en ops lezen en wijzigen ook de waarden.
+            </p>
+        </nldd-rich-text>
+        {# nldd-button renders its label from `text`; it does not render children. #}
+        <nldd-button text="Vault openen" href="{{ ctx.url }}" target="_blank" rel="noopener"></nldd-button>
+    </nldd-container>
+</nldd-card>

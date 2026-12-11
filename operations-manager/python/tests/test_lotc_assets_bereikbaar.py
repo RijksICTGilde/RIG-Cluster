@@ -104,3 +104,11 @@ def test_elke_verwijzing_uit_de_head_staat_in_een_leverdirectory() -> None:
     buiten = sorted(pad for pad in _verwijzingen_van_een_pagina() if not LOTC_VERSIONED_PATH.search(pad))
 
     assert buiten == []
+
+
+def test_a_null_byte_in_the_path_resolves_to_nothing() -> None:
+    existing = next(iter(_verwijzingen_van_een_pagina()))
+
+    assert resolve_lotc_static(existing) is not None
+    assert resolve_lotc_static(f"{existing}\x00x") is None
+    assert resolve_lotc_static("../../etc/passwd\x00.css") is None

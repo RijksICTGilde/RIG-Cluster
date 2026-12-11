@@ -835,9 +835,9 @@
     "tests/test_alias_reference_validation.py": {
       "dutch-comments": 1
     },
-    "tests/test_api_delete_project_step_up.py": {
+    "tests/test_api_delete_deployment_step_up.py": {
       "dutch-identifiers": 4,
-      "dutch-comments": 3
+      "dutch-comments": 5
     },
     "tests/test_api_token_service.py": {
       "dutch-identifiers": 49,
@@ -2107,10 +2107,6 @@
     },
     "tests/test_multi_schema.py": {
       "dutch-comments": 3
-    },
-    "tests/test_namespace_network_policies.py": {
-      "dutch-identifiers": 17,
-      "dutch-comments": 4
     },
     "tests/test_naming_utils.py": {
       "dutch-identifiers": 18,

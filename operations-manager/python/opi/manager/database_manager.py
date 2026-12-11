@@ -33,6 +33,7 @@ from opi.services.postgres_scope import (
     database_generation_service_type,
     get_dedicated_postgres_config,
     get_postgres_schemas,
+    postgres_version,
     project_uses_dedicated_postgres,
 )
 from opi.services.project import Project
@@ -43,6 +44,8 @@ from opi.utils.naming import generate_database_name, generate_extra_database_sch
 from opi.utils.passwords import generate_secure_password
 
 logger = logging.getLogger(__name__)
+
+READONLY_STATEMENT_TIMEOUT = "5min"
 
 
 @dataclass
@@ -166,10 +169,11 @@ class DatabaseManager:
                     project_name, infrastructure_namespace
                 )
             else:
-                db_host = get_database_server(cluster_name)
+                version = postgres_version(project_data)
+                db_host = get_database_server(cluster_name, version)
                 admin_username = settings.DATABASE_ADMIN_NAME
                 admin_password = settings.DATABASE_ADMIN_PASSWORD
-                logger.info(f"Using shared PostgreSQL for {project_name} (host: {db_host})")
+                logger.info(f"Using shared PostgreSQL {version} for {project_name} (host: {db_host})")
 
             self._ensure_connection()
 
@@ -428,16 +432,10 @@ class DatabaseManager:
         db_host: str,
         rotate_password: bool = False,
     ) -> tuple[str, str]:
-        """Ensure a persistent read-only role exists for the deployment's database.
+        """Persistent read-only role with SELECT on all deployment schemas (from project file and app-created).
 
-        The role mirrors the main user's lifecycle: created alongside it, granted
-        SELECT-only on every schema of the deployment (the default schema plus any
-        extra schemas, RC-17 decision 10.4), with a default search_path over the same
-        list. The read-only database console (and read-only application use) connect as
-        this role, so writes are impossible server-side and the console can browse every
-        schema. Its password is kept stable across syncs by reusing the value already
-        stored in the deployment's database secret, and it is only set again when that
-        value no longer logs in, like the main user in ``_resolve_database_credentials``.
+        Password reused from the secret until it fails to log in. The role gets search_path
+        and statement_timeout set at every processing round.
 
         Args:
             schemas: The deployment's schemas, primary first; must be non-empty.
@@ -473,9 +471,15 @@ class DatabaseManager:
             await self.postgres_connector.update_user_password(username=ro_username, new_password=ro_password)
         await self._reconcile_connection_limit(ro_username, connection_limit)
 
-        for schema in schemas:
-            await self.postgres_connector.grant_readonly_on_schema(database, schema, ro_username)
+        # The schemas from the project file plus the ones the application created itself; the
+        # search_path stays the project file's list, in its own order.
+        owned = await self.postgres_connector.list_schemas_owned_by(database, main_username)
+        for schema in [*schemas, *(name for name in owned if name not in schemas)]:
+            await self.postgres_connector.grant_readonly_on_schema(
+                database, schema, ro_username, object_owner=main_username
+            )
         await self.postgres_connector.set_role_search_path(username=ro_username, database=database, schemas=schemas)
+        await self.postgres_connector.set_role_setting(ro_username, "statement_timeout", READONLY_STATEMENT_TIMEOUT)
 
         return ro_username, ro_password
 
@@ -1150,10 +1154,11 @@ class DatabaseManager:
                 project_name, infrastructure_namespace
             )
         else:
-            db_host = get_database_server(cluster_name)
+            version = postgres_version(project_data)
+            db_host = get_database_server(cluster_name, version)
             admin_username = settings.DATABASE_ADMIN_NAME
             admin_password = settings.DATABASE_ADMIN_PASSWORD
-            logger.info(f"Using shared PostgreSQL for {project_name} (host: {db_host})")
+            logger.info(f"Using shared PostgreSQL {version} for {project_name} (host: {db_host})")
 
         return db_host, admin_username, admin_password
 
@@ -1350,7 +1355,7 @@ class DatabaseManager:
                     project_name=project_name,
                     deployment_name=deployment_name,
                     cluster=cluster,
-                    metadata={"server": settings.DATABASE_HOST},
+                    metadata={"server": self._db_host},
                 )
             result["operations"].append(
                 {
@@ -1389,7 +1394,7 @@ class DatabaseManager:
           - namespace-postgresql-database:
               config:
                 image: ghcr.io/cloudnative-pg/postgresql:17
-                instances: 2
+                instances: 1
                 storage: 20Gi
                 privileges:
                   - SUPERUSER

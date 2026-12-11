@@ -281,7 +281,6 @@ async def list_subdomains(request: Request) -> Response:
             "approvals_getoond": sum(len(p["approval_items"]) for p in projects_data),
             "approval_status": status,
             "approval_statussen": APPROVAL_STATUSSEN,
-            "success_message": request.query_params.get("success"),
             **build_lotc_admin(user=user, current_path="/admin/approvals"),
         },
     )

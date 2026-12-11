@@ -496,6 +496,50 @@ def _sjabloon_fixtures(waarde: str) -> dict[str, dict[str, Any]]:
             "path": "/api",
             "rewrite": "/",
         },
+        "httproute.yaml.jinja": {
+            "name": waarde,
+            "hostname": waarde,
+            "service_name": waarde,
+            "extra_labels": {waarde: waarde},
+            "external_dns_target": waarde,
+            "enable_tls": True,
+            "service_port": 8080,
+            "parent": {"kind": waarde, "name": waarde, "namespace": waarde, "section_name": waarde},
+            # path and rewrite are charset-validated at the source (SAFE_PATH_PATTERN in
+            # opi/utils/url_paths.py), as with ingress.yaml.jinja.
+            "path": "/api",
+            "rewrite": "/",
+        },
+        "tlsroute.yaml.jinja": {
+            "name": waarde,
+            "hostname": waarde,
+            "service_name": waarde,
+            "extra_labels": {waarde: waarde},
+            "external_dns_target": waarde,
+            "service_port": 8443,
+            "parent": {"kind": waarde, "name": waarde, "namespace": waarde, "section_name": waarde},
+        },
+        "listenerset.yaml.jinja": {
+            "namespace": waarde,
+            "gateway": {"name": waarde, "namespace": waarde},
+            "listener_sets": [
+                {
+                    "name": waarde,
+                    "issuer_name": waarde,
+                    "cluster_issuer": None,
+                    "listeners": [
+                        {
+                            "name": waarde,
+                            "hostname": waarde,
+                            "port": 443,
+                            "tls_secret_name": waarde,
+                            "passthrough": False,
+                        },
+                        {"name": waarde, "hostname": waarde, "port": 443, "passthrough": True},
+                    ],
+                }
+            ],
+        },
         "postgresql-cluster.yaml.jinja": {
             "project_name": waarde,
             "infrastructure_namespace": waarde,
@@ -636,8 +680,17 @@ BUITEN_DE_SWEEP: dict[str, str] = {
     "quay-proxy-organization.yaml.jinja": f"{_BUITEN_RC296}: alles behalve upstreamRegistry",
     "decrypt-sops.yaml.jinja": "statische YAML, wordt met ruamel geladen in plaats van gerenderd",
     "kustomization.yaml.jinja": "statische YAML, wordt met ruamel geladen in plaats van gerenderd",
+    "container-security-context.yaml.jinja": "include without user values",
     "pod-security-context.yaml.jinja": "include zonder gebruikerswaarden; alleen het clustertype kiest een tak",
     "sidecar-authorization-wall.yaml.jinja": "include uit deployment.yaml.jinja, volledig via yaml_scalar met test_authwall_banner_yaml_injection.py als eigen test",
+    "sidecar-web-application-firewall.yaml.jinja": "include uit deployment.yaml.jinja (vraagt section en de "
+    "context van de ouder). Elke gebruikerswaarde is een geheel getal met een grens in "
+    "WebApplicationFirewallConfig (de limiet, de burst, de regelnummers via | int) of gaat via tojson; de "
+    "modus kiest alleen tussen twee letterlijke strings",
+    "init-vault.yaml.jinja": "include uit deployment.yaml.jinja (vraagt section en de context van de ouder), "
+    "volledig via tojson. De gebruikerswaarden zijn de project- en deploymentnaam, en die zijn bovendien "
+    "gebonden aan PROJECT_NAME en KUBERNETES_NAME_PATTERN (project_validation.py), dus een naam kan geen "
+    "aanhalingsteken of regeleinde dragen",
 }
 
 

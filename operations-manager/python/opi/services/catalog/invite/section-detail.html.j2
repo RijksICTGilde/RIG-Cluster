@@ -1,3 +1,4 @@
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {# De LOTC-tegenhanger van section-detail.html.j2 (RC-64).
 
    Waarom een tweede bestand en niet een gedeeld sjabloon: zie de kop van
@@ -15,7 +16,7 @@
 {% set kopieer = "copyToClipboard('.config-code', event, '.config-item')" %}
 <c-card outline padding="lg">
     <c-stack gap="md">
-        <c-section-head title="Uitnodigingen" icon="envelope" />
+        <c-section-head title="Uitnodigingen" icon="envelope">{{ service_help_button(section.help_template, 'Uitnodigingen') }}</c-section-head>
         <c-paragraph size="sm">Deel een link om gebruikers toegang te geven.</c-paragraph>
 
         {% for invite in section.context.invites %}

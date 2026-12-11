@@ -21,6 +21,7 @@ class TestServiceType:
             "redis",
             "namespace-redis",
             "authorization-wall",
+            "web-application-firewall",
             "metrics-scraper",
             "health-check",
             "platform",
@@ -36,18 +37,22 @@ class TestServiceType:
             "vlam",
             "image-registries",
             "seaweedfs-storage",
+            "deployment-shutdown",
+            "vault",
         }
         actual = {st.value for st in ServiceType}
         assert actual == expected
 
     def test_enum_count(self):
-        # 25 sinds seaweedfs-storage erbij kwam (RC-331); 24 sinds image-registries
+        # 28 sinds web-application-firewall erbij kwam (RC-558); 27 sinds vault (RC-528);
+        # 26 sinds deployment-shutdown (RC-524); 25 sinds seaweedfs-storage
+        # erbij kwam (RC-331); 24 sinds image-registries
         # (RC-177); 23 sinds vlam (RC-142); 22 sinds
         # send-email (RC-114); 21 sinds de gezondheidscheck een
         # systeemdienst werd (RC-28); 20 sinds user-env-vars en aliases systeemdiensten
         # werden (RC-25); daarvoor 18, sinds cross-domain-access en resource-tuning er
         # allebei bij kwamen.
-        assert len(ServiceType) == 25
+        assert len(ServiceType) == 28
 
 
 class TestGetAllServices:

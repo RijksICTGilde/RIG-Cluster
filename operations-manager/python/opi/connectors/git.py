@@ -13,6 +13,7 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 
 from opi.core.actor import Actor, get_actor
 from opi.core.config import settings
+from opi.core.connect_retry import backoff_delays
 from opi.core.metrics import PHASE_GIT_PREPARE, PHASE_GIT_PUSH, rollout_phase
 from opi.core.subprocess_env import child_env
 from opi.utils.age import decrypt_password_smart_auto_sync
@@ -461,6 +462,18 @@ def is_git_push_collision(stderr: str) -> bool:
     """
     lowered = stderr.lower()
     return any(marker in lowered for marker in _COLLISION_MARKERS)
+
+
+#: Reasons behind a "[remote rejected]" that mean the server failed, not that it refused.
+#: GitHub answers a hiccup of its own this way.
+_SERVER_ERROR_REASONS = ("internal server error", "fatal error in ")
+
+
+def is_git_push_server_error(stderr: str) -> bool:
+    """Whether the server rejected the push because it failed itself, so repeating it may help."""
+    match = _REJECTION_REASON.search(stderr)
+    reason = match.group(1).lower() if match else ""
+    return any(marker in reason for marker in _SERVER_ERROR_REASONS)
 
 
 def git_push_rejection_reason(stderr: str) -> str:
@@ -1686,6 +1699,7 @@ class GitConnector:
 
     async def _push_attempts(self, target_branch: str, max_retries: int, allow_rebase: bool) -> None:
         """The attempts themselves; see :meth:`push_changes`. Runs under the push lock."""
+        delays = backoff_delays(1.0, GIT_RETRY_BUDGET_SECONDS)
         for attempt in range(max_retries):
             push_cmd = ["push", "origin", target_branch]
             # A timeout is not a non-fast-forward, so GitCommandTimeoutError leaves this
@@ -1700,6 +1714,15 @@ class GitConnector:
                 return
 
             if not is_git_push_collision(stderr):
+                if is_git_push_server_error(stderr) and attempt < max_retries - 1:
+                    # Landed or not, the same commit without force lands exactly once.
+                    pause = next(delays)
+                    logger.warning(
+                        f"The git server failed on the push to {target_branch}, retrying in {pause:.0f}s "
+                        f"(attempt {attempt + 1}/{max_retries}): {git_push_rejection_reason(stderr)}"
+                    )
+                    await asyncio.sleep(pause)
+                    continue
                 # The server refused the push for its own reason (a hook, a protected
                 # branch): rebasing onto its tip changes nothing, so it would refuse the
                 # retry just as well. Anything else is not a push verdict at all.

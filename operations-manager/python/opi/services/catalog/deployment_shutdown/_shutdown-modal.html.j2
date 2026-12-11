@@ -1,0 +1,46 @@
+{# De dialoog waarin je opgeeft waarom een deployment uit gaat, gevuld door web.py.
+
+   WAT LETTERLIJK GELIJK MOET BLIJVEN, WANT ER HANGT GEDRAG AAN
+
+     - ``hx-include`` zoekt ``nldd-multi-line-text-field``: dat is het element dat
+       c-textarea-field oplevert. Een andere naam stuurt een leeg veld mee, en dan weigert
+       de route op "geen reden".
+     - De knop post via hx-post en niet via een form-submit: de webcomponenten bedraden
+       geen submit-event.
+     - ``hx-target="#edit-section-inner"`` is de plek waar de gedeelde modal zijn inhoud
+       heeft staan; het antwoord is het voortgangsfragment van de taak.
+     - De JSON in hx-headers gaat op een componenttag via :attrs. Een los attribuut met
+       een expressie erin komt daar ongeescaped naar buiten, en dan sluit het eerste
+       aanhalingsteken in de JSON het attribuut en is de tag stuk.
+#}
+{% set uitzetten_attrs = {
+    'hx-post': '/projects/' ~ project_name ~ '/deployments/' ~ deployment_name ~ '/shutdown',
+    'hx-headers': '{"X-CSRF-Token": "' ~ request.state.csrf_token ~ '"}',
+    'hx-include': '#shutdown-form-' ~ deployment_name ~ ' nldd-multi-line-text-field',
+    'hx-target': '#edit-section-inner',
+    'hx-swap': 'innerHTML',
+    'hx-disabled-elt': 'this',
+} %}
+<c-card outline padding="lg">
+    <c-stack gap="md">
+        <c-heading type="h5" label="Deployment uitzetten" />
+        <c-paragraph>Alle componenten van <strong>{{ deployment_name }}</strong> gaan naar nul replicas en blijven uit tot iemand de deployment weer aanzet. Een nieuwe image of een heruitrol zet hem niet terug aan.</c-paragraph>
+        <c-paragraph>Databases, opslag, secrets, Keycloak en het webadres blijven staan. Bezoekers zien een pagina die zegt dat de applicatie uit staat.</c-paragraph>
+        {% if error %}
+        <c-alert type="error" heading="Uitzetten" closable>{{ error }}</c-alert>
+        {% endif %}
+        <div id="shutdown-form-{{ deployment_name }}">
+            <c-stack gap="md">
+                <c-textarea-field
+                    id="shutdown-reason-{{ deployment_name }}"
+                    name="reason"
+                    label="Reden"
+                    rows="3"
+                    value="{{ reason | default('', true) }}"
+                    required
+                    help="Verplicht, maximaal {{ max_reason_length }} tekens. De reden staat op de deploymentpagina." />
+                <c-button type="warning" size="sm" label="Uitzetten" :attrs="uitzetten_attrs" />
+            </c-stack>
+        </div>
+    </c-stack>
+</c-card>

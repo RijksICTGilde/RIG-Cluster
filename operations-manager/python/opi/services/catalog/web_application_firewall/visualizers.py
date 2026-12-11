@@ -1,0 +1,46 @@
+"""Visualizers for the web-application-firewall service (component-level config).
+
+Co-located with the service; consumed by the component-form aggregation via
+``config_component_visualizers()``.
+"""
+
+from __future__ import annotations
+
+from opi.forms.editables.editable import WidgetType
+from opi.forms.visualizers.visualizer import EditableVisualizer
+from opi.services.catalog.web_application_firewall.editables import (
+    WAF_DISABLED_RULES_EDITABLE,
+    WAF_MODE_EDITABLE,
+    WAF_RATE_LIMIT_EDITABLE,
+)
+
+WAF_MODE = EditableVisualizer(
+    editable=WAF_MODE_EDITABLE,
+    widget=WidgetType.SELECT,
+    label="Modus",
+    description=(
+        "Block antwoordt met een 403. Detect logt treffers maar laat alle verzoeken door, "
+        "voor wie eerst wil zien wat er op het eigen verkeer valt. Leeg laten betekent block."
+    ),
+)
+
+WAF_DISABLED_RULES = EditableVisualizer(
+    editable=WAF_DISABLED_RULES_EDITABLE,
+    widget=WidgetType.TEXT,
+    label="Uitgezette regels",
+    description=(
+        "Regelnummers die voor dit component niet gelden, gescheiden door komma's of spaties. Elke treffer "
+        "in de log noemt zijn regelnummer: zie je er een op verkeer dat gewoon mag, zet dat "
+        "nummer hier."
+    ),
+)
+
+WAF_RATE_LIMIT = EditableVisualizer(
+    editable=WAF_RATE_LIMIT_EDITABLE,
+    widget=WidgetType.SELECT,
+    label="Verzoeken per seconde",
+    description=(
+        "Hoeveel verzoeken per seconde een bezoeker mag doen, geteld per IP-adres. 0 zet de "
+        "begrenzing uit. Verkeer van andere componenten telt niet mee."
+    ),
+)

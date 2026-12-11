@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tomllib
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 import yaml
@@ -45,20 +46,24 @@ _SCRIPTS_DIR = _REPO_ROOT / "scripts"
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+import secret_scan  # noqa: E402
 from secret_scan import (  # noqa: E402
     BASE64_BLOB,
     BASELINE_FILE,
     MAX_BYTES,
     MULTILINE_RULES,
+    PQ_KEY_MARKER,
     RULES,
     SKIP_BINARY,
     SKIP_NOT_TEXT,
     SKIP_SUFFIXES,
     SKIP_TOO_LARGE,
+    SKIP_VENDORED_FIXTURE,
     WALK_SKIP_DIRECTORIES,
     BaselineEntry,
     Finding,
     age_key_is_real,
+    age_keygen_handles_pq,
     apply_baseline,
     decoded_blobs,
     history_blobs,
@@ -202,6 +207,47 @@ def test_the_public_half_is_not_a_finding() -> None:
     """A public key is not a secret and belongs in documentation and in SOPS metadata."""
     _private_key, public_key = generate_age_key_pair()
     assert scan_text(f"recipient: {public_key}\n", "some.sops.yaml") == []
+
+
+# ---------------------------------------------------------------------------
+# RC-540: the post-quantum key marker
+# ---------------------------------------------------------------------------
+
+
+@needs_age
+@pytest.mark.parametrize(
+    "placeholder",
+    [
+        "AGE-SECRET-KEY-PQ-1TEST",
+        "AGE-SECRET-KEY-PQ-1FAKE",
+        # Long enough to reach ``age_key_is_real``, but the bech32 checksum fails: the same
+        # shape as the classic placeholder above, through the PQ branch of the rule instead.
+        "AGE-SECRET-KEY-PQ-1" + "Q" * 59,
+    ],
+)
+def test_a_post_quantum_placeholder_key_is_not_a_finding(placeholder: str) -> None:
+    assert scan_text(f'KEY = "{placeholder}"\n', "tests/whatever.py") == []
+
+
+@needs_age
+def test_age_keygen_handles_pq_reflects_the_installed_binary() -> None:
+    """Asked by generating a key, not by parsing a version string (RC-540 requires age 1.3)."""
+    assert age_keygen_handles_pq() is True
+
+
+@needs_age
+def test_a_post_quantum_candidate_the_installed_age_keygen_cannot_parse_is_not_hidden() -> None:
+    """An age-keygen older than 1.3 answers "unknown type" to a real PQ key exactly the way it
+    does to garbage, and that false negative is the one this scan may not silently accept as
+    "no finding": it has to say it cannot tell, not quietly report CLEAN.
+    """
+    candidate = PQ_KEY_MARKER + "9" * 59
+
+    with (
+        patch.object(secret_scan, "age_keygen_handles_pq", return_value=False),
+        pytest.raises(RuntimeError, match="cannot parse one"),
+    ):
+        age_key_is_real(candidate)
 
 
 # ---------------------------------------------------------------------------
@@ -594,6 +640,31 @@ def test_a_built_bundle_is_scanned_like_any_other_tracked_file(tmp_path: Path) -
     assert result.skipped == []
 
 
+def test_a_vendored_pyrage_fixture_is_skipped(tmp_path: Path) -> None:
+    """Upstream's published SSH test keys are real private keys by shape and nobody's
+    credential: they sit in a public repository and encrypt nothing of this platform.
+
+    Skipped by path rather than baselined, because a baseline entry says "this was ours
+    and is retracted", which would be false here.
+    """
+    path = tmp_path / "operations-manager/python/vendor/pyrage/test/assets/ed25519"
+    path.parent.mkdir(parents=True)
+    path.write_text("not read")
+
+    assert skip_reason(path) == SKIP_VENDORED_FIXTURE
+
+
+def test_vendored_source_next_to_the_fixtures_is_still_scanned(tmp_path: Path) -> None:
+    """Only the asset directory is excused: a key in the dependency's own source is still
+    a finding, the same as any other vendored source file.
+    """
+    path = tmp_path / "operations-manager/python/vendor/pyrage/src/lib.rs"
+    path.parent.mkdir(parents=True)
+    path.write_text("not read")
+
+    assert skip_reason(path) is None
+
+
 def test_where_a_file_sits_is_never_a_reason_to_leave_it_unread(tmp_path: Path) -> None:
     """The counterpart of the test above, and the one that catches the repair being undone by
     hand: the directory list may only be consulted while WALKING a tree that git cannot list."""
@@ -917,6 +988,15 @@ def test_every_script_parses_on_the_oldest_python_the_hook_may_meet() -> None:
     assert broken == [], f"not parseable on python {floor[0]}.{floor[1]}:\n" + "\n".join(broken)
 
 
+def _install_tools_requests(job: dict) -> list[str]:
+    """Extract the tools input from every install-tools step."""
+    return [
+        str(step["with"]["tools"])
+        for step in job["steps"]
+        if str(step.get("uses", "")).startswith("./.github/actions/install-tools")
+    ]
+
+
 def test_ci_scans_the_whole_tree_and_not_the_diff() -> None:
     """Layer 2, the one that binds: it knows no ``--no-verify``.
 
@@ -930,7 +1010,7 @@ def test_ci_scans_the_whole_tree_and_not_the_diff() -> None:
     assert any("scripts/scan-secrets.py" in command for command in commands)
     assert not any("--files" in command for command in commands)
     # age-keygen has to be there, or every placeholder in the suite becomes a finding.
-    assert any("age" in command for command in commands)
+    assert any(re.search(r"\bage\b", tools) for tools in _install_tools_requests(job))
     # On every pull request, and on a push. Which branches the push covers is a choice that may
     # change; that it covers main is not, because that is where a merge lands. A push filter that
     # is absent altogether means every branch, which is wider and therefore also fine.
@@ -962,7 +1042,7 @@ def test_the_history_job_runs_weekly_and_not_on_a_pull_request() -> None:
     commands = [step.get("run", "") for step in job["steps"]]
     assert any("scripts/scan-secrets.py --history" in command for command in commands)
     # age-keygen has to be there, or every placeholder in the history becomes a finding.
-    assert any("age" in command for command in commands)
+    assert any(re.search(r"\bage\b", tools) for tools in _install_tools_requests(job))
 
 
 def test_every_flag_the_docs_hand_an_operator_exists_on_the_scanner() -> None:

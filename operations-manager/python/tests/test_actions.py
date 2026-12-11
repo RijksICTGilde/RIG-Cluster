@@ -42,27 +42,7 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ("POST", "/api/v2/projects/{project_name}/step-up"): Action.TOKEN_STEP_UP,
     ("DELETE", "/api/v2/projects/{project_name}/step-up"): Action.TOKEN_STEP_UP,
     ("GET", "/api/logs/{project_name}"): Action.LOGS_READ,
-    ("DELETE", "/api/projects/{project_name}"): Action.PROJECT_DELETE,
-    ("GET", "/api/projects/{project_name}/:refresh"): Action.PROJECT_REFRESH,
-    ("POST", "/api/projects/{project_name}/:upsert-deployment"): Action.DEPLOYMENT_WRITE,
-    ("POST", "/api/projects/{project_name}/components"): Action.COMPONENT_ADD,
-    ("PATCH", "/api/projects/{project_name}/components/{component_name}"): Action.COMPONENT_UPDATE,
-    (
-        "POST",
-        "/api/projects/{project_name}/deployments/{deployment_name}/:clone-bucket-from-external",
-    ): Action.BUCKET_CLONE,
-    (
-        "POST",
-        "/api/projects/{project_name}/deployments/{deployment_name}/:clone-database-from-external",
-    ): Action.DATABASE_CLONE,
-    ("GET", "/api/projects/{project_name}/deployments/{deployment_name}/:refresh"): Action.DEPLOYMENT_REFRESH,
     ("POST", "/api/projects/{project_name}/deployments/{deployment_name}/:validate-clone"): Action.CLONE_VALIDATE,
-    ("POST", "/api/projects/{project_name}/deployments/{deployment_name}/components"): Action.COMPONENT_LINK,
-    ("PUT", "/api/projects/{project_name}/deployments/{deployment_name}/image"): Action.DEPLOYMENT_IMAGE_REPLACE,
-    ("POST", "/api/projects/{project_name}/registries/by-credentials"): Action.REGISTRY_ADD,
-    ("POST", "/api/projects/{project_name}/registries/by-secret"): Action.REGISTRY_ADD,
-    ("POST", "/api/projects/{project_name}/services"): Action.SERVICE_ADD,
-    ("DELETE", "/api/projects/{project_name}/{deployment_name}"): Action.DEPLOYMENT_DELETE,
     ("POST", "/api/resources/{project_name}/sanitize"): Action.RESOURCES_CLEANUP,
     ("POST", "/api/resources/{project_name}/tune"): Action.RESOURCES_ADJUST,
     ("GET", "/api/subdomains"): Action.SUBDOMAIN_READ,
@@ -101,6 +81,8 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
         "POST",
         "/api/v2/projects/{project_name}/deployments/{deployment_name}/:rotate-credentials",
     ): Action.SERVICE_ACTION,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:shut-down"): Action.DEPLOYMENT_WRITE,
+    ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/:start"): Action.DEPLOYMENT_WRITE,
     ("POST", "/api/v2/projects/{project_name}/deployments/{deployment_name}/components"): Action.COMPONENT_LINK,
     (
         "PUT",
@@ -265,6 +247,18 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PATCH",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/persistent-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
         "/api/v2/projects/{project_name}/services/postgresql-database/config/deployment/{deployment_name}",
     ): Action.SERVICE_CONFIGURE,
     (
@@ -337,6 +331,14 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
+        "/api/v2/projects/{project_name}/services/web-application-firewall/config/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/web-application-firewall/config/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
         "/api/v2/projects/{project_name}/services/temp-storage/config/component/{component_name}",
     ): Action.SERVICE_CONFIGURE,
     (
@@ -346,6 +348,18 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     (
         "PUT",
         "/api/v2/projects/{project_name}/services/temp-storage/config/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PATCH",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/temp-storage/config/deployment/{deployment_name}/component/{component_name}",
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
@@ -550,7 +564,6 @@ def test_tokens_beheren_vraagt_een_mens() -> None:
 #: Wat wel vast moet staan is de koppeling: komt er een step-up-route bij of verschuift er
 #: een handeling, dan valt dat hier op in plaats van bij een aanroeper die hem kwijt is.
 STAP_OP_PER_HANDELING = {
-    StepUpAction.PROJECT_DELETE: Action.PROJECT_DELETE,
     StepUpAction.DEPLOYMENT_DELETE: Action.DEPLOYMENT_DELETE,
     StepUpAction.COMPONENT_DELETE: Action.COMPONENT_DELETE,
     StepUpAction.MARKING_SET: Action.DEPLOYMENT_WRITE,
@@ -570,24 +583,16 @@ def test_elke_step_up_route_met_een_token_hoort_bij_zijn_handeling() -> None:
     assert gevonden == STAP_OP_PER_HANDELING
 
 
-#: De action waarvoor de regel hieronder BEWUST niet geldt. Ontwerp paragraaf 4, rij 19:
-#: een project verwijderen vraagt altijd een admin met een verse step-up, ook zonder
-#: productie. Een pijplijn hoort geen project te kunnen opheffen.
-ALTIJD_EEN_MENS = {Action.PROJECT_DELETE}
-
-
 def test_een_step_up_op_een_doelwit_sluit_een_pijplijn_niet_overal_uit() -> None:
     """Een step-up die het DOELWIT weegt, laat het andere geval open.
 
     Een deployment op productie vraagt een verse factor, dezelfde op acceptatie niet. Zou
     zo'n action ALLEEN grants hebben die een mens vragen, dan was een pijplijn ook
     uitgesloten van het niet-productiegeval, en dat is een verruiming van de weigering
-    die niemand gevraagd heeft. ``ALTIJD_EEN_MENS`` noemt waar dat wel de bedoeling is.
+    die niemand gevraagd heeft.
     """
     onvoorwaardelijk = [
-        h.value
-        for h in set(STAP_OP_PER_HANDELING.values()) - ALTIJD_EEN_MENS
-        if all(g.needs_human for g in rule_for(h).grants)
+        h.value for h in set(STAP_OP_PER_HANDELING.values()) if all(g.needs_human for g in rule_for(h).grants)
     ]
     assert not onvoorwaardelijk
 

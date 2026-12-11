@@ -181,6 +181,7 @@ Goede code heeft geen commentaar nodig. Commentaar is een eerlijke bekentenis da
 - **YAML en Kustomize**: `base/` plus `overlays/`, één resource per bestand, bestandsnaam naar `kind` en naam.
 - **Taskfile** voor elke handeling, geen losse shellscripts.
 - **Markdown**: Nederlandse prose met Engelse vaktermen, geen harde regelafbrekingen, geen em dashes.
+- **Meldingen op een pagina komen uit de code, nooit uit de URL.** Een bevestiging gaat via `flash` en `pop_notice` uit `opi/http/flash.py`: de sessie houdt de code, de tekst hoort bij het `Notice`-lid. Zet geen vrije tekst in een querystring - zo'n link is spoofbaar en blijft in de adresbalk en logs. `tests/test_no_message_in_a_querystring.py` weigert een terugkeer.
 
 ## 11. Hoe we ombouwen
 

@@ -112,6 +112,29 @@ async def test_summary_noemt_de_rol_van_de_grant(orm_db: None) -> None:
     assert rij.summary == "demo/live: deployment.delete door ops"
 
 
+async def test_a_custom_summary_replaces_the_generated_line(orm_db: None) -> None:
+    """RC-554: a writer without its own meaningful action (the reconciliation purge)
+    passes its own summary."""
+    await _record(summary="demo/live: database verwijderd na grace period van 7 dagen")
+
+    (row,) = await _rows()
+    assert row.summary == "demo/live: database verwijderd na grace period van 7 dagen"
+
+
+async def test_without_a_custom_summary_the_generated_line_stands(orm_db: None) -> None:
+    await _record()
+
+    (row,) = await _rows()
+    assert row.summary == "demo/live: deployment.delete door ops"
+
+
+async def test_a_custom_summary_is_truncated_at_255_too(orm_db: None) -> None:
+    await _record(summary="x" * 300)
+
+    (row,) = await _rows()
+    assert len(row.summary) == 255
+
+
 async def test_een_projectactie_zonder_deployment_heeft_het_project_als_subject(orm_db: None) -> None:
     await _record(deployment=None, resource_path="project/demo", environment=None)
 

@@ -1,0 +1,13 @@
+{
+  "name": "zad-waker-web",
+  "version": "1.0.0",
+  "description": "Assets of the NLDD design system for the zad-waker pages",
+  "private": true,
+  "license": "EUPL-1.2",
+  "dependencies": {
+    "@nldd/design-system": "0.16.0"
+  },
+  "devDependencies": {
+    "axe-core": "^4.14.1"
+  }
+}

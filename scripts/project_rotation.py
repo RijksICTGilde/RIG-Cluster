@@ -1111,6 +1111,15 @@ def build_rewrap_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def report_refusal(blocked: list[ProjectRound], backups: list[str], directory: Path) -> None:
+    """Report why the round refused, naming each reason. Plain passwords block too (RC-540)."""
+    print("\nSTOPPED nothing was written. These have to be settled first:", file=sys.stderr)
+    for round_report in blocked:
+        print(f"  {display(round_report.path, directory)}: {round_report.skipped}", file=sys.stderr)
+    for line in backups:
+        print(f"  back-up opens with neither key: {line}", file=sys.stderr)
+
+
 async def main_rewrap_project_keys(argv: list[str] | None = None) -> int:
     """The KEK entry point: one field per project file, plus the back-ups, plus the end check."""
     arguments = build_rewrap_parser().parse_args(argv)
@@ -1171,12 +1180,13 @@ async def main_rewrap_project_keys(argv: list[str] | None = None) -> int:
     if clone is not None:
         report_backups(backup_preview, clone, dry_run=True)
 
-    blocking = broken(preview) or backup_preview.unreadable
+    blocked_files = broken(preview)
+    blocking = blocked_files or backup_preview.unreadable
     if arguments.dry_run:
         print("\nDry run: nothing was changed.")
         return 1 if blocking else 0
     if blocking:
-        print("\nSTOPPED fields open with neither key; nothing was written.", file=sys.stderr)
+        report_refusal(blocked_files, backup_preview.unreadable, directory)
         return 1
 
     if not arguments.ja and input("\nRun this? [no]: ").strip().lower() not in YES_WORDS:

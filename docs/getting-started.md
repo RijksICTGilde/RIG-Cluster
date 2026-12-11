@@ -24,7 +24,7 @@ All services use real TLS certificates (`*.sandbox.rijksapp.dev`) and run entire
 
 ```bash
 # macOS (using Homebrew)
-brew install go-task kind kubectl kustomize sops age ksops pwgen jq yq rsync skaffold
+brew install go-task kind kubectl kustomize sops age ksops pwgen jq yq rsync skaffold rustup
 
 # Verify installations
 task requirements-check
@@ -39,13 +39,14 @@ task requirements-check
 | kubectl | Kubernetes CLI |
 | kustomize | Kubernetes manifest templating |
 | sops | Encrypts/decrypts secrets in YAML files |
-| age | Encryption backend used by SOPS |
+| age | Encryption backend used by SOPS. **1.3 or newer**: every key ZAD makes is post-quantum (`age-keygen -pq`), and older versions cannot read one |
 | ksops | Kustomize plugin for decrypting SOPS-encrypted resources |
 | pwgen | Generates random passwords during secret generation |
 | jq | JSON processing (used in setup scripts) |
 | yq | YAML processing (used in secret generation) |
 | rsync | File synchronization (used to sync to in-cluster Forgejo) |
 | skaffold | Hot-reload development for the Operations Manager |
+| cargo (rustup) | **1.94 or newer**: builds the vendored pyrage on `uv sync`, see `features/age-post-quantum.md`. `rustup default 1.94.0` after installing rustup |
 
 ### 2. Obtain the Developer Key
 

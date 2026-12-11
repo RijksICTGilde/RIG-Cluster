@@ -178,6 +178,9 @@ def apply_component_services_mutation(
     Does nothing for a section that does not carry the checklist: a config section speaking
     only through ``services{X}/...`` paths says nothing about the selection.
 
+    Every checklist in *editables*, not just the first: the services modal carries one per
+    existing component, and stopping after one left every later component unreconciled.
+
     The offered set comes from the same provider the renderer used
     (``FilteredServiceOptionsProvider``), fed with the base's project services, so
     "offered" means what the user actually saw.
@@ -227,4 +230,3 @@ def apply_component_services_mutation(
             smart_set_value(submitted_yaml, path, submitted)
             for field in cleared:
                 smart_delete_value(submitted_yaml, field)
-        return

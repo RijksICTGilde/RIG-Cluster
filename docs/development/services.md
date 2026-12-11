@@ -39,6 +39,7 @@ opi/services/catalog/keycloak/
 ├── variables.py           the env variables it hands to a deployment
 ├── visualizers.py         EditableVisualizer definitions (widgets, labels, help texts)
 ├── help.md                the long explanation behind the question mark (markdown)
+├── images.yaml            the container images this service deploys, one per line
 ├── section-detail.html.j2 its block on the project page
 └── keycloak.v1.0.json     generated JSON-schema fragment, committed and drift-locked
 ```
@@ -50,8 +51,25 @@ out. The measure is literal: copy the directory, rename it, and it works.
 
 Only `__init__.py` is required. A behaviour-only service is a few lines
 (`opi/services/catalog/redis/__init__.py`); keycloak and namespace-postgres use every file.
-Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the two storage
-services).
+A service that deploys a container image of its own declares it in `images.yaml`, a flat
+map of a short name to a full reference:
+
+```yaml
+oauth2-proxy: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+```
+
+That file is the ONE place the version lives. A manifest template reads it through the
+Jinja global `{{ image('oauth2-proxy') }}`, Python through `platform_image()`
+(`opi/core/platform_images.py`), and a setting that an overlay must be able to override
+takes its default from it (`OPENBAO_IMAGE` and friends in `opi/core/config.py`). A literal
+reference anywhere else is invisible to Renovate, and `TestPlatformImages` in
+`tests/test_image_layer_guard.py` refuses one. Images the platform deploys outside a
+service (the backup chain, the database console) sit in `catalog/platform/images.yaml`.
+See `features/renovate.md`.
+
+Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the config shape of
+the two storage services, and `storage_service.py` for the hooks that carry their size rule:
+a mixin both services bring in, like `BackupsPageMixin`).
 
 `editables.py` and `visualizers.py` are the service's user interface. A package without them
 has no wizard screens, which is fine for a service the platform switches on itself and wrong
@@ -364,6 +382,21 @@ for you. Pick the layer from where the value belongs, then implement that row:
 | `DEPLOYMENT` | A per-deployment modal behind a button on the deployment card | `config_editables(DEPLOYMENT)`, `config_form_section(DEPLOYMENT)`, a `deployment_form_section(index)` and an `actions_provider` button built with `deployment_modal_action` | An `IndexedFlow` in `flows.py` (cross-domain-access and postgresql-database are the examples). Deployment-level config is often OPI-managed state; exempt such a layer with `form_exempt_layers` |
 | `DEPLOYMENT_COMPONENT` | A fieldset inside the per-deployment component form | `config_editables(DEPLOYMENT_COMPONENT)`, `config_deployment_component_visualizers()`, `config_deployment_component_layout()` | **None.** The registry collects it, like the component layer (RC-25) |
 
+**De config-route van de API is er voor drie lagen, en de vierde is opt-in.** Project,
+component en deployment krijgen hun `PUT`/`DELETE`/`PATCH` automatisch zodra je een
+configmodel op die laag hebt (`_CONFIG_WRITE_LAYERS` in `opi/api/v2/router.py`). Voor
+`DEPLOYMENT_COMPONENT` moet je erom vragen, met
+`config_api_write_layers = frozenset({ConfigLayer.DEPLOYMENT_COMPONENT})` op je dienst: wat
+daar staat is meestal toestand die OPI zelf schrijft, en `user-env-vars` mag alleen via het
+step-up-venster (RC-388). Het pad is
+`/config/deployment/{deployment_name}/component/{component_name}`.
+
+Is wat een client daar schrijft niet de opgeslagen vorm, geef dan een eigen body-model terug
+uit `config_api_body_model(layer)`. De opslagdiensten doen dat: hun records op die laag dragen
+ook de PVC-generatie en het goedkeuringsblok, en een client zet alleen de grootte. Een regel
+die het model niet uit de body alleen kan beoordelen hoort in `validate_config_write(write)`;
+die meldingen worden een 422 voordat er iets in de wachtrij komt.
+
 **Every layer you carry config on needs an answer to "where do I edit this".** That answer
 is `config_form_section(layer)`, or an entry in `form_exempt_layers` naming the reason
 there is no form (OPI-written state, API-only on purpose).
@@ -649,11 +682,13 @@ Three properties hold it together, and none of them is optional:
   keycloak from having to know that invites exist.
 - **Both halves are yaml paths**, built with `config_path` exactly as `requires` and every
   editable are. `when` applies while the path holds a *truthy* value, so `enabled: false`
-  correctly says nothing; `expects` is the field that should then carry a value, and one
-  `[*]` per list level is expanded so the warning names the entry it is about
-  (`services/invite/config/active[0]/realm-roles`). Both are read with `smart_get_value`,
-  so they resolve against the project file and against the wizard's virtual
-  `_services-config` root alike.
+  correctly says nothing; a `when` of just `services/<name>` asks instead whether that
+  service is *selected*, the reading `requires` gives that same shape (a service without
+  config is a plain string in the list, so it has no value to read). `expects` is the field
+  that should then carry a value, and one `[*]` per list level is expanded so the warning
+  names the entry it is about (`services/invite/config/active[0]/realm-roles`). Both are
+  read with `smart_get_value`, so they resolve against the project file and against the
+  wizard's virtual `_services-config` root alike.
 - **Generic code knows no service names.** `collect_config_advice(project_data)`
   (`opi/services/services.py`) walks the catalog and evaluates what is declared. A service
   the project has not selected needs no special case: its `expects` path resolves to
@@ -676,9 +711,32 @@ The API judges the whole project, not only the block just written: the two halve
 two services, and either write can be the one that makes the advice true. Switching
 `restrict-access` on is as much the moment as saving a roleless invite is.
 
-Warnings are only drawn by the widgets that call `render_warnings` (`text`, `sequence`).
-If your advice names a field rendered by another widget, add the macro there too rather
-than moving the warning to a field it is not about.
+`expects_true=True` reads `expects` as a toggle that should be ON, so a missing key and an
+explicit `false` both warn. Keycloak uses it for the authorization wall: a wall without
+`restrict-access` lets every account in the realm through, which is a valid stand and
+therefore a warning, never a refusal.
+
+```python
+config_advice=[
+    ConfigAdvice(
+        when=config_path(ConfigLayer.PROJECT, ServiceType.AUTHORIZATION_WALL),
+        expects=config_path(
+            ConfigLayer.PROJECT, ServiceType.KEYCLOAK, "config", "restrict-access", "enabled"
+        ),
+        expects_true=True,
+        message="Zonder toegangsbeperking kan iedereen met een SSO Rijk-account inloggen ...",
+    )
+]
+```
+
+Warnings are drawn for every field that carries one: the widget adapter renders them after
+the widget (`WidgetAdapter.render_field`), so a checkbox gets them as readily as a text
+field or a sequence. Do not add the `render_warnings` macro to a widget template again;
+that is what left a warning on a checkbox undrawn.
+
+Both render paths derive the advice themselves, so it also shows on a GET and on a
+re-render: `router_wizard._render_step_html` for the create wizard and
+`router_detail_edit._render_section_html` for the modal on the project page.
 
 `tests/test_config_advice.py` covers both directions, including the one that matters most:
 without `restrict-access`, a roleless invite produces no warning at all.
@@ -766,6 +824,40 @@ model + the layer hooks); the router owns the uniform *exposure*.
 Full reference: `features/service-config-api.md`. So a new service needs to do
 nothing beyond declaring its `config_model` (and layer hooks) to be API-configurable.
 
+### How a service offers a change: declare, never save
+
+A service declares what may be written -- its config model, its `config_editables(layer)`
+and `config_api_fields(layer)` per layer, and the fields of an action
+(`ServiceAction.editables_for(verb)`). It never saves a project file itself. Since RC-530
+every one of those writes goes through one engine:
+
+```
+the generated config route / the action route
+   -> an ApiEntrance: the fields it accepts, and the paths it may write
+   -> edit_project_file (opi/http/project_edit.py)
+   -> apply_edit (the engine) -> update_project (weighing, step-up, save)
+   -> the rollout as a task
+```
+
+What that means for a service package:
+
+- **No `save_and_commit_project` and no `store.mutate` in a service.** A change is a
+  function that mutates the project data it is given; the engine reads, merges, weighs and
+  saves around it. `tests/test_projectbestand_schrijvers.py` is the ratchet on that, and
+  every exception in its baseline names why it is one.
+- **The write set is the declaration.** A config write may touch the services list of its
+  target layer and the project-level one, and nothing else; an action declares its own
+  paths. What no editable names is never written, so a platform-managed field or a hidden
+  member needs no separate protection.
+- **The weighing comes from the difference**, not from what the route says it is doing
+  (`opi/manager/project/weighing.py`): a config change asks `service.configure`, the
+  schema list `database.schema-manage`, the attachment catalog `attachment.manage`. A new
+  area that deserves its own action gets a row there, not a gate on the route.
+- **An action handler that writes** takes the request off its `ActionContext` and hands its
+  entrance to `edit_project_file`; it returns an `ActionResult` for the outcome, as before.
+  That is why `ActionContext` carries a request: so a service can have its change weighed
+  without importing a web framework itself.
+
 ### When editables are not enough: declared actions
 
 Editables stay the starting point, and editables and the API will never coincide exactly
@@ -827,6 +919,9 @@ happened to the Keycloak realm block when RC-5 relocated the realms into the ser
   it as `<svc>/<file>` -- the catalog directory is on the Jinja search path (see
   `opi/http/render/templates_lotc.py`). The include gets the `DetailPageSection` as `section`, so the
   template reads its data from `section.context`.
+- `section.help_template` is the service's own `help_template`, filled by the collector. Put
+  `service_help_button(section.help_template, "<title>")` from `widgets/_macros.html.j2` in the
+  head of the block, so the question mark from `/services` is there too.
 
 ### Which of the two section events
 
@@ -856,8 +951,8 @@ manager staan en `opi/http` gebruiken, is een bekende uitzondering op de lagen (
 van `coding-rules.md`): het lagencontract is een hulpmiddel voor samenhang, geen doel, en
 waar het ermee botst wint samenhang.
 
-A block that lazy-loads (backups) or is a modal (the database console, the job runner)
-needs routes. Declare them on the service via `web_routers()` and they are mounted onto
+A block that lazy-loads (backups) or is a modal (the database console) needs routes.
+Declare them on the service via `web_routers()` and they are mounted onto
 the web app, so the block and the endpoints that fill it travel together. Import the
 route module **inside** `web_routers()`: those modules import managers, which the catalog
 itself must not do.
@@ -866,7 +961,7 @@ itself must not do.
 |---|---|---|
 | backups | `catalog/shared/backups.py` | `BackupsPageMixin.web_routers()` |
 | image-registries | `catalog/image_registries/web.py` | `ImageRegistriesService.web_routers()` |
-| db-console, job runner | `catalog/shared/db_console.py`, `catalog/shared/jobs.py` | `DatabasePagesMixin.web_routers()` |
+| db-console | `catalog/shared/db_console.py` | `DatabasePagesMixin.web_routers()` |
 
 `backups.py` is de ene uitzondering op de lazy import: het draagt ook `BackupsPageMixin`,
 dat de catalogus bij het importeren al nodig heeft, dus daar staan de zware imports IN de
@@ -901,10 +996,11 @@ Every hook a service may implement, so a new service knows what it can own:
 | `replaced_by` / `replaced_on_cluster(cluster)` | whether this service has a SUCCESSOR on that cluster. Same two readers as `available_on_cluster`, with a softer verdict: the card goes only for a project that does not have the service yet, and the save is refused only for a project that would GET it. See `features/dienst-vervangen-door-een-opvolger.md` |
 | `provision(ctx)` / `handle_service_removal(ctx)` | server-side resources |
 | `validate_project(project_data)` | this service's rules on a WHOLE project, as messages, for what `validate_config` cannot judge from one config block. `validate_project_structure` refuses the write when any service returns one. Runs for EVERY project, also one that does not declare the service |
-| `validate_project_change(previous, project_data)` | the sibling of `validate_project` for a rule that needs the version the save REPLACES: a stricter bound on a NEW value, where a value already in the project file has to keep validating (the invite key's minimum length). `previous` is `{}` on a create. For a scalar with a numeric bound, `ConfigSetting`'s `grow_only` already covers it |
+| `validate_project_change(previous, project_data, *, approval_decision)` | the sibling of `validate_project` for a rule that needs the version the save REPLACES: a stricter bound on a NEW value, where a value already in the project file has to keep validating (the invite key's minimum length). `previous` is `{}` on a create. `approval_decision` marks an approver's verdict, and a rule that bounds what a PROJECT may change has to yield to it where the verdict itself is the change, otherwise a standing approval can no longer be withdrawn (`refused_shrinks` in `catalog/shared/storage_size.py`). For a scalar with a numeric bound, `ConfigSetting`'s `grow_only` already covers it |
 | `contribute_manifest_context(ctx)` / `build_secret_files(ctx)` | manifest + secret contributions (per component) |
 | `contribute_deployment_manifests(ctx)` | deployment-wide manifests (once per deployment, e.g. a NetworkPolicy) |
 | `contribute_project_manifests(ctx)` | project-wide manifests, written once per project into `<cluster>/<project>/_project/` in the deployments repo (e.g. a registry pull-secret, a ServiceAccount). The filename MUST start with the service name, so the symmetric prune removes it again when the service goes away. See `features/image-registries.md` |
+| `event_sources()` | the sources through which another system may report a change, with the handler that translates one message into restarts. See "Connecting an event source" below |
 
 ### Events: the one way to hook into a moment
 
@@ -928,6 +1024,7 @@ contracts genuinely differ:
 |---|---|---|
 | `AFTER_SYNC` | `DeploymentObservationContext` | act on a just-synced deployment |
 | `REDEPLOY` | `RedeployContext` | clear the state you recorded about content that was just replaced |
+| `PLATFORM_STARTUP` | `PlatformStartupContext` | install the platform side of this service on the cluster, at every boot |
 
 ```python
 class SleepModeService(Service):
@@ -970,6 +1067,30 @@ Two rules, both load-bearing:
   it did, and it keeps the hook synchronous and connector-free, so a page render can ask
   it as cheaply as the health check does.
 
+### Connecting an event source
+
+An event fires inside OPI; an event SOURCE is the other way around: a system outside ZAD
+reports that something changed there, and the service translates that message into what ZAD
+must do. `event_sources()` is the declaration, next to the other hooks and not an `@on`
+handler, because it is the SHAPE of a way in and not a moment. Read
+`features/inkomende-events.md` before adding one.
+
+```python
+class VaultService(Service):
+    def event_sources(self) -> list[EventSource]:
+        return [EventSource(name="vault", translate=translate_audit_line, socket_port=..., socket_sender=...)]
+```
+
+Three rules:
+
+- **A source owns the translation, the generic layer owns the execution.** The handler
+  returns `RestartRequest` objects and nothing else; generic code names no source.
+- **A cause is plain language, never a value out of the message.** It lands in the audit
+  row, so "key gewijzigd in de vault" is the whole of what a restart may say about itself.
+- **Declare the guard with the way in.** `service_accounts` is what the TokenReview on the
+  HTTP way in weighs; `socket_sender` is the sender the NetworkPolicy must admit, and a
+  socket source without one does not open its port.
+
 ### Clearing state when new content is rolled out
 
 `UIEvent.DEPLOYMENT_STATE` reports what a service did to a deployment;
@@ -994,6 +1115,30 @@ Three rules:
 Mutate `ctx.project_data` in place and never commit: the caller commits the rollout and
 every cleanup in one commit, so two services cannot race to two commits.
 
+### Installing the platform side of a service
+
+`provision` runs for a project. What a service needs on the cluster ITSELF, before and
+without any project, is `@on(ActionEvent.PLATFORM_STARTUP)`: it fires once per boot, for
+the cluster this OPI manages, and only for a service whose `available_on_cluster` says
+that cluster can deliver it. The vault installs its human side there (the Keycloak clients
+of its login and of its authorization wall, plus the Secret the wall reads); before RC-556
+only the project path did that, so the vault stood half installed, with a 503 on its URL,
+until somebody happened to process a project that used it.
+
+Three rules:
+
+- **Idempotent.** Every restart fires it again, so a handler creates what is missing and
+  leaves the rest alone.
+- **It may not hold up or fail the boot.** The runner
+  (`opi/services/platform_startup.py`) lives in a background task, retries each service
+  with backoff while it fails, and logs a lasting failure instead of raising it.
+- **A dependency that does not answer yet is not an answer.** Keycloak that is still
+  starting, a vault that is still sealed: retried, never read as "nothing to do here" and
+  never skipped silently.
+
+A service that keeps its own cache of "already done" for the project path keeps it (the
+project path stays a safety net), but the startup is where it normally happens.
+
 ## Provisioning and cleanup
 
 ```python
@@ -1011,6 +1156,16 @@ async def provision(self, ctx: ProvisionContext) -> None:
   behaviour the manager cannot express.
 - `cleanup_strategy` on the `ServiceDefinition` decides whether removal acts immediately or
   is deferred (a PVC is marked, not deleted).
+- Resources that belong to the PROJECT and outlive its deployments: set
+  `project_cleanup_manager_key`. `delete_project` then calls your manager's
+  `delete_resources_for_project(project_data)`, before it takes the deployments, and a
+  failure there stops the deletion (unless force) so the project file stays. The vault uses
+  it: its keys, policies and groups hang off the project, not off a deployment.
+- `handle_service_removal` runs per deployment. A resource that belongs to the PROJECT needs
+  the step after it: Keycloak cleans up its realm, admin user and platform client once no
+  deployment on this cluster uses the service any more
+  (`DeleteProjectManager._cleanup_project_realm_if_keycloak_unused`, see
+  `features/keycloak-weghalen-ruimt-de-realm-op.md`).
 
 ## Manifests
 
@@ -1025,14 +1180,15 @@ def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribut
     )
 ```
 
-`ManifestContribution` has five fields with two different merge semantics:
+`ManifestContribution` has six fields with three different merge semantics:
 
 | Field | Semantics |
 |---|---|
 | `env_from_secrets` | **Additive**, appended in `manifest_order` |
 | `env_vars` | **Additive** plain (non-secret) env vars, merged into the component's own set in `manifest_order` |
 | `sidecars` | **Additive**, appended in `manifest_order` |
-| `template_vars` | **Override**, `dict.update` on the template context (auth-wall moves `service_port` 8080 to 4180) |
+| `template_vars` | **Override**, `dict.update` on the template context (health-check moves `probe_scheme` from tcp to http) |
+| `front_port` | **Chains**: the `service_port` found becomes this sidecar's upstream in `sidecar_upstreams` and `service_port` moves to the front port, so several fronting sidecars (auth wall 4180, WAF 8095) stack in `manifest_order` with the highest outermost |
 | `secret_files` | `SecretFileSpec`s the shared writer turns into SOPS secret manifests |
 
 `env_vars` is a field of its own rather than a `template_vars` entry precisely because
@@ -1229,6 +1385,47 @@ Bestaande bestanden die de waarde al droegen zijn een migratiestap, geen uitzond
 code: `approve_existing_acl_key_prefix_optout` (schemaversie 2.10) neemt zo'n stand over als
 goedgekeurd, met `by: schema-migration` in de history.
 
+### Dezelfde waarde, maar per deployment of per item
+
+`config_value_approval` geldt voor het project als geheel. Staat dezelfde waarde op meer dan
+een plek, dan is er per plek een besluit nodig, en daar zijn twee varianten voor. Alle drie
+delen de regels (`_status_of_value`, `_record_value`, `_ensure_value_requested`): alleen de
+plek van het blok verschilt, en elke variant heeft een eigen spec-key, want
+`approval_specs()` dedupt op key.
+
+| Functie | Het besluit gaat over | Waar het blok staat |
+|---|---|---|
+| `config_value_approval` | het project | `services/[<dienst>]/config/<veld>-approval` |
+| `deployment_value_approval` | een deployment | `deployments[*]/services/[<dienst>]/config/<veld>-approval` |
+| `config_item_value_approval` | een item uit een lijst in de projectconfig | `services/[<dienst>]/config/<veld>-approval/<item>` |
+
+Bij `config_item_value_approval` staat het blok onder een map per itemnaam en niet op het
+item zelf: `PLATFORM_MANAGED` dekt alleen een veld op het hoogste niveau van een configblok,
+dus op het item zou een project zijn eigen verdict kunnen schrijven. De identiteit op de
+aanvragenpagina is daar `<project>/<item>`; een itemnaam kan geen `/` bevatten, dus die
+identiteit is eenduidig.
+
+Send-email en de opslagdiensten gebruiken de eerste twee samen: het project zet een waarde
+voor al zijn deployments, en een deployment die meer nodig heeft vraagt een eigen besluit dat
+blijft staan als de projectwaarde later omlaag gaat. Zie `features/opslag-op-aanvraag.md` en
+`opi/services/catalog/shared/storage_size.py`.
+
+Een waarde-approval zet `requires_approval_for` op "nee": het AANZETTEN van de dienst vraagt
+niets, alleen een waarde doet dat. Zonder dat zou `enabling_needs_approval()` True zijn en
+zou een dienst zich niet meer impliciet kunnen inschrijven.
+
+### De sleutel van een volume
+
+Een opslagvolume heeft twee namen in omloop. Het renderpad sleutelt de PVC-naam en de
+generatie op `generate_storage_name(mount-pad, index)`, waarbij de index de plek in de
+VOLLEDIGE opslaglijst van het component is (beide diensten door elkaar). Backup en restore
+gebruiken het `name`-veld uit de componentconfig. Alles rond de grootte gebruikt de eerste,
+via `storage_size.mount_key()`, want de override staat in hetzelfde blok als de
+clone-toestand. Dat die twee sleutels naast elkaar bestaan is bekend en staat op een eigen
+kaartje. Een pad dat een volume bij zijn `name` kent en de grootte nodig heeft, vertaalt
+die naam met `storage_size.mount_key_for_name()` en rekent niet zelf; backup en restore gaan
+via `effective_persistent_size_by_name()`, dat die vertaling en de resolver in één doet.
+
 ## Adding a service
 
 1. `ServiceType` member.
@@ -1256,7 +1453,8 @@ goedgekeurd, met `by: schema-migration` in de history.
    from the text. The markdown supported is `#`, `##`, paragraphs, `- ` bullets and
    `**bold**`, and nothing else.
 6. Provisions resources? Override `provision`, set `provision_order`, delegate to a manager.
-7. Server-side resources to clean up? Set `cleanup_manager_key`.
+7. Server-side resources to clean up? Set `cleanup_manager_key`, and
+   `project_cleanup_manager_key` when something of yours outlives the deployments.
 8. Manifest contribution? `manifest_secret_class` for the simple case, otherwise override
    `contribute_manifest_context` / `build_secret_files` and set `manifest_order`.
 9. Needs approval? Add `ApprovalSpec`s from `config_approvals(layer)`.

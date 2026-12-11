@@ -81,7 +81,8 @@
     "postgresql-config": {
       "editables": [
         "services/namespace-postgresql-database/config/instances",
-        "services/namespace-postgresql-database/config/storage"
+        "services/namespace-postgresql-database/config/storage",
+        "services/namespace-postgresql-database/config/registry"
       ],
       "post_save_action": "process_project",
       "section_id": "postgresql-config",
@@ -89,6 +90,9 @@
     },
     "postgresql-schemas-config": {
       "editables": [
+        "services/postgresql-database/config/scope",
+        "services/postgresql-database/config/version",
+        "services/postgresql-database/config/storage",
         "services/postgresql-database/config/connection-limit",
         "services/postgresql-database/config/schemas"
       ],
@@ -425,7 +429,8 @@
     "namespace-postgresql-database": {
       "editables": [
         "services/namespace-postgresql-database/config/instances",
-        "services/namespace-postgresql-database/config/storage"
+        "services/namespace-postgresql-database/config/storage",
+        "services/namespace-postgresql-database/config/registry"
       ],
       "post_save_action": "process_project",
       "section_id": "postgresql-config",
@@ -433,6 +438,9 @@
     },
     "postgresql-database": {
       "editables": [
+        "services/postgresql-database/config/scope",
+        "services/postgresql-database/config/version",
+        "services/postgresql-database/config/storage",
         "services/postgresql-database/config/connection-limit",
         "services/postgresql-database/config/schemas"
       ],

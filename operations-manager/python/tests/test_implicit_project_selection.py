@@ -44,6 +44,9 @@ IMPLICIT_SERVICES = {
     ServiceType.PERSISTENT_STORAGE,
     ServiceType.TEMP_STORAGE,
     ServiceType.HEALTH_CHECK,
+    #: RC-558: the same reason as health-check. The firewall is configured per component
+    #: (mode, disabled rules, limit), so there is nothing to choose at project level.
+    ServiceType.WEB_APPLICATION_FIREWALL,
     ServiceType.METRICS_SCRAPER,
     ServiceType.PLATFORM,
     ServiceType.RESOURCE_TUNING,
@@ -53,6 +56,10 @@ IMPLICIT_SERVICES = {
     #: RC-103: no project layer, so nothing to decide there and no endpoint to decide it
     #: with. Refusing named a layer the caller could not reach.
     ServiceType.PUBLISH_ON_WEB,
+    #: RC-528: the same reason. The vault carries config on the deployment layer only
+    #: (which keys a deployment reads), so there is nothing to decide at project level and
+    #: no layer to point a refusal at.
+    ServiceType.VAULT,
     #: RC-142: dezelfde reden als publish-on-web. vlam draagt geen configuratie op enig
     #: niveau -- een endpoint, een variabele, een regel -- dus er valt op projectniveau
     #: niets te beslissen. Of het cluster de dienst uberhaupt kan leveren is een aparte
@@ -62,6 +69,9 @@ IMPLICIT_SERVICES = {
     #: dat de dienst aanvinkt moet een bestaande registry aanwijzen (values_must_exist),
     #: dus "aangevinkt maar leeg" wordt bij het opslaan geweigerd.
     ServiceType.IMAGE_REGISTRIES,
+    #: RC-524: a system service like deployment-health above. Switching a deployment off
+    #: is a platform action, not a project-level setting, so there is no choice to make.
+    ServiceType.DEPLOYMENT_SHUTDOWN,
 }
 
 

@@ -4,6 +4,8 @@ kind: Kustomization
 resources:
   - ../../infrastructure/secrets/config/overlays/sandboxed-local
   - ../../infrastructure/postgresql/database/overlays/sandboxed-local
+  # De tweede gedeelde server, PostgreSQL 18 (RC-515). Projecten kiezen hun versie.
+  - ../../infrastructure/postgresql/database18/overlays/sandboxed-local
   - ../../infrastructure/forgejo/controller/overlays/sandboxed-local
   # forgejo/config (bootstrap job) excluded - sandbox:init-forgejo handles initialization
   - ../../infrastructure/keycloak/controller/overlays/sandboxed-local
@@ -13,6 +15,8 @@ resources:
   - ../../infrastructure/seaweedfs/controller/overlays/sandboxed-local
   - ../../infrastructure/prometheus/controller/overlays/sandboxed-local
   - ../../infrastructure/redis/controller/overlays/sandboxed-local
+  # De vault per project (RC-528): OpenBao plus de wall voor zijn UI.
+  - ../../infrastructure/openbao/controller/overlays/sandboxed-local
   # De mailrelay in zijn eigen RON-namespace (RC-114) staat hier bewust NIET aan. De
   # CMP-plugin forceert `namespace: rig-system` op deze hele build, en dat platte de
   # rig-ron-resources van de mail-overlay tot rig-system - gemeten 19 augustus 2026 als
@@ -28,6 +32,7 @@ resources:
   # voor OPI (secrets-overlay hierboven; de relay krijgt zijn tweede rendering via de
   # eigen overlay), en MAIL_RELAY_API_URL in de deployment van OPI, aan sinds RC-138.
   - ../../infrastructure/registry/controller/overlays/sandboxed-local
+
 
 # Sandbox-CPU-beleid: minimale requests, geen cpu-limits.
 #

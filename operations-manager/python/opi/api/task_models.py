@@ -240,6 +240,22 @@ class RefreshDeploymentResult(BaseModel):
     error_category: ErrorCategory | None = ERROR_CATEGORY_FIELD
 
 
+class ShutdownDeploymentResult(BaseModel):
+    """Result of a shutdown_deployment or start_deployment task.
+
+    ``changed`` says whether this call moved the switch; ``shut_down`` the state the
+    deployment is in now, so a no-op still reports where it stands.
+    """
+
+    status: str
+    message: str = ""
+    changed: bool = False
+    shut_down: bool = False
+    error: str | None = None
+    error_type: str | None = None
+    error_category: ErrorCategory | None = ERROR_CATEGORY_FIELD
+
+
 class RotateCredentialsResult(BaseModel):
     """Result of a rotate_credentials task.
 
@@ -336,7 +352,7 @@ class ConfigureServiceResult(BaseModel):
             "moment dat hij ontstaat; daarna is hij op te vragen met een gewone lezing van de "
             "invite-config."
         ),
-        examples=[{"services/invite/config/active[0]/key": "Xk3pQ7rL2mNvB8dTfW1aYz"}],
+        examples=[{"services/invite/config/active[0]/key": "example-key-Xk3pQ7rL2m"}],
     )
     approvals: list[ApprovalNoticeResponse] = Field(default_factory=list, description=APPROVALS_DESCRIPTION)
     warnings: list[str] | None = Field(
@@ -430,6 +446,8 @@ TASK_RESULT_MODELS: dict[TaskType, type[BaseModel]] = {
     TaskType.CONFIGURE_SERVICE: ConfigureServiceResult,
     TaskType.CONFIGURE_SERVICE_VALUES: ConfigureServiceValuesResult,
     TaskType.MANAGE_DATABASE_SCHEMAS: ManageDatabaseSchemasResult,
+    TaskType.SHUTDOWN_DEPLOYMENT: ShutdownDeploymentResult,
+    TaskType.START_DEPLOYMENT: ShutdownDeploymentResult,
 }
 
 

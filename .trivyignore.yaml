@@ -1,4 +1,4 @@
-# Uitzonderingen op de container-gate in .github/workflows/security.yml.
+# Uitzonderingen op de container-gate en de manifest-gate in .github/workflows/security.yml.
 #
 # Een regel hier zet een oplosbare HIGH of CRITICAL stil. Dat mag alleen met een reden
 # (statement) en een vervaldatum (expired_at): zo blijft de afweging vastgelegd zoals BIO2
@@ -228,6 +228,44 @@ vulnerabilities:
       HIGH in pcre2, pcre2-syntax, via keycloak-base. Niet weg te nemen met een patch- of
       minor-bump in dit repo: quay.io/keycloak/keycloak:25.0.6 is de laatste 25.0-patch.
     expired_at: 2027-01-27
+  - id: CVE-2026-107494
+    purls:
+      - pkg:apk/alpine/openssl?distro=3.24.4
+      - pkg:apk/alpine/libssl3?distro=3.24.4
+      - pkg:apk/alpine/libcrypto3?distro=3.24.4
+    statement: >-
+      HIGH in openssl, libssl3, libcrypto3 3.5.9-r1 (fix in 3.5.10-r0), in de alpine-laag van
+      web-application-firewall. Niet weg te nemen in dit repo: de image is een spiegel van
+      owasp/modsecurity-crs en de pin staat al op de nieuwste upstream-build
+      (4.31.0-nginx-alpine-202611300311, 30 november 2026); upstream bouwt meerdere keren per
+      maand opnieuw en neemt de apk-fix dan mee. Niet bereikbaar in deze opstelling: de sidecar
+      luistert alleen plain HTTP op de poort van de service en spreekt zijn upstream over
+      localhost, dus er is geen TLS-pad door openssl. De scope op pakketnaam en alpine-release
+      houdt de uitzondering bij deze ene laag. Gemeten op 8 december 2026 met Trivy 0.76.0.
+    expired_at: 2027-01-15
+  - id: CVE-2026-124709
+    purls:
+      - pkg:apk/alpine/openssl?distro=3.24.4
+      - pkg:apk/alpine/libssl3?distro=3.24.4
+      - pkg:apk/alpine/libcrypto3?distro=3.24.4
+    statement: >-
+      HIGH in openssl, libssl3, libcrypto3 3.5.9-r1 (fix in 3.5.9-r2), in de alpine-laag van
+      web-application-firewall. Zelfde reden en zelfde bereikbaarheid als CVE-2026-107494
+      hierboven: de pin staat op de nieuwste upstream-build en de sidecar heeft geen TLS-pad.
+      Gemeten op 8 december 2026 met Trivy 0.76.0.
+    expired_at: 2027-01-15
+  - id: CVE-2026-140044
+    purls:
+      - pkg:apk/alpine/busybox?distro=3.24.4
+      - pkg:apk/alpine/busybox-binsh?distro=3.24.4
+      - pkg:apk/alpine/ssl_client?distro=3.24.4
+    statement: >-
+      HIGH in busybox, busybox-binsh, ssl_client 1.37.0-r31 (fix in 1.37.0-r32), in de
+      alpine-laag van web-application-firewall. Zelfde reden als CVE-2026-107494 hierboven: de
+      pin staat op de nieuwste upstream-build. Niet bereikbaar in deze opstelling: de bevinding
+      zit in de httpd-applet van busybox en in ssl_client, en de pod start geen van beide; de
+      sidecar draait alleen nginx. Gemeten op 8 december 2026 met Trivy 0.76.0.
+    expired_at: 2027-01-15
   - id: CVE-2026-111943
     statement: >-
       HIGH in stdlib (crypto/x509, fix in Go 1.26.10 en 1.27.3), via mc, kopia, sops, chisel,
@@ -603,13 +641,13 @@ vulnerabilities:
       HIGH in github.com/prometheus/prometheus, via mc. Niet weg te nemen met een patch- of
       minor-bump in dit repo: mc RELEASE.2025-08-13 is de laatste release en MinIO publiceert
       niets meer.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-42154
     statement: >-
       HIGH in github.com/prometheus/prometheus, via mc. Niet weg te nemen met een patch- of
       minor-bump in dit repo: mc RELEASE.2025-08-13 is de laatste release en MinIO publiceert
       niets meer.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-42198
     statement: >-
       HIGH in org.postgresql:postgresql, via keycloak-base. Niet weg te nemen met een patch- of
@@ -916,12 +954,12 @@ vulnerabilities:
     statement: >-
       HIGH in golang.org/x/mod, via kopia. Niet weg te nemen met een patch- of minor-bump in dit
       repo: kopia 0.23.1 is de laatste release.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-56865
     statement: >-
       HIGH in golang.org/x/mod, via kopia. Niet weg te nemen met een patch- of minor-bump in dit
       repo: kopia 0.23.1 is de laatste release.
-    expired_at: 2026-12-08
+    expired_at: 2027-01-12
   - id: CVE-2026-59901
     statement: >-
       HIGH in io.netty:netty-codec, via keycloak-base. Niet weg te nemen met een patch- of
@@ -1160,6 +1198,154 @@ vulnerabilities:
       laatste release en MinIO publiceert niets meer; quay.io/argoproj/argocd:v2.14.21 is de
       laatste 2.14-patch.
     expired_at: 2027-01-12
+  - id: CVE-2026-136270
+    statement: >-
+      HIGH in glibc (libc-bin, libc6, locales en hun buren; fix in 2.36-9+deb12u15 en
+      2.43-2ubuntu2.8), in de base-laag van postgresql-with-dictionaries (CNPG 17.12,
+      bookworm) en argocd-rig (ubuntu 26.04). Nog niet weg te nemen in dit repo: de nieuwste
+      CNPG-build (17.12-202612070809) draagt de fix niet, en argocd-rig bouwt op het
+      upstream-image van Argo CD. Niet bereikbaar in deze opstelling: de bevinding vraagt
+      controle over de omgevingsvariabele OUTPUT_CHARSET van een proces, en beide containers
+      draaien als niet-root met een vaste omgeving uit het manifest. Renovate trekt de
+      base-images bij zodra upstream opnieuw bouwt. Gemeten op 10 december 2026 met Trivy.
+    expired_at: 2026-12-24
+  - id: CVE-2026-53613
+    statement: >-
+      HIGH in util-linux (mount, libmount1, bsdutils en hun buren; fix in 2.38.1-5+deb12u4),
+      in de base-laag van postgresql-with-dictionaries (CNPG 17.12, bookworm). Nog niet weg te
+      nemen in dit repo: de nieuwste CNPG-build (17.12-202612070809) draagt de fix niet. Niet
+      bereikbaar in deze opstelling: de TOCTOU zit in het programma mount, en de database
+      draait als niet-root zonder mount-rechten en roept mount nooit aan. Gemeten op
+      10 december 2026 met Trivy.
+    expired_at: 2026-12-24
+
+  - id: CVE-2026-116591
+    statement: >-
+      HIGH in github.com/klauspost/compress (zstd, fix in 1.20.2), meegebouwd in de tool-binaries
+      kopia, mc en weed in het image van de operations-manager. Nog niet weg te nemen in dit
+      repo: de fix moet via nieuwe releases van die tools komen, en Renovate biedt die aan.
+      Beperkt bereikbaar: een DoS via aangepaste zstd-invoer, en OPI geeft deze tools alleen
+      data uit eigen opslag (de backup-repository en de eigen buckets). Gemeten op
+      11 december 2026 met Trivy.
+    expired_at: 2027-01-07
+
+  - id: CVE-2026-78661
+    statement: >-
+      HIGH in golang.org/x/net/html (fix in 0.62.0), meegebouwd in de tool-binaries chisel,
+      kopia, mc, sops en weed in het image van de operations-manager. Nog niet weg te nemen in
+      dit repo: de fix moet via nieuwe releases van die tools komen, en Renovate biedt die aan.
+      Niet bereikbaar in deze opstelling: een DoS in de HTML-parser, en OPI laat deze tools
+      geen HTML van buiten verwerken. Gemeten op 11 december 2026 met Trivy.
+    expired_at: 2027-01-07
+
+misconfigurations:
+  - id: KSV-0010
+    paths:
+      - bootstrap/infrastructure/falco/controller/base/daemonset.yaml
+    statement: >-
+      Access to host PID. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0014
+    paths:
+      - bootstrap/infrastructure/backup-destination/controller/base/deployment.yaml
+      - bootstrap/infrastructure/external-dns/controller/base/deployment.yaml
+      - bootstrap/infrastructure/falco/controller/base/daemonset.yaml
+      - bootstrap/infrastructure/forgejo/config/base/bootstrap-job.yaml
+      - bootstrap/infrastructure/forgejo/controller/base/statefulset.yaml
+      - bootstrap/infrastructure/keycloak/controller/base/deployment.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn-staging/patch-mail-relay-host.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn/patch-mail-relay-host.yaml
+      - bootstrap/infrastructure/minio/controller/base/deployment.yaml
+      - bootstrap/infrastructure/pgadmin/controller/base/deployment.yaml
+      - bootstrap/infrastructure/postgresql/database/base/platform-backup-cronjob.yaml
+      - bootstrap/infrastructure/prometheus/controller/base/deployment.yaml
+      - bootstrap/infrastructure/prometheus/controller/base/kube-state-metrics-deployment.yaml
+      - bootstrap/infrastructure/redis/controller/base/deployment.yaml
+      - bootstrap/infrastructure/registry/controller/base/deployment.yaml
+      - rig-system/kustomize/backup-destination/base/deployment.yaml
+      - rig-system/kustomize/operations-manager/base/deployment.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-production/patches/deployment.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-staging/patches/deployment.yaml
+    statement: >-
+      Root file system is not read-only. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0041
+    paths:
+      - crd/operator/argocd-operator-install.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-production/_blueprint-cluster-role.yaml
+    statement: >-
+      Manage secrets. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0045
+    paths:
+      - crd/operator/argocd-operator-install.yaml
+    statement: >-
+      No wildcard verb roles. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0046
+    paths:
+      - crd/operator/argocd-operator-install.yaml
+    statement: >-
+      Manage all resources. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0047
+    paths:
+      - rig-system/kustomize/operations-manager/overlays/odcn-production/_blueprint-cluster-role.yaml
+    statement: >-
+      Do not allow privilege escalation from node proxy. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0056
+    paths:
+      - crd/operator/argocd-operator-install.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-production/_blueprint-cluster-role.yaml
+    statement: >-
+      Manage Kubernetes networking. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0109
+    paths:
+      - rig-system/kustomize/configmap-sops-plugin.yaml
+    statement: >-
+      ConfigMap with secrets. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0118
+    paths:
+      - bootstrap/infrastructure/backup-destination/controller/base/deployment.yaml
+      - bootstrap/infrastructure/external-dns/controller/base/deployment.yaml
+      - bootstrap/infrastructure/falco/controller/base/daemonset.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn-staging/patch-mail-relay-host.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn-staging/patch-pull-secret.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn/patch-mail-relay-host.yaml
+      - bootstrap/infrastructure/keycloak/controller/overlays/odcn/patch-pull-secret.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-production/patches/deployment.yaml
+      - rig-system/kustomize/operations-manager/overlays/odcn-staging/patches/deployment.yaml
+    statement: >-
+      Default security context configured. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
+
+  - id: KSV-0121
+    paths:
+      - bootstrap/infrastructure/falco/controller/base/daemonset.yaml
+    statement: >-
+      Kubernetes resource with disallowed volumes mounted. Bestaande bevinding in de ODCN- en base-manifesten, vastgelegd toen de
+      manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
+    expired_at: 2027-02-13
 
 secrets:
   - id: private-key

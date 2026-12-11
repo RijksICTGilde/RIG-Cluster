@@ -20,8 +20,6 @@ def get_current_user(request: Request) -> dict[str, Any] | None:
     this person.
     """
     user = getattr(request.state, "user", None)
-    if user:
-        logger.debug(f"Retrieved current user: {user.get('email', 'unknown')}")
-    else:
+    if not user:
         logger.debug("No current user found in request state")
     return user

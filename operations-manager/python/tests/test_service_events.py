@@ -122,6 +122,7 @@ class TestParticipationIsDerived:
         assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_STATE)} == {
             ServiceType.SLEEP_MODE,
             ServiceType.DEPLOYMENT_HEALTH,
+            ServiceType.DEPLOYMENT_SHUTDOWN,
         }
         assert {s.service_type for s in listeners(UIEvent.PROJECT_SECTIONS)} == {
             ServiceType.KEYCLOAK,
@@ -131,6 +132,9 @@ class TestParticipationIsDerived:
             # van de proxy wordt door het blok zelf lazy opgehaald.
             ServiceType.IMAGE_REGISTRIES,
             ServiceType.VLAM,
+            # RC-528: the link to the project's own vault. No keys and no values, because
+            # OPI has no read on them.
+            ServiceType.VAULT,
         }
         # LEEG, en dat is geen vergissing. Twee bewoners zijn hier vertrokken, allebei naar
         # een eigen tabblad en allebei om dezelfde reden: het blok stond op twee plekken en

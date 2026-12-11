@@ -107,5 +107,39 @@ vergelijken zonder manifests, dus de render is dan al bewezen. Een applicatie di
 Synced is, of een status van voor onze refresh, haalt de render wel op, en een kapotte
 kustomization faalt daar nog steeds snel in plaats van op de time-out van 300 s.
 
-Of een status na onze refresh is, antwoordt `ArgoManager.status_reflects_refresh` -- op een plek,
-voor de drie wachten die het vragen.
+Of een status onze refresh weerspiegelt, antwoordt `ArgoManager.status_reflects_refresh` -- op
+een plek, voor de drie wachten die het vragen.
+
+## Een status is vers vanaf de reconcile van onze eigen refresh (RC-535)
+
+`status_reflects_refresh` eiste een reconcile *na* `refreshed_after`, maar `refresh_application`
+geeft het tijdstip van de reconcile die onze refresh verwerkte:
+argocd-server antwoordt op een `?refresh=`-GET pas als de controller de refresh-annotatie
+heeft weggehaald, en hij haalt die weg in dezelfde patch die `reconciledAt` schrijft. De
+drempel sloot dus het bewijs uit.
+
+Verandert er daarna niets meer, dan komt er geen nieuwere reconcile en was de status nooit
+vers. Op 1 december 2026 liepen tien uitrollen daarop vast: de voortgangsregel bleef op
+"ArgoCD heeft de wijziging nog niet verwerkt" staan in plaats van de reden van de component
+te tonen, en `Degraded` gold niet meer als eindtoestand. De vergelijking is nu `>=`.
+
+Een status wordt beoordeeld tegen de drempel die gold toen hij gelezen werd. De refresh die
+de lus elke minuut vraagt verhoogt de drempel, en dat mag de status die al in de hand is niet
+achteraf verouderen.
+
+## Niet gereed binnen de wachttijd is een waarschuwing
+
+Is de sync klaar (`Synced`, geen lopende sync-operation) en wordt de applicatie toch niet
+gezond binnen de 300 seconden, dan was ArgoCD klaar en de applicatie niet: een
+readiness-check die niet slaagt, of een trage start. `wait_for_application_synced` werpt daar
+`ApplicationNotReadyError`, een subklasse van `TimeoutError`, en de uitrol boekt die uitkomst
+als `health_warning`, net als CrashLoopBackOff.
+
+| Situatie bij het verstrijken van de wachttijd | Uitkomst |
+|---|---|
+| `Synced`, geen lopende operation, niet gezond | Taak **slaagt**, met de melding "Uitgerold, maar ... draait niet gezond" en de reden van de component. Log op WARNING, dus geen bericht van de log-watcher. |
+| `OutOfSync`, of een sync die blijft lopen, of nooit een verse status | Onveranderd: een sync-fout die de taak laat falen met "Sync failures". |
+
+De substap van de deployment eindigt met "niet gereed binnen 300s" en houdt als onderwerp de
+laatste reden die de wachtlus per component meldde. Er wordt geen sync-operation afgebroken,
+want er loopt niets.

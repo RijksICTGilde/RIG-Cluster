@@ -8,6 +8,7 @@ TestManifestImages leest de manifesten die op ODCN terechtkomen: een `latest`-ta
 morgen naar een andere image dan vandaag, zonder commit. Zie features/image-versioning-calver.md.
 """
 
+import json
 import re
 import shutil
 import subprocess
@@ -16,10 +17,13 @@ from typing import Any
 
 import pytest
 import yaml
+from opi.core import platform_images as platform_images_module
 from opi.core.config import settings
+from opi.core.platform_images import platform_images
 from opi.utils.naming import split_image_reference
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+RENOVATE_JSON = REPO_ROOT / "renovate.json"
 DOCKERFILE = REPO_ROOT / "operations-manager" / "Dockerfile"
 BACKUP_DOCKERFILE = REPO_ROOT / "operations-manager" / "backup-image" / "Dockerfile"
 MC_DOCKERFILE = REPO_ROOT / "images" / "mc" / "Dockerfile"
@@ -535,6 +539,10 @@ ZWEVEND_TOEGESTAAN: dict[str, str] = {
     "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:17.11": (
         "dezelfde image via de rcr-proxy, die de odcn-overlays patchen"
     ),
+    "ghcr.io/cloudnative-pg/postgresql:18.6": "idem voor de PostgreSQL 18-server rig-db18",
+    "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:18.6": (
+        "dezelfde 18-image via de rcr-proxy, die de odcn-overlays patchen"
+    ),
 }
 
 
@@ -763,3 +771,192 @@ class TestOdcnComponentImages:
 
         fout = [image for image in images if not image.startswith(RCR) or "@sha256:" not in image]
         assert fout == []
+
+
+#: Where an image reference may appear in the application code: only in the images.yaml of
+#: a service package. Anywhere else it is invisible to Renovate. The `:(glob)` magic makes
+#: `**/` mean "at any depth"; without it git reads `**` as a plain `*` and a file directly
+#: in the directory falls outside the gate.
+PLATFORM_IMAGE_SEARCH_PATHS = (
+    ":(glob)operations-manager/python/manifests/**/*.jinja",
+    ":(glob)operations-manager/python/opi/**/*.py",
+)
+
+#: A reference with a path and either a version tag or a digest. A tag that is not a version
+#: (`app:web`, a label, a log format) is not an image, so it stays outside this guard.
+PLATFORM_IMAGE_REFERENCE = re.compile(
+    r"""(?<![\w./@-])
+    (?P<name>
+        (?:[a-z0-9-]+(?:\.[a-z0-9-]+)+(?::\d+)?/[a-z0-9][a-z0-9._/-]*)
+        | (?:localhost(?::\d+)?/[a-z0-9][a-z0-9._/-]*)
+        | (?:[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*)
+    )
+    (?::(?P<tag>v?\d[\w.-]*|latest))?
+    (?P<digest>@sha256:[0-9a-f]{64})?
+    (?![\w.-])
+    """,
+    re.VERBOSE,
+)
+
+#: References that deliberately sit outside an images.yaml, with the reason per line. A line
+#: without a reason does not belong here.
+PLATFORM_IMAGE_EXCEPTIONS = {
+    ("operations-manager/python/opi/api/router.py", "ghcr.io/minbzk/amt-api:v1.2.0"): "example in the API docs",
+    (
+        "operations-manager/python/opi/api/router.py",
+        "registry.example.com/myorg/frontend:v1.0",
+    ): "example in the API docs",
+    ("operations-manager/python/opi/api/router.py", "ghcr.io/rijksictgilde/mijn-app:1.4.0"): "example in the API docs",
+    (
+        "operations-manager/python/opi/forms/visualizers/fields/components.py",
+        "ghcr.io/minbzk/base-images/hello-world:latest",
+    ): "placeholder in the form field where the user fills in their own image",
+    (
+        "operations-manager/python/opi/manager/database_manager.py",
+        "ghcr.io/cloudnative-pg/postgresql:17",
+    ): "the major the customer picks, as the fallback in the CNPG cluster spec",
+    (
+        "operations-manager/python/opi/services/catalog/image_registries/ownership.py",
+        "rcr.rijksapps.nl/codeoverheid-rig-demo/app:1",
+    ): "example in the docstring on the ownership check",
+    (
+        "operations-manager/python/opi/services/catalog/image_registries/upstream.py",
+        "code.overheid.nl/team/app:1",
+    ): "example in the docstring on unpacking an upstream reference",
+    (
+        "operations-manager/python/opi/services/catalog/image_registries/upstream.py",
+        "code.overheid.nl/team/app:1.2",
+    ): "the same example, with a two-part tag",
+}
+
+
+def _platform_image_references(path: Path) -> list[str]:
+    """The image references this file points at, as they are written."""
+    return [
+        match.group(0)
+        for match in PLATFORM_IMAGE_REFERENCE.finditer(path.read_text(encoding="utf-8"))
+        if match.group("tag") or match.group("digest")
+    ]
+
+
+def _platform_image_searched() -> list[str]:
+    """The files the gate reads, as paths from the repo root."""
+    output = subprocess.run(
+        ["git", "ls-files", "-z", *PLATFORM_IMAGE_SEARCH_PATHS],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [_pad(REPO_ROOT / name) for name in output.split("\0") if name]
+
+
+def _platform_image_literals() -> list[tuple[str, str]]:
+    return [
+        (path, reference)
+        for path in _platform_image_searched()
+        for reference in _platform_image_references(REPO_ROOT / path)
+    ]
+
+
+def _split_reference(reference: str) -> tuple[str, str | None, str | None]:
+    """(depName, tag, digest) as the images.yaml renovate manager's regex groups them.
+
+    Mirrors ``[^\\s:@]+(?::[^\\s@]+)?(?:@sha256:...)?``: the depName runs up to the first
+    ``:`` or ``@``, so a tag is only captured when a ``:`` immediately follows it.
+    """
+    without_digest, _, rest = reference.partition("@")
+    digest = rest if rest.startswith("sha256:") else None
+    name, separator, tag = without_digest.partition(":")
+    return name, (tag if separator else None), digest
+
+
+class TestPlatformImages:
+    """Every image OPI deploys sits in the images.yaml of its service, and nowhere else.
+
+    A reference in a template or in Python is invisible to Renovate: its kubernetes manager
+    only reads infrastructure/ and bootstrap/. That left oauth2-proxy on v7.7.1 while a CVE
+    went by.
+    """
+
+    def test_every_service_declares_its_images_in_an_images_yaml(self) -> None:
+        assert platform_images(), "no images.yaml found at all; does the loader still find the catalog?"
+
+    def test_the_search_paths_find_the_templates_and_the_python(self) -> None:
+        """A glob git reads as nothing makes the gate below pass on an empty list."""
+        searched = set(_platform_image_searched())
+
+        assert "operations-manager/python/manifests/sidecar-authorization-wall.yaml.jinja" in searched
+        assert "operations-manager/python/opi/core/config.py" in searched
+        assert "operations-manager/python/opi/server.py" in searched
+
+    def test_no_image_as_a_literal_outside_an_images_yaml(self) -> None:
+        loose = [pair for pair in _platform_image_literals() if pair not in PLATFORM_IMAGE_EXCEPTIONS]
+
+        assert loose == []
+
+    def test_the_renovate_manager_reads_every_images_yaml_entry(self) -> None:
+        """The images.yaml customManager in renovate.json must match what the loader parses.
+
+        A regex that does not match leaves Renovate blind to that image, the exact gap this
+        PR closes. The manager used a PCRE lookbehind Renovate's RE2 engine rejects outright;
+        this reads the same string Renovate does, so a return to that form or any other
+        mismatch with the real catalog fails here, not only under `renovate-config-validator`.
+        """
+        config = json.loads(RENOVATE_JSON.read_text(encoding="utf-8"))
+        (manager,) = [m for m in config["customManagers"] if m.get("depTypeTemplate") == "platform-image"]
+        (pattern,) = manager["matchStrings"]
+        regex = re.compile(re.sub(r"\(\?<(\w+)>", r"(?P<\1>", pattern), re.MULTILINE)
+
+        for path in sorted(platform_images_module.CATALOG_DIR.glob("*/images.yaml")):
+            text = path.read_text(encoding="utf-8")
+            found = {
+                match.group("depName"): (match.group("currentValue"), match.group("currentDigest"))
+                for match in regex.finditer(text)
+            }
+            expected = {
+                dep_name: (tag, digest)
+                for dep_name, tag, digest in (
+                    _split_reference(reference) for reference in platform_images_module._parse(text, path).values()
+                )
+            }
+            assert found == expected, f"{path}: renovate-regex vs loader mismatch"
+
+    def test_every_exception_still_exists(self) -> None:
+        """Otherwise the list keeps reasons for lines that are gone."""
+        found = set(_platform_image_literals())
+
+        gone = [pair for pair in PLATFORM_IMAGE_EXCEPTIONS if pair not in found]
+        assert gone == []
+
+    def test_every_exception_has_a_reason(self) -> None:
+        without = [pair for pair, reason in PLATFORM_IMAGE_EXCEPTIONS.items() if not reason.strip()]
+        assert without == []
+
+    def test_the_guard_sees_a_literal_in_a_template(self, tmp_path: Path) -> None:
+        """Without this test the one above says nothing once a template changes shape."""
+        source = REPO_ROOT / "operations-manager/python/manifests/sidecar-authorization-wall.yaml.jinja"
+        assert _platform_image_references(source) == []
+
+        copy = tmp_path / "sidecar.yaml.jinja"
+        copy.write_text(
+            source.read_text().replace(
+                "image: {{ image('oauth2-proxy') }}",
+                "image: quay.io/oauth2-proxy/oauth2-proxy:v7.7.1",
+            )
+        )
+
+        assert _platform_image_references(copy) == ["quay.io/oauth2-proxy/oauth2-proxy:v7.7.1"]
+
+    def test_the_guard_sees_a_literal_in_python(self, tmp_path: Path) -> None:
+        copy = tmp_path / "config.py"
+        copy.write_text('OPENBAO_IMAGE: str = "openbao/openbao:2.7.2"\n')
+
+        assert _platform_image_references(copy) == ["openbao/openbao:2.7.2"]
+
+    def test_a_tag_that_is_not_a_version_stays_outside_the_guard(self, tmp_path: Path) -> None:
+        """Otherwise every `key/path: value` in a log or label string reads as an image."""
+        copy = tmp_path / "labels.py"
+        copy.write_text('LABEL = "zad.rig/config-hash: ignore"\nPATH = "opi/core/config.py"\n')
+
+        assert _platform_image_references(copy) == []

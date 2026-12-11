@@ -248,6 +248,6 @@ je het CA-certificaat van CNPG nodig; dat is de vervolgstap hierboven.
 
 ## Afhankelijkheden
 
-- CNPG 1.27 (`monitoring.customQueriesConfigMap`, `pg_hba`)
-- PostgreSQL 17 (`pg_stat_ssl`)
-- Prometheus via de PodMonitor `rig-db` in `rig-system`
+- CNPG 1.30 (`monitoring.customQueriesConfigMap`, `pg_hba`)
+- PostgreSQL 17 of 18 (`pg_stat_ssl`), zie `features/postgresql-versie-kiezen.md`
+- Prometheus via de PodMonitors `rig-db` en `rig-db18` in `rig-system`

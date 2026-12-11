@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
-from jinja2 import Environment, StrictUndefined
+from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from opi.core.config import settings
 from opi.manager.backup.base import BackupConfig, BaseBackupManager
 from opi.manager.backup.bucket_backup import BucketBackupManager
@@ -43,7 +43,7 @@ _COMMON = {"namespace": "rig-amt", "pod_name": "pod", "kopia_password": "kp", "b
 
 def _strict_render(content: str, variables: dict[str, Any]) -> str:
     """Render zoals de connector doet, maar stuit op een ontbrekende variabele."""
-    env = Environment(undefined=StrictUndefined)
+    env = Environment(loader=FileSystemLoader(settings.MANIFESTS_PATH), undefined=StrictUndefined)
     env.filters.update(MANIFEST_FILTERS)
     return env.from_string(content).render(**variables)
 

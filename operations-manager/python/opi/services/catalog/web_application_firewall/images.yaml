@@ -1,0 +1,2 @@
+# Eigen build van de WAF, op digest. Publiceren met `task publish-web-application-firewall`.
+web-application-firewall: ghcr.io/minbzk/base-images/web-application-firewall:4.31.0-nginx-alpine-202611300311-zad-2026.12.09.2331-9c366167@sha256:47fc0fcc1ea60ff36ec49f04a804af20f494ebefdf684dec5ba2cb6ab008449c

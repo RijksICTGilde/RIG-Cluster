@@ -22,11 +22,11 @@ dit is een uitzondering die je aanvraagt, geen instelling die je vergeet.
 
 | Endpoint / taaktype | `rollout=false` |
 |---|---|
-| `upsert_deployment`, `add_component`, `update_component`, `add_component_to_deployment`, `add_service`, `configure_service` (alle per-dienst config-routes), `update_image` | ja |
-| `create_project` | ja — een project zonder deployments heeft niets uit te rollen; `POST /api/v2/projects` zet de vlag zelf en biedt hem niet aan |
-| `refresh_project`, `refresh_deployment` | nee — verwerken is de hele handeling |
-| `delete_deployment` | nee — verwijderen haalt clusterbronnen weg; een refresh verwerkt wat het projectbestand declareert en zou de verwijdering nooit alsnog uitvoeren |
-| `clone_database`, `clone_bucket` | nee — die werken rechtstreeks op het cluster en schrijven niets in het projectbestand |
+| de routes die het projectbestand wijzigen: de upsert, componenten, diensten en hun config, de values, de schemas, de bijlagen en de image | ja: de write gebeurt in het verzoek, en de uitroltaak meldt de overgeslagen ronde (antwoord 202) |
+| `create_project` | ja: een project zonder deployments heeft niets uit te rollen; `POST /api/v2/projects` zet de vlag zelf en biedt hem niet aan |
+| `refresh_project`, `refresh_deployment` | nee: verwerken is de hele handeling |
+| `delete_deployment` | nee: verwijderen haalt clusterbronnen weg; een refresh verwerkt wat het projectbestand declareert en zou de verwijdering nooit alsnog uitvoeren |
+| `clone_database`, `clone_bucket` | nee: die werken rechtstreeks op het cluster en schrijven niets in het projectbestand |
 
 Waar het niet mag wordt de vlag **geweigerd** met HTTP 422 en de reden erbij, niet stil
 genegeerd. De indeling staat in `opi/services/tasks/task_rollout.py` (`DEFERRABLE_TASK_TYPES` en
@@ -128,10 +128,9 @@ Bij de invoering (migratie 006) is per project de uitkomst van de oude meting al
 projectbrede rij weggeschreven, zodat de teller op het omschakelmoment hetzelfde leest en
 pas vanaf de eerstvolgende verwerking beter wordt.
 
-Welke wijzigingen binnen dat venster kunnen vallen volgt uit de wachtrij. Taken zonder
-deployment in hun sleutel (`add_component`, `update_component`, `add_service`,
-`configure_service`) worden achter een projectbrede refresh geserialiseerd en landen er
-dus nooit in. Taken mét een deployment (`update_image`, `upsert_deployment`) lopen wél
+Welke wijzigingen binnen dat venster kunnen vallen volgt uit de wachtrij. Een uitroltaak
+zonder deployment in zijn sleutel (een projectbrede ronde) wordt achter een projectbrede
+refresh geserialiseerd en landt er dus nooit in. Een ronde mét een deployment loopt wél
 gelijktijdig, en dat waren precies de gevallen die verdwenen.
 
 Gemeten in `tests/test_refresh_merge_window.py`, dat ook vastlegt dat een tweede refresh
@@ -155,15 +154,17 @@ git. De hele meting staat in `docs/rc117-veel-acties-meting.md`.
 
 ## Voor ontwikkelaars
 
-De vlag reist mee in de taak-payload (`payload["rollout"]`) en wordt op één plek gelezen:
-in de handler, op het punt waar die anders `process_project_from_git` zou aanroepen. Bij
-`update_image` zit die splitsing een laag dieper, in
-`ProjectManager.update_image_and_regenerate(rollout=...)`, omdat die methode schrijven en
-verwerken in één aanroep doet: met `rollout=False` stopt hij na de commit, vóór
-`process_project()` en de ArgoCD-sync.
+Sinds RC-530 schrijft een route die het projectbestand wijzigt in het verzoek zelf, en is
+de taak alleen nog de uitrol (`features/project-wijzigen-een-pad.md`). De route leest de
+vlag op één plek, `rollout_of` in `opi/http/task_helpers.py`, en die zet hem in de payload
+van de uitroltaak. Die taak komt er altijd, ook met `rollout=false` of als het verschil geen
+ronde nodig heeft: het antwoord is altijd 202 met een taak-id, en de taak meldt de ronde die
+hij niet maakte. Dat is ook wat de wijziging in `pending_rollout` laat meetellen, want die
+teller leest de taken waarvan de payload `rollout: false` zegt.
 
-Een nieuw endpoint dat verwerkt hoort de vlag door te geven in zijn payload; de handler
-hoeft dan alleen `rollout_requested(payload)` te lezen.
+De handler leest `rollout_requested(payload)` op het punt waar hij anders
+`process_project_from_git` zou aanroepen. Dat geldt ook voor een taaktype van voor RC-530 dat
+nog in de rij kan staan en zelf verwerkt.
 
 ## Nog niet gedaan
 

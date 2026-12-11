@@ -1,1 +1,6 @@
 /zad-waker
+# The NLDD assets are produced by the Node stage of the Dockerfile; only the
+# placeholder is committed, so `go build` and `go test` work without Node.
+/web/assets/*
+!/web/assets/.gitkeep
+/web/node_modules/

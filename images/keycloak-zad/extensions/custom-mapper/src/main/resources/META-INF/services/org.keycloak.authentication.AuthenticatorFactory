@@ -1,1 +1,3 @@
 nl.minbzk.rig.keycloak.authenticator.RequireClientRoleAuthenticatorFactory
+nl.minbzk.rig.keycloak.magiclink.MagicLinkAuthenticatorFactory
+nl.minbzk.rig.keycloak.reachability.IdpReachabilityAuthenticatorFactory

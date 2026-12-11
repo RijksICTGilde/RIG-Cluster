@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 async def handle_create_project(payload: dict, progress: PersistentTaskProgressManager) -> dict:
     """Handle async project creation task.
 
-    Supports two paths:
+    Supports three paths:
 
     1. Full generation -- payload contains SelfServiceProjectRequest fields
        (project_name, display_name, components, etc.) and the handler
@@ -35,6 +35,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
     2. Pre-built YAML -- payload contains ``yaml_content`` directly (produced
        by the wizard with editables and generators).  YAML generation is
        skipped.
+    3. ``project_file_already_saved`` -- the caller wrote the file through the
+       store; the handler builds nothing and reports on what is there.
     """
     from opi.manager.project_manager import ProjectManager
     from opi.runtime.tasks.simple_background import _monitor_argocd_and_deployment
@@ -45,6 +47,9 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
     start_time = time.time()
     project_name: str = payload["project_name"]
     pre_built_yaml: str | None = payload.get("yaml_content")
+    # Read before the YAML is built: a caller that already saved sends neither
+    # yaml_content nor the generator fields, so building would fail the task.
+    already_saved: bool = payload.get("project_file_already_saved", False)
     # Scope processing to specific deployment(s) when the caller specified them:
     # ``deployment_name`` for a single deployment (e.g. a modal webadres edit) or
     # ``deployment_names`` for an explicit set (e.g. domain approval affecting one
@@ -79,7 +84,11 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
 
     progress.complete_task(validate_task)
 
-    if pre_built_yaml is not None:
+    yaml_content: str | None
+    if already_saved:
+        # Path 3: the file is already in the store; its contents are read back below.
+        yaml_content = None
+    elif pre_built_yaml is not None:
         # Path 2: wizard-provided YAML. No step: nothing is checked here, and the
         # validation happens in "Projectbestand valideren" during processing.
         logger.debug(
@@ -129,23 +138,27 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
         store = get_project_store()
         is_new_project = payload.get("is_new_project", False)
 
-        project_data_dict = load_yaml_from_string(yaml_content)
-        if not project_data_dict:
-            error_msg = f"Kon de projectconfiguratie voor '{project_name}' niet inlezen"
-            progress.fail_task(git_task, error_msg)
-            progress.fail_project(error_msg)
-            return {
-                "project_name": project_name,
-                "status": "failed",
-                "error": error_msg,
-                "error_type": "validation_error",
-            }
+        project_data_dict: dict[str, Any] | None = None
+        built: dict[str, Any] = {}
+        if yaml_content is not None:
+            parsed = load_yaml_from_string(yaml_content)
+            if not parsed:
+                error_msg = f"Kon de projectconfiguratie voor '{project_name}' niet inlezen"
+                progress.fail_task(git_task, error_msg)
+                progress.fail_project(error_msg)
+                return {
+                    "project_name": project_name,
+                    "status": "failed",
+                    "error": error_msg,
+                    "error_type": "validation_error",
+                }
+            built = parsed
 
         # Do not inject a connector: ProjectManager would then skip the store's warm working
         # copy, and the processing below would read a clone from before this write.
         project_manager = ProjectManager(project_file_relative_path=project_file_path)
 
-        if payload.get("project_file_already_saved", False):
+        if already_saved:
             # The caller saved through the store; writing again can only do harm. See
             # tests/test_project_store_gelijktijdig_ui_en_api.py.
             project_data_dict = await project_manager.get_contents()
@@ -154,7 +167,7 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
             # Refuses an existing file under the store lock, re-checked on every push retry, so
             # neither a name another tenant already uses nor a concurrent create is overwritten.
             # Edit flows that reuse this task type MUST set is_new_project=False.
-            await store.create(project_name, project_data_dict, message=commit_message, actor=get_actor())
+            await store.create(project_name, built, message=commit_message, actor=get_actor())
             project_data_dict = await project_manager.get_contents()
         else:
             # Publish the complete project file: schema validation, canonical dumper,
@@ -176,7 +189,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
                     project_name,
                 )
 
-            await project_manager.save_and_commit_project(project_data_dict, commit_message, base=base)
+            await project_manager.save_and_commit_project(built, commit_message, base=base)
+            project_data_dict = built
             logger.info("Project file created and pushed at %s", project_file_path)
 
         progress.complete_task(git_task)

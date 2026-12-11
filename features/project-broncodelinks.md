@@ -19,7 +19,10 @@ mensen die de projectpagina lezen.
 
 Een `tests/test_source_code_links.py`-grendel bewaakt dat het zo blijft: alleen de vorm,
 het formulier, de weergave en de API noemen `source-code`, en niets in `manager/`,
-`generation/` of `connectors/`.
+`generation/` of `connectors/`. Eén uitzondering: `opi/manager/project/weighing.py`
+vergelijkt het veld voor en na om te bepalen dat een wijziging eraan `project.edit` vraagt
+(RC-530). Dat is vergelijken, niet uitvoeren; de grendel noemt die module apart, zodat een
+tweede uitzondering een bewuste keuze blijft.
 
 ## Het veld
 

@@ -75,8 +75,10 @@ class TestSequenceEditables:
         # (scheme, port, liveness-path, readiness-path), +1 for the optional start command,
         # +1 for the authorization-wall signpost (a read-only pointer to the project-level
         # setting, shown only when that service is on this component), +1 for the
-        # image-registries reference (which registry to use), +1 for the description field.
-        assert len(COMPONENTS_SEQUENCE.children) == 26
+        # image-registries reference (which registry to use), +1 for the description field,
+        # +3 for the web-application-firewall's component fields (mode, disabled-rules,
+        # rate-limit).
+        assert len(COMPONENTS_SEQUENCE.children) == 29
         assert COMPONENTS_SEQUENCE.editable.min_items == 1
 
     def test_deployments_sequence_has_children(self):
@@ -92,10 +94,11 @@ class TestSequenceEditables:
         assert nested_seq[0].children is not None
         # reference, image, pullPolicy, the publish-on-web certificate override
         # (tls + attachment, RC-78), per-deployment attachments sequence, and the
-        # image-registries override (een andere registry alleen voor deze deployment).
+        # image-registries override (een andere registry alleen voor deze deployment), plus
+        # the two storage sequences of RC-499 (an own size per volume).
         # user-env-vars staat hier sinds RC-388 niet meer tussen: die overschrijving gaat
         # alleen via het step-up-venster.
-        assert len(nested_seq[0].children) == 7
+        assert len(nested_seq[0].children) == 9
 
 
 class TestReadonlyEditables:

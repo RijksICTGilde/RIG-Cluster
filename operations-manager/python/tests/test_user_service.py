@@ -5,6 +5,8 @@ display name priority chain, organization stats aggregation, access stats
 cross-referencing, and email validation in the allowlist.
 """
 
+import logging
+
 import pytest
 from opi.services.user_service import UserService
 
@@ -244,3 +246,42 @@ class TestEmailAllowlistValidation:
     def test_is_email_allowed_empty_input(self, service):
         """Empty string input should return False, not crash."""
         assert service.is_email_allowed("") is False
+
+
+class TestNoEmailAddressesInTheLog:
+    """Email addresses are personal data and must not reach the log (RC-532)."""
+
+    def test_no_method_logs_an_address(self, service, caplog):
+        with caplog.at_level(logging.DEBUG, logger="opi.services.user_service"):
+            service.store_user({"email": "alice@example.com", "organization.name": "Acme"})
+            service.store_user({"email": "bob@example.com"})
+            service.get_user_by_email("alice@example.com")
+            service.get_user_by_email("missing@example.com")
+            service.update_user("alice@example.com", {"name": "Alice"})
+            service.update_user("missing@example.com", {"name": "Nobody"})
+            service.remove_user("bob@example.com")
+            service.remove_user("missing@example.com")
+            service.add_allowed_email("carol@example.com")
+            service.add_allowed_email("invalid")
+            service.add_allowed_emails(["dave@example.com", "also-invalid"])
+            service.add_platform_admins(["eve@example.com"])
+            service.set_sessions_revoked_after("eve@example.com", 1000.0)
+            service.is_email_allowed("carol@example.com")
+            service.is_platform_admin("eve@example.com")
+            service.are_sessions_revoked("eve@example.com", 999.0)
+            service.remove_allowed_email("carol@example.com")
+            service.remove_allowed_email("missing@example.com")
+            service.get_organization_stats()
+            service.get_access_stats()
+
+        assert caplog.records, "the methods logged nothing, so this test measures nothing"
+        with_at_sign = [r.getMessage() for r in caplog.records if "@" in r.getMessage()]
+        assert with_at_sign == []
+
+    def test_counts_stay_in_the_log(self, service, caplog):
+        with caplog.at_level(logging.INFO, logger="opi.services.user_service"):
+            service.add_platform_admins(["eve@example.com", "frank@example.com"])
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert "Added 2 platform admin(s)" in messages
+        assert "Added 2 emails to allowlist" in messages

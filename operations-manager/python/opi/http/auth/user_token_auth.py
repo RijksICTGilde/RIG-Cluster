@@ -265,7 +265,7 @@ async def _authenticate_bearer(request: Request, route_name: str) -> dict[str, A
             headers={"WWW-Authenticate": 'Bearer realm="zad"'},
         ) from exc
 
-    logger.debug("Bearer authentication successful for route %s (user: %s)", route_name, user["email"])
+    logger.debug("Bearer authentication successful for route %s", route_name)
     request.state.user = user
     set_actor(user_actor(user["email"]))
     sid = claims.get("sid")

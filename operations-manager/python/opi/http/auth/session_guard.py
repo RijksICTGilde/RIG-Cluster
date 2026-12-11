@@ -72,8 +72,6 @@ def get_user(request: Request) -> dict[str, Any] | None:
         return None
 
     user = valid_session_user(request.session)
-    if user:
-        logger.debug(f"Found authenticated user: {user.get('email', 'unknown')}")
-    else:
+    if not user:
         logger.debug("No valid user found in session")
     return user

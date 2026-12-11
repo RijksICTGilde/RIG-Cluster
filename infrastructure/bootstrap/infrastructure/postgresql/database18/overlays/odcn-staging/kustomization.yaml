@@ -1,0 +1,57 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: rig-system
+resources:
+- ../../base
+- network-policies/postgresql18-networkpolicy.yaml
+
+patches:
+  - target:
+      kind: Cluster
+      name: rig-db18
+    patch: |-
+      - op: replace
+        path: /spec/storage/storageClass
+        value: ocs-storagecluster-ceph-rbd
+      - op: replace
+        path: /spec/storage/size
+        value: 10Gi
+      - op: add
+        path: /spec/storage/resizeInUseVolumes
+        value: true
+      # Een instance, zie features/platformdatabase-een-instance.md. Kyverno eist de PDB
+      # uit onder twee instances.
+      - op: add
+        path: /spec/enablePDB
+        value: false
+      # Voorzichtig, want hier staan nog geen projectdatabases. Groeit dit uit tot de
+      # tweede gedeelde server, dan gaan deze waarden mee omhoog zoals bij rig-db.
+      - op: replace
+        path: /spec/resources/limits/memory
+        value: 1Gi
+      - op: replace
+        path: /spec/resources/limits/cpu
+        value: "1"
+      - op: replace
+        path: /spec/resources/requests/memory
+        value: 512Mi
+      - op: replace
+        path: /spec/resources/requests/cpu
+        value: 250m
+      # Zonder dit start de database niet meer zodra haar pod opnieuw wordt aangemaakt:
+      # ODCN herschrijft imageName bij admission naar het rcr-pad, en die proxy vraagt
+      # authenticatie. Dezelfde twee secrets die de operations-manager gebruikt. De les
+      # staat bij rig-db, waar de hele platformdatabase er een dag door plat lag.
+      - op: add
+        path: /spec/imagePullSecrets
+        value:
+          - name: rig-robot-pull-secret
+          - name: ghcr-rig-robot-pull-secret
+      # Vraag exact wat het cluster toch gaat maken. Blijft hier ghcr.io staan, dan ziet
+      # CNPG een pod die niet is wat hij vroeg, vervangt hij hem, herschrijft admission
+      # opnieuw, en draait het rond. Alleen in deze overlay: base en de sandbox-overlay
+      # hebben geen admission-herschrijving en geen toegang tot rcr.
+      - op: replace
+        path: /spec/imageName
+        # renovate: datasource=docker depName=ghcr.io/cloudnative-pg/postgresql
+        value: rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:18.6
