@@ -46,8 +46,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-CASCADE_START_REFRESHES = 5
-CASCADE_START_REFRESH_DELAY = 30
+#: Three hard refreshes, each followed by a poll window of 12 x 5s: about three minutes in total.
+#: Beyond that the deletionTimestamp guard in _force_delete_stuck_application takes over.
+CASCADE_START_REFRESHES = 3
+CASCADE_START_POLLS_PER_REFRESH = 12
+CASCADE_START_POLL_INTERVAL = 5
 
 #: The two spellings each of these services has in a project file.
 _DATABASE_SERVICES = (ServiceType.POSTGRESQL_DATABASE.value, ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value)
@@ -520,25 +523,26 @@ async def _refresh_user_applications(run: _Run, argo_connector: ArgoConnector) -
 
 
 async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector) -> None:
-    """Keep hard-refreshing the parent until it gives our Application a deletionTimestamp.
+    """Hard-refresh the parent, then poll until our Application has a deletionTimestamp.
 
-    With several projects committing to the argo repo at once, a normal refresh resolves HEAD
-    from a cache that predates our commit: the parent reports Synced without ever deleting
-    our Application (RC-576).
+    The cascade starts with the auto-sync that follows the parent's reconcile, not with the
+    refresh itself, so each refresh gets a poll window before the next one. With several
+    projects committing to the argo repo at once, a normal refresh resolves HEAD from a cache
+    that predates our commit: the parent reports Synced without ever deleting our Application
+    (RC-576).
     """
     kubectl = run.deletes.project_manager._kubectl_connector
-    for attempt in range(CASCADE_START_REFRESHES):
-        if attempt:
-            await asyncio.sleep(CASCADE_START_REFRESH_DELAY)
+    for attempt in range(1, CASCADE_START_REFRESHES + 1):
         await _refresh_user_applications(run, argo_connector)
-        if await kubectl.argocd_application_deletion_underway(run.app_name) is not False:
-            return
-        if attempt + 1 < CASCADE_START_REFRESHES:
-            logger.info(
-                "ArgoCD application %s has no deletionTimestamp yet after %d hard refresh(es) of user-applications",
-                run.app_name,
-                attempt + 1,
-            )
+        for _ in range(CASCADE_START_POLLS_PER_REFRESH):
+            if await kubectl.argocd_application_deletion_underway(run.app_name) is not False:
+                return
+            await asyncio.sleep(CASCADE_START_POLL_INTERVAL)
+        logger.info(
+            "ArgoCD application %s has no deletionTimestamp yet after %d hard refresh(es) of user-applications",
+            run.app_name,
+            attempt,
+        )
     run.record(
         type="argocd_app_cascade_start",
         target=run.app_name,

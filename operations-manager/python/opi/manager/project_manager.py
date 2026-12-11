@@ -2328,14 +2328,15 @@ class ProjectManager:
         try:
             argo_connector = create_argo_connector()
 
-            # Refresh user-applications (contains project definitions)
-            await argo_connector.refresh_application("user-applications")
+            # Hard: both refreshes follow our own commits, so HEAD must be resolved again
+            # instead of read from the repo-server cache.
+            await argo_connector.refresh_application("user-applications", hard_refresh=True)
 
             # Refresh the specific deployment application
             app_name = generate_argocd_application_name(project_name, deployment_name)
             if await argo_connector.application_exists(app_name):
                 logger.info(f"Refreshing ArgoCD application: {app_name}")
-                await argo_connector.refresh_application(app_name)
+                await argo_connector.refresh_application(app_name, hard_refresh=True)
         except Exception as e:
             self._end_step(sync_step, str(e))
             raise

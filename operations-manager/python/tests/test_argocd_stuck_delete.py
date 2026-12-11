@@ -32,7 +32,11 @@ from opi.manager.delete_project_manager import (
     ForcedDeletion,
     deletion_progress_window,
 )
-from opi.manager.project.deployment_removal import CASCADE_START_REFRESH_DELAY, CASCADE_START_REFRESHES
+from opi.manager.project.deployment_removal import (
+    CASCADE_START_POLL_INTERVAL,
+    CASCADE_START_POLLS_PER_REFRESH,
+    CASCADE_START_REFRESHES,
+)
 from opi.utils.argocd_tracking import (
     INSTANCE_LABEL,
     LABEL_VALUE_MAX,
@@ -2238,9 +2242,23 @@ class TestConcurrentDeletesLeaveNoOrphans:
             "terminate_operation",
             "wait_for_deletion",
         ]
-        assert sleeps[: CASCADE_START_REFRESHES - 1] == [CASCADE_START_REFRESH_DELAY] * (CASCADE_START_REFRESHES - 1)
+        assert (
+            sleeps[:CASCADE_START_POLLS_PER_REFRESH] == [CASCADE_START_POLL_INTERVAL] * CASCADE_START_POLLS_PER_REFRESH
+        )
         start = next(op for op in results["operations"] if op["type"] == "argocd_app_cascade_start")
         assert (start["target"], start["status"]) == ("mpfm-w3h-pr-310", "timeout")
+
+    @pytest.mark.asyncio
+    async def test_the_cascade_start_stays_within_its_budget(self, sleeps: list[float]) -> None:
+        """Three hard refreshes with a poll window each, then the deletionTimestamp guard of
+        ``_force_delete_stuck_application`` takes over."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+
+        await self._delete(pm, argo, project_store)
+
+        assert calls.count("hard_refresh") == CASCADE_START_REFRESHES
+        assert "refresh" not in calls, "a normal refresh reads the same cached HEAD"
 
     @pytest.mark.asyncio
     async def test_one_hard_refresh_is_enough_once_the_cascade_began(self, sleeps: list[float]) -> None:
@@ -2252,3 +2270,21 @@ class TestConcurrentDeletesLeaveNoOrphans:
 
         assert calls.count("hard_refresh") == 1
         assert "refresh" not in calls, "a normal refresh reads the cache our commit is not in"
+
+    @pytest.mark.asyncio
+    async def test_a_deletiontimestamp_within_the_poll_window_needs_no_second_refresh(
+        self, sleeps: list[float]
+    ) -> None:
+        """On production a render of user-applications takes about 10s, and more in a storm:
+        the cascade begins with the auto-sync after the reconcile, not with the refresh."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+        polls = iter([False, False, False])
+        pm._kubectl_connector.argocd_application_deletion_underway = AsyncMock(
+            side_effect=lambda *_args, **_kwargs: next(polls, True)
+        )
+
+        await self._delete(pm, argo, project_store)
+
+        assert calls.count("hard_refresh") == 1
+        assert sleeps[:3] == [CASCADE_START_POLL_INTERVAL] * 3

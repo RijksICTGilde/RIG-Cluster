@@ -632,7 +632,9 @@ class DeleteProjectManager:
             }
         )
         argo_connector = create_argo_connector()
-        await argo_connector.refresh_application("user-applications")
+        # Hard: this follows our own commit, so HEAD has to be resolved again instead of
+        # read from the revision cache of the repo-server.
+        await argo_connector.refresh_application("user-applications", hard_refresh=True)
 
         # A file that could not be read could not be waited on either, and the directory goes
         # entirely after this, Application file and AppProject together, so it counts as an
@@ -733,7 +735,7 @@ class DeleteProjectManager:
                 # Refresh the root application so the orphaned AppProject and
                 # repository secret are pruned promptly
                 argo_connector = create_argo_connector()
-                await argo_connector.refresh_application("user-applications")
+                await argo_connector.refresh_application("user-applications", hard_refresh=True)
                 return True
             elif expect_folder:
                 # It was supposed to be there. Carrying on would throw the project file away
@@ -958,7 +960,7 @@ class DeleteProjectManager:
                 )
 
             argo_connector = create_argo_connector()
-            refresh_success = await argo_connector.refresh_application("user-applications")
+            refresh_success = await argo_connector.refresh_application("user-applications", hard_refresh=True)
             if refresh_success:
                 deletion_results["operations"].append(
                     {

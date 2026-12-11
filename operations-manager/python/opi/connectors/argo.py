@@ -518,7 +518,12 @@ class ArgoConnector:
         return await self.refresh_application(app_name)
 
     async def refresh_application(self, app_name: str | None = None, hard_refresh: bool = False) -> str | None:
-        """Refresh an application; ``hard_refresh`` also clears the manifest cache and is slower.
+        """Refresh an application; only a ``hard_refresh`` re-resolves HEAD of the tracked repo.
+
+        Pass ``hard_refresh=True`` after a commit of our own to that repo: a normal refresh
+        answers HEAD from the revision cache of the repo-server, which with concurrent commits
+        predates ours. Every other refresh (comparing a status again, waiting for health)
+        stays normal.
 
         Returns the ``reconciledAt`` timestamp on success and ``None`` on failure. Pass that
         value to ``wait_for_application_synced``, which uses it to tell a fresh status from a
@@ -574,10 +579,10 @@ class ArgoConnector:
             return None
 
     async def hard_refresh_application(self, app_name: str | None = None) -> str | None:
-        """A hard refresh, which clears the cache and forces a re-render.
+        """A hard refresh, which re-resolves HEAD and re-renders the manifests.
 
-        Use sparingly: it is resource-intensive and can slow ArgoCD down. The default soft
-        refresh is enough for nearly everything.
+        The form to use after a commit of our own to the repo the application tracks; see
+        ``refresh_application``.
         """
         return await self.refresh_application(app_name, hard_refresh=True)
 

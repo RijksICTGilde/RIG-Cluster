@@ -81,9 +81,13 @@ class ArgoCDSync:
         self._host = host
 
     async def _keep_umbrella_refreshed(self, argo_connector: ArgoConnector, pushed_commit: str | None) -> None:
-        """Poke `user-applications` again for as long as it has not seen our commit.
+        """Hard-refresh `user-applications` again for as long as it has not seen our commit.
 
-        A refresh is no queued command but a flag on the Application: if a reconcile was
+        Every round is a hard refresh: a normal one answers HEAD from the revision cache of
+        the repo-server, which with concurrent commits predates ours, so poking again would
+        hit the same cache (RC-577).
+
+        A refresh is also no queued command but a flag on the Application: if a reconcile was
         already running, it clears the flag when it finishes, while it fetched its revision
         before we pushed. Our change is then missing from it, and until the next reconcile
         (on odcn-production `timeout.reconciliation: 15m`) nothing more happens.
@@ -101,7 +105,7 @@ class ArgoCDSync:
         """
         for attempt in range(1, UMBRELLA_REFRESH_MAX_ATTEMPTS + 1):
             started = time.monotonic()
-            if not await argo_connector.refresh_application("user-applications"):
+            if not await argo_connector.refresh_application("user-applications", hard_refresh=True):
                 logger.warning(
                     "Refresh van user-applications leverde niets op; een volgende ronde probeert het opnieuw"
                 )
@@ -125,7 +129,7 @@ class ArgoCDSync:
             logger.info(
                 f"user-applications staat nog op revisie {', '.join(revisions) or 'onbekend'} in plaats van "
                 f"{pushed_commit}; "
-                "de vorige refresh is verloren gegaan, opnieuw verversen"
+                "de refresh zag een gecachte HEAD of ging op in een eerdere reconcile, opnieuw hard verversen"
             )
             # The refresh above waited for a reconcile itself; came it back at once anyway,
             # then this floor keeps it a loop instead of a storm.
@@ -290,11 +294,11 @@ class ArgoCDSync:
                     poll_interval=1,
                 )
 
-        # Do always refresh THIS application: without a sync that follows our own refresh, a
-        # ``Synced`` proves nothing about the commit we just pushed.
+        # Always refresh; without a sync following our commit, Synced proves nothing.
+        # Hard refresh re-resolves HEAD instead of using the repo-server cache.
         reconciled_at = await _keep_trying(
             f"Failed to refresh ArgoCD project-level application '{app_name}'",
-            lambda: argo_connector.refresh_application(app_name),
+            lambda: argo_connector.refresh_application(app_name, hard_refresh=True),
         )
 
         await self._host._argo_manager.wait_for_application_synced(

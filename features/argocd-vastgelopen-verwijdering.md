@@ -243,14 +243,36 @@ veegde, auto-sync zette terug, en de finalizer ging eraf. Stand na dat weekend: 
 achtergebleven resources in vier namespaces.
 
 Daarom vraagt `_await_cascade_start` (`opi/manager/project/deployment_removal.py`) na de
-commit een **harde** refresh van `user-applications`, en herhaalt die zolang de Application
-geen `deletionTimestamp` heeft: `CASCADE_START_REFRESHES` (5) keer, met
-`CASCADE_START_REFRESH_DELAY` (30s) ertussen. Een harde refresh wist de manifest-cache en
-laat HEAD opnieuw oplossen; op odcn-production kost hij ongeveer 10 seconden rendertijd
-(gemeten `manifests_ms` 9700-10100), dus hij hoort niet in een strakke lus en stopt zodra
-hij gewerkt heeft. Niet hergebruikt is `_keep_umbrella_refreshed` (`argocd_sync.py`): die
-doet een gewone refresh, heeft een venster van zes pogingen met een seconde ertussen, en
-hangt aan `ArgoManager.last_pushed_argo_commit`, die deze verwijderweg niet zet.
+commit een **harde** refresh van `user-applications`. Een harde refresh wist de
+manifest-cache en laat HEAD opnieuw oplossen; op odcn-production kost hij ongeveer 10
+seconden rendertijd (gemeten `manifests_ms` 9700-10100) en in een storm meer, dus hij hoort
+niet in een strakke lus. De cascade begint ook niet met de refresh zelf maar met de
+auto-sync die op de reconcile van de parent volgt, en dus is het wachten erna het goedkope
+deel: na elke harde refresh pollt OPI de `deletionTimestamp` van de eigen Application
+(`CASCADE_START_POLLS_PER_REFRESH` van 12 keer, met `CASCADE_START_POLL_INTERVAL` van 5s, dus
+een venster van 60s) en gaat verder zodra het stempel er staat. Blijft het weg, dan volgt een
+nieuwe harde refresh, tot `CASCADE_START_REFRESHES` (3) keer: ongeveer drie minuten in
+totaal. Daarna is de `deletionTimestamp`-grendel in `_force_delete_stuck_application` het
+vangnet. Een blind wachtvenster na de refresh zou dat budget kleiner maken dan een
+prod-render in een storm, en een delete die daarop afbreekt moet opnieuw.
+`_keep_umbrella_refreshed` (`argocd_sync.py`) hangt aan
+`ArgoManager.last_pushed_argo_commit`, die deze verwijderweg niet zet, dus die bewaker loopt
+hier niet mee.
+
+#### Elke refresh na een eigen commit is hard
+
+De oorzaak is niet beperkt tot verwijderen: de revision cache van de repo-server geldt
+enkele minuten en elke taak die binnen dat venster commit, krijgt van een gewone refresh de
+HEAD van een voorganger terug. Op prod stond `opi_argocd_umbrella_refresh_lost_total` op 124
+in de zeven dagen tot 11 december 2026, allemaal `user-applications` die na een refresh onze
+commit niet zag. Sinds RC-577 vraagt OPI daarom **elke** refresh die op een eigen commit naar
+de gevolgde repo volgt hard: `user-applications` na een commit naar de argo-repo (zowel in
+`_keep_umbrella_refreshed` als op de drie verwijderwegen en in stap 8 van
+`update_image_and_regenerate`) en de child Applications na een commit naar de
+deployments-repo (`rollout.py`, `infrastructure.py` en de projectniveau-wacht). Een refresh
+zonder eigen commit blijft gewoon: de gezondheidswacht in `wait_for_application_synced`
+hertoetst een render die al staat, en een hard refresh zou daar alleen rendertijd kosten. De
+toets `tests/test_hard_refresh_after_own_commit.py` houdt die verdeling vast.
 
 De stilstandmeting van `wait_for_application_deletion` begint pas na die lus te tellen, dus
 de 40 polls meten vanaf dat moment een cascade die echt loopt.
@@ -586,7 +608,7 @@ er OVER is, niet wat er gebeurd lijkt te zijn.
 | `opi/connectors/argo.py` | `wait_for_application_deletion`: de wacht die op de stilstand stopt en niet op de klok |
 | `opi/utils/rendered_kinds.py` | `rendered_kinds` en `rendered_types`: de kinds die de deployments-repo rendert, gedeeld door de veegactie en de sweep |
 | `opi/manager/delete_project_manager.py` | `_terminate_application_operation`, `_inventory_types`, `_force_delete_stuck_application`, `_force_delete_or_await_cascade`, `DELETION_PROGRESS_BUDGET_SECONDS` met `deletion_progress_window()`, en de vier verwijderplekken |
-| `opi/manager/project/deployment_removal.py` | `_await_cascade_start`: de harde refreshes van `user-applications` tot de parent de verwijdering oppakt, met `CASCADE_START_REFRESHES` en `CASCADE_START_REFRESH_DELAY` |
+| `opi/manager/project/deployment_removal.py` | `_await_cascade_start`: de harde refreshes van `user-applications` tot de parent de verwijdering oppakt, met `CASCADE_START_REFRESHES`, `CASCADE_START_POLLS_PER_REFRESH` en `CASCADE_START_POLL_INTERVAL` |
 | `manifests/argocd-application.yaml.jinja` | De syncOptions van een gegenereerde Application |
 | `scripts/argocd_orphan_sweep.py` | De veegactie |
 | `tests/test_argocd_stuck_delete.py` | De volgorde in de verwijderroute, de merktekens zelf, en of de project file het cluster volgt |

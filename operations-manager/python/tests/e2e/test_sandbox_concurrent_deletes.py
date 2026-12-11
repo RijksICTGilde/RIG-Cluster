@@ -1,4 +1,4 @@
-"""RC-576 on the sandbox: three projects deleting the same preview deployment at once.
+"""RC-576 and RC-577 on the sandbox: three projects racing over the same preview deployment.
 
 The incident this measures: five ZAD projects dropped the same PR preview within seconds of
 each other, the parent resolved HEAD from a cache that predated most of those commits, and
@@ -6,14 +6,19 @@ the force route swept resources of Applications whose cascade had never begun. A
 them back and the finalizer then came off, so what was put back stayed as an orphan.
 
 Three projects is the smallest shape that has the concurrency: the commits race in the argo
-repo, which a single project can never do.
+repo, which a single project can never do. The same shape measures the storm of CREATING
+(RC-577): three ``pr-1`` deployments in one window, after which no refresh of
+`user-applications` may have missed its own commit.
 """
 
 from __future__ import annotations
 
 import contextlib
+import datetime
 import logging
 import os
+import re
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
@@ -43,10 +48,77 @@ PREVIEW = "pr-1"
 #: cluster does not serve answers empty rather than failing the measurement.
 PREVIEW_KINDS = ("deployments", "services", "secrets", "configmaps", "ingresses", "serviceaccounts")
 
+#: The OPI counter for a round in which `user-applications` had not compared our commit yet.
+#: It counts a cached HEAD as well as a refresh flag absorbed by a running reconcile, so it
+#: is read as information here and never asserted on.
+LOST_METRIC = "opi_argocd_umbrella_refresh_lost_total"
+
+#: A refresh of the parent that is NOT hard: after a commit of our own that is the defect.
+NORMAL_REFRESH_LINE = "Triggering normal refresh for application: user-applications"
+
+#: What `_keep_umbrella_refreshed` logs when it gives up: the parent never compared our commit.
+UMBRELLA_GAVE_UP_LINE = "refreshes nog op revisie"
+
+#: What `_await_cascade_start` logs when the parent never picked the deletion up.
+CASCADE_GAVE_UP_LINE = "still has no deletionTimestamp"
+
+OPI_NAMESPACE = "rig-system"
+OPI_DEPLOYMENT = "operations-manager"
+
+
+def _opi_pod() -> str:
+    pods = cluster.running_pod_names(OPI_NAMESPACE, OPI_DEPLOYMENT)
+    assert pods, f"no running pod with prefix '{OPI_DEPLOYMENT}' in {OPI_NAMESPACE}"
+    return pods[0]
+
+
+def _opi_port() -> int:
+    """The port OPI itself serves on, read from its deployment instead of pinned here."""
+    deployment = cluster.get_json_strict("get", "deployment", OPI_DEPLOYMENT, "-n", OPI_NAMESPACE)
+    for container in deployment["spec"]["template"]["spec"]["containers"]:
+        if container["name"] in (OPI_DEPLOYMENT, "app"):
+            return int(container["ports"][0]["containerPort"])
+    raise AssertionError(f"no container port on deployment/{OPI_DEPLOYMENT}")
+
+
+def _umbrella_refresh_lost() -> float:
+    """The counter from OPI's own /metrics, over a port-forward past the ingress.
+
+    /metrics demands the scrape token Prometheus also sends, and it is in the cluster.
+    """
+    token = cluster.secret_values(OPI_NAMESPACE, "prometheus-metrics-auth")["token"]
+    with cluster.port_forward(OPI_NAMESPACE, _opi_pod(), _opi_port(), ready_timeout=60.0) as base_url:
+        url = f"{base_url}/metrics"
+        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})  # noqa: S310
+        with urllib.request.urlopen(request, timeout=30.0) as response:  # noqa: S310  (fixed localhost)
+            body = response.read().decode()
+    found = re.search(rf"^{LOST_METRIC}\s+([0-9.e+]+)$", body, re.MULTILINE)
+    return float(found.group(1)) if found else 0.0
+
+
+def _opi_log_since(moment: str) -> str:
+    """Everything OPI logged since ``moment`` (an RFC3339 timestamp)."""
+    result = cluster._run(
+        ["logs", f"deployment/{OPI_DEPLOYMENT}", "-n", OPI_NAMESPACE, f"--since-time={moment}", "--tail=-1"],
+        timeout=120.0,
+    )
+    assert result.returncode == 0, f"reading the OPI log failed: {result.stderr}"
+    return result.stdout
+
+
+def _now() -> str:
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.fixture(scope="module")
+def create_storm() -> dict[str, object]:
+    """What ``three_previews`` measured around the storm of creating, for the test below."""
+    return {}
+
 
 @pytest.fixture(scope="module")
 def three_previews(
-    sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient
+    sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient, create_storm: dict[str, object]
 ) -> Generator[list[tuple[str, str]]]:
     """Three projects, each with a ``pr-1`` deployment cloned from its first one."""
     projects: list[tuple[str, str]] = []
@@ -67,6 +139,8 @@ def three_previews(
         page.close()
 
     try:
+        create_storm["lost_before"] = _umbrella_refresh_lost()
+        create_storm["since"] = _now()
         # Started on all three before any of them is waited out, which is what makes the
         # previews land in one window the way a CI run does.
         tasks = [
@@ -90,11 +164,38 @@ def three_previews(
                 f"the ArgoCD applications of '{name}' did not become Healthy, so a delete would "
                 f"measure a half rollout instead of the race"
             )
+        create_storm["lost_after"] = _umbrella_refresh_lost()
+        create_storm["log"] = _opi_log_since(str(create_storm["since"]))
         yield projects
     finally:
         for name, api_key in projects:
             with contextlib.suppress(Exception):
                 sandbox_api.delete_project_via_api(sandbox_url, name, api_key, verify_ssl=_API_VERIFY_SSL, timeout=600)
+
+
+def test_three_simultaneous_preview_creates_see_their_own_commit(
+    three_previews: list[tuple[str, str]], create_storm: dict[str, object]
+) -> None:
+    """The acceptance of RC-577: three ``pr-1`` deployments in one window, all three rolled out.
+
+    That all three became Synced and Healthy the fixture already demanded. What is left is
+    the cause: every refresh of `user-applications` in that window has to be hard, and the
+    parent has to end up comparing our own commit instead of a cached HEAD.
+
+    ``opi_argocd_umbrella_refresh_lost_total`` is read as information, not as an assertion: it
+    counts BOTH a cached HEAD and a refresh flag that was absorbed by a reconcile already
+    running, and the second one stays by design. What proves the fix is that no round was
+    normal and that the loop converged.
+    """
+    log = str(create_storm["log"])
+    logger.info(
+        "%s during the create storm: %s -> %s",
+        LOST_METRIC,
+        create_storm["lost_before"],
+        create_storm["lost_after"],
+    )
+    assert NORMAL_REFRESH_LINE not in log, "a refresh of user-applications after our own commit was not hard"
+    assert UMBRELLA_GAVE_UP_LINE not in log, "user-applications never compared our own commit within its refresh budget"
 
 
 def _delete_preview(sandbox_url: str, name: str, api_key: str) -> tuple[int, str]:
@@ -143,6 +244,7 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
     orphan. What may never happen is a resource whose Application is gone, or a delete that
     reports success while its Application stands.
     """
+    since = _now()
     with ThreadPoolExecutor(max_workers=len(three_previews)) as pool:
         answers = list(pool.map(lambda entry: _delete_preview(sandbox_url, entry[0], entry[1]), three_previews))
 
@@ -167,6 +269,13 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
     }
     assert not any(orphans.values()), (
         f"resources of a deleted preview are still standing, which is the RC-576 damage: {orphans}"
+    )
+
+    # The parent has to pick the deletion up within the hard refreshes of
+    # _await_cascade_start; beyond that the force route runs on an Application whose cascade
+    # never began, which is the RC-576 damage.
+    assert CASCADE_GAVE_UP_LINE not in _opi_log_since(since), (
+        "the parent did not pick a deletion up within the hard refreshes of user-applications"
     )
 
     for name, (status, reason) in outcomes.items():

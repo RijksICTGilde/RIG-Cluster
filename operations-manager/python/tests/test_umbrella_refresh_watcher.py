@@ -43,11 +43,13 @@ class FakeArgoConnector:
         self._revisions = list(revisions)
         self._shape = shape
         self.refreshes = 0
+        self.hard_refreshes = 0
         self.status_calls = 0
 
     async def refresh_application(self, app_name: str, hard_refresh: bool = False) -> str | None:
         assert app_name == "user-applications"
         self.refreshes += 1
+        self.hard_refreshes += hard_refresh
         return RECONCILED_AT
 
     async def get_application_status(self, app_name: str) -> dict:
@@ -85,6 +87,18 @@ async def test_ververst_opnieuw_tot_de_revisie_de_onze_is(
     assert connector.refreshes == 3
     assert zelf._argo_manager.last_umbrella_revision == "onze-commit"
     assert zelf._argo_manager.last_umbrella_reconciled_at == RECONCILED_AT
+
+
+async def test_every_round_asks_for_a_hard_refresh(
+    sleeps: list[float], make_connector: Callable[[list[str | None]], FakeArgoConnector]
+) -> None:
+    """Een normale refresh lost HEAD op uit de revision cache van de repo-server, waar onze
+    commit nog niet in staat: opnieuw prikken loopt dan tegen dezelfde cache aan (RC-577)."""
+    connector = make_connector(["oude-revisie", "oude-revisie", "onze-commit"])
+
+    await ArgoCDSync(_watcher_self())._keep_umbrella_refreshed(connector, "onze-commit")  # type: ignore[arg-type]
+
+    assert (connector.refreshes, connector.hard_refreshes) == (3, 3)
 
 
 async def test_ververst_niet_opnieuw_als_de_umbrella_al_bij_is(
