@@ -42,6 +42,7 @@ PROVIDERS = (
     ("realm-restapi-extension", "always-clear-session-logout"),
     ("emailSender", "zad-relay"),
     ("authenticator", "zad-idp-reachability"),
+    ("eventsListener", "zad-admin-api-scope"),
 )
 
 #: RC-496. The image production pins can predate it, so these two are only required together.
@@ -52,6 +53,9 @@ MAGIC_LINK_PROVIDERS = (
 
 #: The image production pins can predate the reachability check (features/keycloak-foutmeldingen.md).
 REACHABILITY_PROVIDER = ("authenticator", "zad-idp-reachability")
+
+#: The image production pins can predate the startup repair of kc-admin-api.
+ADMIN_API_SCOPE_PROVIDER = ("eventsListener", "zad-admin-api-scope")
 
 #: Het thema dat de imagebouw uit `images/keycloak-zad/theme/` meeneemt.
 LOGIN_THEMA = "nl-design-system"
@@ -133,6 +137,8 @@ def test_elke_provider_is_geregistreerd(serverinfo: dict[str, Any], spi: str, pr
         pytest.skip("this image predates RC-496 and carries no magic-link providers")
     if (spi, provider_id) == REACHABILITY_PROVIDER and provider_id not in spis.get(spi, {}).get("providers", {}):
         pytest.skip("this image predates the reachability check")
+    if (spi, provider_id) == ADMIN_API_SCOPE_PROVIDER and provider_id not in spis.get(spi, {}).get("providers", {}):
+        pytest.skip("this image predates the startup repair of kc-admin-api")
     assert spi in spis, sorted(spis)
     geregistreerd = spis[spi]["providers"]
     assert provider_id in geregistreerd, (spi, sorted(geregistreerd))
