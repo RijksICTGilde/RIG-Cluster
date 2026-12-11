@@ -173,7 +173,9 @@ finalizer draagt.
    `_force_delete_stuck_application()` eerst de resources zelf. Pas daarna, en alleen als
    dat helemaal gelukt is, gaat de finalizer weg. Welke resources dat zijn leest
    `opi/utils/argocd_tracking.py`, en dat kijkt naar allebei de merktekens die ArgoCD kan
-   zetten (zie hieronder).
+   zetten (zie hieronder). Forceren gebeurt alleen op een Application die een
+   `deletionTimestamp` heeft: zonder dat stempel is de cascade nooit begonnen en is dit
+   wachten, geen vastlopen (zie hieronder).
 
 Heeft die veegactie wel gedraaid maar niet alles meegenomen, dan is de status `partial` en
 blijft de finalizer staan: hij is wat de cascade uitvoert, en dat is dan de enige weg
@@ -209,6 +211,49 @@ parent voor iedereen, en er viel hier langs deze weg toch niets te verwijderen),
 dat komt als fout binnen, met status `unknown_namespace` of `inventory_failed`. Een mislukte
 inventaris leest anders als een lege namespace, en dan meldt de forcering `deleted: 0`
 zonder fout terwijl de resources blijven staan.
+
+### Vastgelopen is: de cascade begon en loopt niet door
+
+Vastgelopen betekent niet dat er een tijd verstreken is, maar dat de verwijdering BEGON en
+geen voortgang meer maakt. Het stempel dat zegt dat ze begon is de `deletionTimestamp` op de
+Application, gelezen uit de apiserver door `argocd_application_deletion_underway`.
+
+Staat dat stempel er niet, dan heeft de parent (`user-applications`) onze commit nog niet
+opgepakt en doet de force-route niets: geen veegactie, geen finalizer-verwijdering, een fout
+in `deletion_results["errors"]` en `application_gone=False`. Daarmee houdt
+`_remove_from_project_file` de deployment in de project file en loopt de taak rood af, zodat
+dezelfde DELETE opnieuw aangevraagd kan worden.
+
+Dat moet zo, want een veegactie op dat moment wordt teruggedraaid. Zolang de Application
+geen `deletionTimestamp` heeft staat zijn auto-sync met `selfHeal: true` nog aan, en die zet
+alles wat de veegactie weghaalt binnen een halve minuut terug. Daarna haalde de oude route
+de finalizer weg, en zonder finalizer is er geen cascade: wat net was teruggezet bleef als
+wees staan. Zodra het stempel er WEL staat slaat ArgoCD auto-sync over ("Skipping auto-sync:
+deletion in progress"), en is een veegactie definitief.
+
+#### Gelijktijdige deletes in meerdere projecten
+
+Dit is de vorm waarin het op 10 december 2026 misging. Het FBS-team zet een PR-preview in
+vijf ZAD-projecten tegelijk en verwijdert ze ook tegelijk, dus vijf OPI-taken committen
+binnen enkele seconden naar de argo-repo. Een gewone refresh laat ArgoCD HEAD oplossen uit
+een cache die op de commit van de eerste taak staat: de parent verwijdert alleen die ene
+Application, meldt "Synced", en de vier andere krijgen nooit een `deletionTimestamp`. De
+wacht van 40 polls liep leeg op een Application die niemand had aangeraakt, de force-route
+veegde, auto-sync zette terug, en de finalizer ging eraf. Stand na dat weekend: 395
+achtergebleven resources in vier namespaces.
+
+Daarom vraagt `_await_cascade_start` (`opi/manager/project/deployment_removal.py`) na de
+commit een **harde** refresh van `user-applications`, en herhaalt die zolang de Application
+geen `deletionTimestamp` heeft: `CASCADE_START_REFRESHES` (5) keer, met
+`CASCADE_START_REFRESH_DELAY` (30s) ertussen. Een harde refresh wist de manifest-cache en
+laat HEAD opnieuw oplossen; op odcn-production kost hij ongeveer 10 seconden rendertijd
+(gemeten `manifests_ms` 9700-10100), dus hij hoort niet in een strakke lus en stopt zodra
+hij gewerkt heeft. Niet hergebruikt is `_keep_umbrella_refreshed` (`argocd_sync.py`): die
+doet een gewone refresh, heeft een venster van zes pogingen met een seconde ertussen, en
+hangt aan `ArgoManager.last_pushed_argo_commit`, die deze verwijderweg niet zet.
+
+De stilstandmeting van `wait_for_application_deletion` begint pas na die lus te tellen, dus
+de 40 polls meten vanaf dat moment een cascade die echt loopt.
 
 ### De project file volgt het cluster
 
@@ -537,10 +582,11 @@ er OVER is, niet wat er gebeurd lijkt te zijn.
 | Bestand | Wat het doet |
 |---|---|
 | `opi/utils/argocd_tracking.py` | Welke Application een resource bezit, via allebei de merktekens; `may_be_cut_from` voor de labelwaarde die twee namen kan zijn |
-| `opi/connectors/kubectl.py` | `terminate_argocd_application_operation`, `get_argocd_application`, `argocd_application_deletion_progress`, `argocd_application_resource_types`, `get_argocd_application_destination_namespace`, `list_namespaced_resource_types`, `list_namespaced_kinds`, `list_tracked_resources` (met `own_types`), `types_named_in_kubectl_error`, `types_forbidden_in_kubectl_error`, `delete_tracked_resources`, `list_argocd_applications` |
+| `opi/connectors/kubectl.py` | `terminate_argocd_application_operation`, `get_argocd_application`, `argocd_application_deletion_underway`, `argocd_application_deletion_progress`, `argocd_application_resource_types`, `get_argocd_application_destination_namespace`, `list_namespaced_resource_types`, `list_namespaced_kinds`, `list_tracked_resources` (met `own_types`), `types_named_in_kubectl_error`, `types_forbidden_in_kubectl_error`, `delete_tracked_resources`, `list_argocd_applications` |
 | `opi/connectors/argo.py` | `wait_for_application_deletion`: de wacht die op de stilstand stopt en niet op de klok |
 | `opi/utils/rendered_kinds.py` | `rendered_kinds` en `rendered_types`: de kinds die de deployments-repo rendert, gedeeld door de veegactie en de sweep |
 | `opi/manager/delete_project_manager.py` | `_terminate_application_operation`, `_inventory_types`, `_force_delete_stuck_application`, `_force_delete_or_await_cascade`, `DELETION_PROGRESS_BUDGET_SECONDS` met `deletion_progress_window()`, en de vier verwijderplekken |
+| `opi/manager/project/deployment_removal.py` | `_await_cascade_start`: de harde refreshes van `user-applications` tot de parent de verwijdering oppakt, met `CASCADE_START_REFRESHES` en `CASCADE_START_REFRESH_DELAY` |
 | `manifests/argocd-application.yaml.jinja` | De syncOptions van een gegenereerde Application |
 | `scripts/argocd_orphan_sweep.py` | De veegactie |
 | `tests/test_argocd_stuck_delete.py` | De volgorde in de verwijderroute, de merktekens zelf, en of de project file het cluster volgt |

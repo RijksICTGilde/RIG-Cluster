@@ -270,6 +270,20 @@ class DeleteProjectManager:
         kubectl = self.project_manager._kubectl_connector
         swept_partially = False
 
+        if await kubectl.argocd_application_deletion_underway(app_name) is False:
+            deletion_results["operations"].append(
+                {
+                    "type": "argocd_app_tracked_resource_deletion",
+                    "target": app_name,
+                    "status": "deletion_not_started",
+                }
+            )
+            deletion_results["errors"].append(
+                f"De verwijdering van '{app_name}' is nog niet opgepakt door de parent; "
+                "de resources worden met rust gelaten omdat auto-sync ze zou terugzetten"
+            )
+            return ForcedDeletion(finalizer_removed=False, swept_partially=False)
+
         destination = await kubectl.get_argocd_application_destination_namespace(app_name)
         if destination is None:
             deletion_results["operations"].append(

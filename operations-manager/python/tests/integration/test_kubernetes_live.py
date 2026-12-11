@@ -758,6 +758,42 @@ async def test_argocd_application_deletion_progress_is_none_for_an_application_t
     assert await connector.argocd_application_deletion_progress(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
 
 
+async def test_argocd_application_deletion_underway_follows_the_deletiontimestamp(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    """RC-576: the force routes ask this before sweeping, so it must read the real CR, not a
+    cache of it."""
+    namespace, _ = namespaces
+    name = f"{PREFIX}-underway"
+    kubectl.apply(application_manifest(name, namespace, finalizers=(HOLD_FINALIZER,)))
+
+    try:
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is False
+
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--wait=false")
+
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is True
+    finally:
+        kubectl.run(
+            "patch",
+            "application",
+            name,
+            "-n",
+            ARGO_NAMESPACE,
+            "--type",
+            "merge",
+            "-p",
+            '{"metadata":{"finalizers":[]}}',
+        )
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--ignore-not-found=true")
+
+
+async def test_argocd_application_deletion_underway_is_none_for_an_application_that_is_gone(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.argocd_application_deletion_underway(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
+
+
 # ==================== de opruimveger ====================
 
 

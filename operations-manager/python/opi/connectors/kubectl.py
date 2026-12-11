@@ -154,6 +154,11 @@ def _event_last_seen(event: dict[str, Any]) -> str:
     )
 
 
+def _deletion_underway(resource: dict[str, Any]) -> bool:
+    """Whether the cascade of this object has started: it carries a deletionTimestamp."""
+    return bool((resource.get("metadata") or {}).get("deletionTimestamp"))
+
+
 class KubectlConnector:
     _instance = None
     is_connected = False
@@ -724,6 +729,17 @@ class KubectlConnector:
             return None
         return application if isinstance(application, dict) else None
 
+    async def argocd_application_deletion_underway(self, app_name: str, namespace: str | None = None) -> bool | None:
+        """Whether the cascade of an ArgoCD Application has started.
+
+        ``None`` when the Application is absent or could not be read, which is not the same
+        answer as False: see ``get_argocd_application``.
+        """
+        application = await self.get_argocd_application(app_name, namespace)
+        if application is None:
+            return None
+        return _deletion_underway(application)
+
     async def argocd_application_deletion_progress(
         self, app_name: str, namespace: str | None = None, resource_types: list[str] | None = None
     ) -> tuple[bool, int, bool] | None:
@@ -754,8 +770,7 @@ class KubectlConnector:
         if application is None:
             return None
 
-        metadata = application.get("metadata") or {}
-        underway = bool(metadata.get("deletionTimestamp"))
+        underway = _deletion_underway(application)
         destination = ((application.get("spec") or {}).get("destination") or {}).get("namespace")
         if not destination:
             logger.debug(

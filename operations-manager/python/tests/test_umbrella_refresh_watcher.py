@@ -72,20 +72,6 @@ def _watcher_self() -> SimpleNamespace:
     return SimpleNamespace(_argo_manager=SimpleNamespace(last_umbrella_revision=None, last_umbrella_reconciled_at=None))
 
 
-@pytest.fixture
-def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Captures sleep durations without actually waiting."""
-    opgevangen: list[float] = []
-    echte_sleep = asyncio.sleep
-
-    async def _fake_sleep(delay: float, *args, **kwargs):
-        opgevangen.append(delay)
-        return await echte_sleep(0)
-
-    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
-    return opgevangen
-
-
 async def test_ververst_opnieuw_tot_de_revisie_de_onze_is(
     sleeps: list[float], make_connector: Callable[[list[str | None]], FakeArgoConnector]
 ) -> None:
