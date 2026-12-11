@@ -25,7 +25,7 @@ CLUSTER="${KIND_CLUSTER_NAME:-rig-sandbox}"
 REG_NAME="${KIND_REGISTRY_NAME:-kind-registry}"
 REG_PORT="${KIND_REGISTRY_PORT:-5001}"
 # renovate: datasource=docker depName=registry
-REG_IMAGE="${KIND_REGISTRY_IMAGE:-registry:2.8.3}"
+REG_IMAGE="${KIND_REGISTRY_IMAGE:-registry:3.1.3}"
 
 while [ $# -gt 0 ]; do
     case "$1" in
