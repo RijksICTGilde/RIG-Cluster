@@ -12,7 +12,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/rules/0/host
-        value: vault.rijksapps.nl
+        value: vault.rijksapp.nl
       # Per sleutel, niet als hele map: een add op /metadata/annotations overschrijft die
       # map en gooit de annotaties van de base weg, onzichtbaar in de render.
       - op: add
@@ -40,7 +40,7 @@ patches:
         path: /spec/tls
         value:
           - hosts:
-              - vault.rijksapps.nl
+              - vault.rijksapp.nl
             secretName: openbao-rijksapps-tls
   - target:
       kind: Deployment
@@ -48,7 +48,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/template/spec/containers/0/env/5/value
-        value: https://vault.rijksapps.nl
+        value: https://vault.rijksapp.nl
   # Het portaal waar de inlogstap naar verwijst als iemand zonder project binnenkomt.
   - target:
       kind: Deployment
@@ -56,7 +56,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/template/spec/containers/0/env/3/value
-        value: https://zad.rijksapps.nl
+        value: https://zad.rijksapp.nl
   # De issuer die OpenShift in een serviceaccount-token zet, voor de zelf-initialisatie en
   # voor de bootstrap-stap. Kind schrijft er .cluster.local achter, en een JWT-mount weigert
   # op een string die niet exact klopt. Op naam en niet op index: de env-lijst van deze twee
