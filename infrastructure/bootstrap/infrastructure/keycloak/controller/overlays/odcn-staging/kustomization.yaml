@@ -75,3 +75,4 @@ patches:
 images:
   - name: ghcr.io/rijksictgilde/zad/keycloak-zad
     newName: rcr.rijksapps.nl/ghcr-rig/rijksictgilde/zad/keycloak-zad
+    newTag: "2026.12.08.1211-56e0ca3d"
