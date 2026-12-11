@@ -1,9 +1,10 @@
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {# Zonder het token. De toestand van de proxy komt apart, zie web.py. #}
 <c-card outline padding="lg">
     <c-stack gap="md">
         {# De NLDD-naam letterlijk: een icoon in een sjabloon gaat niet langs de
            ROOS->NLDD-tabel en zou stil leeg renderen. #}
-        <c-section-head title="Eigen container registries" icon="globe-rack-server" />
+        <c-section-head title="Eigen container registries" icon="globe-rack-server">{{ service_help_button(section.help_template, 'Eigen container registries') }}</c-section-head>
         <c-paragraph size="sm">De private registries waaruit dit project images haalt.</c-paragraph>
 
         {% for registry in section.context.registries %}

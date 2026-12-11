@@ -637,6 +637,8 @@ class DetailPageSection:
     template: str
     #: Data the template reads, exposed to the include as ``section.context``.
     context: dict[str, Any] = field(default_factory=dict)
+    #: The help of the service that contributed it; ``collect_detail_page_sections`` fills it.
+    help_template: str | None = None
 
 
 @dataclass

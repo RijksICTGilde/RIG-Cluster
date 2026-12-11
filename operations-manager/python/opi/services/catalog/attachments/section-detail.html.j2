@@ -20,6 +20,7 @@
    Dezelfde gegevens uit dezelfde ``section.context``, dezelfde teksten, dezelfde knoppen
    met dezelfde aanroepen. De klassen config-item / config-code / copy-btn en de id
    attachments-section blijven letterlijk staan waar ze gedrag dragen. #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {% set ctx = section.context %}
 <div id="attachments-section">
 <c-card outline padding="lg">
@@ -27,11 +28,12 @@
         {% if ctx.can_edit %}
             {% set bijlagen_bewerken = "openEditModal('modal-edit-attachments', 'Bijlagen')" %}
             <c-section-head title="Bijlagen">
+                {{ service_help_button(section.help_template, 'Bijlagen') }}
                 <c-button type="secondary" size="sm" label="Toevoegen" show-icon="before" icon="plus"
                           @click="{{ bijlagen_bewerken }}" />
             </c-section-head>
         {% else %}
-            <c-section-head title="Bijlagen" icon="paperclip" />
+            <c-section-head title="Bijlagen" icon="paperclip">{{ service_help_button(section.help_template, 'Bijlagen') }}</c-section-head>
         {% endif %}
         <c-paragraph size="sm">Geuploade bestanden (bijvoorbeeld certificaten) die je per component als bestand of als env-var kunt koppelen.</c-paragraph>
 

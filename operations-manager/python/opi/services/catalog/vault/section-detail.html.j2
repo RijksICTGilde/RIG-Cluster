@@ -7,6 +7,7 @@
 
    Hier staan geen sleutels en geen waarden. OPI heeft geen leesrecht op de inhoud van de
    vault, en dat is het hele punt van de dienst (features/vault.md). #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {% set ctx = section.context %}
 <nldd-card outline>
     <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
@@ -15,6 +16,7 @@
             <h3>Vault</h3>
             <span slot="supporting-text">De secrets van dit project</span>
         </nldd-title>
+        {{ service_help_button(section.help_template, 'Vault') }}
     </nldd-container>
     <nldd-container padding="16" layout="column" gap="12">
         <nldd-rich-text>

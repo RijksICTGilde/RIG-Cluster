@@ -322,7 +322,9 @@ def collect_detail_page_sections(project_data: dict, can: Callable[[Action], boo
     payload = ProjectPageContext(project_data=project_data, can=can)
     sections: list[DetailPageSection] = []
     for service in listeners(UIEvent.PROJECT_SECTIONS, project_data):
-        sections.extend(service.handle_ui(UIEvent.PROJECT_SECTIONS, payload))
+        for section in service.handle_ui(UIEvent.PROJECT_SECTIONS, payload):
+            section.help_template = section.help_template or service.definition.help_template
+            sections.append(section)
     return sections
 
 

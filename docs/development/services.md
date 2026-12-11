@@ -919,6 +919,9 @@ happened to the Keycloak realm block when RC-5 relocated the realms into the ser
   it as `<svc>/<file>` -- the catalog directory is on the Jinja search path (see
   `opi/http/render/templates_lotc.py`). The include gets the `DetailPageSection` as `section`, so the
   template reads its data from `section.context`.
+- `section.help_template` is the service's own `help_template`, filled by the collector. Put
+  `service_help_button(section.help_template, "<title>")` from `widgets/_macros.html.j2` in the
+  head of the block, so the question mark from `/services` is there too.
 
 ### Which of the two section events
 
