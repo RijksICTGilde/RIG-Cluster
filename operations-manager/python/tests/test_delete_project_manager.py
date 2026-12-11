@@ -356,7 +356,7 @@ class TestDeleteProjectArgocdFolder:
 
         gitops_connector = await mock_pm.get_argo_workspace()
         gitops_connector.mutate_and_push.assert_awaited()
-        mock_argo.refresh_application.assert_called_once_with("user-applications")
+        mock_argo.refresh_application.assert_called_once_with("user-applications", hard_refresh=True)
 
         folder_ops = [op for op in deletion_results["operations"] if op["type"] == "project_argocd_folder_deletion"]
         assert len(folder_ops) == 1

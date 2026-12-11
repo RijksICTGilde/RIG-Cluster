@@ -12,5 +12,11 @@ spec:
     targetPort: 8000
     protocol: TCP
     name: http
+  # Event socket for pod restarts when keys change. Only OpenBao pods allowed (NetworkPolicy).
+  # Port must match EVENT_SOCKET_PORT in opi/services/catalog/vault/events.py.
+  - port: 8002
+    targetPort: 8002
+    protocol: TCP
+    name: events
   selector:
     app: operations-manager

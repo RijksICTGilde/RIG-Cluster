@@ -178,6 +178,41 @@ dus de init container is de enige plek die hem kan weigeren: een naam met iets a
 letters, cijfers, `_`, `.` of `-`, of een naam die met `.` of `-` begint, wordt overgeslagen
 met een regel in de log. Zo kan geen naam uit de map stappen of `kubernetes.io` raken.
 
+### Een opgeslagen sleutel herstart de pods vanzelf
+
+Een pod leest zijn sleutels bij het starten, dus een sleutel die daarna wordt opgeslagen zou
+pas bij een volgende herstart aankomen. Daarom meldt OpenBao elke schrijfactie zelf: naast
+het device dat naar de log schrijft staat een tweede audit device
+(`audit "socket" "opi-events"` in `config.hcl`) dat zijn regels naar de
+event-socket van OPI schrijft. OPI vertaalt zo'n regel en herstart wat hem raakt
+(`features/inkomende-events.md`):
+
+- een wijziging in `alle-deployments` raakt elke deployment van het project op dit cluster,
+  en daarin alleen de componenten die de vault hebben aangevinkt;
+- een wijziging in het secret van een deployment raakt alleen die deployment;
+- meerdere wijzigingen kort achter elkaar worden samengevoegd tot EEN herstart, dus wie drie
+  sleutels opslaat krijgt niet drie rollende uitrollen;
+- een deployment met de markering `productie` blijft staan. Schrijven in de vault mag een
+  developer op elke deployment, maar een productie-deployment herstarten is `ops` plus een
+  step-up (`deployment.restart` in de rollenmatrix), en een automatische herstart zou die
+  hogere actie aan de lagere rol geven. Op productie is de knop "Deployment herstarten" de weg.
+
+Alleen het pad, de namespace en de operatie van een auditregel worden gebruikt. Een leesactie,
+een mislukte schrijfactie en de schrijfacties van OPI zelf (dat zet de twee lege secrets klaar)
+geven geen herstart. De handler staat in `opi/services/catalog/vault/events.py`.
+
+**Een uitval van OPI blokkeert de vault niet.** OpenBao weigert een verzoek pas als GEEN
+enkel audit device kan schrijven, en het stdout-device lukt altijd; een opslag kost dan
+hooguit de `write_timeout` van het socket-device extra. Ook starten kan zonder OPI: het
+socket-device staat op `skip_test`, zodat OpenBao bij het aanmaken geen proefregel naar OPI
+stuurt (zonder die optie bleef de vault in standby tot OPI er was). Komt OPI terug, dan
+verbindt het device bij de volgende regel vanzelf opnieuw. Wat in de tussentijd werd
+opgeslagen, geeft geen herstart; de knop "Deployment herstarten" is wat je dan hebt.
+
+De guard op die socket is een NetworkPolicy op OPI die alleen de pods van OpenBao toelaat: een
+audit device heeft geen token om zich mee te legitimeren. Wie die poort bereikt, kan een
+herstart laten gebeuren, nooit een schrijfactie.
+
 ### `/run/secrets`, net als bij Docker en Compose
 
 `/run/secrets/<SLEUTEL>` is de plek waar Docker en Compose een secret neerzetten. Een
@@ -470,4 +505,5 @@ zetten. Aanzetten op een cluster gaat in één draaiboek,
 | de manager | `opi/manager/vault_manager.py` |
 | de init container | `operations-manager/python/manifests/init-vault.yaml.jinja` |
 | het component | `infrastructure/bootstrap/infrastructure/openbao/` |
+| de event source | `opi/services/catalog/vault/events.py` |
 | het draaiboek | `docs/operations/openbao.md` |

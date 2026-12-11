@@ -754,6 +754,13 @@ class Settings(BaseSettings):
     SLEEP_MODE_WAKING_TIMEOUT_MINUTES: int = 10  # revert a stuck `waking` back to `awake`
     SLEEP_MODE_WAKER_IMAGE: str = Field(default_factory=lambda: platform_image("zad-waker"))
 
+    # Incoming events: another system reports a change and a service translates it into
+    # restarts (features/inkomende-events.md). The window merges the events for one
+    # deployment into one restart. A few seconds: it has to cover a person saving several
+    # keys in a row, and every second of it is a second longer before the pods carry the
+    # new value.
+    INCOMING_EVENT_WINDOW_SECONDS: float = 5.0
+
     # Ephemeral database console (on-request, auto-expiring web DB client).
     # OPI applies/removes these directly (outside git/ArgoCD); a reaper enforces
     # the TTL and a per-pod activeDeadlineSeconds is the hard backstop.

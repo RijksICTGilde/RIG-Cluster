@@ -17,6 +17,7 @@ from opi.api.auth_routes import auth_router
 from opi.api.backup_router import backup_router
 from opi.api.federation_router import federation_router
 from opi.api.image_router import image_router, push_image
+from opi.api.internal_events_router import internal_events_router
 from opi.api.invite_routes import invite_router
 from opi.api.logs_router import logs_router
 from opi.api.logs_websocket_router import logs_websocket_router
@@ -334,6 +335,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
         logger.error("Failed to start the image-pull observer: %s", e)
 
+    # Open the socket way in for every event source that declares a port. The HTTP way in
+    # needs nothing started: it is a router.
+    try:
+        from opi.services.incoming_events.listener import start_socket_listeners
+        from opi.services.incoming_events.runner import incoming_events
+
+        app.state.event_socket_listeners = await start_socket_listeners(incoming_events())
+    except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+        logger.error("Failed to start the event socket listeners: %s", e)
+
     # Start the sleep-mode sweeper if enabled
     if settings.SLEEP_MODE_SCHEDULER_ENABLED:
         try:
@@ -393,6 +404,13 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     image_pull_observer = getattr(app.state, "image_pull_observer", None)
     if image_pull_observer is not None:
         await image_pull_observer.stop()
+
+    # Stop the socket way in of the event sources, and drop what is still in its window
+    for listener in getattr(app.state, "event_socket_listeners", []):
+        await listener.stop()
+    from opi.services.incoming_events.runner import incoming_events
+
+    await incoming_events().stop()
 
     # Stop sleep-mode sweeper
     sleep_mode_scheduler = getattr(app.state, "sleep_mode_scheduler", None)
@@ -796,6 +814,7 @@ def create_app() -> FastAPI:
     app.include_router(federation_router, include_in_schema=True)  # Federation peers/health
     app.include_router(admin_router, include_in_schema=True)  # Admin cleanup/reconciliation API
     app.include_router(step_up_api_router, include_in_schema=True)  # Step-up state of a bearer token
+    app.include_router(internal_events_router, include_in_schema=False)  # Incoming events from the platform
     app.include_router(prometheus_router, include_in_schema=False)  # Prometheus /metrics scrape endpoint
     app.include_router(invite_router, include_in_schema=False)  # Exclude from OpenAPI docs (public invite flow)
     app.include_router(web_router, include_in_schema=False)  # Exclude from OpenAPI docs

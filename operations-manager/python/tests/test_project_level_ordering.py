@@ -315,7 +315,7 @@ class TestDeGrendelZelf:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
         kwargs = manager._argo_manager.wait_for_application_synced.await_args.kwargs
         assert kwargs["app_name"] == PROJECT_APP
         assert kwargs["refreshed_after"] == "2026-09-25T09:32:17Z"
@@ -328,7 +328,7 @@ class TestDeGrendelZelf:
         connector = AsyncMock()
         connector.login = AsyncMock(return_value=True)
 
-        async def _refresh(app_name: str) -> str:
+        async def _refresh(app_name: str, hard_refresh: bool = False) -> str:
             sporen.append(f"refresh:{app_name}")
             return "2026-09-25T09:32:17Z"
 
@@ -770,7 +770,7 @@ class TestDeGrendelOverslaan:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
         manager._argo_manager.wait_for_application_synced.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -779,7 +779,7 @@ class TestDeGrendelOverslaan:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -800,7 +800,7 @@ class TestDeGrendelOverslaan:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
 
     @pytest.mark.asyncio
     async def test_zonder_connector_van_de_projectniveau_repo_loopt_de_grendel(self, monkeypatch: Any) -> None:
@@ -810,7 +810,7 @@ class TestDeGrendelOverslaan:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -832,7 +832,7 @@ class TestDeGrendelOverslaan:
 
         await manager.wait_for_project_level_application(PROJECT_APP)
 
-        connector.refresh_application.assert_awaited_once_with(PROJECT_APP)
+        connector.refresh_application.assert_awaited_once_with(PROJECT_APP, hard_refresh=True)
         manager._argo_manager.wait_for_application_synced.assert_awaited_once()
 
     def test_een_verse_manager_gaat_ervan_uit_dat_het_projectniveau_veranderde(self) -> None:

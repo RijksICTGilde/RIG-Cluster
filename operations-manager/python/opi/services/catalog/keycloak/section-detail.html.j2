@@ -1,3 +1,4 @@
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {# Het blok dat de dienst Keycloak op de projectpagina levert: het realm met zijn
    admin-console, gebruikersnaam, wachtwoord en de gedeelde OTP. Sinds RC-101 staat het op
    het tabblad Toegang.
@@ -40,7 +41,7 @@
 {% set console_openen = "window.open(this.dataset.url, '_blank')" %}
 <c-card outline padding="lg">
     <c-stack gap="md">
-        <c-section-head title="Keycloak" icon="shield-check-mark" />
+        <c-section-head title="Keycloak" icon="shield-check-mark">{{ service_help_button(section.help_template, 'Keycloak') }}</c-section-head>
         <c-paragraph size="sm">Keycloak realm configuratie en admin toegang</c-paragraph>
 
         {% for kc_config in section.context.realms %}

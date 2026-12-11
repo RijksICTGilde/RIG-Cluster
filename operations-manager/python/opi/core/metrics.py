@@ -85,7 +85,7 @@ rollout_phase_seconds = Histogram(
 
 umbrella_refresh_lost_total = Counter(
     "opi_argocd_umbrella_refresh_lost_total",
-    "Refreshes van user-applications die opgingen in een reconcile van voor onze commit",
+    "Refreshes van user-applications die onze commit niet zagen: gecachte HEAD of een reconcile van voor onze commit",
 )
 
 #: The task type the phases of the current task are labeled with. Set by the task worker;

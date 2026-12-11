@@ -231,6 +231,21 @@ async def test_namespace_exists_and_namespace_absent_answer_the_same_question(
     assert await connector.namespace_absent(f"{PREFIX}-nergens") is True
 
 
+async def test_review_token_reads_the_service_account_behind_a_real_token(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    namespace, _ = namespaces
+    account = f"{PREFIX}-sa"
+    kubectl.ok("create", "serviceaccount", account, "-n", namespace)
+    token = kubectl.ok("create", "token", account, "-n", namespace)
+
+    assert await connector.review_token(token) == f"system:serviceaccount:{namespace}:{account}"
+
+
+async def test_review_token_is_none_for_a_token_the_cluster_does_not_recognize(connector: KubectlConnector) -> None:
+    assert await connector.review_token("dit-is-geen-geldig-token") is None
+
+
 async def test_get_namespace_labels_map_reads_the_labels_of_every_namespace(
     connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
 ) -> None:
@@ -741,6 +756,42 @@ async def test_argocd_application_deletion_progress_is_none_for_an_application_t
     connector: KubectlConnector,
 ) -> None:
     assert await connector.argocd_application_deletion_progress(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
+
+
+async def test_argocd_application_deletion_underway_follows_the_deletiontimestamp(
+    connector: KubectlConnector, kubectl: Kubectl, namespaces: tuple[str, str]
+) -> None:
+    """RC-576: the force routes ask this before sweeping, so it must read the real CR, not a
+    cache of it."""
+    namespace, _ = namespaces
+    name = f"{PREFIX}-underway"
+    kubectl.apply(application_manifest(name, namespace, finalizers=(HOLD_FINALIZER,)))
+
+    try:
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is False
+
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--wait=false")
+
+        assert await connector.argocd_application_deletion_underway(name, ARGO_NAMESPACE) is True
+    finally:
+        kubectl.run(
+            "patch",
+            "application",
+            name,
+            "-n",
+            ARGO_NAMESPACE,
+            "--type",
+            "merge",
+            "-p",
+            '{"metadata":{"finalizers":[]}}',
+        )
+        kubectl.run("delete", "application", name, "-n", ARGO_NAMESPACE, "--ignore-not-found=true")
+
+
+async def test_argocd_application_deletion_underway_is_none_for_an_application_that_is_gone(
+    connector: KubectlConnector,
+) -> None:
+    assert await connector.argocd_application_deletion_underway(f"{PREFIX}-absent", ARGO_NAMESPACE) is None
 
 
 # ==================== de opruimveger ====================

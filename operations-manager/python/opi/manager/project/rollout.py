@@ -427,7 +427,8 @@ class DeploymentRollout:
         on_poll = _on_poll if app_subtask else None
 
         try:
-            reconciled_at = await round_.argo_connector.refresh_application(app_name)
+            # Hard: this follows our commit of the manifests, so HEAD has to be resolved again.
+            reconciled_at = await round_.argo_connector.refresh_application(app_name, hard_refresh=True)
             await self._prove_render(round_, app_name, reconciled_at)
 
             if not round_.wait_for_healthy:

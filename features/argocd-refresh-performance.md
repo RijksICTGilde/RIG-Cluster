@@ -83,8 +83,20 @@ De verloren-refresh-detectie is gebleven en is te meten: `opi_argocd_umbrella_re
 telt elke ronde waarin `user-applications` nog op een oudere revisie stond dan de onze, en de
 fase `argo_umbrella` van [rollout-metingen](./rollout-metingen.md) zegt wat de wacht erop kostte.
 
+De teller stijgt ook als elke refresh hard is: hij telt net zo goed de vlag die opgaat in
+een reconcile die zijn revisie al had opgehaald. Gemeten op de sandbox, 11 december 2026:
+drie keer in een aanmaakstorm van drie projecten, terwijl alle refreshes hard waren en de
+bewaker in elke taak op zijn eigen commit uitkwam. Hij meet dus "nog niet bij", niet "nog
+een gewone refresh".
+
 `user-applications` is een multi-source Application; ArgoCD zet de vergeleken revisie in
 `status.sync.revisions` (niet in `revision`). De bewaker leest daarom beide velden (RC-500).
+
+Sinds RC-577 is elke ronde van de bewaker een **harde** refresh (`refresh=hard` in plaats van
+`refresh=normal`): alleen die lost HEAD opnieuw op, en een gewone refresh las dezelfde
+gecachte HEAD waarmee de vorige ronde al niets opleverde. De verdeling hard/gewoon per
+aanroep staat in
+[argocd-vastgelopen-verwijdering.md](./argocd-vastgelopen-verwijdering.md).
 
 De ondergrens tussen twee refreshes is van 5 naar 1 seconde gegaan. De refresh zelf blijft
 hangen tot een reconcile klaar is, dus die grens is er alleen voor het geval de call meteen

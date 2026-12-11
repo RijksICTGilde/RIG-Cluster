@@ -23,6 +23,7 @@ from opi.http.rate_limiter import (
 )
 from opi.middleware.audit import queue_audit_rows
 from opi.services.catalog.attachments.catalog_model import MAX_ATTACHMENT_BYTES
+from opi.services.incoming_events.declaration import MAX_MESSAGE_BYTES
 from opi.utils.uploads import SLOT_HELD_IN_SCOPE, upload_slot
 
 if TYPE_CHECKING:
@@ -39,6 +40,9 @@ ATTACHMENT_PATH_SEGMENT = "/attachments"
 
 #: The path segment of the image push (``/api/v1/projects/{project}/images/push``).
 IMAGE_PUSH_PATH_SEGMENT = "/images/push"
+
+#: The path prefix of an incoming event (``/api/internal/events/{source}``).
+INCOMING_EVENT_PATH_SEGMENT = "/api/internal/events/"
 
 _METHODS_WITH_BODY = frozenset({"POST", "PUT", "PATCH"})
 
@@ -64,6 +68,8 @@ def body_limit_for(path: str) -> int | None:
         return attachment_body_limit()
     if path.endswith(IMAGE_PUSH_PATH_SEGMENT):
         return image_push_body_limit()
+    if path.startswith(INCOMING_EVENT_PATH_SEGMENT):
+        return MAX_MESSAGE_BYTES
     return None
 
 

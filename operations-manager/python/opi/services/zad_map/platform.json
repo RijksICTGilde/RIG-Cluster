@@ -20,7 +20,7 @@
     {
      "name": "kubectl",
      "file": "opi/connectors/kubectl.py",
-     "uses": 46
+     "uses": 47
     }
    ],
    "services": [
@@ -674,8 +674,8 @@
    "layer": "zad",
    "what": "Een kluis per project: het team bewaart er zijn eigen secrets.",
    "clusters": {
-    "odcn": "uit",
-    "odcn-staging": "uit",
+    "odcn": "aan",
+    "odcn-staging": "aan",
     "sandboxed-local": "aan"
    },
    "connectors": [],

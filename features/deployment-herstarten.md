@@ -57,8 +57,9 @@ vervangen.
 ## Hoe het loopt
 
 - `restart_deployment` in `opi/services/deployment_restart.py` is de operatie. Hij staat
-  buiten de dienstencatalogus, want hij hoort bij geen enkele dienst en een inkomende
-  gebeurtenis kan hem later net zo goed aanroepen. Zonder `components` herstart hij alle
+  buiten de dienstencatalogus, want hij hoort bij geen enkele dienst: een inkomend event
+  van een ander systeem roept hem net zo goed aan
+  ([inkomende-events.md](inkomende-events.md)). Zonder `components` herstart hij alle
   componenten van de deployment.
 - Hij leest het aantal replicas uit het cluster (`get_deployment_status`) en niet uit het
   projectbestand: dat is wat zegt of er iets te herstarten valt, wat het component ook op

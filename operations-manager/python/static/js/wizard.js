@@ -529,26 +529,20 @@ function initServiceCards(grid) {
 }
 
 /* ========================================================================
- * Service help modal
+ * Service help sheet
+ *
+ * #service-help-modal is een <nldd-sheet> (widgets/service_help_modal.html.j2): een
+ * native <dialog> die open en dicht gaat met show() en hide(). Waas, Escape, klik ernaast,
+ * focus binnen het paneel en terug naar de knop na het sluiten doet de sheet zelf.
  * ======================================================================== */
 
-var focusVoorHulp = null;
-
 function openServiceHelp(templateName) {
-    var backdrop = document.getElementById('service-help-backdrop');
-    var modal = document.getElementById('service-help-modal');
+    var sheet = document.getElementById('service-help-modal');
     var content = document.getElementById('service-help-content');
-    if (!backdrop || !modal || !content) return;
+    if (!sheet || !content) return;
 
     content.innerHTML = '<p>Laden...</p>';
-    backdrop.classList.add('is-open');
-    modal.classList.add('is-open');
-    document.body.style.overflow = 'hidden';
-    /* De focus MOET de dialoog in. Page Up/Page Down scrollen het scrollgebied van het
-       element dat focus heeft; die bleef op de vraagtekenknop staan, dus scrollde de
-       pagina eronder en niet deze dialoog. Zie ook static/js/edit_modal.js. */
-    focusVoorHulp = document.activeElement;
-    modal.focus();
+    sheet.show();
 
     /* A service's help text is addressed as "<service-package>/help.md", so
        encode per path segment -- encodeURIComponent would escape the separator. */
@@ -572,25 +566,9 @@ function openServiceHelp(templateName) {
 }
 
 function closeServiceHelp() {
-    var backdrop = document.getElementById('service-help-backdrop');
-    var modal = document.getElementById('service-help-modal');
-    if (backdrop) backdrop.classList.remove('is-open');
-    if (modal) modal.classList.remove('is-open');
-    document.body.style.overflow = '';
-    if (focusVoorHulp && typeof focusVoorHulp.focus === 'function') {
-        focusVoorHulp.focus();
-    }
-    focusVoorHulp = null;
+    var sheet = document.getElementById('service-help-modal');
+    if (sheet) sheet.hide();
 }
-
-document.addEventListener('keydown', function(e) {
-    if (e.key === 'Escape') {
-        var modal = document.getElementById('service-help-modal');
-        if (modal && modal.classList.contains('is-open')) {
-            closeServiceHelp();
-        }
-    }
-});
 
 /* NAAR DE EERSTE FOUT: die staat niet meer hier.
  *

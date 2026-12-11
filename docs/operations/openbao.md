@@ -9,12 +9,12 @@ Wat waar staat:
 | cluster | namespace | adres van de UI | staat aan |
 |---|---|---|---|
 | sandboxed-local | `rig-system` | `https://vault.sandbox.rijksapp.dev` | ja |
-| odcn-staging | `rig-staging-operations` | `https://vault.staging.rijksapp.dev` | nee |
-| odcn-production | `rig-prd-operations` | `https://vault.rijksapps.nl` | nee |
+| odcn-staging | `rig-staging-operations` | `https://vault.staging.rijksapp.dev` | ja |
+| odcn-production | `rig-prd-operations` | `https://vault.rijksapps.nl` | ja, vanaf de release van december 2026 |
 
-De overlays voor de twee ODCN-clusters bestaan, maar zijn niet aangezet, en er staat voor
-die clusters ook geen `openbao`-blok in de clusterconfiguratie. De dienst `vault` is daar
-dus niet beschikbaar; "Aanzetten op een cluster" hieronder is de hele weg erheen. OpenBao
+Op staging en productie staat het component aan. Productie volgt `main`, dus daar draait
+de vault pas na de merge van de release. "Aanzetten op een cluster" hieronder is de hele
+weg erheen voor een nieuw cluster. OpenBao
 initialiseert zichzelf, een eigen stap zet de platforminstellingen bij elke sync opnieuw, en
 OPI logt in met zijn eigen serviceaccount. Er is dus geen token, geen `bao operator init` en
 geen stap met de hand.
@@ -85,9 +85,9 @@ per cluster, en worden per cluster aangezet in
 ## Aanzetten op een cluster
 
 Het component staat per cluster in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`.
-Op `sandboxed-local` staat die regel aan; op `odcn` en `odcn-staging` staat hij
-UITGECOMMENTARIEERD, want er is een stap die vooraf moet gaan: zonder zijn seal-secret
-draait er een StatefulSet die niet opengaat.
+Op `sandboxed-local`, `odcn-staging` en `odcn` staat die regel aan. Op een nieuw cluster
+gaat er een stap aan vooraf: zonder zijn seal-secret draait er een StatefulSet die niet
+opengaat.
 
 1. **De secrets genereren voor dat cluster.** Het gaat om `openbao-seal` en
    `openbao-wall-cookie`, uit de templates in
@@ -100,7 +100,13 @@ draait er een StatefulSet die niet opengaat.
 
    Dat schrijft de SOPS-bestanden in `secrets/config/overlays/<cluster>/`. Commit ze.
 
-2. **De regel aanzetten** in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`.
+2. **De regel aanzetten** in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`,
+   en in dezelfde ronde de twee kanten van de event-socket openzetten: een NetworkPolicy op OPI
+   die poort 8002 vanaf de pods van OpenBao toelaat (zoals `operations-manager-events` in de
+   sandbox-overlay van OPI), en de egress-regel ernaartoe als OpenBao op dat cluster een
+   restrictieve egress heeft (op odcn en odcn-staging is dat zo). Zonder die twee schrijft het
+   audit device `opi-events` in het niets: een opgeslagen sleutel bereikt de pods niet en elk
+   verzoek aan OpenBao kost de `write_timeout` van dat device extra.
 
 3. **Het `openbao`-blok in de clusterconfiguratie zetten**
    (`operations-manager/python/opi/core/cluster_config.py`). Dat blok IS de aan/uit-schakelaar
@@ -153,7 +159,7 @@ draait er een StatefulSet die niet opengaat.
 ## Zichzelf initialiseren
 
 Auto-unseal is niet auto-init, maar OpenBao kan het tweede ook zelf: het `initialize`-blok
-in `infrastructure/bootstrap/infrastructure/openbao/controller/base/configmap.yaml`. OpenBao
+in `infrastructure/bootstrap/infrastructure/openbao/controller/base/config.hcl`. OpenBao
 draait die verzoeken EEN keer, meteen nadat het zijn opslag heeft aangelegd, met een
 root-token dat het daarna zelf intrekt. Wat het aanlegt:
 
@@ -186,6 +192,62 @@ Gemeten met 2.7.2 (03-12-2026):
 Het audit device hoeft niet aangezet te worden: het staat declaratief in dezelfde
 configuratie (`audit "file" "to-stdout"`), en OpenBao 2.7.2 weigert `bao audit enable` juist
 met de melding dat het declaratief moet. De auditregels komen dus in de gewone log van de pod.
+
+**Een optie van een bestaand audit device wijzigen kan niet.** OpenBao bewaart het device in
+zijn opslag en weigert bij het opstarten elk verschil: `modifications to audit devices are not
+allowed: audit device zad-events/ is missing option write_timeout differs: 2s (table) vs 200ms
+(config)`, waarna `read-only post-unseal setup failed`, de node niet actief wordt en elk
+verzoek een 500 geeft (`local node not active but active cluster node not found`). Toevoegen
+en WEGHALEN mag wel, dus een gewijzigde optie vraagt een andere NAAM: OpenBao zet het oude
+device dan uit (`disabling removed audit device`) en het nieuwe aan. Gemeten op de sandbox,
+10-12-2026.
+
+**Het socket-device staat op `skip_test = "true"`.** Zonder die optie stuurt OpenBao bij het
+aanmaken van een device een proefregel, en luistert OPI op dat moment niet, dan faalt de hele
+setup na het unsealen: de node geeft het leaderschap op, staat in standby en probeert het elke
+twintig seconden opnieuw, en tot OPI er is beantwoordt de vault niets (gemeten op 11-12-2026,
+ongeveer twee minuten uitval na een sync). Met de optie start OpenBao zonder OPI gewoon, zowel
+bij het aanmaken van het device als bij elke herstart daarna (beide gemeten, actief binnen vijf
+seconden). Tijdens het draaien verbindt het device bij elke regel opnieuw als de verbinding weg
+is; een regel die dan niet aankomt, is een gemist event (`backend failed to log request` in de
+log van OpenBao), en de knop "Deployment herstarten" haalt het in.
+
+`config.hcl` is een GENERATOR in de kustomization, dus de ConfigMap draagt een hash van de
+inhoud en een wijziging in dat bestand is vanzelf een rollout van de StatefulSet. Dat is
+nodig omdat de container zijn configuratie EEN keer bij het starten rendert en leest; na een
+`task sandbox:sync` staat een gewijzigd audit device er dus zonder dat iemand iets typt.
+
+## Een sleutel komt niet in de pods
+
+Een opgeslagen sleutel hoort binnen enkele seconden in de pods te staan: het tweede audit
+device (`audit "socket" "opi-events"`) schrijft elke schrijfactie naar de
+event-socket van OPI, en OPI herstart de componenten die de vault lezen
+(`features/inkomende-events.md`). Komt een sleutel niet door, kijk dan in deze orde:
+
+1. staat het socket-device er? De opstartbanner van de pod noemt beide devices
+   (`enabled audit backend: path=opi-events/ type=socket`), en `config.hcl` in git is de bron.
+   Geen device betekent dat de rollout van de StatefulSet niet gebeurd is. Dat OpenBao er ook
+   echt naartoe schrijft, zie je aan de verbinding:
+   `kubectl -n rig-system exec openbao-0 -c openbao -- netstat -tn | grep 8002` hoort een
+   ESTABLISHED-regel naar de Service van OPI te geven;
+2. de log van OPI: `kubectl -n rig-system logs deploy/operations-manager | grep "Event source"`
+   geeft de regel waarmee de listener openging, en een geweigerde of onleesbare regel staat
+   er als een weggegooide regel zonder inhoud;
+3. de auditrij van de herstart: in het auditoverzicht van ZAD staat de herstart met
+   `system:vault` als actor en de reden erbij;
+4. de NetworkPolicy: alleen de pods van OpenBao mogen de poort van OPI bereiken
+   (`operations-manager-events` in de sandbox-overlay van OPI). Op een cluster met een
+   restrictieve egress voor OpenBao hoort daar de tegenhanger bij.
+
+Een deployment met de markering `productie` herstart per ontwerp NIET vanzelf: schrijven in
+de vault mag een developer daar wel, herstarten is `ops` plus een step-up, dus daar is de knop
+"Deployment herstarten" de weg (`features/vault.md`).
+
+Een gemist event wordt niet ingehaald; de knop "Deployment herstarten" op de pagina van de
+deployment is wat er dan is. Is OPI weg, dan gaat een opslag in de vault WEL door: OpenBao
+weigert een verzoek pas als geen enkel audit device kan schrijven, en het stdout-device lukt
+altijd. De opslag kost dan hooguit de `write_timeout` van het socket-device extra. Starten
+zonder OPI kan ook, door `skip_test` (zie hierboven bij de audit devices).
 
 ## De instellingen bij elke sync
 
@@ -249,7 +311,7 @@ Twee dingen komen daarna niet vanzelf terug:
 `sandboxed-local`, in zijn `preconditions` EN in zijn commando's, want `task --force` slaat
 preconditions over en dit gooit de kluis van elk project weg.
 
-Dit is alleen voor een sandbox. Productie en staging hebben nog geen vault, en een bestaand
+Dit is alleen voor een sandbox. Op productie en staging gooit dit de kluis van elk project weg, en een bestaand
 cluster heeft dit niet nodig: de bootstrap-stap doet het.
 
 ## Als een lid niet in de vault komt

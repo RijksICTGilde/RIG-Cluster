@@ -8,10 +8,11 @@
 
    De variabelenamen staan er letterlijk bij, want dit blok en de code van de afnemer zijn
    met elkaar verbonden via die namen en niets anders. #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {% set ctx = section.context %}
 <c-card outline padding="lg">
     <c-stack gap="md">
-        <c-section-head title="VLAM-API" icon="cloud" />
+        <c-section-head title="VLAM-API" icon="cloud">{{ service_help_button(section.help_template, 'VLAM-API') }}</c-section-head>
         <c-paragraph size="sm">Twee wegen naar VLAM. De eerste is de eenvoudige; kies de tweede alleen als je de versleuteling tot aan VLAM zelf nodig hebt.</c-paragraph>
 
         <c-stack gap="xs">

@@ -412,6 +412,21 @@ def refuse_when_key_failures_exhausted(presented: str | None) -> None:
         _refuse_as_exhausted(AUTH_FAILURE_PER_KEY, bucket, presented)
 
 
+def refuse_when_client_failures_exhausted(request: Request, presented: str | None) -> None:
+    """Refuse with a 429 when the failure bucket of THIS client is empty.
+
+    For a credential that is verified at a price and whose bucket per key cannot help: a
+    service account token differs per attempt, so :func:`refuse_when_key_failures_exhausted`
+    always finds a full bucket there, while the verification is a subprocess and a call to
+    the API server. The client bucket therefore refuses BEFORE the verification on such a
+    path, and that costs a legitimate sender nothing: it is a pod with its own address, not
+    a party sharing an IP with a guesser.
+    """
+    client = IPRateLimiter.get_client_identifier(request)
+    if not AUTH_FAILURE_PER_CLIENT.has_tokens(client):
+        _refuse_as_exhausted(AUTH_FAILURE_PER_CLIENT, client, presented)
+
+
 def refuse_after_auth_failure(request: Request, presented: str | None) -> None:
     """Count the failed attempt down in both buckets, and refuse when the client bucket is empty.
 

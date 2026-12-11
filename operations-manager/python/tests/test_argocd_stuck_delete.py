@@ -32,6 +32,11 @@ from opi.manager.delete_project_manager import (
     ForcedDeletion,
     deletion_progress_window,
 )
+from opi.manager.project.deployment_removal import (
+    CASCADE_START_POLL_INTERVAL,
+    CASCADE_START_POLLS_PER_REFRESH,
+    CASCADE_START_REFRESHES,
+)
 from opi.utils.argocd_tracking import (
     INSTANCE_LABEL,
     LABEL_VALUE_MAX,
@@ -59,6 +64,32 @@ def connector():
         conn = KubectlConnector()
     KubectlConnector.is_connected = True
     return conn
+
+
+class TestArgocdApplicationDeletionUnderway:
+    """The guard in both force routes reads this straight off the Application."""
+
+    @pytest.mark.asyncio
+    async def test_true_once_the_application_carries_a_deletiontimestamp(self, connector: KubectlConnector) -> None:
+        connector.get_argocd_application = AsyncMock(
+            return_value={"metadata": {"name": "mpfm-w3h-pr-310", "deletionTimestamp": "2026-12-10T16:58:01Z"}}
+        )
+
+        assert await connector.argocd_application_deletion_underway("mpfm-w3h-pr-310") is True
+
+    @pytest.mark.asyncio
+    async def test_false_while_the_application_has_no_deletiontimestamp(self, connector: KubectlConnector) -> None:
+        connector.get_argocd_application = AsyncMock(return_value={"metadata": {"name": "mpfm-w3h-pr-310"}})
+
+        assert await connector.argocd_application_deletion_underway("mpfm-w3h-pr-310") is False
+
+    @pytest.mark.asyncio
+    async def test_none_when_the_application_cannot_be_read(self, connector: KubectlConnector) -> None:
+        """``None`` is neither True nor False: a caller that only checks ``is False`` must not
+        treat an unreadable Application the same as one waiting for the parent."""
+        connector.get_argocd_application = AsyncMock(return_value=None)
+
+        assert await connector.argocd_application_deletion_underway("mpfm-w3h-pr-310") is None
 
 
 def _item(
@@ -886,6 +917,7 @@ def _recording_kubectl(
     complete: bool = True,
     deleted: bool = True,
     applications: list[str] | None = None,
+    deletion_underway: bool | None = True,
 ) -> AsyncMock:
     """A kubectl stand-in that writes the name of each call into ``calls``.
 
@@ -899,6 +931,9 @@ def _recording_kubectl(
 
     ``complete`` is the second half of the inventory answer: False is a namespace that
     answered for only part of its resource types.
+
+    ``deletion_underway`` is whether the Application carries a deletionTimestamp; False is an
+    Application whose parent has not picked up the deletion yet.
     """
 
     def step(name: str, result):
@@ -910,6 +945,9 @@ def _recording_kubectl(
 
     kubectl = AsyncMock(spec_set=KubectlConnector)
     kubectl.terminate_argocd_application_operation = step("terminate_operation", True)
+    # Not recorded in ``calls``: the force route reads it before every sweep, and recording it
+    # would rewrite every sequence assertion here.
+    kubectl.argocd_application_deletion_underway = AsyncMock(return_value=deletion_underway)
     kubectl.get_argocd_application_destination_namespace = step("read_namespace", destination)
     kubectl.list_tracked_resources = step("list_resources", None if tracked is None else (tracked, complete))
     kubectl.delete_tracked_resources = step("delete_resources", [])
@@ -1308,6 +1346,7 @@ def _deployment_harness(
     wait_results: list[bool] | None = None,
     tracked: list[TrackedResource] | None = None,
     complete: bool = True,
+    deletion_underway: bool | None = True,
 ) -> tuple[AsyncMock, AsyncMock, dict, dict]:
     """A deployment delete with a live Application, recording the order of the calls.
 
@@ -1318,7 +1357,11 @@ def _deployment_harness(
     # Geen voortgangsmanager: de delete-stappen melden dan niets.
     pm.get_progress_manager = MagicMock(return_value=None)
     pm._kubectl_connector = _recording_kubectl(
-        calls, destination="rig-mpfm-w3h", tracked=tracked or [], complete=complete
+        calls,
+        destination="rig-mpfm-w3h",
+        tracked=tracked or [],
+        complete=complete,
+        deletion_underway=deletion_underway,
     )
     pm._manifest_generator = MagicMock()
     pm._manifest_generator.create_kustomization_files = MagicMock(return_value=True)
@@ -2107,3 +2150,141 @@ class TestTheManifestFolderAfterAPartialSweep:
             CASCADE_WAIT_RETRIES,
             CASCADE_WAIT_DELAY,
         )
+
+
+class TestConcurrentDeletesLeaveNoOrphans:
+    """RC-576: five projects deleting the same PR preview at once left 395 orphans behind.
+
+    The parent resolved HEAD from a cache that predated our commit, so our Application never
+    got a deletionTimestamp. The wait ran out all the same, the force route swept its
+    resources, auto-sync put them straight back, and the finalizer then came off the
+    Application: no cascade, and what was put back stayed standing.
+    """
+
+    @staticmethod
+    def _harness(
+        calls: list[str], *, deletion_underway: bool | None, refreshes: list[bool] | None = None
+    ) -> tuple[AsyncMock, AsyncMock, MagicMock]:
+        pm, argo, project_data, deployment = _deployment_harness(
+            calls,
+            wait_results=[False, True],
+            tracked=[_tracked("mpfm-w3h-pr-310", "db-creds")],
+            deletion_underway=deletion_underway,
+        )
+        pm.get_contents = AsyncMock(return_value=project_data)
+        pm.get_deployment_by_name = AsyncMock(return_value=deployment)
+
+        async def _refresh(app_name: str, hard_refresh: bool = False) -> str | None:
+            calls.append("hard_refresh" if hard_refresh else "refresh")
+            return "2026-12-10T16:53:52Z"
+
+        argo.refresh_application = AsyncMock(side_effect=_refresh)
+
+        project_store = MagicMock()
+        project_store.get = MagicMock(return_value=MagicMock(filename="mpfm-w3h.yaml"))
+        return pm, argo, project_store
+
+    @staticmethod
+    async def _delete(pm: AsyncMock, argo: AsyncMock, project_store: MagicMock) -> dict:
+        with (
+            patch("opi.manager.delete_project_manager.create_argo_connector", return_value=argo),
+            patch("opi.manager.project.deployment_removal.create_argo_connector", return_value=argo),
+            patch("opi.manager.delete_project_manager.get_project_store", return_value=project_store),
+            patch("opi.manager.project.deployment_removal.get_project_store", return_value=project_store),
+            patch("os.path.exists", return_value=False),
+        ):
+            return await DeleteProjectManager(pm).delete_deployment("mpfm-w3h", "pr-310", force=True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("deletion_underway", [True, False])
+    async def test_only_an_application_whose_cascade_began_is_swept(
+        self, deletion_underway: bool, sleeps: list[float]
+    ) -> None:
+        """A missing deletionTimestamp is waiting, not stuck, and a sweep there is undone."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=deletion_underway)
+
+        results = await self._delete(pm, argo, project_store)
+
+        assert ("delete_resources" in calls, "remove_finalizers" in calls) == (
+            deletion_underway,
+            deletion_underway,
+        )
+        if not deletion_underway:
+            assert any("nog niet opgepakt door de parent" in error for error in results["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_that_was_not_deleted_stays_in_the_project_file(self, sleeps: list[float]) -> None:
+        """So the same DELETE can be asked again, instead of the file losing the deployment."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+
+        results = await self._delete(pm, argo, project_store)
+
+        pm.mutate_and_commit_project.assert_not_awaited()
+        update = next(op for op in results["operations"] if op["type"] == "project_file_update")
+        assert (update["action"], update["status"]) == ("removed_from_project_file", "skipped")
+        assert results["success"] is False
+
+    @pytest.mark.asyncio
+    async def test_the_parent_is_hard_refreshed_until_it_picked_up_the_deletion(self, sleeps: list[float]) -> None:
+        """A normal refresh answers from the cache our commit is not in yet.
+
+        The stall measurement of ``wait_for_application_deletion`` only starts after this: on
+        an Application the parent never touched, those 40 polls are what ran the force route.
+        """
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+
+        results = await self._delete(pm, argo, project_store)
+
+        assert calls[: CASCADE_START_REFRESHES + 2] == ["hard_refresh"] * CASCADE_START_REFRESHES + [
+            "terminate_operation",
+            "wait_for_deletion",
+        ]
+        assert (
+            sleeps[:CASCADE_START_POLLS_PER_REFRESH] == [CASCADE_START_POLL_INTERVAL] * CASCADE_START_POLLS_PER_REFRESH
+        )
+        start = next(op for op in results["operations"] if op["type"] == "argocd_app_cascade_start")
+        assert (start["target"], start["status"]) == ("mpfm-w3h-pr-310", "timeout")
+
+    @pytest.mark.asyncio
+    async def test_the_cascade_start_stays_within_its_budget(self, sleeps: list[float]) -> None:
+        """Three hard refreshes with a poll window each, then the deletionTimestamp guard of
+        ``_force_delete_stuck_application`` takes over."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+
+        await self._delete(pm, argo, project_store)
+
+        assert calls.count("hard_refresh") == CASCADE_START_REFRESHES
+        assert "refresh" not in calls, "a normal refresh reads the same cached HEAD"
+
+    @pytest.mark.asyncio
+    async def test_one_hard_refresh_is_enough_once_the_cascade_began(self, sleeps: list[float]) -> None:
+        """A hard refresh costs about 10s of render time, so it stops the moment it worked."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=True)
+
+        await self._delete(pm, argo, project_store)
+
+        assert calls.count("hard_refresh") == 1
+        assert "refresh" not in calls, "a normal refresh reads the cache our commit is not in"
+
+    @pytest.mark.asyncio
+    async def test_a_deletiontimestamp_within_the_poll_window_needs_no_second_refresh(
+        self, sleeps: list[float]
+    ) -> None:
+        """On production a render of user-applications takes about 10s, and more in a storm:
+        the cascade begins with the auto-sync after the reconcile, not with the refresh."""
+        calls: list[str] = []
+        pm, argo, project_store = self._harness(calls, deletion_underway=False)
+        polls = iter([False, False, False])
+        pm._kubectl_connector.argocd_application_deletion_underway = AsyncMock(
+            side_effect=lambda *_args, **_kwargs: next(polls, True)
+        )
+
+        await self._delete(pm, argo, project_store)
+
+        assert calls.count("hard_refresh") == 1
+        assert sleeps[:3] == [CASCADE_START_POLL_INTERVAL] * 3

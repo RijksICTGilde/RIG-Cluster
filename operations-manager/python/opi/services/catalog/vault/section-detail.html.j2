@@ -7,6 +7,7 @@
 
    Hier staan geen sleutels en geen waarden. OPI heeft geen leesrecht op de inhoud van de
    vault, en dat is het hele punt van de dienst (features/vault.md). #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
 {% set ctx = section.context %}
 <nldd-card outline>
     <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
@@ -15,6 +16,7 @@
             <h3>Vault</h3>
             <span slot="supporting-text">De secrets van dit project</span>
         </nldd-title>
+        {{ service_help_button(section.help_template, 'Vault') }}
     </nldd-container>
     <nldd-container padding="16" layout="column" gap="12">
         <nldd-rich-text>
@@ -24,6 +26,16 @@
                 met de naam van een deployment wat alleen die deployment krijgt. Staat een sleutel in
                 beide, dan wint die van de deployment. Elke sleutel komt als bestand in de pods van
                 de componenten die de vault hebben aangevinkt.
+            </p>
+            <p>
+                Een sleutel die je opslaat staat binnen enkele seconden in de pods: ze herstarten
+                vanzelf. Gebeurt dat niet, dan haal je het in met de knop
+                <strong>Deployment herstarten</strong> op de pagina van de deployment.
+            </p>
+            <p>
+                Een deployment op <strong>Productie</strong> herstart niet vanzelf: een herstart
+                onderbreekt de applicatie, dus daar gebruik je de knop
+                <strong>Deployment herstarten</strong> zelf, op het moment dat het kan.
             </p>
             <p>
                 Je rol in het project bepaalt wat je in de vault mag: viewers zien alleen de namen,

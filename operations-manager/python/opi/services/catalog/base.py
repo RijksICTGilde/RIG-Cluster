@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from opi.services.catalog.actions import ServiceAction
     from opi.services.catalog.approval import ApprovalSpec
     from opi.services.catalog.config_settings import ConfigSetting
+    from opi.services.incoming_events.declaration import EventSource
     from opi.services.secrets import BaseSecret
     from opi.services.services_enums import ActionEvent, ManagerKey, ServiceEvent, ServiceType, UIEvent
 
@@ -636,6 +637,8 @@ class DetailPageSection:
     template: str
     #: Data the template reads, exposed to the include as ``section.context``.
     context: dict[str, Any] = field(default_factory=dict)
+    #: The help of the service that contributed it; ``collect_detail_page_sections`` fills it.
+    help_template: str | None = None
 
 
 @dataclass
@@ -1307,6 +1310,16 @@ class Service(ABC):
         """
         return []
 
+    def event_sources(self) -> list[EventSource]:
+        """The event sources this service brings, so another system can report a change.
+
+        A source names the way in, who may use it and the handler that translates a raw
+        message into restarts; ``features/inkomende-events.md`` has the two ways in and
+        their guard. A source only exists on a cluster where the service does, because
+        ``available_on_cluster`` filters this list.
+        """
+        return []
+
     def config_component_layout(self) -> list[LayoutChild]:
         """Layout node(s) this service HOOKS INTO the per-component form (default none).
 
@@ -1743,7 +1756,13 @@ class Service(ABC):
         return []
 
     def components_using_service(self, ctx: DeploymentManifestContext) -> list[str]:
-        """The names of this deployment's components that ticked this service, sorted.
+        """The names of this deployment's components that ticked this service, sorted."""
+        return self.components_of_deployment_using_service(ctx.project_data, ctx.deployment)
+
+    def components_of_deployment_using_service(
+        self, project_data: dict[str, Any], deployment: dict[str, Any]
+    ) -> list[str]:
+        """The names of that deployment's components that ticked this service, sorted.
 
         Read from the project's component definitions (that is where a component's
         ``services`` list lives), restricted to the components this deployment actually
@@ -1751,11 +1770,11 @@ class Service(ABC):
         """
         local: set[str] = {
             component.get("reference")
-            for component in ctx.deployment.get("components", []) or []
+            for component in deployment.get("components", []) or []
             if isinstance(component, dict) and component.get("reference")
         }
         using: set[str] = set()
-        for component in ctx.project_data.get("components", []) or []:
+        for component in project_data.get("components", []) or []:
             name = component.get("name")
             if name not in local:
                 continue

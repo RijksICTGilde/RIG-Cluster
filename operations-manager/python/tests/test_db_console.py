@@ -426,7 +426,7 @@ def test_modal_running_state_renders_through_roos():
         enabled=True,
     )
     assert "Console openen" in html
-    assert "Nu stoppen" in html
+    assert "Console stoppen" in html
 
 
 def test_modal_running_names_the_access_level():
@@ -459,7 +459,7 @@ def test_modal_running_hides_the_console_for_the_read_role():
     )
     assert "Console openen" not in html
     assert "https://dbconsole-abcd1234.example.com/" not in html
-    assert "Nu stoppen" not in html
+    assert "Console stoppen" not in html
 
 
 def test_modal_running_hides_the_link_for_whoever_the_auth_wall_refuses():
@@ -478,7 +478,7 @@ def test_modal_running_hides_the_link_for_whoever_the_auth_wall_refuses():
     )
     assert "Console openen" not in html
     assert "https://dbconsole-abcd1234.example.com/" not in html
-    assert "Nu stoppen" in html
+    assert "Console stoppen" in html
 
 
 def test_modal_new_shows_explanation_for_the_read_role():

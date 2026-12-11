@@ -858,3 +858,44 @@ class TestConnectionGate:
 
         assert probe.await_count == 3
         assert delays == [30.0, 30.0], "a fixed pause between probes"
+
+
+async def test_review_token_returns_the_username_of_an_authenticated_token(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = (
+            json.dumps(
+                {"status": {"authenticated": True, "user": {"username": "system:serviceaccount:rig-system:zender"}}}
+            ),
+            "",
+            0,
+        )
+
+        username = await connector.review_token("the-token")
+
+        assert username == "system:serviceaccount:rig-system:zender"
+        args, kwargs = mock_run_cmd.call_args
+        assert args[0] == ["create", "--validate=false", "-o", "json", "-f", "-"]
+        assert json.loads(kwargs["stdin_input"])["spec"]["token"] == "the-token"
+
+
+async def test_review_token_is_none_when_the_cluster_does_not_authenticate_it(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = (json.dumps({"status": {"authenticated": False}}), "", 0)
+
+        assert await connector.review_token("bad-token") is None
+
+
+async def test_review_token_raises_when_kubectl_fails(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("", "Error from server (Forbidden)", 1)
+
+        with pytest.raises(KubectlConnectionError, match="Forbidden"):
+            await connector.review_token("the-token")
+
+
+async def test_review_token_raises_on_an_unreadable_answer(connector):
+    with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+        mock_run_cmd.return_value = ("not json", "", 0)
+
+        with pytest.raises(KubectlConnectionError, match="no readable answer"):
+            await connector.review_token("the-token")

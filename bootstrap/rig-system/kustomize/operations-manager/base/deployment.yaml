@@ -55,6 +55,10 @@ spec:
         # en de probe antwoordde in 0,01 seconde.
         - containerPort: 8001
           name: probe
+        # De event-socket, zie service.yaml. De listener gaat alleen open op een cluster
+        # waar een dienst de bron declareert (opi/services/incoming_events/listener.py).
+        - containerPort: 8002
+          name: events
         startupProbe:
           httpGet:
             path: /healthz

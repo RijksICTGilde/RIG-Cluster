@@ -222,7 +222,7 @@ class TestTheVaultHalf:
 
     def test_a_cluster_without_a_vault_gets_nothing(self) -> None:
         """Every cluster has its own OpenBao, and a cluster without one has no vault to read."""
-        contribution = _vault_contribution(cluster="odcn-production")
+        contribution = _vault_contribution(cluster="local")
         assert contribution.init_containers == []
         assert contribution.volume_mounts == []
         assert contribution.env_vars == {}

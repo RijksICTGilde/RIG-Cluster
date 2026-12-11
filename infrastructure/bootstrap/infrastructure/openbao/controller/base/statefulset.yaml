@@ -32,7 +32,7 @@ spec:
             # node_id per pod, uit de ordinale naam van de StatefulSet: elke Raft-node
             # heeft een eigen, stabiele identiteit nodig en de ConfigMap is voor alle
             # pods dezelfde. De issuer en het subject van de bootstrap-stap komen uit de
-            # env, want ze verschillen per cluster.
+            # env, want ze verschillen per cluster, net als het adres van de event-socket.
             #
             # Wachten op de jwks-proxy voordat de server start: de zelf-initialisatie
             # schrijft de config van de JWT-mount, en OpenBao haalt die URL daarbij meteen
@@ -42,6 +42,7 @@ spec:
               sed -e "s/NODE_ID_PLACEHOLDER/${HOSTNAME}/" \
                   -e "s|TOKEN_ISSUER_PLACEHOLDER|${TOKEN_ISSUER}|" \
                   -e "s|BOOTSTRAP_SUBJECT_PLACEHOLDER|system:serviceaccount:${POD_NAMESPACE}:${BOOTSTRAP_SERVICE_ACCOUNT}|" \
+                  -e "s|EVENT_SOCKET_PLACEHOLDER|${EVENT_SOCKET_HOST}.${POD_NAMESPACE}.svc.cluster.local:${EVENT_SOCKET_PORT}|" \
                   /openbao/config-template/config.hcl > /openbao/config/config.hcl
               until wget -q -O /dev/null http://127.0.0.1:8001/openid/v1/jwks; do
                 echo "openbao: de jwks-proxy antwoordt nog niet, over 2s opnieuw"
@@ -76,6 +77,11 @@ spec:
                   fieldPath: metadata.namespace
             - name: BOOTSTRAP_SERVICE_ACCOUNT
               value: openbao-bootstrap
+            # Event socket destination: OPI Service in this namespace (port must match EVENT_SOCKET_PORT in events.py).
+            - name: EVENT_SOCKET_HOST
+              value: operations-manager
+            - name: EVENT_SOCKET_PORT
+              value: "8002"
             # Het iss-claim van een serviceaccount-token van DIT cluster. Kind en OpenShift
             # schrijven niet dezelfde string, dus de overlays patchen deze waarde.
             - name: TOKEN_ISSUER

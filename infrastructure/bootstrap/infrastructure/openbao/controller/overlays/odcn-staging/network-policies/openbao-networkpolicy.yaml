@@ -52,6 +52,14 @@ spec:
           port: 8200
         - protocol: TCP
           port: 8201
+    # De event-socket van OPI: het audit device meldt daar een gewijzigde sleutel.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: operations-manager
+      ports:
+        - protocol: TCP
+          port: 8002
     # De API-server op 6443, voor de JWKS via de kubectl-proxy-sidecar, en 443 naar buiten
     # voor Keycloak op zijn publieke hostnaam (de oidc_discovery_url van de OIDC-mount).
     # Geen `to`: beide bestemmingen zijn geen pod, dus een namespaceSelector dekt ze niet,

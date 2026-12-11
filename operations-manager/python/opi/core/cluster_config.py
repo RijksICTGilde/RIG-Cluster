@@ -311,12 +311,16 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-prd-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-prd-operations.svc.cluster.local",
-        # No "openbao" block: the component is not deployed on this cluster yet (it is
-        # commented out in infrastructure/bootstrap/clusters/odcn), and this block IS the
-        # switch of the vault service. With the block a project could select the vault and
-        # every processing round after it would break on an OpenBao that is not there. The
-        # block belongs with the enabling; docs/operations/openbao.md holds it, under
-        # "Aanzetten op een cluster", with the address and the issuer measured there.
+        # The switch of the vault service, see features/vault.md. The UI host is the ingress
+        # of infrastructure/bootstrap/infrastructure/openbao/controller/overlays.
+        "openbao": {
+            "host": "openbao.rig-prd-operations.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.rijksapps.nl",
+            # The iss claim of a service account token on ODCN, measured 2026-12-11 with
+            # `kubectl get --raw /.well-known/openid-configuration`.
+            "token_issuer": "https://kubernetes.default.svc",
+        },
         "backup_namespace": "rig-prd-backup",
         # ODCN requires a namespace on that cluster to start with the cluster prefix, so
         # there it is called rig-prd-ron; on local and sandbox rig-ron. The same shape as
@@ -503,8 +507,16 @@ CLUSTER_CONFIG = {
         "seaweedfs_host": "seaweedfs.rig-staging-operations.svc.cluster.local",
         "seaweedfs_port": SEAWEEDFS_S3_PORT,
         "redis_server": "rig-redis.rig-staging-operations.svc.cluster.local",
-        # No "openbao" block, for the same reason as on odcn-production above: the
-        # component is not deployed here yet.
+        # The switch of the vault service, see features/vault.md. The UI host is the ingress
+        # of infrastructure/bootstrap/infrastructure/openbao/controller/overlays.
+        "openbao": {
+            "host": "openbao.rig-staging-operations.svc.cluster.local",
+            "port": OPENBAO_PORT,
+            "ui_host": "vault.staging.rijksapp.dev",
+            # The iss claim of a service account token on ODCN, measured 2026-12-11 with
+            # `kubectl get --raw /.well-known/openid-configuration`.
+            "token_issuer": "https://kubernetes.default.svc",
+        },
         "backup_namespace": "rig-staging-backup",
         # A relay with the mail sink of the sandbox: no mail goes out.
         "mail_relay_namespace": "rig-staging-ron",

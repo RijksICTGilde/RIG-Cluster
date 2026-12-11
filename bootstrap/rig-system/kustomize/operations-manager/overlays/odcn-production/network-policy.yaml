@@ -46,6 +46,15 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
+    # De event-socket, alleen voor het audit device van OpenBao. Er zit geen token op de
+    # socket, dus deze regel IS de authenticatie.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8002
   egress:
     # Naar buiten op 443 en DNS. Op 443 zitten de Capsule-Proxy kube-API
     # (KUBERNETES_SERVICE_HOST in patches/deployment.yaml), Keycloak op zijn publieke
@@ -109,11 +118,8 @@ spec:
         - protocol: TCP
           port: 9090
     # De vault: OPI beheert daar de policies, de identity groups en de login-roles
-    # (RC-528). De regel staat klaar; het component staat op dit cluster nog uit, dus er is
-    # nog geen openbao-blok in opi/core/cluster_config.py (zie docs/operations/openbao.md,
-    # "Aanzetten op een cluster", voor het adres en de drie stappen). Zonder
-    # deze regel komt de connector niet verder dan een timeout, want de egress hierboven
-    # is per pod en per poort.
+    # (RC-528). Zonder deze regel komt de connector niet verder dan een timeout, want de
+    # egress hierboven is per pod en per poort.
     - to:
         - podSelector:
             matchLabels:

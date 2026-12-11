@@ -919,6 +919,9 @@ happened to the Keycloak realm block when RC-5 relocated the realms into the ser
   it as `<svc>/<file>` -- the catalog directory is on the Jinja search path (see
   `opi/http/render/templates_lotc.py`). The include gets the `DetailPageSection` as `section`, so the
   template reads its data from `section.context`.
+- `section.help_template` is the service's own `help_template`, filled by the collector. Put
+  `service_help_button(section.help_template, "<title>")` from `widgets/_macros.html.j2` in the
+  head of the block, so the question mark from `/services` is there too.
 
 ### Which of the two section events
 
@@ -997,6 +1000,7 @@ Every hook a service may implement, so a new service knows what it can own:
 | `contribute_manifest_context(ctx)` / `build_secret_files(ctx)` | manifest + secret contributions (per component) |
 | `contribute_deployment_manifests(ctx)` | deployment-wide manifests (once per deployment, e.g. a NetworkPolicy) |
 | `contribute_project_manifests(ctx)` | project-wide manifests, written once per project into `<cluster>/<project>/_project/` in the deployments repo (e.g. a registry pull-secret, a ServiceAccount). The filename MUST start with the service name, so the symmetric prune removes it again when the service goes away. See `features/image-registries.md` |
+| `event_sources()` | the sources through which another system may report a change, with the handler that translates one message into restarts. See "Connecting an event source" below |
 
 ### Events: the one way to hook into a moment
 
@@ -1062,6 +1066,30 @@ Two rules, both load-bearing:
 - **Answer from the project file, not the cluster.** That is where a service records what
   it did, and it keeps the hook synchronous and connector-free, so a page render can ask
   it as cheaply as the health check does.
+
+### Connecting an event source
+
+An event fires inside OPI; an event SOURCE is the other way around: a system outside ZAD
+reports that something changed there, and the service translates that message into what ZAD
+must do. `event_sources()` is the declaration, next to the other hooks and not an `@on`
+handler, because it is the SHAPE of a way in and not a moment. Read
+`features/inkomende-events.md` before adding one.
+
+```python
+class VaultService(Service):
+    def event_sources(self) -> list[EventSource]:
+        return [EventSource(name="vault", translate=translate_audit_line, socket_port=..., socket_sender=...)]
+```
+
+Three rules:
+
+- **A source owns the translation, the generic layer owns the execution.** The handler
+  returns `RestartRequest` objects and nothing else; generic code names no source.
+- **A cause is plain language, never a value out of the message.** It lands in the audit
+  row, so "key gewijzigd in de vault" is the whole of what a restart may say about itself.
+- **Declare the guard with the way in.** `service_accounts` is what the TokenReview on the
+  HTTP way in weighs; `socket_sender` is the sender the NetworkPolicy must admit, and a
+  socket source without one does not open its port.
 
 ### Clearing state when new content is rolled out
 

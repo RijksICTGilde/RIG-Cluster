@@ -38,6 +38,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Het repositorypad blijft binnen de repo](repository-pad.md)
 - [How ZAD Projects Work](components-services-deployments.md)
 - [Impliciete dienstselectie: een dienst die zichzelf mag aanmelden](impliciete-dienstselectie.md)
+- [Inkomende events: een systeem buiten ZAD meldt een wijziging](inkomende-events.md)
 - [Manifest Inventory Cleanup](manifest-inventory-cleanup.md)
 - [Multi-Path Ingress](multi-path-ingress.md)
 - [Online ontwikkelomgeving voor trainees (Python in de browser, met AI-assistentie)](online-ontwikkelomgeving-trainees.md)

@@ -154,6 +154,11 @@ def _event_last_seen(event: dict[str, Any]) -> str:
     )
 
 
+def _deletion_underway(resource: dict[str, Any]) -> bool:
+    """Whether the cascade of this object has started: it carries a deletionTimestamp."""
+    return bool((resource.get("metadata") or {}).get("deletionTimestamp"))
+
+
 class KubectlConnector:
     _instance = None
     is_connected = False
@@ -435,6 +440,35 @@ class KubectlConnector:
         logger.warning(f"Could not determine existence of {resource_type} '{resource_name}' in '{namespace}': {stderr}")
         return None
 
+    async def review_token(self, token: str) -> str | None:
+        """The username behind a Kubernetes token, or None when the cluster rejects it.
+
+        A TokenReview, so a caller inside the cluster can prove who it is with the token
+        its own pod already carries. The token goes in through stdin and is never logged.
+
+        Raises:
+            KubectlConnectionError: the API server did not answer, so the token is
+                neither valid nor invalid and the caller may not be let in.
+        """
+        review = json.dumps({"apiVersion": "authentication.k8s.io/v1", "kind": "TokenReview", "spec": {"token": token}})
+        # --validate=false: the client-side validation lists the CRDs of the cluster first,
+        # which OPI's service account may not do. Measured on the sandbox: without the flag
+        # every TokenReview fails with Forbidden on customresourcedefinitions.
+        stdout, stderr, code = await self._run_kubectl_command(
+            ["create", "--validate=false", "-o", "json", "-f", "-"], stdin_input=review
+        )
+        if code != 0:
+            raise KubectlConnectionError(f"TokenReview failed: {' '.join(stderr.split())}")
+
+        try:
+            status = json.loads(stdout).get("status") or {}
+        except json.JSONDecodeError as unreadable:
+            raise KubectlConnectionError(f"TokenReview gave no readable answer: {unreadable}") from unreadable
+
+        if not status.get("authenticated"):
+            return None
+        return str((status.get("user") or {}).get("username") or "") or None
+
     async def get_sops_secret_from_namespace(self, namespace: str, secret_name: str) -> str | None:
         """The SOPS AGE private key out of ``secret_name``, or None when it is not readable.
 
@@ -695,6 +729,17 @@ class KubectlConnector:
             return None
         return application if isinstance(application, dict) else None
 
+    async def argocd_application_deletion_underway(self, app_name: str, namespace: str | None = None) -> bool | None:
+        """Whether the cascade of an ArgoCD Application has started.
+
+        ``None`` when the Application is absent or could not be read, which is not the same
+        answer as False: see ``get_argocd_application``.
+        """
+        application = await self.get_argocd_application(app_name, namespace)
+        if application is None:
+            return None
+        return _deletion_underway(application)
+
     async def argocd_application_deletion_progress(
         self, app_name: str, namespace: str | None = None, resource_types: list[str] | None = None
     ) -> tuple[bool, int, bool] | None:
@@ -725,8 +770,7 @@ class KubectlConnector:
         if application is None:
             return None
 
-        metadata = application.get("metadata") or {}
-        underway = bool(metadata.get("deletionTimestamp"))
+        underway = _deletion_underway(application)
         destination = ((application.get("spec") or {}).get("destination") or {}).get("namespace")
         if not destination:
             logger.debug(

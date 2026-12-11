@@ -270,6 +270,20 @@ class DeleteProjectManager:
         kubectl = self.project_manager._kubectl_connector
         swept_partially = False
 
+        if await kubectl.argocd_application_deletion_underway(app_name) is False:
+            deletion_results["operations"].append(
+                {
+                    "type": "argocd_app_tracked_resource_deletion",
+                    "target": app_name,
+                    "status": "deletion_not_started",
+                }
+            )
+            deletion_results["errors"].append(
+                f"De verwijdering van '{app_name}' is nog niet opgepakt door de parent; "
+                "de resources worden met rust gelaten omdat auto-sync ze zou terugzetten"
+            )
+            return ForcedDeletion(finalizer_removed=False, swept_partially=False)
+
         destination = await kubectl.get_argocd_application_destination_namespace(app_name)
         if destination is None:
             deletion_results["operations"].append(
@@ -618,7 +632,9 @@ class DeleteProjectManager:
             }
         )
         argo_connector = create_argo_connector()
-        await argo_connector.refresh_application("user-applications")
+        # Hard: this follows our own commit, so HEAD has to be resolved again instead of
+        # read from the revision cache of the repo-server.
+        await argo_connector.refresh_application("user-applications", hard_refresh=True)
 
         # A file that could not be read could not be waited on either, and the directory goes
         # entirely after this, Application file and AppProject together, so it counts as an
@@ -719,7 +735,7 @@ class DeleteProjectManager:
                 # Refresh the root application so the orphaned AppProject and
                 # repository secret are pruned promptly
                 argo_connector = create_argo_connector()
-                await argo_connector.refresh_application("user-applications")
+                await argo_connector.refresh_application("user-applications", hard_refresh=True)
                 return True
             elif expect_folder:
                 # It was supposed to be there. Carrying on would throw the project file away
@@ -944,7 +960,7 @@ class DeleteProjectManager:
                 )
 
             argo_connector = create_argo_connector()
-            refresh_success = await argo_connector.refresh_application("user-applications")
+            refresh_success = await argo_connector.refresh_application("user-applications", hard_refresh=True)
             if refresh_success:
                 deletion_results["operations"].append(
                     {

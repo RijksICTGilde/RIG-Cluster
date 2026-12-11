@@ -110,6 +110,9 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/acme-solver-network-policy.yaml": None,
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/emergency-restore-allow-all.yaml": None,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-staging/network-policy.yaml": None,
+    # Sandbox only: the guard of the event socket, which admits only the OpenBao pods on
+    # that cluster (features/inkomende-events.md).
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/network-policy.yaml": None,
 }
 
 # Elke netpol-template, en of de matrix hem rendert. De grendel in test_policy_sources.py

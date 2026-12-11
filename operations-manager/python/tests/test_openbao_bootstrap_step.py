@@ -37,7 +37,7 @@ EXPECTED_BOOTSTRAP_PATHS = {
 
 
 def _self_init_config() -> str:
-    return yaml.safe_load((_BASE / "configmap.yaml").read_text())["data"]["config.hcl"]
+    return (_BASE / "config.hcl").read_text()
 
 
 def _bootstrap_settings() -> dict[str, str]:

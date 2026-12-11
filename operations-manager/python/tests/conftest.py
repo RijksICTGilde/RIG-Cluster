@@ -8,6 +8,7 @@ This module provides common fixtures used across unit and integration tests.
 # run that collects security_tests beside tests, because that directory's conftest imports
 # opi.core.config first.
 
+import asyncio
 import os
 import subprocess
 import time
@@ -83,6 +84,20 @@ def make_age_keypair() -> Callable[[], tuple[str, str]]:
 def age_keypair(make_age_keypair: Callable[[], tuple[str, str]]) -> tuple[str, str]:
     """One throwaway AGE keypair as ``(private_key, public_key)``, for the whole run."""
     return make_age_keypair()
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Captures asyncio.sleep durations without actually waiting."""
+    captured: list[float] = []
+    real_sleep = asyncio.sleep
+
+    async def _fake_sleep(delay: float, *args: Any, **kwargs: Any) -> None:
+        captured.append(delay)
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", _fake_sleep)
+    return captured
 
 
 @pytest.fixture

@@ -31,7 +31,7 @@ De rij draagt:
 | `subject` | `<project>` of `<project>/<deployment>`, nooit een e-mailadres |
 | `project`, `deployment` | het object, apart doorzoekbaar |
 | `actor` | het e-mailadres of de naam uit `Actor` (`opi/core/actor.py`); altijd gevuld, ook voor een service account of een scheduler |
-| `actor_kind` | de soort uit `ActorKind`: `user`, `project-api-key`, `service-account`, `platform-api-key`, `scheduler` |
+| `actor_kind` | de soort uit `ActorKind`: `user`, `project-api-key`, `service-account`, `platform-api-key`, `scheduler`, `system` |
 | `origin` | het client-IP zoals de aanroeper het meegeeft |
 | `summary` | een korte Nederlandse regel, zoals `demo/live: deployment.delete door ops` |
 | `severity` | `informational` bij een toegestane actie, `actionable` bij een weigering |
@@ -166,6 +166,10 @@ bouwm-75c: realm bouwm-75c-odcn-production was al weg, achtergebleven admin en p
 
 De actor is die van de run: `scheduler/reconciliation` 's nachts, en de platformbeheerder
 die `POST /api/v2/admin/reconciliation/trigger` of `cleanup/trigger` aanriep.
+
+Een herstart die uit een inkomend event komt schrijft er ook zelf een, met
+`system:<bron>` als actor, `action` `deployment.restart` en de oorzaak in de samenvatting
+en in `data.fields`. Zie `features/inkomende-events.md`.
 
 Wat GEEN rij geeft: een dry-run, en de "probeer het volgende nacht opnieuw"-gevallen
 (een gedeelde PostgreSQL die niet antwoordde, een ArgoCD-app die nog bestaat, een

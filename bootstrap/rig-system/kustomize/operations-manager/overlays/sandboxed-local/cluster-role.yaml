@@ -44,6 +44,10 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [patch]
+  # TokenReview guard voor HTTP events endpoint.
+  - apiGroups: [authentication.k8s.io]
+    resources: [tokenreviews]
+    verbs: [create]
   # Events voor deploy-progress en diagnostics.
   - apiGroups: [""]
     resources: [events]

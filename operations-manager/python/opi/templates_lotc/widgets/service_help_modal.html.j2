@@ -1,43 +1,18 @@
 {#
-  De hulpdialoog van een dienst, in de nieuwe vormgeving.
+  De uitleg van een service, in een <nldd-sheet> die van rechts inschuift.
 
-  Een OVERNAME van widgets/service_help_modal.html.j2: dezelfde drie id's
-  (service-help-backdrop, service-help-modal, service-help-content), dezelfde klassen uit
-  static/css/wizard.css en dezelfde twee functies uit static/js/wizard.js. Die zijn geen
-  vormgeving - openServiceHelp() zoekt de elementen op id op en vult
-  #service-help-content, dus een andere naam is een stille storing.
+  De id's service-help-modal en service-help-content en de functies openServiceHelp() en
+  closeServiceHelp() uit static/js/wizard.js zijn het koppelvlak: het script zoekt de sheet
+  op id op en vult #service-help-content, dus een andere naam is een stille storing. Waas,
+  Escape, klik ernaast en de focus binnen het paneel zijn van de sheet zelf, net als bij de
+  logviewer (bg/_log-viewer.html.j2).
 
-  WAAROM DIT BESTAND MET DE HAND GESCHREVEN IS
-
-  De omzetter maakte er <c-icon icon="dismiss" ... @/> van, en dat rendert als
-  <nldd-icon name="kruis" on="">: "kruis" is een RVO-icoonnaam die de NLDD-set niet kent,
-  en de @click is tot een leeg attribuut verdampt. De dialoog ging dan wel open maar had
-  geen werkende sluitknop meer - stil, want er komt geen foutmelding van.
-
-  De omzetter kan die vertaling niet maken (welk attribuut waar hoort verschilt per
-  component), en daarom staat de hele map widgets/ in HANDWRITTEN_DIRS van
-  scripts/lotc_convert_templates.py.
-  Zowel de dienstenpagina als de wizard includen dit ene bestand: een tweede kopie van een
-  dialoog loopt gegarandeerd uit de pas.
-
-  Sluiten kan op drie manieren, net als in het origineel: de knop, de achtergrond, Escape
-  (die laatste zit in wizard.js).
+  Kale nldd-markup, want de hele map widgets/ staat in HANDWRITTEN_DIRS van
+  scripts/lotc_convert_templates.py. Alle pagina's met een vraagteken includen dit ene
+  bestand: een tweede kopie loopt uit de pas.
 #}
-<div id="service-help-backdrop" class="service-help-backdrop" onclick="closeServiceHelp()"></div>
-{# tabindex="-1": zonder focus in de dialoog scrollen Page Up/Page Down de pagina
-   erachter. Dat viel hier het hardst op, want dit is de langste dialoog die we hebben -
-   de aliassenuitleg somt alle platform-variabelen op. #}
-<div id="service-help-modal" class="service-help-modal" role="dialog" aria-modal="true" tabindex="-1">
-    <div class="service-help-modal__header">
-        {# De aanroep BOVEN de tag: een componenttag verdraagt geen Jinja binnenin, en
-           onclick/class zijn geen eigen attributen van c-icon-button. #}
-        {% set sluiten_js = "closeServiceHelp()" %}
-        <c-icon-button
-            icon="dismiss"
-            accessible-label="Sluiten"
-            appearance="neutral-transparent"
-            size="sm"
-            @click="{{ sluiten_js }}" :attrs="{'class': 'service-help-modal__close'}" />
-    </div>
+<nldd-sheet id="service-help-modal" accessible-label="Uitleg" width="40rem">
+    {# De sluitknop van de kop stuurt een 'dismiss' die de sheet zelf opvangt. #}
+    <nldd-top-title-bar text="Uitleg" dismiss-text="Sluiten"></nldd-top-title-bar>
     <div id="service-help-content" class="service-help-modal__body"></div>
-</div>
+</nldd-sheet>

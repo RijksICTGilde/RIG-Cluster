@@ -2,10 +2,10 @@
 
 A pod reads some of its input only at startup (the keys from the vault). Changes that
 happen outside ZAD therefore need a restart, and this is the one place that performs it:
-the portal's button calls it, and an incoming event may later call it as well.
+the portal's button calls it, and so does an incoming event (features/inkomende-events.md).
 
-Nothing here commits, so a restart leaves no trace in the project file; the audit row of
-the route is the record.
+Nothing here commits, so a restart leaves no trace in the project file; the audit row is
+the record, written by the route or by the runner of the event.
 """
 
 from __future__ import annotations

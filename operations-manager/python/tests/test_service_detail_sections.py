@@ -45,6 +45,12 @@ def test_keycloak_section_for_admin_with_realms() -> None:
     assert sections[0].context["realms"] == REALMS
 
 
+def test_a_section_carries_the_help_of_its_service() -> None:
+    project = _project([{"name": "keycloak", "config": {"realms": REALMS}}])
+    sections = collect_detail_page_sections(project, alles_mag)
+    assert sections[0].help_template == "keycloak/help.md"
+
+
 def test_keycloak_section_reads_all_three_entry_formats() -> None:
     """The realm data is found whether the entry is a record, a legacy single-key dict,
     or however the config carries it -- the reader is format-agnostic."""

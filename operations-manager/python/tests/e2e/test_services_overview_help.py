@@ -74,7 +74,6 @@ def test_the_explanation_of_every_service_loads(app_server: str, auth_page: Page
         assert "kon niet geladen worden" not in content.inner_text(), (
             f"the explanation of service card {index} does not load"
         )
-        # The backdrop sits under the dialog, so a click on it is intercepted; close the
-        # way the close button does.
+        # Close the way the close button does.
         auth_page.evaluate("closeServiceHelp()")
         auth_page.locator("#service-help-modal").wait_for(state="hidden", timeout=5000)
