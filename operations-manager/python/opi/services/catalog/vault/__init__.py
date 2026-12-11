@@ -9,7 +9,7 @@ tick.
 from __future__ import annotations
 
 import logging
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from opi.connectors.openbao import KV_MOUNT, project_namespace
 from opi.core.authz.actions import Action
@@ -29,6 +29,7 @@ from opi.services.catalog.base import (
 )
 from opi.services.catalog.events import on
 from opi.services.catalog.vault.endpoint import vault_endpoint
+from opi.services.catalog.vault.events import vault_event_source
 from opi.services.catalog.vault.policies import JWT_MOUNT, pod_role_name
 from opi.services.services import ServiceDefinition
 from opi.services.services_enums import ActionEvent, CleanupStrategy, ManagerKey, ServiceType, UIEvent
@@ -37,6 +38,9 @@ from opi.utils.naming import (
     generate_network_policy_name,
     generate_unique_name,
 )
+
+if TYPE_CHECKING:
+    from opi.services.incoming_events.declaration import EventSource
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +129,14 @@ class VaultService(Service):
 
         await ensure_platform_setup(vault_connector())
         return ["de OIDC-login en de wall-client staan klaar"]
+
+    def event_sources(self) -> list[EventSource]:
+        """OpenBao reports every write itself, so a stored key reaches the pods by itself.
+
+        One source, on the socket its audit device writes to; the handler is in
+        ``events.py``.
+        """
+        return [vault_event_source(self)]
 
     def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribution:
         """The init container that fetches the secrets, and the read-only mount it writes in.

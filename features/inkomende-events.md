@@ -48,20 +48,10 @@ HTTP-ingang) 404, een ander service account 403, een onbereikbare API-server 503
 netwerk.
 
 Omdat het pad publiek bereikbaar is, staan de twee foutemmers van dit project eromheen
-(`opi/http/rate_limiter.py`), net als bij elke andere token-ingang: beide emmers weigeren
-met 429 voordat de TokenReview draait, en zowel een afgewezen token als een service account
-dat deze bron niet mag melden telt af in beide emmers: ook die tweede kost een TokenReview,
-en elke pod in het cluster draagt een geldig token. Ook de emmer per client wordt vooraf gelezen, want een token dat per poging
-verschilt laat de emmer per aangeboden token altijd vol; dat kost een echte afzender niets,
-want die is een pod met zijn eigen adres. De naam van de bron wordt daarvoor opgezocht,
-want dat is een lookup in het geheugen terwijl een TokenReview een subprocess en een
-aanroep van de API-server kost.
-
-Gemeten met 2000 POSTs met een onzin-bearer en een wisselende User-Agent: 33 uitgevoerde
-TokenReviews in plaats van 2000. Een wisselende User-Agent geeft een nieuwe client-id, dus
-daar weigert de emmer per adres die als backstop onder die teller zit, met een grens van
-drie keer `AUTH_FAILURE_LIMIT_PER_MINUTE`; houdt de aanroeper zijn client-id gelijk, dan is
-de grens `AUTH_FAILURE_LIMIT_PER_MINUTE` zelf.
+(`opi/http/rate_limiter.py`), net als bij elke andere token-ingang: beide weigeren met 429
+als een afzender te veel mislukte pogingen doet. Dat gebeurt vóór een TokenReview, dus
+kostbare API-aanroepen worden afgetopt. Zie de rate_limiter-documentatie voor hoe beide emmers
+samen werken.
 
 Het pad staat onder `/api/` omdat dat de subtree is die dit project aanhoudt voor een
 aanroeper die zich met een token legitimeert in plaats van met een sessie: de
@@ -80,6 +70,16 @@ afzender van de bron toelaat. Declareert een bron geen afzender, dan gaat de poo
 open: een open poort zonder guard is erger dan een bron die niet werkt. Een regel boven de
 grens sluit de verbinding en laat de listener staan, en de inhoud van een bericht komt nooit
 in de log.
+
+## De bronnen die er zijn
+
+| bron | wie meldt | langs welke weg |
+|---|---|---|
+| `vault` | het socket-audit-device van OpenBao, bij elke schrijfactie op een secret van een project | de socket, alleen voor de pods van OpenBao |
+
+De vault is de eerste bron, en zijn vertaling staat in zijn eigen pakket
+(`opi/services/catalog/vault/events.py`): hij leest het pad, de namespace en de operatie van
+een auditregel en zegt welke deployments die wijziging raakt. Zie `features/vault.md`.
 
 ## Samenvoegen
 
@@ -103,6 +103,11 @@ Een event herstart ook een productie-deployment, **zonder step-up**: de step-up 
 mensen in ZAD, en wie in het andere systeem de wijziging deed had daar al de rechten voor.
 Zie [rollen-en-rechten.md](rollen-en-rechten.md).
 
+**Uitzondering: de vault-bron.** Die herstart een productie-deployment NIET, want een
+developer mag daar schrijven maar een productie-deployment herstarten is `ops` plus een
+step-up. Dat zou een automatische herstart van een vault-wijziging aan de lagere rol geven.
+Zie [vault.md](vault.md).
+
 Een gemist event wordt niet ingehaald. Was OPI even weg, of viel een herstart binnen zijn
 venster toen OPI stopte, dan gebeurt er niets meer: de knop "Deployment herstarten" op de
 deploymentpagina is wat je dan hebt.
@@ -117,4 +122,6 @@ deploymentpagina is wat je dan hebt.
   `opi/server.py`
 - De HTTP-ingang: `opi/api/internal_events_router.py`, met de TokenReview in
   `KubectlConnector.review_token`
-- Toetsen: `tests/test_incoming_events.py`
+- De vertaling van de vault-bron: `opi/services/catalog/vault/events.py`
+- Toetsen: `tests/test_incoming_events.py` (de generieke laag) en `tests/test_vault_events.py`
+  (de vault-bron)

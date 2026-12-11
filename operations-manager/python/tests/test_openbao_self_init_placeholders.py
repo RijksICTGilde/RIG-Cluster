@@ -69,7 +69,7 @@ def _substituted_config(container: dict[str, Any], *, namespace: str, service_ac
     answers."""
     script = container["args"][0]
     sed_only = script.split("\nuntil wget", 1)[0]
-    config_hcl = yaml.safe_load((_BASE / "configmap.yaml").read_text())["data"]["config.hcl"]
+    config_hcl = (_BASE / "config.hcl").read_text()
     source = Path.cwd() / "config-template" / "config.hcl"
     target = Path.cwd() / "config" / "config.hcl"
     source.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +82,8 @@ def _substituted_config(container: dict[str, Any], *, namespace: str, service_ac
         "TOKEN_ISSUER": _env_value(container, "TOKEN_ISSUER"),
         "POD_NAMESPACE": namespace,
         "BOOTSTRAP_SERVICE_ACCOUNT": service_account,
+        "EVENT_SOCKET_HOST": _env_value(container, "EVENT_SOCKET_HOST"),
+        "EVENT_SOCKET_PORT": _env_value(container, "EVENT_SOCKET_PORT"),
         "PATH": "/usr/bin:/bin",
     }
     subprocess.run(["/bin/sh", "-ec", sed_only], env=env, check=True, capture_output=True, text=True)

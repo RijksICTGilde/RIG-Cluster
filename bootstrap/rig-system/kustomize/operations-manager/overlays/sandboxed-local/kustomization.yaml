@@ -11,6 +11,7 @@ resources:
   - prometheus-cluster-role.yaml
   - configmap.yaml
   - pvc.yaml
+  - network-policy.yaml
 
 patches:
   - path: patches/deployment.yaml

@@ -3,7 +3,6 @@ kind: Kustomization
 
 resources:
   - serviceaccount.yaml
-  - configmap.yaml
   - bootstrap-serviceaccount.yaml
   - bootstrap-configmap.yaml
   - bootstrap-deployment.yaml
@@ -17,3 +16,9 @@ resources:
   - wall-service.yaml
   - wall-signin-configmap.yaml
   - ingress.yaml
+
+# Changes to config.hcl trigger rollout via hash in generated ConfigMap name.
+configMapGenerator:
+  - name: openbao-config
+    files:
+      - config.hcl

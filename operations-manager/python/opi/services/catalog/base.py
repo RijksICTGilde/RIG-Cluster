@@ -1754,7 +1754,13 @@ class Service(ABC):
         return []
 
     def components_using_service(self, ctx: DeploymentManifestContext) -> list[str]:
-        """The names of this deployment's components that ticked this service, sorted.
+        """The names of this deployment's components that ticked this service, sorted."""
+        return self.components_of_deployment_using_service(ctx.project_data, ctx.deployment)
+
+    def components_of_deployment_using_service(
+        self, project_data: dict[str, Any], deployment: dict[str, Any]
+    ) -> list[str]:
+        """The names of that deployment's components that ticked this service, sorted.
 
         Read from the project's component definitions (that is where a component's
         ``services`` list lives), restricted to the components this deployment actually
@@ -1762,11 +1768,11 @@ class Service(ABC):
         """
         local: set[str] = {
             component.get("reference")
-            for component in ctx.deployment.get("components", []) or []
+            for component in deployment.get("components", []) or []
             if isinstance(component, dict) and component.get("reference")
         }
         using: set[str] = set()
-        for component in ctx.project_data.get("components", []) or []:
+        for component in project_data.get("components", []) or []:
             name = component.get("name")
             if name not in local:
                 continue

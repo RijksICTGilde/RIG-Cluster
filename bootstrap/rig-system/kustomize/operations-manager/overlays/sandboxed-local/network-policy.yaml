@@ -1,0 +1,28 @@
+# Guard for event socket: only OpenBao pods reach port 8002. No token auth on socket, so this IS the auth.
+# Preserves existing allow for 8000-8001 (ingress, prometheus, etc); egress unchanged.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: operations-manager-events
+  namespace: rig-system
+spec:
+  podSelector:
+    matchLabels:
+      app: operations-manager
+  policyTypes:
+    - Ingress
+  ingress:
+    # App and health probes from any source.
+    - ports:
+        - protocol: TCP
+          port: 8000
+        - protocol: TCP
+          port: 8001
+    # The event socket, only for the audit device of OpenBao.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8002

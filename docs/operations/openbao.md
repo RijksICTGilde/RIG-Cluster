@@ -100,7 +100,13 @@ draait er een StatefulSet die niet opengaat.
 
    Dat schrijft de SOPS-bestanden in `secrets/config/overlays/<cluster>/`. Commit ze.
 
-2. **De regel aanzetten** in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`.
+2. **De regel aanzetten** in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`,
+   en in dezelfde ronde de twee kanten van de event-socket openzetten: een NetworkPolicy op OPI
+   die poort 8002 vanaf de pods van OpenBao toelaat (zoals `operations-manager-events` in de
+   sandbox-overlay van OPI), en de egress-regel ernaartoe als OpenBao op dat cluster een
+   restrictieve egress heeft (op odcn en odcn-staging is dat zo). Zonder die twee schrijft het
+   audit device `zad-events` in het niets: een opgeslagen sleutel bereikt de pods niet en elk
+   verzoek aan OpenBao kost de `write_timeout` van dat device extra.
 
 3. **Het `openbao`-blok in de clusterconfiguratie zetten**
    (`operations-manager/python/opi/core/cluster_config.py`). Dat blok IS de aan/uit-schakelaar
@@ -153,7 +159,7 @@ draait er een StatefulSet die niet opengaat.
 ## Zichzelf initialiseren
 
 Auto-unseal is niet auto-init, maar OpenBao kan het tweede ook zelf: het `initialize`-blok
-in `infrastructure/bootstrap/infrastructure/openbao/controller/base/configmap.yaml`. OpenBao
+in `infrastructure/bootstrap/infrastructure/openbao/controller/base/config.hcl`. OpenBao
 draait die verzoeken EEN keer, meteen nadat het zijn opslag heeft aangelegd, met een
 root-token dat het daarna zelf intrekt. Wat het aanlegt:
 
@@ -186,6 +192,51 @@ Gemeten met 2.7.2 (03-12-2026):
 Het audit device hoeft niet aangezet te worden: het staat declaratief in dezelfde
 configuratie (`audit "file" "to-stdout"`), en OpenBao 2.7.2 weigert `bao audit enable` juist
 met de melding dat het declaratief moet. De auditregels komen dus in de gewone log van de pod.
+
+**Een optie van een bestaand audit device wijzigen kan niet.** OpenBao bewaart het device in
+zijn opslag en weigert bij het opstarten elk verschil: `modifications to audit devices are not
+allowed: audit device zad-events/ is missing option write_timeout differs: 2s (table) vs 200ms
+(config)`, waarna `read-only post-unseal setup failed`, de node niet actief wordt en elk
+verzoek een 500 geeft (`local node not active but active cluster node not found`). Toevoegen
+en WEGHALEN mag wel, dus een gewijzigde optie vraagt een andere NAAM: OpenBao zet het oude
+device dan uit (`disabling removed audit device`) en het nieuwe aan. Gemeten op de sandbox,
+10-12-2026.
+
+`config.hcl` is een GENERATOR in de kustomization, dus de ConfigMap draagt een hash van de
+inhoud en een wijziging in dat bestand is vanzelf een rollout van de StatefulSet. Dat is
+nodig omdat de container zijn configuratie EEN keer bij het starten rendert en leest; na een
+`task sandbox:sync` staat een gewijzigd audit device er dus zonder dat iemand iets typt.
+
+## Een sleutel komt niet in de pods
+
+Een opgeslagen sleutel hoort binnen enkele seconden in de pods te staan: het tweede audit
+device (`audit "socket" "zad-events"`) schrijft elke schrijfactie naar de
+event-socket van OPI, en OPI herstart de componenten die de vault lezen
+(`features/inkomende-events.md`). Komt een sleutel niet door, kijk dan in deze orde:
+
+1. staat het socket-device er? De opstartbanner van de pod noemt beide devices
+   (`enabled audit backend: path=zad-events/ type=socket`), en `config.hcl` in git is de bron.
+   Geen device betekent dat de rollout van de StatefulSet niet gebeurd is. Dat OpenBao er ook
+   echt naartoe schrijft, zie je aan de verbinding:
+   `kubectl -n rig-system exec openbao-0 -c openbao -- netstat -tn | grep 8002` hoort een
+   ESTABLISHED-regel naar de Service van OPI te geven;
+2. de log van OPI: `kubectl -n rig-system logs deploy/operations-manager | grep "Event source"`
+   geeft de regel waarmee de listener openging, en een geweigerde of onleesbare regel staat
+   er als een weggegooide regel zonder inhoud;
+3. de auditrij van de herstart: in het auditoverzicht van ZAD staat de herstart met
+   `system:vault` als actor en de reden erbij;
+4. de NetworkPolicy: alleen de pods van OpenBao mogen de poort van OPI bereiken
+   (`operations-manager-events` in de sandbox-overlay van OPI). Op een cluster met een
+   restrictieve egress voor OpenBao hoort daar de tegenhanger bij.
+
+Een deployment met de markering `productie` herstart per ontwerp NIET vanzelf: schrijven in
+de vault mag een developer daar wel, herstarten is `ops` plus een step-up, dus daar is de knop
+"Deployment herstarten" de weg (`features/vault.md`).
+
+Een gemist event wordt niet ingehaald; de knop "Deployment herstarten" op de pagina van de
+deployment is wat er dan is. Is OPI weg, dan gaat een opslag in de vault WEL door: OpenBao
+weigert een verzoek pas als geen enkel audit device kan schrijven, en het stdout-device lukt
+altijd. De opslag kost dan de `write_timeout` van het socket-device extra.
 
 ## De instellingen bij elke sync
 

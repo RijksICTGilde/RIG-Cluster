@@ -19,7 +19,7 @@ OIDC_MOUNT = "oidc"
 JWT_MOUNT = "jwt"
 
 #: The JWT role OPI itself logs in on, and the policy that role carries. Both are written
-#: by OpenBao's self-initialization (the initialize block in its ConfigMap), so these two
+#: by OpenBao's self-initialization (the initialize block in its config.hcl), so these two
 #: names and that block have to say the same thing.
 OPERATIONS_MANAGER_ROLE = "zad-operations-manager"
 
