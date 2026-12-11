@@ -220,7 +220,7 @@ tasks:
   prepare-argocd-operator:
     desc: "Download and prepare a customized ArgoCD operator"
     vars:
-      VERSION: '{{default "v0.14.0" .VERSION}}'
+      VERSION: '{{default "v0.18.0" .VERSION}}'
       OUTPUT_DIR: '{{default "bootstrap/crd/operator" .OUTPUT_DIR}}'
       APPLY: '{{default "true" .APPLY}}'
     preconditions:
@@ -4702,9 +4702,9 @@ tasks:
           echo "CSI VolumeSnapshot CRDs already installed"
           exit 0
         fi
-        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml
-        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml
-        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.2.0/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshotclasses.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshotcontents.yaml
+        {{.SANDBOX_KUBECTL}} apply -f https://raw.githubusercontent.com/kubernetes-csi/external-snapshotter/v8.7.1/client/config/crd/snapshot.storage.k8s.io_volumesnapshots.yaml
         echo "CSI VolumeSnapshot CRDs installed"
     silent: true
 
