@@ -105,6 +105,26 @@ patches:
       - op: add
         path: /spec/volumeClaimTemplates/0/spec/storageClassName
         value: ocs-storagecluster-ceph-rbd
+  # OpenBao en de bootstrap-stap draaien op een eigen serviceaccount, en de pull-secrets
+  # hangen alleen aan default. De rcr-proxy's voor Docker Hub en registry.k8s.io vragen
+  # authenticatie, dus zonder dit blok blijven ze in ImagePullBackOff.
+  - target:
+      kind: StatefulSet
+      name: openbao
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: dockerhub-rig-robot-pull-secret
+          - name: k8s-rig-robot-pull-secret
+  - target:
+      kind: Deployment
+      name: openbao-bootstrap
+    patch: |-
+      - op: add
+        path: /spec/template/spec/imagePullSecrets
+        value:
+          - name: dockerhub-rig-robot-pull-secret
 
 # Zie de prometheus-overlay voor de reden: zonder het rcr-pad in git blijft ArgoCD OutOfSync.
 images:
