@@ -183,7 +183,7 @@ met een regel in de log. Zo kan geen naam uit de map stappen of `kubernetes.io` 
 Een pod leest zijn sleutels bij het starten, dus een sleutel die daarna wordt opgeslagen zou
 pas bij een volgende herstart aankomen. Daarom meldt OpenBao elke schrijfactie zelf: naast
 het device dat naar de log schrijft staat een tweede audit device
-(`audit "socket" "zad-events"` in `config.hcl`) dat zijn regels naar de
+(`audit "socket" "opi-events"` in `config.hcl`) dat zijn regels naar de
 event-socket van OPI schrijft. OPI vertaalt zo'n regel en herstart wat hem raakt
 (`features/inkomende-events.md`):
 

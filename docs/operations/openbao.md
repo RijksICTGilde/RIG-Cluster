@@ -105,7 +105,7 @@ draait er een StatefulSet die niet opengaat.
    die poort 8002 vanaf de pods van OpenBao toelaat (zoals `operations-manager-events` in de
    sandbox-overlay van OPI), en de egress-regel ernaartoe als OpenBao op dat cluster een
    restrictieve egress heeft (op odcn en odcn-staging is dat zo). Zonder die twee schrijft het
-   audit device `zad-events` in het niets: een opgeslagen sleutel bereikt de pods niet en elk
+   audit device `opi-events` in het niets: een opgeslagen sleutel bereikt de pods niet en elk
    verzoek aan OpenBao kost de `write_timeout` van dat device extra.
 
 3. **Het `openbao`-blok in de clusterconfiguratie zetten**
@@ -202,6 +202,16 @@ en WEGHALEN mag wel, dus een gewijzigde optie vraagt een andere NAAM: OpenBao ze
 device dan uit (`disabling removed audit device`) en het nieuwe aan. Gemeten op de sandbox,
 10-12-2026.
 
+**Het socket-device staat op `skip_test = "true"`.** Zonder die optie stuurt OpenBao bij het
+aanmaken van een device een proefregel, en luistert OPI op dat moment niet, dan faalt de hele
+setup na het unsealen: de node geeft het leaderschap op, staat in standby en probeert het elke
+twintig seconden opnieuw, en tot OPI er is beantwoordt de vault niets (gemeten op 11-12-2026,
+ongeveer twee minuten uitval na een sync). Met de optie start OpenBao zonder OPI gewoon, zowel
+bij het aanmaken van het device als bij elke herstart daarna (beide gemeten, actief binnen vijf
+seconden). Tijdens het draaien verbindt het device bij elke regel opnieuw als de verbinding weg
+is; een regel die dan niet aankomt, is een gemist event (`backend failed to log request` in de
+log van OpenBao), en de knop "Deployment herstarten" haalt het in.
+
 `config.hcl` is een GENERATOR in de kustomization, dus de ConfigMap draagt een hash van de
 inhoud en een wijziging in dat bestand is vanzelf een rollout van de StatefulSet. Dat is
 nodig omdat de container zijn configuratie EEN keer bij het starten rendert en leest; na een
@@ -210,12 +220,12 @@ nodig omdat de container zijn configuratie EEN keer bij het starten rendert en l
 ## Een sleutel komt niet in de pods
 
 Een opgeslagen sleutel hoort binnen enkele seconden in de pods te staan: het tweede audit
-device (`audit "socket" "zad-events"`) schrijft elke schrijfactie naar de
+device (`audit "socket" "opi-events"`) schrijft elke schrijfactie naar de
 event-socket van OPI, en OPI herstart de componenten die de vault lezen
 (`features/inkomende-events.md`). Komt een sleutel niet door, kijk dan in deze orde:
 
 1. staat het socket-device er? De opstartbanner van de pod noemt beide devices
-   (`enabled audit backend: path=zad-events/ type=socket`), en `config.hcl` in git is de bron.
+   (`enabled audit backend: path=opi-events/ type=socket`), en `config.hcl` in git is de bron.
    Geen device betekent dat de rollout van de StatefulSet niet gebeurd is. Dat OpenBao er ook
    echt naartoe schrijft, zie je aan de verbinding:
    `kubectl -n rig-system exec openbao-0 -c openbao -- netstat -tn | grep 8002` hoort een

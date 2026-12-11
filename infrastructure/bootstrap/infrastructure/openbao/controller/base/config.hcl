@@ -27,12 +27,14 @@ audit "file" "to-stdout" {
 
 # Event socket to OPI for pod restarts when keys change. Address and port from env/statefulset.
 # Changing an option on an existing device fails at startup; rename instead (see docs/operations/openbao.md).
-audit "socket" "zad-events" {
+# skip_test: without it, an unreachable OPI at device creation keeps the node out of active.
+audit "socket" "opi-events" {
   description = "Auditregels naar de event-socket van de operations-manager."
   options {
     address       = "EVENT_SOCKET_PLACEHOLDER"
     socket_type   = "tcp"
     write_timeout = "200ms"
+    skip_test     = "true"
   }
 }
 

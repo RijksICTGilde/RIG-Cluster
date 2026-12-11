@@ -258,6 +258,11 @@ class TestOpenBaoKeepsReportingWrites:
     def test_openbao_writes_its_audit_lines_to_the_event_socket_of_opi(self) -> None:
         assert 'audit "socket"' in self._config()
 
+    def test_the_socket_device_skips_the_test_probe(self) -> None:
+        # Without it, an OPI that is down when OpenBao creates the device keeps the node in standby.
+        socket_block = self._config().split('audit "socket"', 1)[1].split("\n}", 1)[0]
+        assert 'skip_test     = "true"' in socket_block
+
     def test_the_stdout_device_stays_next_to_it(self) -> None:
         assert 'audit "file" "to-stdout"' in self._config()
 
