@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 SERVICE = get_service(ServiceType.VAULT)
 
 WITH_OPENBAO = "sandboxed-local"
-WITHOUT_OPENBAO = "odcn-production"
+WITHOUT_OPENBAO = "local"
 
 
 class TestAvailability:

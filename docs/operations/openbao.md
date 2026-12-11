@@ -9,12 +9,12 @@ Wat waar staat:
 | cluster | namespace | adres van de UI | staat aan |
 |---|---|---|---|
 | sandboxed-local | `rig-system` | `https://vault.sandbox.rijksapp.dev` | ja |
-| odcn-staging | `rig-staging-operations` | `https://vault.staging.rijksapp.dev` | nee |
-| odcn-production | `rig-prd-operations` | `https://vault.rijksapps.nl` | nee |
+| odcn-staging | `rig-staging-operations` | `https://vault.staging.rijksapp.dev` | ja |
+| odcn-production | `rig-prd-operations` | `https://vault.rijksapps.nl` | ja, vanaf de release van december 2026 |
 
-De overlays voor de twee ODCN-clusters bestaan, maar zijn niet aangezet, en er staat voor
-die clusters ook geen `openbao`-blok in de clusterconfiguratie. De dienst `vault` is daar
-dus niet beschikbaar; "Aanzetten op een cluster" hieronder is de hele weg erheen. OpenBao
+Op staging en productie staat het component aan. Productie volgt `main`, dus daar draait
+de vault pas na de merge van de release. "Aanzetten op een cluster" hieronder is de hele
+weg erheen voor een nieuw cluster. OpenBao
 initialiseert zichzelf, een eigen stap zet de platforminstellingen bij elke sync opnieuw, en
 OPI logt in met zijn eigen serviceaccount. Er is dus geen token, geen `bao operator init` en
 geen stap met de hand.
@@ -85,9 +85,9 @@ per cluster, en worden per cluster aangezet in
 ## Aanzetten op een cluster
 
 Het component staat per cluster in `infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml`.
-Op `sandboxed-local` staat die regel aan; op `odcn` en `odcn-staging` staat hij
-UITGECOMMENTARIEERD, want er is een stap die vooraf moet gaan: zonder zijn seal-secret
-draait er een StatefulSet die niet opengaat.
+Op `sandboxed-local`, `odcn-staging` en `odcn` staat die regel aan. Op een nieuw cluster
+gaat er een stap aan vooraf: zonder zijn seal-secret draait er een StatefulSet die niet
+opengaat.
 
 1. **De secrets genereren voor dat cluster.** Het gaat om `openbao-seal` en
    `openbao-wall-cookie`, uit de templates in
@@ -311,7 +311,7 @@ Twee dingen komen daarna niet vanzelf terug:
 `sandboxed-local`, in zijn `preconditions` EN in zijn commando's, want `task --force` slaat
 preconditions over en dit gooit de kluis van elk project weg.
 
-Dit is alleen voor een sandbox. Productie en staging hebben nog geen vault, en een bestaand
+Dit is alleen voor een sandbox. Op productie en staging gooit dit de kluis van elk project weg, en een bestaand
 cluster heeft dit niet nodig: de bootstrap-stap doet het.
 
 ## Als een lid niet in de vault komt
