@@ -7,21 +7,27 @@ work?" signal for the sandbox flows: after a UI create the file must appear,
 after an API component-add it must contain the new component, and after a UI
 delete it must be gone.
 
-This client talks to the Forgejo HTTP API with basic auth. It is intentionally
-small and read-only; it does not clone the repo.
+This client talks to the Forgejo HTTP API with basic auth. It is intentionally small and
+does not clone the repo. Reading is what most tests need; ``commit_project_yaml`` is the
+one write, for a test that has to measure what OPI does with a file a tenant edited itself.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import time
+from typing import TYPE_CHECKING
 
 import httpx
 from ruamel.yaml import YAML
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 class ForgejoClient:
-    """Read-only client for verifying project files in the Forgejo zad-projects repo."""
+    """Client for verifying, and editing, project files in the Forgejo zad-projects repo."""
 
     def __init__(
         self,
@@ -81,6 +87,30 @@ class ForgejoClient:
             return None
         yaml = YAML(typ="safe")
         return yaml.load(io.StringIO(text))
+
+    def commit_project_yaml(self, project_name: str, mutate: Callable[[dict], None], message: str) -> None:
+        """Read the project file, let *mutate* change it, and commit it back on the branch."""
+        contents = f"{self.base_url}/api/v1/repos/{self.repo}/contents/{self._project_path(project_name)}"
+        yaml = YAML(typ="safe")
+        with httpx.Client(verify=self._verify, timeout=60.0) as client:
+            meta = client.get(f"{contents}?ref={self.branch}", auth=self._auth)
+            meta.raise_for_status()
+            blob = meta.json()
+            data = yaml.load(io.StringIO(base64.b64decode(blob["content"]).decode()))
+            mutate(data)
+            written = io.StringIO()
+            yaml.dump(data, written)
+            put = client.put(
+                contents,
+                json={
+                    "content": base64.b64encode(written.getvalue().encode()).decode(),
+                    "sha": blob["sha"],
+                    "message": message,
+                    "branch": self.branch,
+                },
+                auth=self._auth,
+            )
+            put.raise_for_status()
 
     def get_first_deployment_name(self, project_name: str) -> str:
         """Return the name of the first deployment in the project file."""

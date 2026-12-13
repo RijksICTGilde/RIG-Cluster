@@ -1693,6 +1693,23 @@ tasks:
           IMAGE_TAG: '{{.MC_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
+  waf-crs-rule-ids:
+    desc: "Genereer de momentopname van de CRS-regelnummers uit de release van de gepinde CRS-versie"
+    vars:
+      CRS_VERSION:
+        sh: sed -n 's/^ARG WAF_VERSION=\([^-]*\).*/\1/p' images/web-application-firewall/Dockerfile | head -1
+    cmds:
+      - |
+        set -eu
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        curl -sSfL -o "$work/crs.tar.gz" \
+          "https://github.com/coreruleset/coreruleset/releases/download/v{{.CRS_VERSION}}/coreruleset-{{.CRS_VERSION}}-minimal.tar.gz"
+        mkdir "$work/crs"
+        tar -xzf "$work/crs.tar.gz" --strip-components=1 -C "$work/crs"
+        cd operations-manager/python
+        uv run python -m opi.tools.crs_rule_ids --crs-dir "$work/crs"
+
   test-web-application-firewall:
     desc: "Toets ons WAF-image: geen waarde uit een verzoek in de log, en voor de applicatie alsof hij er niet is"
     summary: |
@@ -1720,9 +1737,21 @@ tasks:
       ECHO_IMAGE: python:3.14-alpine
     cmds:
       - defer: |
-          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
+          docker rm -f {{.CONTAINER}} {{.ECHO}} {{.CONTAINER}}-crs >/dev/null 2>&1
           exit 0
       - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
+      - |
+        set -eu
+        # De beschermde reeksen van disabled-rules hangen aan de momentopname van de
+        # CRS-regelnummers; die moet de CRS van dit image zijn.
+        crs="$(mktemp -d)"
+        trap 'rm -rf "$crs"' EXIT
+        docker rm -f {{.CONTAINER}}-crs >/dev/null 2>&1 || true
+        docker create --name {{.CONTAINER}}-crs {{.IMAGE}} >/dev/null
+        docker cp {{.CONTAINER}}-crs:/opt/owasp-crs "$crs/" >/dev/null
+        docker rm -f {{.CONTAINER}}-crs >/dev/null
+        cd operations-manager/python
+        uv run python -m opi.tools.crs_rule_ids --crs-dir "$crs/owasp-crs" --check
       - |
         set -eu
         dir=images/web-application-firewall

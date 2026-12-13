@@ -329,6 +329,30 @@ class TestRoundTripThroughValidationChokepoint:
         )
         validate_service_configs(data)  # must not raise
 
+    def test_a_firewall_rule_that_carries_the_blockade_is_rejected(self) -> None:
+        # Switching 949110 off would leave the component on block without blocking anything.
+        data = _project()
+        ServiceAdapter.set_service_config(
+            data,
+            ServiceType.WEB_APPLICATION_FIREWALL.value,
+            ConfigLayer.COMPONENT,
+            {"disabled-rules": [949110]},
+            component_name="backend",
+        )
+        with pytest.raises(ProjectIntegrityError, match="949110"):
+            validate_service_configs(data)
+
+    def test_a_firewall_detection_rule_passes_validation(self) -> None:
+        data = _project()
+        ServiceAdapter.set_service_config(
+            data,
+            ServiceType.WEB_APPLICATION_FIREWALL.value,
+            ConfigLayer.COMPONENT,
+            {"disabled-rules": [941100]},
+            component_name="backend",
+        )
+        validate_service_configs(data)  # must not raise
+
     def test_out_of_range_enum_value_is_rejected(self) -> None:
         data = _project()
         ServiceAdapter.set_service_config(

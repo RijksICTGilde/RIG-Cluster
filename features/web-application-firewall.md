@@ -60,6 +60,8 @@ De firewall weert vanaf het begin. Weigert hij legitiem verkeer, lees dan de tre
 
 `disabled-rules` neemt alleen gehele getallen in de CRS-reeks (900000 tot en met 999999) en de reeks van de verzoeklimieten van het image (200000 tot en met 200099). Die grens is de reden dat het veld geen vrije tekst is: de nummers worden als `SecRuleRemoveById` in de ConfigMap gerenderd, en zonder grens zou het veld een weg zijn om willekeurige ModSecurity-configuratie in de pod te krijgen.
 
+Binnen die reeks zijn vier blokken beschermd en worden ze geweigerd: 900000-901999 (`crs-setup.conf` en de initialisatie), 949000-949999 en 959000-959999 (de beslissing op de anomaly score, in- en uitgaand) en 980000-980999 (de correlatie in de log). Die regels herkennen geen aanval, ze voeren de blokkade uit of zetten de CRS op: wie 949110 uitzet, laat het component op `block` staan terwijl het niets meer weert. De uitweg uit een false positive is de regel die de treffer gaf, niet de regel die de score optelt. De reeksen staan in `config_model.py`; de momentopname `crs_rule_ids.json` naast dat bestand houdt per CRS-bestand bij welke nummers erin zitten, en toetst daarmee dat de reeksen precies de blokkaderegels van de gepinde CRS-versie dekken en geen enkele detectieregel. Een nieuwe CRS-versie vraagt `task waf-crs-rule-ids`.
+
 ## Wat er in de log komt
 
 In de log van de container `web-application-firewall` staan twee soorten regels, en niets anders:

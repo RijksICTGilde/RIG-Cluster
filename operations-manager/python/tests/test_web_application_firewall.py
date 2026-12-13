@@ -22,6 +22,7 @@ from opi.services.catalog.base import ManifestContext, ManifestContribution
 from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT, WAF_CONF_DIR, WAF_PORT, config_revision
 from opi.services.catalog.web_application_firewall.config_model import (
     ALLOWED_RULE_RANGES,
+    PROTECTED_RULE_RANGES,
     RATE_LIMIT_CHOICES,
     WebApplicationFirewallConfig,
 )
@@ -33,6 +34,7 @@ from opi.services.catalog.web_application_firewall.visualizers import WAF_RATE_L
 from opi.services.project_validation import ProjectIntegrityError, validate_project_structure
 from opi.services.registry import component_fronting_services, fronting_service_ports, get_service
 from opi.services.services_enums import ServiceType
+from opi.tools.crs_rule_ids import crs_version_from_dockerfile, load_snapshot
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -495,8 +497,28 @@ def test_a_rule_id_outside_the_allowed_ranges_is_refused(disabled_rules: list[An
 
 
 def test_both_allowed_ranges_are_accepted() -> None:
-    config = WebApplicationFirewallConfig(**{"disabled-rules": [900000, 999999, 200000, 200099]})
-    assert config.disabled_rules == [900000, 999999, 200000, 200099]
+    """902000 instead of the low bound of the CRS range: 900000 carries the CRS setup."""
+    config = WebApplicationFirewallConfig(**{"disabled-rules": [902000, 999999, 200000, 200099]})
+    assert config.disabled_rules == [902000, 999999, 200000, 200099]
+
+
+@pytest.mark.parametrize(
+    "rule_id",
+    [949110, 959100, 901100, 900110, 980170, 900000],
+    ids=["inbound-blocking", "outbound-blocking", "initialization", "crs-setup", "correlation", "the-low-bound"],
+)
+def test_a_rule_that_carries_the_blockade_cannot_be_switched_off(rule_id: int) -> None:
+    """Switching one of these off switches block off without saying so."""
+    with pytest.raises(ValidationError, match=str(rule_id)):
+        WebApplicationFirewallConfig(**{"disabled-rules": [rule_id]})
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, str(rule_id))
+
+
+@pytest.mark.parametrize("rule_id", [941100, 920350, 905100, 200002])
+def test_a_detection_rule_and_a_request_limit_stay_switchable(rule_id: int) -> None:
+    """The way out of a false positive: switching 905 off only makes the firewall stricter."""
+    assert WebApplicationFirewallConfig(**{"disabled-rules": [rule_id]}).disabled_rules == [rule_id]
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, str(rule_id)) == []
 
 
 @pytest.mark.parametrize(
@@ -626,6 +648,57 @@ async def test_the_guards_also_refuse_a_write_straight_to_the_project_file() -> 
     project_data["services"] = ["publish-on-web", WAF]
     with pytest.raises(ProjectIntegrityError, match="passthrough"):
         await validate_project_structure(project_data)
+
+
+@pytest.mark.asyncio
+async def test_a_project_file_that_switches_the_blockade_off_is_refused() -> None:
+    """Also on a reprocess: a file that came in over git is judged by the same chokepoint."""
+    project_data = _project([{WAF: {"config": {"disabled-rules": [949110]}}}, "publish-on-web"])
+    project_data["services"] = ["publish-on-web", WAF]
+    with pytest.raises(ProjectIntegrityError, match="949110") as refusal:
+        await validate_project_structure(project_data)
+    assert "app" in str(refusal.value)
+
+
+# ---------------------------------------------------------------------------
+# The protected ranges against the CRS of the pinned image
+# ---------------------------------------------------------------------------
+
+#: The CRS files that carry the blocking decision or set the CRS up, so the ones whose ids
+#: the protected ranges have to cover.
+BLOCKADE_FILE_PREFIXES = ("crs-setup.conf", "REQUEST-901-", "REQUEST-949-", "RESPONSE-959-", "RESPONSE-980-")
+
+
+def _is_protected(rule_id: int) -> bool:
+    return any(low <= rule_id <= high for low, high in PROTECTED_RULE_RANGES)
+
+
+def _snapshot_files() -> dict[str, list[int]]:
+    files = load_snapshot()["files"]
+    assert isinstance(files, dict)
+    return files
+
+
+def test_the_snapshot_is_the_crs_of_the_pinned_image() -> None:
+    """A new WAF_VERSION needs a new snapshot: task waf-crs-rule-ids."""
+    assert load_snapshot()["crs_version"] == crs_version_from_dockerfile()
+
+
+def test_every_rule_that_carries_the_blockade_falls_in_a_protected_range() -> None:
+    outside = {
+        name: [rule_id for rule_id in ids if not _is_protected(rule_id)]
+        for name, ids in _snapshot_files().items()
+        if name.startswith(BLOCKADE_FILE_PREFIXES)
+    }
+    assert {name: ids for name, ids in outside.items() if ids} == {}
+
+
+def test_no_detection_rule_falls_in_a_protected_range() -> None:
+    """A protected detection rule would take a tenant's way out of a false positive away."""
+    detection = {name: ids for name, ids in _snapshot_files().items() if not name.startswith(BLOCKADE_FILE_PREFIXES)}
+    assert 941100 in detection["REQUEST-941-APPLICATION-ATTACK-XSS.conf"]
+    protected = {name: [rule_id for rule_id in ids if _is_protected(rule_id)] for name, ids in detection.items()}
+    assert {name: ids for name, ids in protected.items() if ids} == {}
 
 
 @pytest.mark.parametrize(("stored", "selected"), [(None, ""), (50, "50"), (30, "30"), (20, "20")])

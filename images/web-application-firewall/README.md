@@ -70,5 +70,6 @@ De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals Open
 
    Die laatste moet 200 geven. Een private package geeft 401.
 7. Zet daarna pas de tag en digest van het gepubliceerde image in het sidecar-template.
+8. Genereer de momentopname van de CRS-regelnummers opnieuw met `task waf-crs-rule-ids` en commit hem. Hij draagt de beschermde reeksen van `disabled-rules`, en zijn toets blijft rood zolang de CRS-versie in de momentopname niet die van `WAF_VERSION` is.
 
 Let bij een nieuwe CRS-versie op de standaardwaarden die de sidecar overschrijft (toegestane methoden, de limieten van de body, timeouts): die staan bij de sidecar van de service. Een nieuwe CRS-versie kan regels toevoegen die in `detect` eerst te zien moeten zijn.
