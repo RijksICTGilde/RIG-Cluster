@@ -101,6 +101,34 @@ Daarom staat de middleware als BINNENSTE om de router: een `BaseHTTPMiddleware` 
 rest van de applicatie in een eigen taak, en een contextvar die daarbinnen wordt gezet
 komt dan niet meer terug.
 
+### Platformbeheer
+
+Platformbeheer loopt niet langs de poort van het rechtensysteem, maar langs twee eigen
+guards: `require_platform_admin` (`opi/http/auth/auth_decorators.py`) in het portaal en
+`validate_platform_admin_token` (`opi/http/auth/user_token_auth.py`) op de API. Allebei
+leggen ze hun beslissing vast met `record_platform_decision`, en `@requires_step_up` doet
+dat ook als hij een beheerroute weigert.
+
+De regel daar is dat de LAATSTE uitkomst telt: de helper vervangt een eerdere
+platformbeslissing van hetzelfde verzoek in plaats van er een naast te zetten. Dat is
+nodig omdat de guard en de step-up in een andere volgorde vallen: in het portaal weigert
+de step-up voordat de guard draait, op de API laat de guard eerst toe en weigert de
+step-up van de route daarna. Zo eindigt een aanroep die ergens in die keten strandt als
+een rij "geweigerd", en niet als twee rijen.
+
+Een toegestane leesactie krijgt geen rij, gelijk aan de regel elders; hier beslist de
+METHODE, want alle platformregels dragen `read=False` en een action dekt zowel de pagina
+als de handeling erachter. Een geweigerde leesactie krijgt wel een rij. Een 401 niet: een
+aanroep zonder identiteit is een authenticatiefout zonder actor, en geen beslissing over
+een beheerder.
+
+De rij draagt `project = NULL` (en dus geen `subject`, waardoor de samenvatting met
+`platform:` begint) en als `resource_path` het pad van het verzoek met `platform` ervoor,
+bijvoorbeeld `platform/admin/users/<id>/revoke-sessions`. De ids in die paden zijn interne
+ids; een beheerroute mag geen padparameter dragen die een persoon aanwijst, en
+`tests/test_platform_admin_audit.py` toetst dat over de hele routetabel, net als dat elke
+route met een beheeraction een van de twee guards aanroept.
+
 ### De velden die een route noemt
 
 Waar de waarde niet in het projectbestand landt (welke snapshot, welk image) noemt de

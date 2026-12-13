@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import json
 import time
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -19,6 +20,7 @@ from authlib.jose import JsonWebKey, JsonWebToken, jwt
 from cryptography.hazmat.primitives import serialization
 from fastapi import HTTPException
 from opi.core.actor import get_actor, user_actor
+from opi.core.authz.actions import Action, action
 from opi.http.auth.user_token_auth import (
     UserTokenError,
     authorize_claims,
@@ -96,12 +98,20 @@ def realm(signing_key: Any) -> Any:
     get_metadata_cache().clear()
 
 
+@action(Action.PLATFORM_CLEANUP)
+async def _platform_route(request: Any) -> None:
+    """Stands in for the route in the scope: the audit row reads its action from there."""
+
+
 class _FakeRequest:
     """Minimal stand-in for a Starlette request: headers plus a state object."""
 
     def __init__(self, headers: dict[str, str]) -> None:
         self.headers = Headers(headers)
         self.state = type("State", (), {})()
+        self.method = "POST"
+        self.url = SimpleNamespace(path="/api/v2/admin/cleanup/trigger")
+        self.scope = {"endpoint": _platform_route}
 
 
 class TestExtractBearerToken:

@@ -691,6 +691,8 @@ class TestConfirmEndpointSafety:
         mock_request = AsyncMock()
         mock_request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
         mock_request.url = SimpleNamespace(path="/api/v2/admin/orphans/confirm")
+        mock_request.method = "POST"
+        mock_request.scope = {"endpoint": confirm_orphans}
         mock_request.json = AsyncMock(
             return_value={
                 "items": [

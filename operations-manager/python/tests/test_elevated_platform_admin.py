@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 from opi.api import step_up_router as step_up_router_module
+from opi.core.authz.actions import Action, action
 from opi.http.auth import user_token_auth
 from opi.http.auth.auth_decorators import require_platform_admin
 from opi.http.auth.otp_step_up import verify_api_step_up
@@ -60,6 +61,7 @@ def not_elevated() -> Iterator[None]:
 
 def _portal_request(*, method: str = "GET", headers: dict[str, str] | None = None) -> Any:
     return SimpleNamespace(
+        scope={"endpoint": _admin_route},
         method=method,
         headers=headers or {},
         state=SimpleNamespace(user=USER),
@@ -219,6 +221,7 @@ async def test_without_the_api_state_a_code_is_still_asked() -> None:
     assert result.cause.value == "otp-missing"
 
 
+@action(Action.PLATFORM_USERS)
 async def _admin_route(*, request: Any, **_: Any) -> str:
     return "opened"
 
@@ -236,7 +239,13 @@ def _bearer(*, sid: object, fresh: bool, users: UserService) -> Any:
 
 
 def _bearer_request() -> Any:
-    return SimpleNamespace(headers={}, state=SimpleNamespace(), url=SimpleNamespace(path="/api/v2/admin/x"))
+    return SimpleNamespace(
+        headers={},
+        method="GET",
+        scope={"endpoint": _admin_route},
+        state=SimpleNamespace(),
+        url=SimpleNamespace(path="/api/v2/admin/x"),
+    )
 
 
 async def test_an_admin_read_needs_the_step_up_state(users: UserService) -> None:

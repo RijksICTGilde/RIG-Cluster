@@ -27,8 +27,15 @@ Aanroep = Callable[[dict[str, str]], Awaitable[Any]]
 #: De patches gaan uit zodra de helper terugkeert, dus elke helper AWAIT zijn route zelf.
 
 
-def _request(headers: dict[str, str], pad: str) -> SimpleNamespace:
-    return SimpleNamespace(headers=headers, state=SimpleNamespace(), url=SimpleNamespace(path=pad))
+def _request(headers: dict[str, str], pad: str, endpoint: Any, methode: str = "POST") -> SimpleNamespace:
+    """The endpoint sits in the scope, as the router puts it there: the audit reads its action."""
+    return SimpleNamespace(
+        headers=headers,
+        method=methode,
+        state=SimpleNamespace(),
+        url=SimpleNamespace(path=pad),
+        scope={"endpoint": endpoint},
+    )
 
 
 def _leeg_project_store() -> MagicMock:
@@ -38,7 +45,7 @@ def _leeg_project_store() -> MagicMock:
 async def _cleanup(headers: dict[str, str]) -> Any:
     with patch("opi.jobs.reconciliation.cleanup_project", AsyncMock(return_value={"purged": [], "errors": []})):
         return await admin_module.trigger_cleanup(
-            request=_request(headers, "/api/v2/admin/cleanup/trigger"),
+            request=_request(headers, "/api/v2/admin/cleanup/trigger", admin_module.trigger_cleanup),
             project_name="demo",
             dry_run=True,
             grace_period_days=None,
@@ -51,7 +58,7 @@ async def _reconciliation(headers: dict[str, str]) -> Any:
         patch("opi.jobs.reconciliation.reconcile", AsyncMock(return_value={})),
     ):
         return await admin_module.trigger_reconciliation(
-            request=_request(headers, "/api/v2/admin/reconciliation/trigger"),
+            request=_request(headers, "/api/v2/admin/reconciliation/trigger", admin_module.trigger_reconciliation),
             dry_run=True,
             grace_period_days=None,
         )
@@ -61,12 +68,13 @@ async def _delete_mark(headers: dict[str, str]) -> Any:
     dienst = MagicMock(delete_mark=AsyncMock(return_value=True))
     with patch.object(admin_module, "_get_marked_for_deletion_service", return_value=dienst):
         return await admin_module.delete_mark(
-            request=_request(headers, "/api/v2/admin/marked-for-deletion/een-uuid"), mark_id="een-uuid"
+            request=_request(headers, "/api/v2/admin/marked-for-deletion/een-uuid", admin_module.delete_mark),
+            mark_id="een-uuid",
         )
 
 
 async def _confirm_orphans(headers: dict[str, str]) -> Any:
-    request = _request(headers, "/api/v2/admin/orphans/confirm")
+    request = _request(headers, "/api/v2/admin/orphans/confirm", admin_module.confirm_orphans)
     request.json = AsyncMock(return_value={"items": [{"type": "postgresql_database", "name": "ghost_db"}]})
     rapport = {"databases": [], "minio_buckets": [], "keycloak_realms": [], "keycloak_clients": []}
     with (
@@ -79,13 +87,18 @@ async def _confirm_orphans(headers: dict[str, str]) -> Any:
 async def _reconcile_projects(headers: dict[str, str]) -> Any:
     store = MagicMock(reconcile=AsyncMock(), cache_head=MagicMock(return_value="aaaa1111"))
     with patch.object(admin_module, "get_project_store", return_value=store):
-        return await admin_module.reconcile_projects(request=_request(headers, "/api/v2/admin/projects/:reconcile"))
+        return await admin_module.reconcile_projects(
+            request=_request(headers, "/api/v2/admin/projects/:reconcile", admin_module.reconcile_projects)
+        )
 
 
 async def _rotate_project_key(headers: dict[str, str]) -> Any:
     with patch.object(v2_router_module, "create_async_task", AsyncMock(return_value={"task_id": "taak-1"})):
         return await v2_router_module.rotate_project_key_v2(
-            request=_request(headers, "/api/v2/projects/demo/:rotate-project-key"), project_name="demo"
+            request=_request(
+                headers, "/api/v2/projects/demo/:rotate-project-key", v2_router_module.rotate_project_key_v2
+            ),
+            project_name="demo",
         )
 
 
@@ -105,7 +118,10 @@ def _leesroutes() -> dict[str, Aanroep]:
         dienst = MagicMock(get_all_marks=AsyncMock(return_value=[]))
         with patch.object(admin_module, "_get_marked_for_deletion_service", return_value=dienst):
             return await admin_module.list_marked_for_deletion(
-                request=_request(headers, "/api/v2/admin/marked-for-deletion"), project_name=None
+                request=_request(
+                    headers, "/api/v2/admin/marked-for-deletion", admin_module.list_marked_for_deletion, "GET"
+                ),
+                project_name=None,
             )
 
     async def _orphans(headers: dict[str, str]) -> Any:
@@ -114,7 +130,9 @@ def _leesroutes() -> dict[str, Aanroep]:
             patch.object(admin_module, "get_project_store", _leeg_project_store),
             patch("opi.jobs.service_orphan_sweep.sweep", AsyncMock(return_value=rapport)),
         ):
-            return await admin_module.orphan_sweep_report(request=_request(headers, "/api/v2/admin/orphans/report"))
+            return await admin_module.orphan_sweep_report(
+                request=_request(headers, "/api/v2/admin/orphans/report", admin_module.orphan_sweep_report, "GET")
+            )
 
     return {"marked-for-deletion": _marked, "orphans/report": _orphans}
 

@@ -241,20 +241,18 @@ def log_step_up_refusal(
     action_phrase: str,
     *,
     project_name: str,
-    actor: str,
+    actor: str = "",
     target: str | None = None,
 ) -> str:
-    """Log a refused action and return the text the user gets to see.
+    """Log a refused action and return the user-facing text.
 
-    Three places refuse an action (the decorator, the modal save and the wizard) with
-    different answer shapes, but with the same rule and the same text.
-    """
+    Without *actor* the log names no person; the audit row carries the actor."""
     logger.warning(
-        "Geweigerd, geen verse step-up om %s: doel '%s', project '%s', door %s",
+        "Geweigerd, geen verse step-up om %s: doel '%s', project '%s'%s",
         action_phrase,
         target or project_name,
         project_name,
-        actor,
+        f", door {actor}" if actor else "",
     )
     return f"Om {action_phrase} is een verse code uit je 2-factor nodig."
 

@@ -39,6 +39,7 @@ def _productieproject() -> dict[str, Any]:
 def _request(*, verse_step_up: bool) -> Any:
     sessie = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()} if verse_step_up else {}
     return SimpleNamespace(
+        scope={},
         state=SimpleNamespace(user={"email": OWNER_EMAIL}),
         session=sessie,
         method="POST",
@@ -290,7 +291,8 @@ async def test_decorator_meldt_de_weigering_als_warning(caplog: pytest.LogCaptur
     assert "deze deployment te verwijderen" in melding
     assert "doel 'prod'" in melding
     assert "project 'demo'" in melding
-    assert OWNER_EMAIL in melding
+    # No address in the line: the audit row of this refusal carries the actor (RC-594).
+    assert OWNER_EMAIL not in melding
 
 
 @pytest.mark.asyncio
@@ -303,7 +305,8 @@ async def test_decorator_meldt_een_gebruikte_step_up_als_info(caplog: pytest.Log
         assert await route(_request(verse_step_up=True), project_name="demo") == "uitgevoerd"
 
     meldingen = [record.getMessage() for record in caplog.records]
-    assert any("Verse step-up gebruikt om dit project te verwijderen" in m and OWNER_EMAIL in m for m in meldingen)
+    assert any("Verse step-up gebruikt om dit project te verwijderen" in m for m in meldingen)
+    assert not any(OWNER_EMAIL in m for m in meldingen)
 
 
 # ---------------------------------------------------------------------------
