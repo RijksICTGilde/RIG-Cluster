@@ -58,6 +58,14 @@ const modeDisabled = "disabled"
 // How long a failed wake waits before retry (60s, since ZAD repairs itself).
 const errorRetryAfter = 60 * time.Second
 
+// awakeWithoutAppGrace is how long ZAD may report a deployment awake while the app is not
+// back before this pod calls its own wake failed. It covers the two moments where that
+// combination is normal: between ZAD committing "awake" and the render that removes this
+// pod, and an app still cold-starting after the sweeper reverted a stuck wake. Past it the
+// wake never landed -- a waker only exists while the deployment is rendered asleep -- so
+// the retry has to be re-armed or this pod waits forever.
+const awakeWithoutAppGrace = 2 * time.Minute
+
 // config is the waker's runtime configuration, all from the ConfigMap/Secret env.
 type config struct {
 	apiURL       string
@@ -354,6 +362,7 @@ func (w *waker) checkStatus(ctx context.Context, url string) {
 			return
 		}
 		w.releaseExpiredWake(askedAt, body.SleepState)
+		w.failStrandedWake(askedAt, body.SleepState)
 	}
 }
 
@@ -367,6 +376,27 @@ func (w *waker) releaseExpiredWake(askedAt int64, sleepState string) {
 	log.Printf("wake for %s/%s is over without the app becoming ready; the next visitor wakes again",
 		w.cfg.project, w.cfg.deployment)
 	w.releaseWake()
+}
+
+// failStrandedWake fails a wake that ZAD accepted but never rendered: the deployment is
+// awake while the app is not back and this pod is still serving its page. The failure is
+// what re-arms the retry, so the next visit or click asks ZAD again (and that call makes
+// ZAD re-render the deployment). Only a status asked after the wake succeeded counts, and
+// only once per wake: the swap keeps later polls from pushing the retry away.
+func (w *waker) failStrandedWake(askedAt int64, sleepState string) {
+	done := w.wakeDoneAt.Load()
+	if sleepState != "awake" || done == 0 || askedAt <= done || !w.wakeRequested.Load() {
+		return
+	}
+	if time.Since(time.Unix(0, done)) < awakeWithoutAppGrace {
+		return
+	}
+	if !w.wakeFailedAt.CompareAndSwap(0, time.Now().UnixNano()) {
+		return
+	}
+	w.state.Store("error")
+	log.Printf("wake for %s/%s never landed: ZAD reports the deployment awake while the app is not back; "+
+		"reporting a failed wake so the next visit asks again", w.cfg.project, w.cfg.deployment)
 }
 
 func (w *waker) handleHealthz(rw http.ResponseWriter, _ *http.Request) {

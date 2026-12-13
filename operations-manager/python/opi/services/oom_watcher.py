@@ -58,6 +58,7 @@ from opi.services.project import Project
 from opi.services.project_file_handler import IMAGE_PULL_REASONS as _IMAGE_PULL_REASONS
 from opi.services.project_file_handler import classify_image_pull_failure, read_image_pull_from_statuses
 from opi.services.resource_tuning_service import get_project_data
+from opi.services.tasks.async_task_service import queue_automated_refresh
 from opi.utils.naming import generate_unique_name
 
 if TYPE_CHECKING:
@@ -898,19 +899,7 @@ async def _queue_refresh_task(project_name: str, deployment_name: str) -> None:
         logger.warning("Task service not available, cannot queue refresh for %s/%s", project_name, deployment_name)
         return
 
-    await _task_service_ref.create_task(
-        task_type="refresh_deployment",
-        project_name=project_name,
-        deployment_name=deployment_name,
-        cluster=settings.CLUSTER_MANAGER,
-        payload={
-            "project_name": project_name,
-            "deployment_name": deployment_name,
-            "force_clone": False,
-            # Automated retry after a disable: must not re-enable moving-tag disables.
-            "automated_remediation": True,
-        },
-    )
+    await queue_automated_refresh(_task_service_ref, project_name, deployment_name)
     logger.info("Queued refresh task for %s/%s", project_name, deployment_name)
 
 

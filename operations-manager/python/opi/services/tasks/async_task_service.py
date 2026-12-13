@@ -16,6 +16,7 @@ from sqlalchemy import and_, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.orm import aliased
 
 from opi.core.audit_trail import record_task
+from opi.core.config import settings
 from opi.core.db import session_scope
 from opi.core.logging_redact import redact_structure, redact_text
 from opi.services.persistence.async_tasks import AsyncTask
@@ -739,6 +740,28 @@ class AsyncTaskService:
             )
             return [row.to_dict() for row in rows]
 
+    async def has_open_task(self, task_type: str, project_name: str, deployment_name: str | None = None) -> bool:
+        """Whether a task of this type is queued or running for this project/deployment.
+
+        What ``create_task`` deduplicates against, as a question: a caller that only wants
+        to queue work nobody queued yet can ask instead of creating a duplicate and reading
+        back which task it got.
+        """
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    select(AsyncTask.id)
+                    .where(
+                        AsyncTask.task_type == task_type,
+                        AsyncTask.project_name == project_name,
+                        AsyncTask.deployment_name.is_not_distinct_from(deployment_name),
+                        AsyncTask.status.in_(_OPEN_STATES),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return row is not None
+
     async def get_last_completed_task(
         self,
         task_type: str,
@@ -897,3 +920,28 @@ class AsyncTaskService:
         if deleted_count > 0:
             logger.info("Cleaned up %d old tasks (retention=%dd)", deleted_count, header_retention_days)
         return deleted_count
+
+
+async def queue_automated_refresh(
+    task_service: AsyncTaskService, project_name: str, deployment_name: str
+) -> dict[str, Any]:
+    """Queue the ``refresh_deployment`` of one deployment on nobody's behalf.
+
+    The payload of every automated re-render in this codebase: the OOM watcher, the
+    project manager's retry and the sleep-mode wake that proves its render never landed.
+    ``reset_running_sync`` is absent on purpose, so an automated retry does not cut short
+    a rollout somebody else started.
+    """
+    return await task_service.create_task(
+        task_type=TaskType.REFRESH_DEPLOYMENT.value,
+        project_name=project_name,
+        deployment_name=deployment_name,
+        cluster=settings.CLUSTER_MANAGER,
+        payload={
+            "project_name": project_name,
+            "deployment_name": deployment_name,
+            "force_clone": False,
+            # Automated retry after a disable: must not re-enable moving-tag disables.
+            "automated_remediation": True,
+        },
+    )

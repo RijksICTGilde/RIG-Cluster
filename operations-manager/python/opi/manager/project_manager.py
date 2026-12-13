@@ -102,6 +102,7 @@ from opi.services.secrets import (
 )
 from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
+from opi.services.tasks.async_task_service import queue_automated_refresh
 from opi.services.tasks.task_errors import TaskInputError
 
 # Environment variables are now generated using service definitions
@@ -523,19 +524,7 @@ class ProjectManager:
     ) -> None:
         """Queue a refresh_deployment task via the task queue."""
         if task_service:
-            await task_service.create_task(
-                task_type="refresh_deployment",
-                project_name=project_name,
-                deployment_name=deployment_name,
-                cluster=settings.CLUSTER_MANAGER,
-                payload={
-                    "project_name": project_name,
-                    "deployment_name": deployment_name,
-                    "force_clone": False,
-                    # Automated retry after a disable: must not re-enable moving-tag disables.
-                    "automated_remediation": True,
-                },
-            )
+            await queue_automated_refresh(task_service, project_name, deployment_name)
         else:
             logger.warning(
                 "Task service not available, cannot queue refresh for %s/%s",

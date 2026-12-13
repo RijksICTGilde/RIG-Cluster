@@ -18,7 +18,10 @@ Prerequisites on the sandbox OPI (so the sweep is observable within the test tim
     (e.g. a ``kind load``-ed ``zad-waker`` tag), else the waker pod ImagePullBackOffs;
   - ``SLEEP_MODE_SWEEP_MINUTES`` should be small (1) so the deadline is swept promptly;
   - ``SLEEP_MODE_WAKING_TIMEOUT_MINUTES`` should be small (1) for the fallback test, which
-    waits for the sweeper to give up on ``waking`` within ``_FALLBACK_WAIT_S``.
+    waits for the sweeper to give up on ``waking`` within ``_FALLBACK_WAIT_S``;
+  - ``PROJECT_STORE_RECONCILE_INTERVAL_SECONDS`` should be small (30) for the stranded-wake
+    test, which commits straight into ``zad-projects`` and then waits for OPI's store to
+    pull that in; the default 300 fits in the budget but spends most of it waiting.
 
 The test skips cleanly when ``E2E_BASE_URL`` is unset (no sandbox running).
 
@@ -67,6 +70,11 @@ _SLEEP_WAIT_S = float(os.environ.get("E2E_SLEEP_WAIT_S", "360"))
 _WAKE_WAIT_S = float(os.environ.get("E2E_WAKE_WAIT_S", "300"))
 # The waking timeout, a sweep to revert it and a sweep to sleep it again, plus slack.
 _FALLBACK_WAIT_S = float(os.environ.get("E2E_FALLBACK_WAIT_S", "420"))
+# The re-render itself is one task of about half a minute.
+_RERENDER_WAIT_S = float(os.environ.get("E2E_RERENDER_WAIT_S", "180"))
+#: Where the generated manifests land, per cluster.
+_DEPLOYMENTS_REPO = os.environ.get("FORGEJO_DEPLOYMENTS_REPO", "rig-admin/zad-deployments")
+_RENDER_CLUSTER = os.environ.get("E2E_RENDER_CLUSTER", "sandboxed-local")
 
 
 def _project_contents_url() -> str:
@@ -119,15 +127,125 @@ def _inject_sleep_mode_config(project_name: str, deployment_name: str, sleep_aft
     _edit_project_file(project_name, mutate, "test: enable sleep-mode confirm on the demo deployment")
 
 
+#: An image reference that cannot be pulled, so a wake never completes.
+_BROKEN_IMAGE = "ghcr.io/minbzk/base-images/zad-waker:does-not-exist"
+
+
 def _break_the_component_image(project_name: str) -> None:
     """Point every deployed component at an image that does not exist, so no wake completes."""
 
     def mutate(data: dict) -> None:
         for deployment in data.get("deployments") or []:
             for component in deployment.get("components") or []:
-                component["image"] = "ghcr.io/minbzk/base-images/zad-waker:does-not-exist"
+                component["image"] = _BROKEN_IMAGE
 
     _edit_project_file(project_name, mutate, "test: break the component image so the wake expires")
+
+
+def _restore_the_component_image(project_name: str, images: dict[str, str]) -> None:
+    """Put the component images of every deployment back, by component reference."""
+
+    def mutate(data: dict) -> None:
+        for deployment in data.get("deployments") or []:
+            for component in deployment.get("components") or []:
+                reference = component.get("reference")
+                if reference in images:
+                    component["image"] = images[reference]
+
+    _edit_project_file(project_name, mutate, "test: put the component image back")
+
+
+def _component_images(forgejo: ForgejoClient, project_name: str) -> dict[str, str]:
+    data = forgejo.get_project_yaml(project_name) or {}
+    images: dict[str, str] = {}
+    for deployment in data.get("deployments") or []:
+        for component in deployment.get("components") or []:
+            if component.get("reference") and component.get("image"):
+                images[component["reference"]] = component["image"]
+    return images
+
+
+def _wait_until_opi_sees_the_restored_image(
+    sandbox_url: str, project_name: str, api_key: str, timeout_s: float
+) -> bool:
+    """Wait until OPI's own view of the project no longer carries the broken image.
+
+    A commit straight into Forgejo is not written through OPI's project store; the store
+    re-reads git on ``PROJECT_STORE_RECONCILE_INTERVAL_SECONDS``. The re-render has to run
+    on the restored image, and asking OPI to refresh would repair the deployment by itself,
+    which is exactly what this test must not do.
+
+    On the image FIELDS, not on the whole answer: the live status of a deployment whose
+    pods cannot pull quotes the failing image reference in its errors, so the broken string
+    stays in the body until the re-render lands, however fresh the project view is.
+    """
+    deadline = time.monotonic() + timeout_s
+    with httpx.Client(verify=_API_VERIFY_SSL, timeout=60.0) as client:
+        while time.monotonic() < deadline:
+            resp = client.get(f"{sandbox_url}/api/v2/projects/{project_name}", headers={"X-API-Key": api_key})
+            if resp.status_code == 200 and _BROKEN_IMAGE not in _images_in_the_opi_view(resp.json()):
+                return True
+            time.sleep(10)
+    return False
+
+
+def _images_in_the_opi_view(detail: dict) -> list[str]:
+    """The component images of every deployment, as OPI's project view reports them."""
+    return [
+        component.get("image", "")
+        for deployment in detail.get("deployments") or []
+        for component in deployment.get("components") or []
+    ]
+
+
+def _wake_token(project_name: str) -> str:
+    """The deployment's wake token, straight from its waker Secret.
+
+    Read into memory only: it is a credential, so it is never asserted on, printed or
+    written to the report.
+    """
+    names = subprocess.run(
+        ["kubectl", "-n", f"rig-{project_name}", "get", "secret", "-o", "name"],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    secret = next((name for name in names if name.endswith("-waker-token")), "")
+    assert secret, f"no waker token secret in rig-{project_name}"
+    encoded = subprocess.run(
+        ["kubectl", "-n", f"rig-{project_name}", "get", secret, "-o", "jsonpath={.data.ZAD_WAKE_TOKEN}"],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert encoded, f"{secret} carries no ZAD_WAKE_TOKEN"
+    return base64.b64decode(encoded).decode()
+
+
+def _post_wake(sandbox_url: str, project_name: str, deployment_name: str, token: str) -> httpx.Response:
+    """The wake call the waker pod makes, with its own token."""
+    with httpx.Client(verify=_API_VERIFY_SSL, timeout=60.0) as client:
+        return client.post(
+            f"{sandbox_url}/api/sleep-mode/{project_name}/{deployment_name}/wake",
+            headers={"X-Wake-Token": token},
+        )
+
+
+def _waker_pods_running(project_name: str) -> bool:
+    out = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            f"rig-{project_name}",
+            "get",
+            "pods",
+            "-l",
+            "zad-role=waker",
+            "-o",
+            "jsonpath={.items[*].metadata.name}",
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return bool(out)
 
 
 def _refresh_project(sandbox_url: str, project_name: str, api_key: str) -> None:
@@ -358,6 +476,32 @@ def _wait_for_http_ok(url: str, timeout_s: float = 300) -> bool:
     return False
 
 
+def _wait_until_the_render_landed(project_name: str, deployment: str, timeout_s: float) -> bool:
+    """Wait until the rendered manifests of this deployment carry the restored image.
+
+    The re-render is what the wake call sets in motion, so this is what it has to produce:
+    the component off the image it could not pull, with no waker left in the rendered set.
+    Bringing that into the cluster is ArgoCD's half, on its own poll.
+    """
+    deadline = time.monotonic() + timeout_s
+    with httpx.Client(verify=_FORGEJO_VERIFY, auth=_FORGEJO_AUTH, timeout=30.0) as client:
+        while time.monotonic() < deadline:
+            resp = client.get(
+                f"{_FORGEJO_URL}/api/v1/repos/{_DEPLOYMENTS_REPO}/contents/"
+                f"{_RENDER_CLUSTER}/{project_name}/{deployment}"
+            )
+            if resp.status_code == 200:
+                files = {entry["name"]: entry.get("download_url", "") for entry in resp.json()}
+                rendered = [
+                    client.get(url).text for name, url in files.items() if name.endswith("-deployment.yaml") and url
+                ]
+                waker_left = any("waker" in name for name in files)
+                if rendered and not waker_left and all(_BROKEN_IMAGE not in manifest for manifest in rendered):
+                    return True
+            time.sleep(5)
+    return False
+
+
 def _get_on_the_wake_endpoint(preview: str) -> tuple[str, str]:
     """Status code and Allow header of a plain GET on the waker's wake endpoint."""
     out = subprocess.run(
@@ -451,3 +595,89 @@ def _wait_for_app_back(page: Page, timeout_s: float) -> bool:
         if "slaapstand" not in text and text.strip():
             return True
     return False
+
+
+@pytest.mark.timeout(2400)
+def test_a_wake_whose_render_did_not_land_is_rendered_again(
+    sandbox_url: str,
+    sandbox_page: Page,
+    forgejo: ForgejoClient,
+    capture,
+) -> None:
+    """RC-586: the stranded wake of 11-12-2026, and the repair.
+
+    On production the wake was accepted, its processing failed (a Keycloak that was
+    migrating), and the sweeper put the file back to ``awake``: the app stayed at zero pods
+    with the waker in front of it, and the project file said there was nothing to do.
+
+    Here the processing is made to fail the way this file already does it, with a component
+    image that does not exist, instead of by scaling the sandbox Keycloak to zero: ArgoCD
+    self-heals infrastructure back within a sweep, so that would be a flaky setup for the
+    same end state (``awake`` + app down + a waker still serving).
+
+    The repair is the one the new waker drives: a wake call with the deployment's own token
+    makes OPI queue a ``refresh_deployment``, which renders the deployment as awake again.
+    """
+    project = create_project_with_services(
+        sandbox_page,
+        sandbox_url,
+        forgejo,
+        "sleeprr",
+        user_email=_USER_EMAIL,
+        services=["publish-on-web"],
+    )
+    deployment = project.deployment_name
+    try:
+        host = _wait_for_ingress_host(project.name)
+        preview = f"https://{host}"
+        assert _wait_for_http_ok(preview), f"app never served on {preview}"
+        images = _component_images(forgejo, project.name)
+        assert images, "no component images in the project file"
+
+        _inject_sleep_mode_config(project.name, deployment)
+        _refresh_project(sandbox_url, project.name, project.api_key)
+        assert _wait_for_state(forgejo, project.name, deployment, "sleeping", _SLEEP_WAIT_S), (
+            "deployment never reached sleeping"
+        )
+        assert _wait_for_app_gone(project.name, _SLEEP_WAIT_S), "app never scaled to zero"
+
+        # The wake that does not land: the app can never become ready, so the sweeper gives
+        # up on ``waking`` and reverts to ``awake`` while the waker keeps serving.
+        _break_the_component_image(project.name)
+        _refresh_project(sandbox_url, project.name, project.api_key)
+        assert _wait_for_confirm_page(sandbox_page, preview, 180), "waker confirm page never served"
+        sandbox_page.locator("#wake-btn").click()
+        assert _wait_for_state(forgejo, project.name, deployment, "waking", 180), "the click did not wake"
+        assert _wait_for_state(forgejo, project.name, deployment, "awake", _FALLBACK_WAIT_S), (
+            "the sweeper never reverted the stuck wake"
+        )
+        capture(sandbox_page, "stranded-wake")
+
+        # The production state of 11-12: awake on paper, nothing serving, waker still up.
+        assert _wait_for_app_gone(project.name, 60), "the app came back after all"
+        assert _waker_pods_running(project.name), "no waker left, so there is nothing stranded"
+
+        # The repair. The image is good again, and the wake call of the waker is what makes
+        # OPI render the deployment anew.
+        _restore_the_component_image(project.name, images)
+        assert _wait_until_opi_sees_the_restored_image(sandbox_url, project.name, project.api_key, 420), (
+            "OPI never re-read the restored project file"
+        )
+        token = _wake_token(project.name)
+        first = _post_wake(sandbox_url, project.name, deployment, token)
+        assert first.status_code == 202, (first.status_code, first.text)
+        assert first.json() == {"state": "awake", "sleep_state": "awake"}
+
+        # Nothing new to set in motion while that refresh is open.
+        second = _post_wake(sandbox_url, project.name, deployment, token)
+        assert second.status_code == 200, (second.status_code, second.text)
+
+        # What the re-render owns: the deployment is rendered awake again, on its own image.
+        # Not the running pods: twice measured, ArgoCD had not applied this commit ten
+        # minutes later on a loaded sandbox, which is its poll and not this wake.
+        assert _wait_until_the_render_landed(project.name, deployment, _RERENDER_WAIT_S), (
+            "the re-render never rendered the deployment awake on its own image"
+        )
+        assert _sleep_state(forgejo, project.name, deployment) == "awake"
+    finally:
+        sandbox_api.delete_project_via_api(sandbox_url, project.name, project.api_key, verify_ssl=_API_VERIFY_SSL)

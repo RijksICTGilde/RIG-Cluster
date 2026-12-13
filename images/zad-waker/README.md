@@ -68,6 +68,11 @@ the first visit or click after that pause (a visit too, because in confirm mode 
 panel carries no button). An OPI that does not send `sleep_state` yet keeps the behaviour
 from before.
 
+A wake that ZAD accepted but never rendered is counted as failed: ZAD reporting the
+deployment `awake` while the app is not back, for longer than `awakeWithoutAppGrace`
+(2 minutes), means this pod should no longer exist, so the next visit or click asks again
+and that call makes ZAD re-render the deployment.
+
 ## The pages
 
 Both pages are built with the NLDD design system (`<nldd-*>`). The bundle, the stylesheets

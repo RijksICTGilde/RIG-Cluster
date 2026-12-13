@@ -56,6 +56,10 @@ class WakeResult:
 
     changed: bool
     state: str
+    #: A re-render was queued for a deployment that is already awake while its app is
+    #: not: the wake that put it there never reached the cluster. No state changed, so
+    #: ``changed`` stays False, but the caller did set work in motion.
+    rerender_queued: bool = False
 
 
 class _Steps:
@@ -133,6 +137,31 @@ async def app_is_ready(project_data: dict, deployment: dict, config: Any) -> boo
     return ready > 0
 
 
+async def _queue_rerender(project_name: str, deployment_name: str) -> bool:
+    """Queue the re-render of a deployment whose wake never reached the cluster.
+
+    Returns whether a task was queued. A refresh of this deployment that is still open, or
+    that completed less than ``SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS`` ago, holds the
+    next one off, so whoever holds the wake token cannot drive the queue.
+    """
+    from opi.core.config import settings
+    from opi.services.catalog.sleep_mode import state as sleep_state
+    from opi.services.tasks.async_task_service import AsyncTaskService, TaskType, queue_automated_refresh
+
+    task_service = AsyncTaskService(cluster=settings.CLUSTER_MANAGER)
+    refresh = TaskType.REFRESH_DEPLOYMENT.value
+    if await task_service.has_open_task(refresh, project_name, deployment_name):
+        return False
+    last = await task_service.get_last_completed_task(refresh, project_name, deployment_name)
+    completed_at = sleep_state.parse_expiry((last or {}).get("completed_at"))
+    if completed_at is not None and datetime.now(UTC) - completed_at < timedelta(
+        seconds=settings.SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS
+    ):
+        return False
+    await queue_automated_refresh(task_service, project_name, deployment_name)
+    return True
+
+
 async def wake(
     project_name: str,
     deployment_name: str,
@@ -147,6 +176,10 @@ async def wake(
     a non-matching deployment) is a no-op with ``changed=False`` and no commit. When
     ``presented_token`` is given (the waker pod), it is verified against the stored token;
     the web route passes ``None`` because it is session-authenticated.
+
+    One no-op does set work in motion: a waker asking to wake an ``awake`` deployment
+    whose app is not ready proves the render of that wake never landed, so a
+    ``refresh_deployment`` is queued and ``rerender_queued`` says so.
 
     ``progress`` is the task progress manager when a user is watching this run; it names
     the steps as they happen. The waker pod passes nothing and nothing is reported.
@@ -205,6 +238,24 @@ async def wake(
         if not service.begin_wake(project_data, deployment_name, now, waking_timeout):
             new = sleep_state.read(project_data, deployment_name)
             steps.note(progress_steps.sleep_no_change(new.state))
+            # A waker only exists while the deployment is rendered asleep, so one that
+            # asks to wake an awake deployment whose app is down proves that render never
+            # landed. Nothing to commit (the file already says awake), but the cluster
+            # still runs the sleep-mode render, so re-render it.
+            if (
+                presented_token is not None
+                and new.state == sleep_state.STATE_AWAKE
+                and not await app_is_ready(project_data, deployment, config)
+            ):
+                queued = await _queue_rerender(project_name, deployment_name)
+                if queued:
+                    logger.info(
+                        "sleep-mode: waker of %s/%s asked to wake an awake deployment whose app is not ready; "
+                        "queued a re-render",
+                        project_name,
+                        deployment_name,
+                    )
+                return WakeResult(changed=False, state=new.state, rerender_queued=queued)
             return WakeResult(changed=False, state=new.state)
 
         steps.begin(progress_steps.WAKE_STATE_COMMIT)

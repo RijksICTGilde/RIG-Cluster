@@ -54,10 +54,23 @@ class ForgejoClient:
     def _projects_dir_url(self) -> str:
         return f"{self.base_url}/api/v1/repos/{self.repo}/contents/projects?ref={self.branch}"
 
+    def _get_with_retry(self, url: str, *, attempts: int = 3) -> httpx.Response:
+        """GET ``url``, retrying a read timeout: Forgejo is slow under cluster load."""
+        last_error: httpx.TimeoutException | None = None
+        for attempt in range(attempts):
+            try:
+                with httpx.Client(verify=self._verify, timeout=30.0) as client:
+                    return client.get(url, auth=self._auth)
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                time.sleep(2 * (attempt + 1))
+        raise AssertionError(f"Forgejo kept timing out on {url} after {attempts} attempts") from last_error
+
     def list_project_names(self) -> set[str]:
         """Return the set of project names (file basenames without .yaml) in the repo."""
-        with httpx.Client(verify=self._verify, timeout=30.0) as client:
-            response = client.get(self._projects_dir_url(), auth=self._auth)
+        # A listing of the whole directory is the slowest read here, and a loaded sandbox
+        # Forgejo times it out; without a retry that fails the create of any sandbox test.
+        response = self._get_with_retry(self._projects_dir_url())
         if response.status_code == 404:
             return set()
         response.raise_for_status()

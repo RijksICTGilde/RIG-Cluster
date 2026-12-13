@@ -40,7 +40,8 @@ class SleepState:
 
 
 def parse_expiry(value: str | None) -> datetime | None:
-    """The stored ``expires-at`` as a datetime, or None when absent or unreadable."""
+    """A stored ISO timestamp (an expiry, a task's completion) as a datetime, or None when
+    absent or unreadable."""
     if not value:
         return None
     try:

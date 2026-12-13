@@ -424,6 +424,19 @@ async def test_find_newer_active_tasks(orm_db):
     assert [t["task_id"] for t in newer] == [second["task_id"]]
 
 
+async def test_has_open_task(orm_db):
+    """The sleep-mode re-render asks this instead of queueing a duplicate (RC-586)."""
+    svc = _svc()
+    created = await _create(svc, task_type="refresh_deployment")
+
+    assert await svc.has_open_task("refresh_deployment", "p1", "d1") is True
+    assert await svc.has_open_task("refresh_deployment", "p1", "other") is False
+    assert await svc.has_open_task("upsert_deployment", "p1", "d1") is False
+
+    await svc.complete_task(created["task_id"])
+    assert await svc.has_open_task("refresh_deployment", "p1", "d1") is False
+
+
 async def test_get_last_completed_task(orm_db):
     svc = _svc()
     created = await _create(svc)

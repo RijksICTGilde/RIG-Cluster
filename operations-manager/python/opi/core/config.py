@@ -752,6 +752,9 @@ class Settings(BaseSettings):
     SLEEP_MODE_SWEEP_MINUTES: int = 30  # how often the sweeper checks deadlines
     SLEEP_MODE_PACE_SECONDS: int = 15  # delay between changed projects, to spread commits
     SLEEP_MODE_WAKING_TIMEOUT_MINUTES: int = 10  # revert a stuck `waking` back to `awake`
+    # A waker that asks to wake an already-awake deployment proves its render never
+    # landed; this is the shortest pause between two such re-renders.
+    SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS: int = 120
     SLEEP_MODE_WAKER_IMAGE: str = Field(default_factory=lambda: platform_image("zad-waker"))
 
     # Incoming events: another system reports a change and a service translates it into

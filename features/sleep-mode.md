@@ -146,6 +146,30 @@ Komt de app niet voor de deadline terug (`SLEEP_MODE_WAKING_TIMEOUT_MINUTES`, st
 10), dan wijzigt de afronding niets en faalt de taak met die melding; de sweeper zet de
 deployment daarna terug op `awake`.
 
+### Een wake die niet aankomt, kan opnieuw
+
+Een wekker die om een wake vraagt terwijl het projectbestand `awake` zegt en de app geen ready pod heeft, bewijst dat de render nooit aankwam.
+
+Beide kanten lossen dat op, en elke kant helpt los van de andere:
+
+- **De wekker** meldt zijn eigen wake als mislukt zodra OPI langer dan 2 minuten
+  (`awakeWithoutAppGrace` in `main.go`) `awake` meldt terwijl de app niet terug is. Die
+  marge dekt het moment tussen de commit van `awake` en de render die de wekker weghaalt.
+  Daarna doet de bestaande retry het werk: na `errorRetryAfter` (60 s) stuurt het
+  eerstvolgende bezoek of de eerstvolgende klik een nieuwe wek-call. Een `waking` laat hem
+  wachten zoals eerst, want dan is OPI er nog mee bezig.
+- **OPI** zet op zo'n wek-call een `refresh_deployment` in de rij in plaats van niets te
+  doen: het bestand klopt al, maar het cluster draait nog de slaapstand-render. Dat gebeurt
+  alleen voor een aanroeper met een wektoken (een sessie of API-sleutel bewijst niets over
+  de render), alleen in `awake` met een app die niet ready is, nooit zolang er al een
+  refresh voor die deployment open staat, en hooguit één keer per
+  `SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS` (standaard 120). Het antwoord is dan `202` met
+  `state` en `sleep_state` op `awake`; zonder taak blijft het `200`.
+
+Een oude wekker met nieuwe OPI vraagt niet opnieuw en gedraagt zich als eerst; een nieuwe
+wekker met oude OPI toont een fout in plaats van een eeuwige spinner. Bestaande wekkerpods
+draaien hun oude binary tot ze opnieuw worden aangemaakt.
+
 ### Wat de twee endpoints antwoorden
 
 Beide antwoorden hebben sinds RC-119 een responsemodel, dus de velden en hun toegestane
@@ -345,6 +369,7 @@ Operationele toggles (env-overschrijfbaar), in `opi/core/config.py`:
 | `SLEEP_MODE_SWEEP_MINUTES` | `30` | Interval van de sweeper |
 | `SLEEP_MODE_PACE_SECONDS` | `15` | Pauze tussen gewijzigde projecten |
 | `SLEEP_MODE_WAKING_TIMEOUT_MINUTES` | `10` | Terug naar `awake` als `waking` vastloopt |
+| `SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS` | `120` | Minimale pauze tussen twee re-renders van een wake die niet aankwam |
 | `SLEEP_MODE_WAKER_IMAGE` | `ghcr.io/minbzk/base-images/zad-waker:latest` | Wekkerimage |
 
 Deze settings horen in de standaard OPI-configmap, niet ad-hoc als env. Ze staan in de
