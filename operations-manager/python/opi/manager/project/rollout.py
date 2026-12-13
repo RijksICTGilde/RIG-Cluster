@@ -23,7 +23,11 @@ from opi.manager.argo_manager import (
 from opi.services.argocd_operation import describe_sync_waiting
 from opi.services.deployment_diagnostics import gather_excluded_resources
 from opi.services.deployment_state import collect_deployment_state
-from opi.services.event_interpreter import _interpret_by_reason, condense_render_error
+from opi.services.event_interpreter import (
+    UNPLACEABLE_REPLICA_REASON,
+    _interpret_by_reason,
+    condense_render_error,
+)
 from opi.services.project_file_handler import image_is_confirmed_absent
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.async_task_service import AsyncTaskService
@@ -61,6 +65,7 @@ _TYPE_TO_REASON = {
     "crash_loop": "CrashLoopBackOff",
     "image_pull": "ImagePullBackOff",
     "oom": "OOMKilled",
+    "unplaceable_replica": UNPLACEABLE_REPLICA_REASON,
 }
 
 # Registry auth/permission failures (missing or expired pull secret, denied robot)
@@ -623,6 +628,15 @@ class DeploymentRollout:
         if crash_loop_failures:
             names = ", ".join(f.component_name for f in crash_loop_failures)
             tally.health_warnings.append(f"{app_name}: CrashLoopBackOff for {names}")
+            if dep_name not in tally.unhealthy_deployments:
+                tally.unhealthy_deployments.append(dep_name)
+
+        # A replica that could not start while others are serving: a warning, not a failure.
+        for failure in (f for f in error.failures if f.failure_type == "unplaceable_replica"):
+            tally.health_warnings.append(
+                f"{app_name}: component '{failure.component_reference or failure.component_name}' draait met "
+                f"minder instanties dan gevraagd: {' '.join(failure.message.split())}"
+            )
             if dep_name not in tally.unhealthy_deployments:
                 tally.unhealthy_deployments.append(dep_name)
 

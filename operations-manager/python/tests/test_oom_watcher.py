@@ -71,24 +71,52 @@ def _make_pods_json(
 # ---------------------------------------------------------------------------
 
 
-def _generation_pod(*, pod_name: str, pod_template_hash: str, crash_loop: bool) -> dict:
-    """One pod of a given generation, either crash-looping or healthy and Ready."""
+def _generation_pod(*, pod_name: str, pod_template_hash: str, crash_loop: bool, ready_condition: bool = False) -> dict:
+    """One pod of a given generation, either crash-looping or healthy and Ready.
+
+    ``ready_condition`` sets the pod-level ``Ready`` condition the unplaceable-replica
+    check reads (``_pod_is_ready``); the existing scenarios never needed it, since none
+    counted serving pods, so it defaults off.
+    """
     state = {"waiting": {"reason": "CrashLoopBackOff", "message": "back-off 5m0s"}} if crash_loop else {"running": {}}
+    status: dict = {"containerStatuses": [{"name": "app", "ready": not crash_loop, "lastState": {}, "state": state}]}
+    if ready_condition:
+        status["conditions"] = [{"type": "Ready", "status": "True"}]
     return {
         "metadata": {"name": pod_name, "labels": {"app": "prod-api", "pod-template-hash": pod_template_hash}},
-        "status": {"containerStatuses": [{"name": "app", "ready": not crash_loop, "lastState": {}, "state": state}]},
+        "status": status,
     }
 
 
-def _replicaset(*, pod_template_hash: str, revision: str, deployment_name: str = "prod-api") -> dict:
+def _unschedulable_pod(
+    *, pod_name: str, pod_template_hash: str = "6c444ccf9c", message: str = "0/3 nodes are available"
+) -> dict:
+    """A pod that exists but has no node, and so no containerStatuses either.
+
+    Of the CURRENT generation by default: a genuinely pending replica of a rollout that
+    already has a ReplicaSet carries that ReplicaSet's own pod-template-hash label.
+    """
     return {
-        "metadata": {
-            "name": f"{deployment_name}-{pod_template_hash}",
-            "labels": {"app": deployment_name, "pod-template-hash": pod_template_hash},
-            "annotations": {"deployment.kubernetes.io/revision": revision},
-            "ownerReferences": [{"kind": "Deployment", "name": deployment_name}],
-        }
+        "metadata": {"name": pod_name, "labels": {"app": "prod-api", "pod-template-hash": pod_template_hash}},
+        "status": {
+            "conditions": [{"type": "PodScheduled", "reason": "Unschedulable", "message": message}],
+        },
     }
+
+
+def _replicaset(
+    *, pod_template_hash: str, revision: str, deployment_name: str = "prod-api", conditions: list[dict] | None = None
+) -> dict:
+    metadata = {
+        "name": f"{deployment_name}-{pod_template_hash}",
+        "labels": {"app": deployment_name, "pod-template-hash": pod_template_hash},
+        "annotations": {"deployment.kubernetes.io/revision": revision},
+        "ownerReferences": [{"kind": "Deployment", "name": deployment_name}],
+    }
+    replica_set: dict = {"metadata": metadata}
+    if conditions is not None:
+        replica_set["status"] = {"conditions": conditions}
+    return replica_set
 
 
 def _kubectl_returning(pods: list[dict], replicasets: list[dict] | None) -> AsyncMock:
@@ -541,6 +569,92 @@ class TestCheckPodHealth:
 
 
 # ---------------------------------------------------------------------------
+# check_pod_health: the missing-replica report (RC-587)
+# ---------------------------------------------------------------------------
+
+
+class TestUnplaceableReplica:
+    """A second instance that cannot be created or placed, while the first keeps serving."""
+
+    @patch("opi.services.oom_watcher.KubectlConnector")
+    @pytest.mark.asyncio
+    async def test_a_quota_refusal_on_the_replicaset_is_reported_next_to_a_serving_pod(self, mock_kubectl_cls):
+        mock_kubectl = MagicMock()
+        mock_kubectl_cls.return_value = mock_kubectl
+        mock_kubectl_cls.is_connected = True
+        mock_kubectl.run_command = _kubectl_returning(
+            pods=[
+                _generation_pod(
+                    pod_name="prod-api-6c444ccf9c-kl7l8",
+                    pod_template_hash="6c444ccf9c",
+                    crash_loop=False,
+                    ready_condition=True,
+                )
+            ],
+            replicasets=[
+                _replicaset(
+                    pod_template_hash="6c444ccf9c",
+                    revision="8",
+                    conditions=[
+                        {
+                            "type": "ReplicaFailure",
+                            "status": "True",
+                            "reason": "FailedCreate",
+                            "message": "exceeded quota: rig-myproject, requested: requests.memory=512Mi",
+                        }
+                    ],
+                )
+            ],
+        )
+
+        result = await check_pod_health("rig-prd-ns", "prod-api")
+
+        assert result.unplaceable_replica is not None
+        assert "exceeded quota" in result.unplaceable_replica
+
+    @patch("opi.services.oom_watcher.KubectlConnector")
+    @pytest.mark.asyncio
+    async def test_an_unschedulable_second_pod_is_reported_next_to_a_serving_pod(self, mock_kubectl_cls):
+        mock_kubectl = MagicMock()
+        mock_kubectl_cls.return_value = mock_kubectl
+        mock_kubectl_cls.is_connected = True
+        mock_kubectl.run_command = _kubectl_returning(
+            pods=[
+                _generation_pod(
+                    pod_name="prod-api-6c444ccf9c-kl7l8",
+                    pod_template_hash="6c444ccf9c",
+                    crash_loop=False,
+                    ready_condition=True,
+                ),
+                _unschedulable_pod(pod_name="prod-api-6c444ccf9c-second", message="0/2 nodes are available"),
+            ],
+            replicasets=[_replicaset(pod_template_hash="6c444ccf9c", revision="8")],
+        )
+
+        result = await check_pod_health("rig-prd-ns", "prod-api")
+
+        assert result.unplaceable_replica is not None
+        assert "0/2 nodes are available" in result.unplaceable_replica
+
+    @patch("opi.services.oom_watcher.KubectlConnector")
+    @pytest.mark.asyncio
+    async def test_no_serving_pod_yet_is_an_ordinary_rollout_not_a_missing_replica(self, mock_kubectl_cls):
+        """A component that has nothing running yet is a rollout in progress: its own
+        reporting (ProgressDeadlineExceeded) applies, not the missing-replica message."""
+        mock_kubectl = MagicMock()
+        mock_kubectl_cls.return_value = mock_kubectl
+        mock_kubectl_cls.is_connected = True
+        mock_kubectl.run_command = _kubectl_returning(
+            pods=[_unschedulable_pod(pod_name="prod-api-6c444ccf9c-first")],
+            replicasets=[_replicaset(pod_template_hash="6c444ccf9c", revision="8")],
+        )
+
+        result = await check_pod_health("rig-prd-ns", "prod-api")
+
+        assert result.unplaceable_replica is None
+
+
+# ---------------------------------------------------------------------------
 # check_all_components_health
 # ---------------------------------------------------------------------------
 
@@ -676,6 +790,22 @@ class TestCreateHealthCheckCallback:
             await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "image_pull"
+
+    @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
+    @pytest.mark.asyncio
+    async def test_raises_on_unplaceable_replica_with_no_grace_period(self, mock_check):
+        """Like crash_loop and image_pull: a replica that cannot start is reported right
+        away, not held back for a grace period meant for stale OOM evidence."""
+        mock_check.return_value = [
+            PodHealthResult("comp-a", unplaceable_replica="FailedCreate: exceeded quota: rig-myproject")
+        ]
+        callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=999)
+
+        with pytest.raises(DeploymentHealthError) as exc_info:
+            await callback(10)
+
+        assert exc_info.value.failures[0].failure_type == "unplaceable_replica"
+        assert "exceeded quota" in exc_info.value.failures[0].message
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
     @pytest.mark.asyncio

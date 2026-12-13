@@ -323,6 +323,18 @@ def force_cleanup_project(project_name: str) -> None:
         _run(["delete", "namespace", namespace, "--ignore-not-found", "--wait=false"])
 
 
+def apply_manifest(manifest: str, *, timeout: float = 60.0) -> None:
+    """``kubectl apply -f -`` with the manifest on stdin; a failed apply is an error."""
+    result = _run(["apply", "-f", "-"], timeout=timeout, invoer=manifest)
+    if result.returncode != 0:
+        raise RuntimeError(f"kubectl apply mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}")
+
+
+def delete_resource(*args: str, timeout: float = 60.0) -> None:
+    """``kubectl delete <args>``, tolerant: cleaning up must never fail a measurement."""
+    _run(["delete", *args, "--ignore-not-found"], timeout=timeout)
+
+
 def wait_for(predicate, *, timeout: float, interval: float = 5.0) -> bool:
     """Poll ``predicate()`` until true or timeout. Returns the final truthiness."""
     deadline = time.monotonic() + timeout

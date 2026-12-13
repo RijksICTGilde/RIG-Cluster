@@ -316,6 +316,7 @@ class TestDeploymentLabelOnPods:
                 "project": {"name": "myproject"},
                 "cluster": "sandboxed-local",
                 "pod_replacement_mode": "RollingUpdate",
+                "replicas": 1,
                 "application_port": 8080,
                 "imageURL": "ghcr.io/org/web:1",
                 "imagePullPolicy": "IfNotPresent",

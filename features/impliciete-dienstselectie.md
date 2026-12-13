@@ -122,6 +122,7 @@ bewaakt dat.
 | `persistent-storage` | ja | De mounts staan op het component; de projectlaag bevat geen opslagbesluit. |
 | `temp-storage` | ja | Idem. |
 | `health-check` | ja | De probe wordt op het component ingesteld; op projectniveau valt niets te kiezen. |
+| `high-availability` | ja (RC-587) | Het aantal instanties staat per component per deployment; op projectniveau valt niets te kiezen. |
 | `metrics-scraper` | ja | Het scrapen wordt op het component ingesteld; op projectniveau valt niets te kiezen. |
 | `platform` | ja | Systeemdienst: geen gebruikerskeuze, dus ook geen besluit dat vooraf hoort. |
 | `resource-tuning` | ja | Systeemdienst, idem. |

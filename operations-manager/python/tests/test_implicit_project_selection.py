@@ -44,6 +44,9 @@ IMPLICIT_SERVICES = {
     ServiceType.PERSISTENT_STORAGE,
     ServiceType.TEMP_STORAGE,
     ServiceType.HEALTH_CHECK,
+    #: RC-587: the same reason again. The instance count is per component per deployment,
+    #: so there is nothing to decide at project level.
+    ServiceType.HIGH_AVAILABILITY,
     #: RC-558: the same reason as health-check. The firewall is configured per component
     #: (mode, disabled rules, limit), so there is nothing to choose at project level.
     ServiceType.WEB_APPLICATION_FIREWALL,

@@ -24,6 +24,7 @@ from opi.services.catalog.cross_domain_access import CrossDomainAccessService
 from opi.services.catalog.deployment_health import DeploymentHealthService
 from opi.services.catalog.deployment_shutdown import DeploymentShutdownService
 from opi.services.catalog.health_check import HealthCheckService
+from opi.services.catalog.high_availability import HighAvailabilityService
 from opi.services.catalog.image_registries import ImageRegistriesService
 from opi.services.catalog.invite import InviteService
 from opi.services.catalog.keycloak import KeycloakService
@@ -75,6 +76,7 @@ SERVICES: dict[ServiceType, Service] = {
     ServiceType.PLATFORM: PlatformService(),
     ServiceType.ATTACHMENTS: AttachmentsService(),
     ServiceType.SLEEP_MODE: SleepModeService(),
+    ServiceType.HIGH_AVAILABILITY: HighAvailabilityService(),
     ServiceType.INVITE: InviteService(),
     ServiceType.RESOURCE_TUNING: ResourceTuningService(),
     ServiceType.CROSS_DOMAIN_ACCESS: CrossDomainAccessService(),
@@ -201,6 +203,16 @@ def project_manifest_services() -> list[Service]:
 def project_validating_services() -> list[Service]:
     """Services that override ``validate_project``, in registry order."""
     return [s for s in SERVICES.values() if type(s).validate_project is not Service.validate_project]
+
+
+def pod_shaping_services() -> list[Service]:
+    """Services that override ``pod_shape``, in registry order.
+
+    Asked of every service and not only of the ones the project selected, like
+    ``project_validating_services``: a rule about what may not get a second pod would
+    otherwise be avoidable by leaving the service out of the project file.
+    """
+    return [s for s in SERVICES.values() if type(s).pod_shape is not Service.pod_shape]
 
 
 def change_validating_services() -> list[Service]:
@@ -365,6 +377,9 @@ def collect_deployment_page_sections(ctx: DeploymentPageContext) -> list:
             if section.template in seen:
                 continue
             seen.add(section.template)
+            # Same as collect_detail_page_sections: without this the help button a section
+            # renders has no template and silently disappears.
+            section.help_template = section.help_template or service.definition.help_template
             sections.append(section)
     return sections
 

@@ -28,6 +28,7 @@ from opi.services.catalog.config_settings import SettingError, check_setting_cha
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.shared.storage import STORED_CONTEXT_KEY
 from opi.services.clone_validation import composite_name_collision, other_project_deployments
+from opi.services.pod_shape import pod_shape_conflicts
 from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
 from opi.services.project_schema import ProjectIntegrityError, age_pattern_violations
@@ -1091,6 +1092,16 @@ async def validate_project_structure(
     # Per-service typed config validation (RC-5 A). Runs last: the envelope and
     # cross-field structure are valid by here, so this only judges the config values.
     validate_service_configs(project_data)
+
+    # Two services asking for incompatible shapes of one component's pods: one wants a
+    # second instance, another cannot have one. One generic rule for both directions, so
+    # neither service names the other (``opi/services/pod_shape.py``). After the config
+    # values are judged: the rule READS a declared setting, which refuses a value outside
+    # its bounds itself, and that refusal has to arrive as the sentence above and not as a
+    # SettingError out of this function.
+    shape_conflicts = pod_shape_conflicts(project_data)
+    if shape_conflicts:
+        raise ProjectIntegrityError(f"Project '{project_name}': {'; '.join(shape_conflicts)}")
 
     # And what the save CHANGES about those values, for the fields a service declared
     # can only move one way. Only when the caller handed over the version being replaced.

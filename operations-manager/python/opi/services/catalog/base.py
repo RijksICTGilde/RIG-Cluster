@@ -573,6 +573,89 @@ class DeploymentStateFact:
 
 
 @dataclass
+class PodShapeContext:
+    """Inputs a service needs to answer what shape one component's pods take.
+
+    Answer from the PROJECT FILE: the hook is synchronous, gets no connector, and runs
+    both while the manifests are built and while a save is judged, so it has to be as
+    cheap in the second place as in the first.
+    """
+
+    project_data: dict[str, Any]
+    #: The deployment being rolled out.
+    deployment: dict[str, Any]
+    #: The component's entry in that deployment (``deployments[*]/components[*]``).
+    deployment_component: dict[str, Any]
+    #: The component DEFINITION the entry refers to, or ``{}`` for a dangling reference.
+    component: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def deployment_name(self) -> str:
+        return self.deployment.get("name", "")
+
+    @property
+    def component_reference(self) -> str:
+        return self.deployment_component.get("reference", "")
+
+    @property
+    def cluster(self) -> str:
+        return self.deployment.get("cluster", "")
+
+
+@dataclass(frozen=True)
+class PodShapeAnswer:
+    """What one service asks of a component's pods: a minimum count, or a single pod.
+
+    Exactly one of the two, which is why there are two constructors and no third field:
+    ``at_least`` says this service needs at least that many pods running,
+    ``single_pod`` says the option this service manages does not tolerate a second one
+    and carries the reason a user reads.
+
+    The two together on one component are a conflict, refused at save time
+    (``pod_shape_conflicts``). A project file that already holds one renders with the
+    single pod, because two pods on an RWO volume wedge on multi-attach anyway.
+    """
+
+    #: ``ServiceType.value`` of the service that asks this.
+    service: str
+    #: The minimum number of pods, or None when this answer is a ``single_pod``.
+    minimum: int | None = None
+    #: Why a second pod does not work, or None when this answer is an ``at_least``.
+    single_pod_reason: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.minimum is None) == (self.single_pod_reason is None):
+            raise ValueError(
+                f"Dienst '{self.service}' moet precies een van beide antwoorden geven: "
+                f"een minimumaantal pods of een reden waarom er maar een pod kan zijn"
+            )
+        if self.minimum is not None and self.minimum < 1:
+            raise ValueError(f"Dienst '{self.service}' vraagt {self.minimum} pods; dat is er minder dan een")
+
+    @classmethod
+    def at_least(cls, service: ServiceType, minimum: int) -> PodShapeAnswer:
+        """This service needs at least ``minimum`` pods of the component."""
+        return cls(service=service.value, minimum=minimum)
+
+    @classmethod
+    def single_pod(cls, service: ServiceType, reason: str) -> PodShapeAnswer:
+        """This service's option does not tolerate a second pod, for ``reason``."""
+        return cls(service=service.value, single_pod_reason=reason)
+
+    @property
+    def service_name(self) -> str:
+        """The asking service's display name, for the refusal that names both sides."""
+        from opi.services.services import ServiceAdapter
+        from opi.services.services_enums import ServiceType
+
+        try:
+            definition = ServiceAdapter.SERVICE_DEFINITIONS.get(ServiceType(self.service))
+        except ValueError:
+            return self.service
+        return definition.name if definition is not None else self.service
+
+
+@dataclass
 class RedeployContext:
     """Inputs a service needs when new content is rolled out onto a deployment
     (``ActionEvent.REDEPLOY``).
@@ -1699,6 +1782,24 @@ class Service(ABC):
         settings and return a spec; the shared writer
         (``ProjectManager._write_secret_file``) does the actual write. A service that cannot
         build its secret (no provisioned credentials) returns ``[]`` and logs.
+        """
+        return []
+
+    def pod_shape(self, ctx: PodShapeContext) -> list[PodShapeAnswer]:
+        """What this service asks of one component's pods (default: nothing).
+
+        One hook with one return type for the whole shape of a component -- how many pods
+        and how they are replaced -- instead of a hook per field: a second pod and a
+        rolling replacement are the same question asked twice, and two hooks would let a
+        service answer them inconsistently.
+
+        Called for EVERY service, not only for the ones the project selected, for the same
+        reason as ``validate_project``: a rule about what may NOT get a second pod would
+        otherwise be dodged by leaving the service out. A service with nothing to ask
+        returns ``[]``.
+
+        The derivations live in ``opi/services/pod_shape.py``, so the replica count and the
+        strategy are computed in one place for both the manifest build and the save check.
         """
         return []
 

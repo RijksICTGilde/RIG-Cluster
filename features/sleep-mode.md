@@ -16,9 +16,13 @@ Schrijf in Nederlandse teksten dus altijd **slaapstand** (sleep) en nooit sluime
 
 | `sleep.state` | app-Deployment | wekker-Deployment |
 |---|---|---|
-| `awake` | `replicas: 1` | niet gegenereerd |
+| `awake` | zijn normale aantal instanties | niet gegenereerd |
 | `sleeping` | `replicas: 0` | `replicas: 1` (alleen als er een wekker hoort te zijn) |
-| `waking` | `replicas: 1` | `replicas: 1` (alleen als er een wekker hoort te zijn) |
+| `waking` | zijn normale aantal instanties | `replicas: 1` (alleen als er een wekker hoort te zijn) |
+
+Het normale aantal is 1, of 2 als het component de dienst Hoge beschikbaarheid gebruikt
+(`features/high-availability.md`). Slaapstand zet het naar nul en laat het verder met rust;
+het wekken is klaar bij de eerste Ready pod.
 
 De tussentoestand `waking` voorkomt een gat: de app start op terwijl de wekker de
 laadpagina nog serveert. Zodra de app terug is, trekt de wekker zich uit het verkeer

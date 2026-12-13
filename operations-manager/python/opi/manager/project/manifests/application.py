@@ -75,6 +75,7 @@ from opi.services.catalog.publish_on_web.subdomain import (
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
 from opi.services.catalog.shared.storage_size import resolve_component_storage
 from opi.services.persistence.subdomain_registry import SubdomainConnector
+from opi.services.pod_shape import PodShape, derive_pod_shape
 from opi.services.project_file_handler import extract_service_names_from_component
 from opi.services.registry import deployment_manifest_services
 from opi.services.secrets import BaseSecret, KeycloakSecret, PlatformSecret, UserSecret
@@ -139,7 +140,7 @@ class ComponentSettings:
     component_security: dict[str, Any] | None
     command_override: list[str] | None
     component_resources: dict[str, Any]
-    replicas: int
+    pod_shape: PodShape
     user_env_vars: dict[str, Any]
     attachment_secret_mounts: list[dict[str, str]]
     attachment_file_secrets: dict[str, dict[str, str]]
@@ -966,27 +967,18 @@ class ApplicationManifests:
         is_disabled, disabled_reason = self._host._project_file_handler.extract_deployment_component_disabled(
             project_data, deployment_name, component_reference
         )
-        # Sleep-mode: a sleeping deployment scales every component to zero (a broken
-        # image `disabled` always wins). `waking` keeps the app at 1 so it cold-starts
-        # while the waker still serves the loading page. Applies to every component,
-        # endpoint or not.
-        from opi.services.catalog.deployment_shutdown.state import is_shut_down
-        from opi.services.catalog.sleep_mode import state as sleep_mode_state
-
-        sleep_state = sleep_mode_state.read(project_data, deployment_name).state
-        is_sleeping = sleep_state == sleep_mode_state.STATE_SLEEPING
-        # Switched off outranks both: it holds every component at zero whatever the sleep
-        # state says and whatever a rollout brings, until somebody switches it back on.
-        is_switched_off = is_shut_down(project_data, deployment_name)
-        replicas = 0 if (is_disabled or is_sleeping or is_switched_off) else 1
-        if is_switched_off:
-            logger.info(
-                f"Deployment '{deployment_name}' is switched off, setting component '{component_name}' replicas=0"
-            )
-        elif is_disabled:
+        # How many pods and how they are replaced: one derivation for the whole shape
+        # (opi/services/pod_shape.py). Zero replicas when the component itself is off, or
+        # when a service says this deployment's application pods are meant to be absent
+        # (sleeping, switched off); a waking deployment comes back on its normal count.
+        pod_shape = derive_pod_shape(project_data, deployment, component, disabled=is_disabled)
+        if is_disabled:
             logger.info(f"Component '{component_name}' is disabled (reason: {disabled_reason}), setting replicas=0")
-        elif is_sleeping:
-            logger.info(f"Deployment '{deployment_name}' is sleeping, setting component '{component_name}' replicas=0")
+        elif pod_shape.replicas == 0:
+            logger.info(
+                f"Deployment '{deployment_name}' runs no application pods, setting component "
+                f"'{component_name}' replicas=0"
+            )
 
         user_env_vars = await self._host._project_file_handler.extract_component_user_env_vars(
             project_data, component_reference
@@ -1094,7 +1086,7 @@ class ApplicationManifests:
             component_security=component_security,
             command_override=command_override,
             component_resources=component_resources,
-            replicas=replicas,
+            pod_shape=pod_shape,
             user_env_vars=user_env_vars,
             attachment_secret_mounts=attachment_secret_mounts,
             attachment_file_secrets=attachment_file_secrets,
@@ -1251,16 +1243,10 @@ class ApplicationManifests:
             env_from_secrets.append(user_secret_name)
             logger.debug(f"User secret added to envFrom: {user_secret_name}")
 
-        pod_replacement_mode = (
-            "Recreate"
-            if any(item.get("type") == "persistent" for item in settings.storage_configs)
-            else "RollingUpdate"
-        )
-
         return ComponentContributions(
             manifest_contributions=manifest_contributions,
             env_from_secrets=env_from_secrets,
-            pod_replacement_mode=pod_replacement_mode,
+            pod_replacement_mode=settings.pod_shape.strategy,
             uses_authorization_wall=component_uses_authorization_wall,
         )
 
@@ -1329,8 +1315,8 @@ class ApplicationManifests:
             "resources_requests_cpu": settings.component_resources["requests_cpu"],
             "resources_limits_memory": settings.component_resources["limits_memory"],
             "resources_limits_cpu": settings.component_resources["limits_cpu"],
-            # Replicas (0 when component is disabled)
-            "replicas": settings.replicas,
+            # Replicas (0 when the component is off or the deployment runs nothing)
+            "replicas": settings.pod_shape.replicas,
             # Optional per-component pod securityContext override (sandbox-only).
             # Template reads K8s-native field names (runAsUser/runAsGroup/fsGroup).
             "security": (

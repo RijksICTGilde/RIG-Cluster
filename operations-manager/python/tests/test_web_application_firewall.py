@@ -192,6 +192,7 @@ def _variables(services: list[str], *, waf_config: dict[str, Any] | None = None)
         "project": {"name": "demo"},
         "cluster": "sandboxed-local",
         "pod_replacement_mode": "RollingUpdate",
+        "replicas": 1,
         "imageURL": "ghcr.io/org/app:1",
         "imagePullPolicy": "IfNotPresent",
         "application_port": APP_PORT,

@@ -20,6 +20,12 @@ metadata:
 spec:
   strategy:
     type: {{ pod_replacement_mode }}
+{% if replicas > 1 %}
+    rollingUpdate:
+      # Eerst +1, daarna -1: altijd minstens 2 pods.
+      maxSurge: 1
+      maxUnavailable: 0
+{% endif %}
   replicas: {{ replicas }}
   revisionHistoryLimit: 3
   # Cap how long Kubernetes reports a stalled rollout as "Progressing" before
@@ -54,6 +60,20 @@ spec:
         {{ k | tojson }}: {{ v | tojson }}
 {% endfor %}
     spec:
+      {% if replicas > 1 %}
+      # Verdeel over nodes. Kubernetes 1.27-velden achterwege om incompatibiliteit te voorkomen.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector:
+            matchLabels:
+              app: {{ name | tojson }}
+              component: application
+{% for k, v in (extra_selector_labels or {}).items() %}
+              {{ k | tojson }}: {{ v | tojson }}
+{% endfor %}
+      {% endif %}
       {% if service_account_name %}
       # De eigen serviceaccount van het project, zonder pull-secrets; deze pod draagt
       # hieronder alleen wat hij zelf nodig heeft.

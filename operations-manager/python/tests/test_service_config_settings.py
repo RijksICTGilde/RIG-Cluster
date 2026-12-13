@@ -43,6 +43,7 @@ from opi.services.catalog.config_settings import (
     read_setting_value,
     resolve_setting,
 )
+from opi.services.catalog.high_availability.instances import INSTANCES
 from opi.services.catalog.postgresql_database.connection_limit import CONNECTION_LIMIT
 from opi.services.catalog.postgresql_database.scope import POSTGRES_SCOPE
 from opi.services.catalog.postgresql_database.version import POSTGRES_VERSION
@@ -221,8 +222,9 @@ def test_wie_in_de_catalogus_een_speelruimte_declareert() -> None:
     eigen PostgreSQL-cluster (RC-327) staan in ``shared/postgres_settings.py``; de grens op
     oude versies in een bucket (RC-380) in ``shared/noncurrent_versions.py``, gedeeld door de
     twee object-opslagdiensten; de PostgreSQL-versie (RC-515) in
-    ``postgresql_database/version.py``, en de soort database (RC-550) in
-    ``postgresql_database/scope.py``.
+    ``postgresql_database/version.py``, de soort database (RC-550) in
+    ``postgresql_database/scope.py``, en het aantal instanties (RC-587) in
+    ``high_availability/instances.py``, gemeten in ``test_pod_shape.py::TestTheBound``.
     """
     declarerend = {name: provider.config_settings() for name, provider in SERVICES.items()}
     assert {name: settings for name, settings in declarerend.items() if settings} == {
@@ -230,6 +232,7 @@ def test_wie_in_de_catalogus_een_speelruimte_declareert() -> None:
         ServiceType.NAMESPACE_POSTGRESQL_DATABASE: DEDICATED_POSTGRES_SETTINGS,
         ServiceType.MINIO_STORAGE: (MAX_NONCURRENT_VERSIONS, NONCURRENT_EXPIRE_DAYS),
         ServiceType.SEAWEEDFS_STORAGE: (MAX_NONCURRENT_VERSIONS, NONCURRENT_EXPIRE_DAYS),
+        ServiceType.HIGH_AVAILABILITY: (INSTANCES,),
     }
 
 

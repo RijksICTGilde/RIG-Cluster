@@ -999,6 +999,7 @@ Every hook a service may implement, so a new service knows what it can own:
 | `validate_project_change(previous, project_data, *, approval_decision)` | the sibling of `validate_project` for a rule that needs the version the save REPLACES: a stricter bound on a NEW value, where a value already in the project file has to keep validating (the invite key's minimum length). `previous` is `{}` on a create. `approval_decision` marks an approver's verdict, and a rule that bounds what a PROJECT may change has to yield to it where the verdict itself is the change, otherwise a standing approval can no longer be withdrawn (`refused_shrinks` in `catalog/shared/storage_size.py`). For a scalar with a numeric bound, `ConfigSetting`'s `grow_only` already covers it |
 | `contribute_manifest_context(ctx)` / `build_secret_files(ctx)` | manifest + secret contributions (per component) |
 | `contribute_deployment_manifests(ctx)` | deployment-wide manifests (once per deployment, e.g. a NetworkPolicy) |
+| `pod_shape(ctx)` | how many pods one component runs and how they are replaced: a minimum count, or a single pod with its reason. Called for EVERY project, like `validate_project`. See "The shape of a component's pods" below |
 | `contribute_project_manifests(ctx)` | project-wide manifests, written once per project into `<cluster>/<project>/_project/` in the deployments repo (e.g. a registry pull-secret, a ServiceAccount). The filename MUST start with the service name, so the symmetric prune removes it again when the service goes away. See `features/image-registries.md` |
 | `event_sources()` | the sources through which another system may report a change, with the handler that translates one message into restarts. See "Connecting an event source" below |
 
@@ -1252,6 +1253,45 @@ service's deployment manifests when it stops contributing (switched off, last ru
 target gone). `registry.deployment_manifest_services()` collects the overriding services in
 `manifest_order`; the generic emitter in `create_application_manifests` writes the specs and
 the on-disk-glob kustomization picks them up. cross-domain-access is the reference user.
+
+### The shape of a component's pods
+
+How many pods a component runs and how Kubernetes replaces them is one question, so there
+is one hook with one return type: `pod_shape(ctx: PodShapeContext) -> list[PodShapeAnswer]`.
+Not a hook per field and no numeric priorities -- a second pod and a rolling replacement
+are the same question asked twice, and two hooks would let a service answer them
+inconsistently.
+
+A service gives one of exactly two answers, and it gives them from the project file (the
+hook is synchronous and gets no connector, because it also runs while a save is judged):
+
+```python
+PodShapeAnswer.at_least(self.service_type, instances)      # I need at least this many pods
+PodShapeAnswer.single_pod(self.service_type, "<reason>")   # my option cannot have a second
+```
+
+Like `validate_project`, the hook is asked of EVERY service and not only of the ones the
+project selected: a rule about what may NOT get a second pod would otherwise be avoidable
+by leaving the service out of the file.
+
+The derivations live in `opi/services/pod_shape.py`, one function for both callers (the
+manifest build and the save check):
+
+- **replicas** -- 0 when the component is `disabled` or when
+  `collect_deployment_state(...).expects_no_application_pods` says a service deliberately
+  scaled the application to zero (sleeping, switched off); otherwise the highest minimum
+  any service asks for, and at least 1. The manifest build names no service: `replicas: 0`
+  for a sleeping deployment comes out of that one fact, not out of an import of sleep-mode.
+- **strategy** -- `Recreate` when a service answered `single_pod`, else `RollingUpdate`.
+  It does not depend on the count: a component held at zero still has to come back the way
+  its volumes allow.
+- **the conflict** -- `at_least(n > 1)` next to a `single_pod` is one generic refusal in
+  `validate_project_structure`, with the reasons of both sides. Neither service names the
+  other, so the refusal holds in both directions. A project file that already carries the
+  conflict renders with the single pod, with a log.
+
+high-availability and persistent-storage are the two users; see
+`features/high-availability.md`.
 
 ## Approvals
 

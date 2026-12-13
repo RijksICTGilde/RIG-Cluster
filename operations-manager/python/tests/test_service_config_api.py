@@ -1140,6 +1140,9 @@ EXPECTED_API_TARGETS: dict[str, list[str]] = {
     "deployment-shutdown": [],
     "health-check": ["component"],
     "invite": ["project"],
+    # RC-587: the instance count is per component per deployment, and that is the only
+    # layer it lives on.
+    "high-availability": ["deployment-component"],
     "keycloak": ["project"],
     "metrics-scraper": ["component"],
     "minio-storage": ["project", "deployment"],

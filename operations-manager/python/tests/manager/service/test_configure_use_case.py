@@ -41,6 +41,8 @@ def _manager(write: dict[str, Any], *, processed: bool = True, error: str | None
     manager.patch_service_config_list = AsyncMock(return_value=write)
     manager.process_project_from_git = AsyncMock(return_value=processed)
     manager.get_processing_error = MagicMock(return_value=error)
+    # Sync too, and part of the processing block: a healthy round has no failures.
+    manager.get_component_failures = MagicMock(return_value=None)
     return manager
 
 

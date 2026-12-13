@@ -452,6 +452,25 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
             "project": {"name": "myproject"},
         },
     ),
+    (
+        # high-availability at two instances: the rolling-update surge, the topology
+        # spread and the replica count. One replica stays byte-identical to
+        # deployment-web-only above, which is what locks that the three fields only
+        # appear above one.
+        "deployment-high-availability",
+        "deployment.yaml.jinja",
+        _deployment_vars(replicas=2),
+    ),
+    # --- pod-disruption-budget.yaml.jinja (deployment-wide, high-availability) -
+    (
+        "pod-disruption-budget",
+        "pod-disruption-budget.yaml.jinja",
+        {
+            "name": "prod-web-pdb",
+            "namespace": "rig-myproject",
+            "pod_selector": {"app": "prod-web", "component": "application"},
+        },
+    ),
     # --- default-deny-network-policy.yaml.jinja (namespace-wide) ---------------
     # The posture gate lints this directory: without it, kube-linter sees no policy
     # for the workloads above and reports every pod as non-isolated.

@@ -114,6 +114,14 @@ _EVENT_TRANSLATIONS: dict[str, tuple[str, str, EventSeverity]] = {
         "Controleer de security-instellingen en container-configuratie.",
         EventSeverity.ACTIONABLE,
     ),
+    # A replica that is not there while the others serve (see UNPLACEABLE_REPLICA_REASON).
+    # Last resort: the patterns name the cause when the message carries it.
+    "ReplicaFailure": (
+        "Een instantie ontbreekt",
+        "Een van de instanties van dit component kon niet worden gestart of ingepland. "
+        "De instanties die wel draaien blijven draaien. Zie het originele bericht voor de oorzaak.",
+        EventSeverity.ACTIONABLE,
+    ),
     # Progress deadline
     "ProgressDeadlineExceeded": (
         "Deployment duurt te lang",
@@ -203,6 +211,18 @@ _MESSAGE_PATTERNS: list[tuple[re.Pattern[str], str, str, EventSeverity]] = [
         EventSeverity.ACTIONABLE,
     ),
     (
+        # The tenant quota (Capsule GlobalCustomQuota on ODCN) is shared by every project of
+        # the tenant, and OPI cannot read it (the service account gets an empty list), so
+        # this is the first moment anyone can be told. Before the node patterns below: the
+        # quota refusal is about room the tenant may use, not about room on a node.
+        re.compile(r"exceeded quota", re.IGNORECASE),
+        "Quotum van de tenant is vol",
+        "Er is binnen het quotum van je tenant geen ruimte voor deze pod. Wat er draait blijft "
+        "draaien. Verlaag het geheugen of de CPU van een component, zet een instantie minder aan, "
+        "of vraag het platformteam om meer ruimte. Het originele bericht noemt welke grens vol zit.",
+        EventSeverity.ACTIONABLE,
+    ),
+    (
         re.compile(r"0/\d+ nodes are available", re.IGNORECASE),
         "Geen beschikbare nodes",
         "Er zijn geen cluster-nodes beschikbaar die aan de eisen voldoen. Dit lost zich meestal vanzelf op.",
@@ -222,6 +242,10 @@ _MESSAGE_PATTERNS: list[tuple[re.Pattern[str], str, str, EventSeverity]] = [
     ),
 ]
 
+
+#: A replica that failed to start or schedule while others serve: reported as
+#: ``FailedCreate``/``Unschedulable``, named ``ReplicaFailure`` in the reason table.
+UNPLACEABLE_REPLICA_REASON = "ReplicaFailure"
 
 _IMAGE_PULL_REASONS = {"ErrImagePull", "ImagePullBackOff"}
 _IMAGE_PULL_RE = re.compile(r"ErrImagePull|ImagePullBackOff|back-off.*pulling image|failed to pull", re.IGNORECASE)
@@ -397,6 +421,14 @@ def _interpret_by_reason(
     # otherwise be mistranslated as a cluster resource shortage.
     if _UNBOUND_PVC_RE.search(message):
         return _UNBOUND_PVC_TRANSLATION
+
+    # Before its own reason-table entry: a missing replica reports the Kubernetes reason
+    # it carries (FailedCreate, Unschedulable) in its message, not its own meta-reason, so
+    # the generic "zie het originele bericht" only applies when no pattern recognizes it.
+    if reason == UNPLACEABLE_REPLICA_REASON:
+        for pattern, title, suggestion, severity in _MESSAGE_PATTERNS:
+            if pattern.search(message):
+                return title, suggestion, severity
 
     if reason in _EVENT_TRANSLATIONS:
         return _EVENT_TRANSLATIONS[reason]

@@ -36,6 +36,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Helm Job Release Suffix (Cache Buster)](helm-job-release-suffix.md)
 - [Helmfile Single Application Deployment](helmfile-single-app-deployment.md)
 - [Het repositorypad blijft binnen de repo](repository-pad.md)
+- [Hoge beschikbaarheid: meer instanties per component, verdeeld over nodes](high-availability.md)
 - [How ZAD Projects Work](components-services-deployments.md)
 - [Impliciete dienstselectie: een dienst die zichzelf mag aanmelden](impliciete-dienstselectie.md)
 - [Inkomende events: een systeem buiten ZAD meldt een wijziging](inkomende-events.md)

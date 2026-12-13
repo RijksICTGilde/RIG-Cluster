@@ -109,6 +109,33 @@ async def test_a_crashing_app_is_a_warning_not_a_failure(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_an_unplaceable_replica_is_a_warning_and_names_the_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RC-587: a second instance refused by a full tenant quota must not fail the task,
+    since the first instance is still serving, and the task outcome must name the quota
+    rather than a generic rollout failure."""
+    failure = _failure(
+        failure_type="unplaceable_replica",
+        message="FailedCreate: exceeded quota: rig-myproject, requested: requests.memory=512Mi",
+    )
+    manager = _project_manager(
+        monkeypatch, wacht_fout=DeploymentHealthError(failures=[failure], namespace=DEPLOYMENT["namespace"])
+    )
+    progress = _progress()
+
+    geslaagd = await manager.process_project_from_git("projects/mpfb-8wh.yaml", task_progress_manager=progress)
+
+    assert geslaagd is True, manager.get_processing_error()
+    assert manager.get_processing_error() is None
+    rows = manager.get_component_failures()
+    assert rows[0]["failure_type"] == "unplaceable_replica"
+    assert rows[0]["title"] == "Quotum van de tenant is vol"
+    assert "quotum" in rows[0]["suggestion"].lower()
+    # Without a health-warning the task would report healthy and silent: the user has to
+    # be told the deployment runs on fewer instances than it asked for.
+    assert "pr-244" in _notice(progress)
+
+
+@pytest.mark.asyncio
 async def test_an_oom_tune_that_commits_queues_a_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
     """An OOM auto-tune that changed something must queue its own refresh: the running
     pod is still on the old limit, so nothing retries the sync on its own."""

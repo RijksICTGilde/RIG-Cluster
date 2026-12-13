@@ -230,6 +230,10 @@ class PodHealthResult:
     image_pull_image: str | None = None  # the image reference that could not be pulled
     crash_loop_detected: bool = False
     crash_loop_message: str | None = None
+    # A replica that is not running because it could not be created or placed: a full
+    # tenant quota, an admission refusal, or no node with room. Carries the cluster's own
+    # words, so the message names the cause instead of "the rollout failed".
+    unplaceable_replica: str | None = None
     # The Deployment controller has not processed the spec that is in the cluster yet, so the
     # current ReplicaSet is still the previous one. No pod was judged; nothing is reported.
     generation_pending: bool = False
@@ -240,7 +244,7 @@ class ComponentFailure:
     """One component's failure details."""
 
     component_name: str  # unique name (deployment-component)
-    failure_type: str  # "oom" | "image_pull" | "crash_loop"
+    failure_type: str  # "oom" | "image_pull" | "crash_loop" | "unplaceable_replica"
     message: str
     deployment_name: str = ""  # user-facing deployment name
     component_reference: str = ""  # user-facing component reference
@@ -301,17 +305,23 @@ POD_TEMPLATE_HASH_LABEL = "pod-template-hash"
 # rollback, which re-stamps the reused ReplicaSet with a new, higher revision).
 _REVISION_ANNOTATION = "deployment.kubernetes.io/revision"
 
+# The ReplicaSet condition the controller sets when it cannot create a pod (a full
+# quota, a refusing admission rule), and the scheduler's reason on a pod it cannot place.
+# Both mean the same thing for a component with more than one instance: a replica that is
+# not there, while the ones that ARE there keep serving.
+_REPLICA_FAILURE_CONDITION = "ReplicaFailure"
+_UNSCHEDULABLE_REASON = "Unschedulable"
 
-async def _get_current_pod_template_hash(kubectl: KubectlConnector, namespace: str, unique_name: str) -> str | None:
+
+async def _current_replica_set(kubectl: KubectlConnector, namespace: str, unique_name: str) -> dict | None:
     """
-    Return the ``pod-template-hash`` of the Deployment's current ReplicaSet.
+    Return the Deployment's current ReplicaSet, or None when it cannot be determined.
 
     Lists the ReplicaSets carrying ``app={unique_name}`` and picks the one owned
     by the Deployment with the highest ``deployment.kubernetes.io/revision``.
 
-    Returns None when the hash cannot be determined (no Deployment-owned
-    ReplicaSet, kubectl failure, unparsable output). The caller then falls back
-    to evaluating every pod.
+    None means no Deployment-owned ReplicaSet, a kubectl failure or unparsable output.
+    The callers then fall back to evaluating every pod and to reporting no replica failure.
     """
     try:
         args = ["get", "replicasets", "-n", namespace, "-l", application_pod_selector(unique_name), "-o", "json"]
@@ -325,14 +335,13 @@ async def _get_current_pod_template_hash(kubectl: KubectlConnector, namespace: s
         return None
 
     best_revision = -1
-    best_hash: str | None = None
+    best: dict | None = None
     for replica_set in items:
         metadata = replica_set.get("metadata", {})
         owners = metadata.get("ownerReferences", [])
         if not any(o.get("kind") == "Deployment" and o.get("name") == unique_name for o in owners):
             continue
-        pod_template_hash = metadata.get("labels", {}).get(POD_TEMPLATE_HASH_LABEL)
-        if not pod_template_hash:
+        if not metadata.get("labels", {}).get(POD_TEMPLATE_HASH_LABEL):
             continue
         try:
             revision = int(metadata.get("annotations", {}).get(_REVISION_ANNOTATION, ""))
@@ -340,9 +349,48 @@ async def _get_current_pod_template_hash(kubectl: KubectlConnector, namespace: s
             continue
         if revision > best_revision:
             best_revision = revision
-            best_hash = pod_template_hash
+            best = replica_set
 
-    return best_hash
+    return best
+
+
+def _replica_failure_message(replica_set: dict | None) -> str | None:
+    """What keeps the current ReplicaSet from creating a pod, in the cluster's own words.
+
+    The ``ReplicaFailure`` condition, which is where the controller records a refused
+    create: a full tenant quota reads ``exceeded quota``, an admission rule its own
+    refusal. Read off the object instead of out of the event stream, so there is no second
+    event reader next to the one in ``event_interpreter``.
+    """
+    if replica_set is None:
+        return None
+    for condition in replica_set.get("status", {}).get("conditions", []) or []:
+        if condition.get("type") == _REPLICA_FAILURE_CONDITION and condition.get("status") == "True":
+            reason = condition.get("reason", "")
+            message = condition.get("message", "")
+            return f"{reason}: {message}" if reason and message else (message or reason or None)
+    return None
+
+
+def _pod_is_ready(pod: dict) -> bool:
+    """Whether this pod reports itself Ready, so it is one of the replicas that serve."""
+    return any(
+        condition.get("type") == "Ready" and condition.get("status") == "True"
+        for condition in pod.get("status", {}).get("conditions", []) or []
+    )
+
+
+def _unschedulable_message(pod: dict) -> str | None:
+    """Why the scheduler cannot place this pod, or None when it is not waiting on that.
+
+    A pod that exists but has no node has no container statuses either, so none of the
+    container checks above ever sees it; without this a second instance that does not fit
+    is reported as nothing at all.
+    """
+    for condition in pod.get("status", {}).get("conditions", []) or []:
+        if condition.get("type") == "PodScheduled" and condition.get("reason") == _UNSCHEDULABLE_REASON:
+            return condition.get("message") or _UNSCHEDULABLE_REASON
+    return None
 
 
 async def _deployment_generation_applied(kubectl: KubectlConnector, namespace: str, unique_name: str) -> bool | None:
@@ -430,7 +478,16 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
         # replaced ReplicaSet keep running (and keep their CrashLoop/OOM/image-pull
         # state) until the controller reaps them, and they carry no deletionTimestamp
         # while doing so, so the check below cannot catch them.
-        current_pod_template_hash = await _get_current_pod_template_hash(kubectl, namespace, unique_name)
+        replica_set = await _current_replica_set(kubectl, namespace, unique_name)
+        current_pod_template_hash = (
+            replica_set["metadata"]["labels"][POD_TEMPLATE_HASH_LABEL] if replica_set is not None else None
+        )
+        # Only reported when something else of this component IS serving: a replica that is
+        # missing next to one that works is a quota or capacity problem to name, while a
+        # component that has nothing running yet is an ordinary rollout in progress and has
+        # its own reporting (ProgressDeadlineExceeded).
+        missing_replica = _replica_failure_message(replica_set)
+        serving_pods = 0
         if current_pod_template_hash is None:
             logger.warning(
                 "Could not determine the current pod-template-hash for %s/%s; "
@@ -451,6 +508,12 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
             if metadata.get("deletionTimestamp"):
                 logger.debug("Skipping terminating pod %s for health check in %s", pod_name, namespace)
                 continue
+
+            # Counted before the generation filter below: "something of this component is
+            # serving" is what the missing-replica report claims, and during a rollout the
+            # pods that serve are the ones of the PREVIOUS generation.
+            if _pod_is_ready(pod):
+                serving_pods += 1
 
             # Skip pods of a superseded generation (they outlive their ReplicaSet's
             # replacement without ever getting a deletionTimestamp).
@@ -511,6 +574,10 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
                     result.crash_loop_detected = True
                     result.crash_loop_message = f"CrashLoopBackOff: {message}"
 
+            if missing_replica is None and (unschedulable := _unschedulable_message(pod)):
+                logger.info("Pod %s in %s cannot be scheduled: %s", pod_name, namespace, unschedulable)
+                missing_replica = f"{_UNSCHEDULABLE_REASON}: {unschedulable}"
+
             pull = read_image_pull_from_statuses(pod.get("status", {}).get("containerStatuses", []))
             if pull is not None:
                 logger.info(
@@ -527,6 +594,16 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
                     result.image_pull_error = pull.message
                     result.image_pull_container = pull.container
                     result.image_pull_image = pull.image
+
+        if missing_replica is not None and serving_pods > 0:
+            logger.info(
+                "A replica of %s in %s is missing while %d pod(s) serve: %s",
+                unique_name,
+                namespace,
+                serving_pods,
+                missing_replica,
+            )
+            result.unplaceable_replica = missing_replica
 
     except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
         logger.warning("Error checking pod health for %s/%s: %s", namespace, unique_name, e)
@@ -1192,6 +1269,16 @@ def create_health_check_callback(
                         deployment_name=deployment_name,
                         component_reference=comp_ref,
                         logs=logs,
+                    )
+                )
+            if health.unplaceable_replica:
+                failures.append(
+                    ComponentFailure(
+                        component_name=health.component_name,
+                        failure_type="unplaceable_replica",
+                        message=health.unplaceable_replica,
+                        deployment_name=deployment_name,
+                        component_reference=comp_ref,
                     )
                 )
 

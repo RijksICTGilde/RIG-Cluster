@@ -136,19 +136,36 @@ class TestParticipationIsDerived:
             # OPI has no read on them.
             ServiceType.VAULT,
         }
-        # LEEG, en dat is geen vergissing. Twee bewoners zijn hier vertrokken, allebei naar
-        # een eigen tabblad en allebei om dezelfde reden: het blok stond op twee plekken en
-        # twee weergaven van dezelfde gegevens lopen uit de pas.
+        # Twee bewoners zijn hier vertrokken, allebei naar een eigen tabblad en allebei om
+        # dezelfde reden: het blok stond op twee plekken en twee weergaven van dezelfde
+        # gegevens lopen uit de pas.
         #
         #   - de backupable diensten bij RC-100; de mixin declareert de haak niet meer en
         #     het blok wordt bij naam opgevraagd (collect_backups_sections);
         #   - de metrics-scraper daarna; zijn blok haalde exact het fragment op dat het
         #     tabblad Metrics ophaalt.
         #
-        # De haak blijft bestaan voor een dienst die WEL alleen op de deploymentpagina
-        # hoort. Zie de module-docstring van opi/services/catalog/shared/backups.py en
+        # RC-587 is the first service that belongs ONLY on the deployment page, which is
+        # what the hook was kept for: the instance count is per deployment, so there is
+        # nothing to show at project level. See opi/services/catalog/shared/backups.py and
         # tests/test_metrics_niet_dubbel.py.
-        assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_SECTIONS)} == set()
+        assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_SECTIONS)} == {ServiceType.HIGH_AVAILABILITY}
+
+    def test_a_collected_deployment_section_carries_its_owner_help(self) -> None:
+        """Both collectors fill the help template, or the help button a section renders
+        points at nothing and disappears without a word."""
+        project = {
+            "name": "p",
+            "services": ["high-availability"],
+            "components": [{"name": "web"}],
+            "deployments": [{"name": "prod", "components": [{"reference": "web"}]}],
+        }
+        ctx = DeploymentPageContext(project, project["deployments"][0], ["admin"], "sandboxed-local")
+
+        sections = registry.collect_deployment_page_sections(ctx)
+
+        assert sections, "high-availability contributed no deployment section"
+        assert all(section.help_template for section in sections)
 
     def test_a_project_narrows_the_listeners_to_the_services_it_uses(self) -> None:
         """What a page wants: a block only belongs on a project that has the service."""

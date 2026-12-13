@@ -139,7 +139,12 @@ class TestTheRouteExists:
         asking = {
             st.value for st, svc in SERVICES.items() if ConfigLayer.DEPLOYMENT_COMPONENT in svc.config_api_write_layers
         }
-        assert asking == {PERSISTENT, ServiceType.TEMP_STORAGE.value}
+        assert asking == {
+            PERSISTENT,
+            ServiceType.TEMP_STORAGE.value,
+            # RC-587: the instance count is a caller's setting on this layer too.
+            ServiceType.HIGH_AVAILABILITY.value,
+        }
 
 
 class TestTheWritePath:

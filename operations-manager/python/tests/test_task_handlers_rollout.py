@@ -37,6 +37,8 @@ def _manager(
     pm.get_deployments = AsyncMock(return_value=[{"name": name} for name in deployments or ["prod"]])
     # Sync on the real manager, and the handler reads the web addresses off it (RC-530).
     pm.get_deployment_results = MagicMock(return_value={})
+    # Sync too, and part of the processing block: a healthy round has no failures.
+    pm.get_component_failures = MagicMock(return_value=None)
     pm.close = AsyncMock()
     return pm
 

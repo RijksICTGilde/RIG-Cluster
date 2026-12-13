@@ -140,8 +140,6 @@ async def upsert_deployment(
         progress,
     )
     urls = _urls(change, project_manager, progress) if change.rollout else {}
-    if processing.get("status") == "completed" and (failures := project_manager.get_component_failures()):
-        processing = {**processing, "component_failures": failures}
     return DeploymentUpsertResult(
         created=bool(result.get("created", False)),
         urls=urls,
