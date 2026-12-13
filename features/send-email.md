@@ -412,13 +412,13 @@ opstartvolgorde die niemand meer kan volgen. Daarom een Secret, met deze eigensc
   account, terwijl een wachtwoord dat alleen in de Secret staat door de volgende opstart
   vanzelf wordt rechtgezet.
 - **Als hij niet te lézen is**: dat is iets anders dan "hij is er niet", en het verschil is
-  hier het hele punt. `get_secret` antwoordt `None` op een ontbrekende Secret én op elke
-  mislukte kubectl-aanroep (geen rechten, API-server weg, timeout), en van een `None` maakt
-  deze weg een nieuw wachtwoord. Eén onleesbaar moment zou dus de Secret overschrijven en
-  ZAD uit zijn eigen account roteren. Daarom wordt de afwezigheid bevestigd
-  (`KubectlConnector.secret_exists`, dat `NotFound` van een fout onderscheidt) en weigert
-  OPI bij twijfel: de opstarttaak faalt dan zichtbaar en de volgende opstart leest de Secret
-  gewoon terug.
+  hier het hele punt. Van een `None` maakt deze weg een nieuw wachtwoord, dus één onleesbaar
+  moment zou de Secret overschrijven en ZAD uit zijn eigen account roteren. Sinds RC-583
+  garandeert `KubectlConnector.get_secret` dat zelf: `None` betekent alleen een bevestigde
+  afwezigheid (`NotFound`, of een namespace die weg is), en een lezing die de API-server niet
+  kan afronden (geen rechten, API-server weg, timeout) wordt na enkele nieuwe pogingen een
+  `KubectlExecutionError`. De opstarttaak faalt dan zichtbaar en de volgende opstart leest de
+  Secret gewoon terug.
 - **Bij een tweede opstart**: het bewaarde wachtwoord wordt teruggelezen en ongewijzigd aan
   de relay gegeven. Er komt dus geen tweede account, en het bestaande wachtwoord wordt niet
   stilzwijgend vervangen door een nieuw dat nergens landt.

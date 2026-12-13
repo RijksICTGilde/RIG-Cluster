@@ -261,6 +261,17 @@ the other two never reach the gate again and would be green on the broken build 
 projects cost three creates (~6 minutes for the module), and that is the price of measuring
 what the test claims to measure.
 
+### Een onleesbaar secret is geen ontbrekend secret
+
+`tests/e2e/test_sandbox_unreadable_secret.py` (RC-583) neemt `get` op secrets weg uit de
+ClusterRole `namespace-manager` en ververst dan een project: de taak moet FALEN, en er mag
+geen nieuwe commit op het database-secret in `zad-deployments` komen. Een unittest bewijst
+dat de connector gooit; alleen een cluster bewijst dat de verwerking daarna stopt in plaats
+van een nieuw wachtwoord vast te leggen.
+
+De vorm om over te nemen: het recht gaat in de teardown van een fixture terug, want de hele
+sandbox hangt eraan. De toets staat daarom ook op `serial`.
+
 ## How to run
 
 ```bash

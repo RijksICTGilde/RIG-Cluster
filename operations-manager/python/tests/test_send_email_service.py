@@ -120,16 +120,15 @@ def _project(
     }
 
 
-def _kubectl(stored: dict[str, str] | None = None, exists: bool | None = False) -> SimpleNamespace:
+def _kubectl(stored: dict[str, str] | None = None, leesfout: BaseException | None = None) -> SimpleNamespace:
     """Een kubectl die het send-email-secret van een deployment wel of niet heeft.
 
     Sinds RC-401 LEEST de manager het wachtwoord hier, en het verschil tussen "bestaat
-    aantoonbaar niet" (nieuw wachtwoord) en "niet te lezen" (fout, geen rotatie) is precies
-    wat ``secret_exists`` apart houdt. Vandaar twee knoppen in plaats van een.
+    aantoonbaar niet" (nieuw wachtwoord) en "niet te lezen" (fout, geen rotatie) zit sinds
+    RC-583 in ``get_secret`` zelf: ``None`` is afwezigheid, een mislukte lezing gooit.
     """
     return SimpleNamespace(
-        get_secret=AsyncMock(return_value=stored),
-        secret_exists=AsyncMock(return_value=exists),
+        get_secret=AsyncMock(return_value=stored) if leesfout is None else AsyncMock(side_effect=leesfout),
     )
 
 
@@ -691,7 +690,7 @@ class TestHetWachtwoordKomtUitHetSecret:
     async def test_een_ontbrekend_secret_levert_een_nieuw_wachtwoord(self, monkeypatch) -> None:
         """Toets 4, eerste helft: aantoonbaar afwezig is een nieuw wachtwoord."""
         secrets: list[tuple] = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets)
         connector = await self._verwerk(manager, self._project(), monkeypatch)
 
         wachtwoord = connector.update_principal.await_args.kwargs["password"]
@@ -700,13 +699,13 @@ class TestHetWachtwoordKomtUitHetSecret:
 
     @pytest.mark.asyncio
     async def test_een_onleesbaar_secret_roteert_niets(self, monkeypatch) -> None:
-        """Toets 4, tweede helft: ``None`` uit ``secret_exists`` is GEEN afwezigheid.
+        """Toets 4, tweede helft: een mislukte lezing is GEEN afwezigheid.
 
         Zonder dat onderscheid zet een kubectl die even niet antwoordt een draaiende
         applicatie uit haar eigen mailaccount: het secret overschreven, de relay gereset,
         en niets dat het tegenhoudt.
         """
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=None))
+        manager = _mail_manager(kubectl=_kubectl(leesfout=KubectlExecutionError("API-server weg")))
         connector = _fake_connector()
         monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
         project = self._project()
@@ -721,7 +720,7 @@ class TestHetWachtwoordKomtUitHetSecret:
     async def test_het_projectbestand_houdt_geen_accountgegevens(self, monkeypatch) -> None:
         """Toets 5: na verwerking staat er geen ``accounts`` en geen wachtwoord in."""
         saved: list = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), saved=saved)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), saved=saved)
         project = self._project()
         await self._verwerk(manager, project, monkeypatch)
 
@@ -756,7 +755,7 @@ class TestElkeDeploymentHeeftEenEigenAccount:
     @pytest.mark.asyncio
     async def test_twee_deployments_krijgen_twee_accounts_met_twee_secrets(self, monkeypatch) -> None:
         secrets: list[tuple] = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets)
         connector = _fake_connector()
         monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
         project = self._project_met_twee()
@@ -903,10 +902,10 @@ class TestHetPlatformaccountIsEenGewoonAccount:
 class TestEenOnleesbareSecretRoteertNiets:
     """Rework r3: "niet gevonden" en "niet kunnen kijken" zijn niet hetzelfde.
 
-    ``get_secret`` antwoordt ``None`` op een ontbrekende Secret ÉN op elke mislukte
-    kubectl-aanroep (geen rechten, API-server weg, timeout). De opstartweg maakt van een
-    ``None`` een NIEUW wachtwoord, dus één onleesbaar moment zou de Secret overschrijven en
-    ZAD uit zijn eigen mailaccount roteren. Daarom bevestigt de lezer de afwezigheid.
+    De opstartweg maakt van een ``None`` een NIEUW wachtwoord, dus één onleesbaar moment
+    zou de Secret overschrijven en ZAD uit zijn eigen mailaccount roteren. Sinds RC-583
+    garandeert ``get_secret`` zelf dat ``None`` alleen afwezigheid betekent en gooit het bij
+    een mislukte lezing, dus deze toetsen nepen die fout op de connector.
     """
 
     @pytest.fixture(autouse=True)
@@ -920,9 +919,10 @@ class TestEenOnleesbareSecretRoteertNiets:
     async def test_an_unreadable_secret_refuses_instead_of_generating(self, monkeypatch) -> None:
         from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError
 
-        monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        # Bestaan onbekend: kubectl gaf een fout die geen NotFound is.
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=None))
+        # Niet te lezen: kubectl gaf een fout die geen NotFound is.
+        monkeypatch.setattr(
+            KubectlConnector, "get_secret", AsyncMock(side_effect=KubectlExecutionError("API-server weg"))
+        )
         write = AsyncMock()
         monkeypatch.setattr(MailManager, "_write_platform_secret", write)
         ensured = AsyncMock()
@@ -939,11 +939,12 @@ class TestEenOnleesbareSecretRoteertNiets:
     async def test_the_startup_task_survives_that_refusal(self, monkeypatch) -> None:
         """En het blijft non-critical: de taak vangt ``KubectlExecutionError`` al, dus de
         boot gaat door en de volgende opstart leest de Secret gewoon terug."""
-        from opi.connectors.kubectl import KubectlConnector
+        from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError
         from opi.runtime.startup import startup
 
-        monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            KubectlConnector, "get_secret", AsyncMock(side_effect=KubectlExecutionError("API-server weg"))
+        )
 
         assert await startup.ensure_platform_mail_account() is False
 
@@ -953,7 +954,6 @@ class TestEenOnleesbareSecretRoteertNiets:
         from opi.connectors.kubectl import KubectlConnector
 
         monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=False))
         write = AsyncMock()
         monkeypatch.setattr(MailManager, "_write_platform_secret", write)
         monkeypatch.setattr(MailManager, "ensure_account", AsyncMock(return_value=None))
@@ -2477,7 +2477,7 @@ class TestDeAfzenderverwerkingIsHerhaalbaar:
         }
 
         secrets: list[tuple] = []
-        kubectl = _kubectl(stored=None, exists=False)
+        kubectl = _kubectl(stored=None)
         saved: list = []
         manager = _mail_manager(kubectl=kubectl, secrets=secrets, saved=saved)
 
@@ -3266,7 +3266,7 @@ class TestWatDeDeploymentEnDeRelayTeZienKrijgen:
     """
 
     def _manager(self, secrets: list[tuple]) -> MailManager:
-        return _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets, project_name="ai1-uit")
+        return _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets, project_name="ai1-uit")
 
     def _account(self) -> str:
         return generate_deployment_mail_account_name("ai1-uit", "prod")

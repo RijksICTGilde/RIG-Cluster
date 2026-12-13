@@ -3,6 +3,7 @@ Tests for the kubectl connector.
 """
 
 import asyncio
+import base64
 import json
 import os
 import tempfile
@@ -899,3 +900,112 @@ async def test_review_token_raises_on_an_unreadable_answer(connector):
 
         with pytest.raises(KubectlConnectionError, match="no readable answer"):
             await connector.review_token("the-token")
+
+
+_SECRET_NOT_FOUND = 'Error from server (NotFound): secrets "demo-postgres-superuser" not found'
+_SECRET_FORBIDDEN = (
+    'Error from server (Forbidden): secrets "demo-postgres-superuser" is forbidden: User '
+    '"system:serviceaccount:rig-prd-operations:namespace-manager" cannot get resource "secrets"'
+)
+_TIMED_OUT = "Command timed out after 60s"
+
+
+def _secret_json(**pairs: str) -> str:
+    return json.dumps({"data": {key: base64.b64encode(value.encode()).decode() for key, value in pairs.items()}})
+
+
+class TestGetSecret:
+    """``None`` means the Secret is ABSENT, because callers generate a password on it.
+
+    Measured on production on 12-11-2026: one ``kubectl get secret`` that timed out made the
+    processing generate a new superuser password, after which every deployment of that
+    project failed to authenticate.
+    """
+
+    async def test_a_notfound_is_an_absence_and_is_not_tried_again(self, connector):
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = ("", _SECRET_NOT_FOUND, 1)
+
+            assert await connector.get_secret("demo-postgres-superuser", "rig-demo") is None
+            assert mock_run_cmd.call_count == 1
+
+    async def test_a_secret_that_is_there_is_decoded(self, connector):
+        with patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd:
+            mock_run_cmd.return_value = (_secret_json(username="postgres", password="s3cret", empty=""), "", 0)
+
+            assert await connector.get_secret("demo-postgres-superuser", "rig-demo") == {
+                "username": "postgres",
+                "password": "s3cret",
+                "empty": "",
+            }
+
+    async def test_a_timeout_is_tried_again_and_then_answers(self, connector):
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch.object(connector, "namespace_absent", AsyncMock(return_value=False)),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            mock_run_cmd.side_effect = [
+                ("", _TIMED_OUT, 1),
+                ("", _TIMED_OUT, 1),
+                (_secret_json(password="s3cret"), "", 0),
+            ]
+
+            assert await connector.get_secret("demo-postgres-superuser", "rig-demo") == {"password": "s3cret"}
+            assert mock_run_cmd.call_count == 3
+
+    async def test_a_timeout_that_keeps_coming_back_raises_instead_of_answering_none(self, connector):
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch.object(connector, "namespace_absent", AsyncMock(return_value=False)),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            mock_run_cmd.return_value = ("", _TIMED_OUT, 1)
+
+            with pytest.raises(KubectlExecutionError, match="demo-postgres-superuser"):
+                await connector.get_secret("demo-postgres-superuser", "rig-demo")
+
+    async def test_a_forbidden_on_a_namespace_that_is_gone_is_an_absence(self, connector):
+        """In a tenant OPI's rights live in a RoleBinding inside the namespace."""
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch.object(connector, "namespace_absent", AsyncMock(return_value=True)) as absent,
+        ):
+            mock_run_cmd.return_value = ("", _SECRET_FORBIDDEN, 1)
+
+            assert await connector.get_secret("demo-postgres-superuser", "rig-prd-demo") is None
+            absent.assert_awaited_once_with("rig-prd-demo")
+
+    async def test_a_forbidden_on_a_namespace_that_is_there_raises(self, connector):
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch.object(connector, "namespace_absent", AsyncMock(return_value=False)),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            mock_run_cmd.return_value = ("", _SECRET_FORBIDDEN, 1)
+
+            with pytest.raises(KubectlExecutionError, match="rig-prd-demo"):
+                await connector.get_secret("demo-postgres-superuser", "rig-prd-demo")
+            assert mock_run_cmd.call_count > 1
+
+    async def test_a_connection_error_is_tried_again_and_then_raised(self, connector):
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            mock_run_cmd.side_effect = KubectlConnectionError("connection refused")
+
+            with pytest.raises(KubectlConnectionError):
+                await connector.get_secret("demo-postgres-superuser", "rig-demo")
+            assert mock_run_cmd.call_count > 1
+
+    async def test_unreadable_output_raises_without_another_attempt(self, connector):
+        with (
+            patch.object(connector, "_run_kubectl_command", new_callable=AsyncMock) as mock_run_cmd,
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            mock_run_cmd.return_value = ("not json", "", 0)
+
+            with pytest.raises(KubectlExecutionError, match="parse"):
+                await connector.get_secret("demo-postgres-superuser", "rig-demo")
+            assert mock_run_cmd.call_count == 1
