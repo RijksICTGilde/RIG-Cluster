@@ -274,6 +274,21 @@ geen eigen tabel nodig heeft:
    webadres van zijn eigen deployment. Vastgelegd in
    `tests/test_upsert_body_doelwitten.py`.
 
+## Een project dat wordt verwijderd
+
+`edit_project_file` weigert met 409 zolang er een `delete_project`-taak van het project
+open staat (`pending`, `claimed` of `running`). Het projectbestand bestaat in dat venster
+nog, want de verwijdering commit het als laatste stap weg, dus zonder deze grendel werd de
+wijziging gewoon aangenomen en weggeschreven met een 202, maar verdampte bij die laatste
+stap, en eindigde de uitroltaak erna rood op `Project file not found`. Die taak wachtte
+namelijk toch al: een verwijdertaak heeft geen `deployment_name`, dus zijn scope is
+projectbreed en elke taak van het project overlapt ermee.
+
+De vraag gaat naar `AsyncTaskService.has_open_task`, via de taakservice uit de
+applicatiestaat, net als elke andere taakvraag in een route. Dit is dezelfde bron als de
+deployment-grendel in `verwijderde-deployment-geen-zombie.md`: daar slaat
+`process_project` de deployments over, hier wordt de wijziging niet aangenomen.
+
 ## De gates
 
 Twee ratchets houden vast wat er bereikt is, en kunnen alleen krimpen:

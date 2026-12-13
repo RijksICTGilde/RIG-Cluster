@@ -27,11 +27,13 @@ from opi.forms.editables.engine import validate_fields as validate_field_map
 from opi.forms.wizard.members import MemberListRefusedError
 from opi.http.auth.endpoint_util import require_api_action
 from opi.http.auth.otp_step_up import StepUpRequired, verify_api_step_up
+from opi.http.task_helpers import get_task_service
 from opi.manager.project.errors import CONFLICT_MESSAGE, StepUpRequiredError
 from opi.manager.project.update import CommitMessage, ProjectChange, update_project
 from opi.manager.project_manager import ProjectManager
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_store import ConflictError
+from opi.services.tasks.async_task_service import TaskType
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -45,6 +47,14 @@ if TYPE_CHECKING:
     from opi.manager.project.update import ProjectUpdateResult
 
 logger = logging.getLogger(__name__)
+
+#: What a caller is told while this project is on its way out. The project file is still
+#: there until the deletion commits it away, so without this the change is accepted and
+#: evaporates, and its rollout task fails on a file that is gone.
+DELETING_MESSAGE = (
+    "Dit project wordt op dit moment verwijderd, dus je wijziging is niet aangenomen. "
+    "Wacht tot de verwijdering klaar is."
+)
 
 
 @dataclass(frozen=True)
@@ -185,9 +195,14 @@ async def edit_project_file(
 
     Raises:
         HTTPException: 422 when a field or an enforcer refuses the input, 403 when the
-            caller's rights fall short or the change needs a fresh second factor.
+            caller's rights fall short or the change needs a fresh second factor, 409 while
+            a deletion of this project is open.
         ProjectSchemaError, ProjectIntegrityError, ConflictError: raised by the save.
     """
+    if await _is_being_deleted(request, project_name):
+        logger.info("API edit of %s refused: a project deletion is open", project_name)
+        raise HTTPException(status_code=409, detail=DELETING_MESSAGE)
+
     field_errors = validate_field_map(values, entrance.fields)
     rule_errors = await run_enforcers(values, list(entrance.enforcers), entrance.context) if entrance.enforcers else []
     if field_errors or rule_errors:
@@ -203,6 +218,15 @@ async def edit_project_file(
         raise HTTPException(status_code=422, detail={"errors": [str(exc)]}) from exc
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=CONFLICT_MESSAGE) from exc
+
+
+async def _is_being_deleted(request: Request, project_name: str) -> bool:
+    """Whether a deletion of this whole project is queued or running.
+
+    A delete task carries no deployment, so its scope is project-wide and every task of the
+    project waits for it, this change's rollout included.
+    """
+    return await get_task_service(request).has_open_task(TaskType.DELETE_PROJECT.value, project_name)
 
 
 async def _step_up_refusal(request: Request, project_name: str, refusal: StepUpRequiredError) -> Exception:
