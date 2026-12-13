@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 import yaml
 from opi.generation.manifests import ManifestGenerator
 from opi.manager.argo_manager import ArgoManager
+from opi.services.argocd_resync import OPI_SOURCE_PLUGIN_NAME
 from tests.argocd_sync_options import KNOWN_SYNC_OPTIONS
 
 
@@ -76,3 +77,11 @@ def test_the_cascade_finalizer_is_still_there() -> None:
     """The finalizer is what performs the cascade; without it a delete leaves the
     resources behind, which is exactly the damage RC-226 is about."""
     assert _rendered_application()["metadata"]["finalizers"] == ["resources-finalizer.argocd.argoproj.io"]
+
+
+def test_the_marks_the_failed_sync_reconciler_recognises_are_there() -> None:
+    """The reconciler only re-syncs Applications OPI renders, and it tells them apart by the
+    project label and the source plugin. Renaming either here would make it skip everything."""
+    application = _rendered_application()
+    assert application["metadata"]["labels"]["project"] == "mpfm-w3h"
+    assert application["spec"]["source"]["plugin"]["name"] == OPI_SOURCE_PLUGIN_NAME

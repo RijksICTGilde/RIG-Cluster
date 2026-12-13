@@ -205,6 +205,26 @@ async def _emit(project_data: dict, *, web: bool = True) -> tuple[list[str], lis
     return waker, switched_off
 
 
+def test_the_switched_off_pod_stays_in_the_applications_health() -> None:
+    """The waker is kept out of it because it stands next to a running app; this pod is
+    the only pod the deployment has while it is off, so a pod that cannot start has to
+    show up on the Application."""
+    from opi.services.catalog.deployment_shutdown.manifests import ShutdownPod, build_shutdown_deployment_values
+
+    values = build_shutdown_deployment_values(
+        ShutdownPod(
+            app_name="productie-web",
+            namespace="rig-demo",
+            project_name=PROJECT,
+            deployment_name=DEPLOYMENT,
+            cluster="local",
+            port=8080,
+        )
+    )
+
+    assert values["object_annotations"] == {}
+
+
 @pytest.mark.asyncio
 async def test_switched_off_replaces_the_waker() -> None:
     """Sleeping AND switched off: no waker, because there is no wake to offer."""

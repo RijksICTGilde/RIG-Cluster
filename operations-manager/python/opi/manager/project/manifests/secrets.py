@@ -6,7 +6,7 @@ import logging
 import os
 from typing import TYPE_CHECKING
 
-from opi.generation.manifests import CONFIG_HASH_IGNORE_LABEL_KEY, CONFIG_HASH_IGNORE_LABEL_VALUE
+from opi.generation.manifests import config_hash_labels
 from opi.utils.sops import decrypt_sops_with_key
 from opi.utils.yaml_util import YAMLError, load_yaml_safe
 
@@ -47,6 +47,5 @@ def secret_labels_for(spec: SecretFileSpec) -> dict[str, str]:
     secret the manager writes.
     """
     labels = dict(spec.secret_labels or {})
-    if not spec.include_in_config_hash:
-        labels[CONFIG_HASH_IGNORE_LABEL_KEY] = CONFIG_HASH_IGNORE_LABEL_VALUE
+    labels.update(config_hash_labels(include_in_config_hash=spec.include_in_config_hash))
     return labels

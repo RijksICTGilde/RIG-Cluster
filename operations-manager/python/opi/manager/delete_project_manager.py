@@ -482,9 +482,9 @@ class DeleteProjectManager:
     async def _known_application_names(self) -> set[str] | None:
         """Every ArgoCD Application name on this cluster, or ``None`` when the read failed.
 
-        ``list_argocd_applications`` answers a failure with an empty list, and the
-        Application being forced is itself still standing, so an empty answer is a failed
-        read and never "there are no neighbours". Reading it as the latter is what decides
+        ``list_argocd_applications`` answers a failure with ``None``, and the Application
+        being forced is itself still standing, so an empty list is a failed read too and
+        never "there are no neighbours". Reading it as the latter is what decides
         destructively on a mark at the label cap.
         """
         applications = await self.project_manager._kubectl_connector.list_argocd_applications()

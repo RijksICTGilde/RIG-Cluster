@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 # Built from the platform key so "this pod is not the application" stays one concept:
 # every application-level pod lookup excludes anything carrying it.
 WAKER_ROLE_LABEL: dict[str, str] = {SERVICE_ROLE_LABEL_KEY: "waker"}
+#: Annotation that keeps the waker out of the Application's health, so a waker that is still
+#: there (its readiness is 503 by design once the app runs) does not hold the Application on
+#: Progressing. ArgoCD honours it on a direct child of an Application since v2.14.
+WAKER_OBJECT_ANNOTATIONS: dict[str, str] = {"argocd.argoproj.io/ignore-healthcheck": "true"}
+
 #: TLS modes the waker cannot serve (it holds no certificate of its own).
 _UNSUPPORTED_TLS = ("passthrough", "provided")
 
@@ -145,6 +150,7 @@ def build_waker_deployment_values(
     image_pull_policy = "Always" if image.endswith(":latest") else "IfNotPresent"
     return {
         "object_name": waker_object_name(app_name),
+        "object_annotations": WAKER_OBJECT_ANNOTATIONS,
         "name": app_name,  # app label + Service match
         "extra_selector_labels": WAKER_ROLE_LABEL,
         "namespace": namespace,

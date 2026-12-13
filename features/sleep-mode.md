@@ -142,6 +142,24 @@ was. Het pushen, de ArgoCD-refresh en de render-controle blijven staan, dus een 
 kustomization faalt nog steeds direct. De tweede reprocess wacht wel: de wekker is dan weg,
 en dat wachten is de bevestiging dat de app weer draait.
 
+### De wekker en de health van de Application
+
+Het wekker-Deployment draagt `argocd.argoproj.io/ignore-healthcheck: "true"`, dus ArgoCD
+laat het buiten de health van de Application. Dat moet, want `/__zad/ready` is bewust
+omgekeerd: zodra de app terug is, antwoordt de wekker 503 en is zijn pod niet ready. Zonder
+de annotatie hield een wekker die er nog stond (zijn prune zit in de laatste fase van de
+sync) de hele Application op Progressing, en daarmee elke wacht die op health wacht. De
+annotatie werkt op een direct kind van een Application en zit in ArgoCD sinds v2.14.
+
+De wekker-ConfigMap en het wake-token-Secret dragen `zad.rig/config-hash: ignore`, zodat
+het opruimen van de wekker de `checksum/config` van de applicatie niet verandert. Zonder
+dat rolde de app bij elke wekactie twee keer uit: een keer voor de wake, en een keer zodra
+de wekker werd opgeruimd. Bij `Recreate` zit tussen die twee een gat zonder pod, en in dat
+gat stuurde de wekker een nieuwe wake. Het label alleen was niet genoeg: de hash hing ook
+af van de PLAATS van de uitgezonderde documenten in de render, en de plugin rekent hem
+daarom zonder document-scheidingen. Zie
+[config-hash-pod-restart.md](config-hash-pod-restart.md).
+
 Komt de app niet voor de deadline terug (`SLEEP_MODE_WAKING_TIMEOUT_MINUTES`, standaard
 10), dan wijzigt de afronding niets en faalt de taak met die melding; de sweeper zet de
 deployment daarna terug op `awake`.

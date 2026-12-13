@@ -897,23 +897,28 @@ class KubectlConnector:
             return None
         return stdout.strip()
 
-    async def list_argocd_applications(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Every Application CR, empty when the query failed.
+    async def list_argocd_applications(self, namespace: str | None = None) -> list[dict[str, Any]] | None:
+        """Every Application CR, or ``None`` when the query failed.
 
-        ``namespace`` defaults to this instance's cluster.
+        A failed query must never read as an empty cluster: a caller deciding on that answer
+        decides on something it did not measure. ``namespace`` defaults to this instance's
+        cluster.
         """
         namespace = namespace or get_argo_namespace(settings.CLUSTER_MANAGER)
         stdout, stderr, code = await self._run_kubectl_command(["get", "applications", "-n", namespace, "-o", "json"])
         if code != 0:
             logger.error(f"Failed to list ArgoCD Applications in namespace '{namespace}': {stderr}")
-            return []
+            return None
 
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError as e:
             logger.error(f"Could not parse the ArgoCD Application list: {e}")
-            return []
-        return data.get("items", []) if isinstance(data, dict) else []
+            return None
+        if not isinstance(data, dict):
+            logger.error("The ArgoCD Application list was not an object")
+            return None
+        return data.get("items", [])
 
     async def list_namespaced_resource_types(self) -> list[str] | None:
         """The namespaced resource types this cluster can list and delete.

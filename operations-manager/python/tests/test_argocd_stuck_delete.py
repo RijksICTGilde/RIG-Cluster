@@ -648,10 +648,16 @@ class TestListArgocdApplications:
         assert run.await_args.args[0] == ["get", "applications", "-n", "argocd", "-o", "json"]
 
     @pytest.mark.asyncio
-    async def test_a_failed_query_yields_no_applications(self, connector) -> None:
-        """Empty must never be read as 'nothing exists': that would orphan every resource."""
+    async def test_a_failed_query_answers_that_it_did_not_read(self, connector) -> None:
+        """Empty must never be read as 'nothing exists': that would orphan every resource,
+        and in the failed-sync reconciler it would wipe the backoff of every failing app."""
         with patch.object(connector, "_run_kubectl_command", AsyncMock(return_value=("", "timeout", 1))):
-            assert await connector.list_argocd_applications() == []
+            assert await connector.list_argocd_applications() is None
+
+    @pytest.mark.asyncio
+    async def test_unparseable_json_answers_that_it_did_not_read(self, connector) -> None:
+        with patch.object(connector, "_run_kubectl_command", AsyncMock(return_value=("not json", "", 0))):
+            assert await connector.list_argocd_applications() is None
 
 
 class TestListTrackedResources:

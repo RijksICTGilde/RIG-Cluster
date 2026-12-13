@@ -14,6 +14,7 @@ from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
 from opi.core.metrics import PHASE_ARGO_WAIT_HEALTHY, PHASE_ARGO_WAIT_SYNCED, observe_rollout_phase
 from opi.services.argocd_operation import compared_revisions, read_sync_operation
+from opi.services.argocd_resync import get_resync_backoff, read_failed_sync, resync_after_failed_sync
 from opi.services.event_interpreter import condense_render_error
 from opi.services.project_utils import project_level_deployment
 from opi.services.tasks.task_supersede import raise_if_superseded
@@ -1197,6 +1198,8 @@ class ArgoManager:
         synced_at: float | None = None
         # The last status that reflected our refresh, which decides what a time-out means.
         last_fresh_status: dict[str, Any] | None = None
+        # One recovery sync attempt allowed per wait.
+        resync_sent = False
         # Has ArgoCD applied the commit of this round? Once proven it stays proven, so the
         # descent test costs at most one git call per wait.
         revision_applied = expected_revision is None
@@ -1284,12 +1287,25 @@ class ArgoManager:
 
                     operation_state = status_data.get("status", {}).get("operationState", {})
                     operation_phase = operation_state.get("phase")
+                    if operation_phase in ("Failed", "Error") and read_sync_operation(status_data).attached:
+                        # New operation started; operationState not yet updated.
+                        await asyncio.sleep(poll_interval)
+                        elapsed_time = _elapsed_since(start)
+                        continue
                     if operation_phase in ("Failed", "Error"):
                         operation_message = operation_state.get("message", "")
                         error_msg = f"Application '{app_name}' sync failed: {operation_phase}"
                         if operation_message:
                             error_msg += f" - {operation_message}"
                         logger.error(error_msg)
+                        # Retry once; second failure ends the wait.
+                        failed_sync = read_failed_sync(status_data)
+                        if failed_sync is not None and not resync_sent and settings.ARGOCD_RESYNC_AFTER_FAILED_SYNC:
+                            resync_sent = True
+                            await resync_after_failed_sync(argo_connector, app_name, failed_sync, get_resync_backoff())
+                            await asyncio.sleep(poll_interval)
+                            elapsed_time = _elapsed_since(start)
+                            continue
                         raise RuntimeError(error_msg)
 
                 # The health callback reads the pods themselves, for both "Progressing" (new

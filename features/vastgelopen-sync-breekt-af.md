@@ -162,7 +162,9 @@ kunnen los van elkaar aanstaan.
 * **Een halve apply blijft liggen.** Een afgebroken sync laat de prune ongedaan, dus de
   Application staat `OutOfSync` met resources die niet meer in git staan. Dat lost zichzelf
   op zodra de oorzaak weg is (gemeten: `Synced` twee seconden na de reparerende commit, de
-  restanten zelf weg na negen), en eerder KAN het niet.
+  restanten zelf weg na negen), en eerder KAN het niet. Komt er geen reparerende commit,
+  dan start OPI de overgeslagen sync nu zelf: zie
+  `features/herstelsync-na-mislukte-sync.md`.
 * **Een operation waar niemand naar kijkt.** Alarmeren staat als eigen taak in
   `features/futures/alarmeren-op-een-sync-of-verwijdering-die-blijft-staan.md`.
 
@@ -170,5 +172,7 @@ kunnen los van elkaar aanstaan.
 
 * `features/argocd-vastgelopen-verwijdering.md` - dezelfde blokkade, maar bij een
   verwijdering.
+* `features/herstelsync-na-mislukte-sync.md` - de sync die wel afbrak, en daarna bleef
+  liggen omdat ArgoCD een gefaalde revisie niet opnieuw probeert.
 * `features/config-hash-pod-restart.md` - waarom een secretwijziging het pod-template
   verandert en dus een uitrol vraagt.

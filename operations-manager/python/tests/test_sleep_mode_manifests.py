@@ -206,6 +206,45 @@ class TestBuildWakerDeploymentValues:
         assert doc["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["failureThreshold"] == 1
 
 
+class TestTheWakerDoesNotHoldTheApplicationOnProgressing:
+    """The waker's readiness is 503 by design once the application runs, so a waker that is
+    still there (its prune is the last phase of the sync) kept the whole Application on
+    Progressing. The annotation leaves it out of the Application's health; ArgoCD honours it
+    on a direct child of an Application since v2.14.
+    """
+
+    def test_the_waker_deployment_carries_the_annotation(self) -> None:
+        values = manifests.build_waker_deployment_values(
+            app_name="PR-1-frontend",
+            namespace="rig-proj",
+            project_name="proj",
+            deployment_name="PR-1",
+            cluster="local",
+            port=8080,
+        )
+
+        doc = YAML().load(render_template("deployment.yaml.jinja", values))
+
+        assert doc["metadata"]["annotations"]["argocd.argoproj.io/ignore-healthcheck"] == "true"
+
+    def test_a_deployment_without_the_annotation_keeps_its_health(self) -> None:
+        """The application's own Deployment must stay in the health: a degraded app is the
+        one thing the Application badge has to show."""
+        values = manifests.build_waker_deployment_values(
+            app_name="PR-1-frontend",
+            namespace="rig-proj",
+            project_name="proj",
+            deployment_name="PR-1",
+            cluster="local",
+            port=8080,
+        )
+        del values["object_annotations"]
+
+        doc = YAML().load(render_template("deployment.yaml.jinja", values))
+
+        assert "annotations" not in doc["metadata"]
+
+
 class TestBuildWakerConfigmapValues:
     def test_data_and_default_title(self) -> None:
         config = SleepModeConfig(enabled=True, wake_mode="confirm", description="Preview")

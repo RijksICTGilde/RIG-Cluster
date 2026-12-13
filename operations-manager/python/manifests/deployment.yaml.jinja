@@ -3,6 +3,12 @@ kind: Deployment
 metadata:
   name: {{ (object_name | default(name)) | tojson }}
   namespace: {{ namespace | tojson }}
+{% if object_annotations %}
+  annotations:
+{% for k, v in object_annotations.items() %}
+    {{ k | tojson }}: {{ v | tojson }}
+{% endfor %}
+{% endif %}
   labels:
     app: {{ name | tojson }}
     deployment: {{ (deployment_name | default('', true)) | tojson }}

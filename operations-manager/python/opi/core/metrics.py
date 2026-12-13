@@ -83,6 +83,12 @@ rollout_phase_seconds = Histogram(
     buckets=_PHASE_BUCKETS,
 )
 
+resync_after_failed_sync_total = Counter(
+    "opi_argocd_resync_after_failed_sync_total",
+    "Herstelsyncs die OPI startte na een mislukte sync, per uitkomst",
+    ["result"],
+)
+
 umbrella_refresh_lost_total = Counter(
     "opi_argocd_umbrella_refresh_lost_total",
     "Refreshes van user-applications die onze commit niet zagen: gecachte HEAD of een reconcile van voor onze commit",

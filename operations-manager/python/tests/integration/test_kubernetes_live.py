@@ -632,9 +632,10 @@ async def test_get_argocd_application_destination_namespace_reads_the_destinatio
 async def test_list_argocd_applications_includes_the_application_that_was_just_made(
     connector: KubectlConnector, application: str
 ) -> None:
-    namen = {app["metadata"]["name"] for app in await connector.list_argocd_applications(ARGO_NAMESPACE)}
+    applications = await connector.list_argocd_applications(ARGO_NAMESPACE)
 
-    assert application in namen
+    assert applications is not None
+    assert application in {app["metadata"]["name"] for app in applications}
 
 
 async def test_argocd_application_resource_types_falls_back_when_the_status_names_nothing(

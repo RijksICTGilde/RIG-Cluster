@@ -512,6 +512,95 @@ class TestGatherDeploymentErrors:
         assert op_err["message"] == "could not apply"
         assert op_err["timestamp"] == "2026-04-22T11:00:00Z"
 
+    async def test_a_running_recovery_sync_is_named_in_the_message(self) -> None:
+        """Without this, a reader sees only the failure and reaches for a manual sync
+        while OPI is already retrying it (RC-581)."""
+        from opi.services.argocd_resync import ResyncBackoff
+
+        backoff = ResyncBackoff()
+        backoff.record_attempt("my-app", "abc123")
+        status_data = {
+            "metadata": {"name": "my-app"},
+            "status": {
+                "health": {"status": "Degraded"},
+                "operationState": {"phase": "Failed", "message": "could not apply"},
+            },
+        }
+        with (
+            patch("opi.services.deployment_diagnostics.get_prefixed_namespace", return_value="ns"),
+            patch("opi.services.deployment_diagnostics.get_resync_backoff", return_value=backoff),
+        ):
+            errors = await gather_deployment_errors(
+                argo=_argo_mock(),
+                kubectl=_kubectl_mock(),
+                app_name="my-app",
+                base_namespace="ns",
+                cluster="local",
+                deployment_name="prod",
+                status_data=status_data,
+            )
+        op_err = next(e for e in errors if e["resource"] == "SyncOperation")
+        assert op_err["message"] == f"could not apply ({backoff.recovery_note('my-app')})"
+
+    async def test_a_failure_for_another_application_is_not_named(self) -> None:
+        """The backoff is process-wide; a note for a DIFFERENT Application must not leak
+        into this one's message."""
+        from opi.services.argocd_resync import ResyncBackoff
+
+        backoff = ResyncBackoff()
+        backoff.record_attempt("other-app", "abc123")
+        status_data = {
+            "metadata": {"name": "my-app"},
+            "status": {
+                "health": {"status": "Degraded"},
+                "operationState": {"phase": "Failed", "message": "could not apply"},
+            },
+        }
+        with (
+            patch("opi.services.deployment_diagnostics.get_prefixed_namespace", return_value="ns"),
+            patch("opi.services.deployment_diagnostics.get_resync_backoff", return_value=backoff),
+        ):
+            errors = await gather_deployment_errors(
+                argo=_argo_mock(),
+                kubectl=_kubectl_mock(),
+                app_name="my-app",
+                base_namespace="ns",
+                cluster="local",
+                deployment_name="prod",
+                status_data=status_data,
+            )
+        op_err = next(e for e in errors if e["resource"] == "SyncOperation")
+        assert op_err["message"] == "could not apply"
+
+    async def test_the_recovery_note_reads_the_app_name_parameter_not_the_payload(self) -> None:
+        """A caller that passes a bare ``status`` payload without ``metadata`` must still
+        get its note: looking the name up in ``status_data`` gave a silent empty string."""
+        from opi.services.argocd_resync import ResyncBackoff
+
+        backoff = ResyncBackoff()
+        backoff.record_attempt("my-app", "abc123")
+        status_data = {
+            "status": {
+                "health": {"status": "Degraded"},
+                "operationState": {"phase": "Failed", "message": "could not apply"},
+            },
+        }
+        with (
+            patch("opi.services.deployment_diagnostics.get_prefixed_namespace", return_value="ns"),
+            patch("opi.services.deployment_diagnostics.get_resync_backoff", return_value=backoff),
+        ):
+            errors = await gather_deployment_errors(
+                argo=_argo_mock(),
+                kubectl=_kubectl_mock(),
+                app_name="my-app",
+                base_namespace="ns",
+                cluster="local",
+                deployment_name="prod",
+                status_data=status_data,
+            )
+        op_err = next(e for e in errors if e["resource"] == "SyncOperation")
+        assert op_err["message"] == f"could not apply ({backoff.recovery_note('my-app')})"
+
 
 # ---------------------------------------------------------------------------
 # categorize_error

@@ -3,6 +3,8 @@ kind: Deployment
 metadata:
   name: "productie-web-waker"
   namespace: "rig-golden-slaapstand"
+  annotations:
+    "argocd.argoproj.io/ignore-healthcheck": "true"
   labels:
     app: "productie-web"
     deployment: "productie"

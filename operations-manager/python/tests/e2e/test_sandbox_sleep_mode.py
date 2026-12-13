@@ -52,6 +52,7 @@ from tests.e2e.helpers.lifecycle import create_project_with_services
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     from playwright.sync_api import Page
     from tests.e2e.helpers.forgejo import ForgejoClient
@@ -296,6 +297,10 @@ def test_sleep_then_wake_via_waker_page(
         preview = f"https://{host}"
         assert _wait_for_http_ok(preview), f"app never served on {preview}"
 
+        # The render of an awake deployment, to compare the woken one against below.
+        config_hash_awake = _app_config_hash(project.name)
+        replicasets_awake = _app_replicasets(project.name)
+
         _inject_sleep_mode_config(project.name, deployment)
         _refresh_project(sandbox_url, project.name, project.api_key)
 
@@ -311,34 +316,7 @@ def test_sleep_then_wake_via_waker_page(
         # still-serving real app and mistake it for "never slept".
         assert _wait_for_app_gone(project.name, _SLEEP_WAIT_S), "app never scaled to zero"
 
-        # The waker pod then needs a moment to become Ready before the ingress routes to it;
-        # until then the URL has no endpoint (empty/502). Retry until the confirm page shows.
-        console_errors: list[str] = []
-        asset_responses: list[tuple[str, int]] = []
-        sandbox_page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
-        sandbox_page.on("pageerror", lambda e: console_errors.append(str(e)))
-        sandbox_page.on(
-            "response",
-            lambda r: asset_responses.append((r.url, r.status)) if "/__zad/assets/" in r.url else None,
-        )
-
-        assert _wait_for_confirm_page(sandbox_page, preview, 180), "waker confirm page never served"
-        capture(sandbox_page, "sleep-confirm-page")
-
-        # One clean load to measure: the retries above hit the ingress while the waker pod
-        # was not Ready yet, and those 503s are not the page's doing.
-        console_errors.clear()
-        asset_responses.clear()
-        sandbox_page.reload(wait_until="networkidle")
-        sandbox_page.wait_for_timeout(1000)
-
-        # The page is built with NLDD components served from the waker image itself, so a
-        # blocked CDN or a missing asset shows up as a page of bare text.
-        assert sandbox_page.evaluate("!!customElements.get('nldd-button')"), "NLDD bundle did not load"
-        assert asset_responses, "the page loaded no asset from the waker at all"
-        failed = [(url, status) for url, status in asset_responses if status != 200]
-        assert not failed, (asset_responses, failed)
-        assert not console_errors, console_errors
+        _assert_the_waker_page_renders(sandbox_page, preview, capture)
 
         # Only POST wakes (RC-555). On a GET, an <img src> on any other site would wake
         # the deployment, which is exactly what the button in confirm mode prevents.
@@ -372,6 +350,16 @@ def test_sleep_then_wake_via_waker_page(
         assert _wait_for_app_back(sandbox_page, _WAKE_WAIT_S), "app did not come back / page did not reload"
         capture(sandbox_page, "app-back")
         assert _wait_for_state(forgejo, project.name, deployment, "awake", 120), "did not settle back to awake"
+
+        # One rollout per wake (#495). The waker's ConfigMap and Secret are in the render
+        # while the deployment sleeps and wakes, and gone once it is awake. Counted in the
+        # config hash, that pruning restarted the application a second time, and with
+        # Recreate there is a gap without a pod in between, in which the waker sends
+        # another wake. So the app's pod template must be the same one it had before, which
+        # can only be judged once the waker is really pruned.
+        assert _wait_for_waker_gone(project.name, 300), "the waker was never pruned"
+        assert _app_config_hash(project.name) == config_hash_awake, "the waker changed the app's config hash"
+        assert _app_replicasets(project.name) == replicasets_awake, "the wake rolled the app out again"
     finally:
         sandbox_api.delete_project_via_api(sandbox_url, project.name, project.api_key, verify_ssl=_API_VERIFY_SSL)
 
@@ -569,6 +557,101 @@ def _wait_for_app_gone(project_name: str, timeout_s: float) -> bool:
         if ready in ("", "0"):
             return True
         time.sleep(5)
+    return False
+
+
+def _assert_the_waker_page_renders(page: Page, preview: str, capture: Callable[[Page, str], Path]) -> None:
+    """The confirm page is served, and it loads its own assets without a console error.
+
+    The waker pod needs a moment to become Ready before the ingress routes to it; until
+    then the URL has no endpoint (empty/502), so the page is retried first.
+    """
+    console_errors: list[str] = []
+    asset_responses: list[tuple[str, int]] = []
+    page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: console_errors.append(str(e)))
+    page.on("response", lambda r: asset_responses.append((r.url, r.status)) if "/__zad/assets/" in r.url else None)
+
+    assert _wait_for_confirm_page(page, preview, 180), "waker confirm page never served"
+    capture(page, "sleep-confirm-page")
+
+    # One clean load to measure: the retries above hit the ingress while the waker pod was
+    # not Ready yet, and those 503s are not the page's doing.
+    console_errors.clear()
+    asset_responses.clear()
+    page.reload(wait_until="networkidle")
+    page.wait_for_timeout(1000)
+
+    # The page is built with NLDD components served from the waker image itself, so a
+    # blocked CDN or a missing asset shows up as a page of bare text.
+    assert page.evaluate("!!customElements.get('nldd-button')"), "NLDD bundle did not load"
+    assert asset_responses, "the page loaded no asset from the waker at all"
+    failed = [(url, status) for url, status in asset_responses if status != 200]
+    assert not failed, (asset_responses, failed)
+    assert not console_errors, console_errors
+
+
+def _app_config_hash(project_name: str) -> str:
+    """The ``checksum/config`` the CMP plugin stamped on the app's pod template."""
+    return subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            f"rig-{project_name}",
+            "get",
+            "deploy",
+            "-l",
+            "!zad-role",
+            "-o",
+            "jsonpath={.items[*].spec.template.metadata.annotations['checksum/config']}",
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _app_replicasets(project_name: str) -> set[str]:
+    """The ReplicaSets of the app Deployment; one more means the pod template changed."""
+    names = subprocess.run(
+        [
+            "kubectl",
+            "-n",
+            f"rig-{project_name}",
+            "get",
+            "rs",
+            "-l",
+            "!zad-role",
+            "-o",
+            "jsonpath={.items[*].metadata.name}",
+        ],
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    return set(names)
+
+
+def _wait_for_waker_gone(project_name: str, timeout_s: float) -> bool:
+    """Wait until ArgoCD has pruned the waker Deployment, which is when the app restarted."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        names = subprocess.run(
+            [
+                "kubectl",
+                "-n",
+                f"rig-{project_name}",
+                "get",
+                "deploy",
+                "-l",
+                "zad-role=waker",
+                "-o",
+                "jsonpath={.items[*].metadata.name}",
+            ],
+            capture_output=True,
+            text=True,
+        ).stdout.strip()
+        if not names:
+            return True
+        time.sleep(10)
     return False
 
 

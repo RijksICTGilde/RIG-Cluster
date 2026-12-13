@@ -27,7 +27,7 @@ from opi.core.cluster_config import (
     supports_vpa,
 )
 from opi.core.config import settings
-from opi.generation.manifests import MANIFEST_TEMPLATES_DIR
+from opi.generation.manifests import MANIFEST_TEMPLATES_DIR, config_hash_labels
 from opi.manager.project.aliases import (
     generate_storage_env_vars_from_services,
     generate_web_env_vars_from_services,
@@ -412,7 +412,9 @@ class ApplicationManifests:
         configmap_manifest_name = generate_manifest_name(component_name, "waker-config")
         self._host._manifest_generator.create_manifest_file(
             template_path=configmap_template,
-            values=configmap_values,
+            # Only the waker pod reads this, and it is pruned on wake. Counting it in the
+            # config hash restarted the application again right after it came up.
+            values={**configmap_values, "extra_labels": config_hash_labels(include_in_config_hash=False)},
             output_dir=output_dir,
             output_filename=configmap_manifest_name,
             use_sops=False,
@@ -507,7 +509,9 @@ class ApplicationManifests:
         configmap_manifest_name = generate_manifest_name(component_name, "shutdown-config")
         self._host._manifest_generator.create_manifest_file(
             template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "configmap.yaml.jinja"),
-            values=configmap_values,
+            # Read by the switched-off pod only, and pruned when the deployment is switched
+            # back on, so the application must not restart for it.
+            values={**configmap_values, "extra_labels": config_hash_labels(include_in_config_hash=False)},
             output_dir=output_dir,
             output_filename=configmap_manifest_name,
             use_sops=False,

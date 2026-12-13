@@ -564,6 +564,10 @@ class Settings(BaseSettings):
     # minutes, so a minute of delay is plenty, and the read is one kubectl get.
     ROUTING_MODE_CHECK_INTERVAL_SECONDS: int = 60
 
+    # Whether OPI re-syncs an Application whose last sync failed on the revision it still
+    # points at (opi/services/argocd_resync.py). Off leaves such a sync to a human.
+    ARGOCD_RESYNC_AFTER_FAILED_SYNC: bool = True
+
     # Temporary capacity watch on the tenant quota (opi/runtime/periodic/capacity_watcher.py); reports
     # through the ntfy topic of the log_watcher. The tenant is explicit: the cluster does not
     # know which one it serves.

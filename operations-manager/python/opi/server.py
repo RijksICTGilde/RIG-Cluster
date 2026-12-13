@@ -294,6 +294,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
             logger.error("Failed to start routing mode watcher: %s", e)
 
+    # Bring Applications back that ArgoCD gave up on after a failed sync.
+    if settings.ARGOCD_RESYNC_AFTER_FAILED_SYNC:
+        try:
+            from opi.runtime.periodic.failed_sync_reconciler import FailedSyncReconciler
+
+            _failed_sync_reconciler = FailedSyncReconciler()
+            await _failed_sync_reconciler.start()
+            app.state.failed_sync_reconciler = _failed_sync_reconciler
+        except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+            logger.error("Failed to start failed sync reconciler: %s", e)
+
     if settings.CAPACITY_WATCH_ENABLED and settings.CAPACITY_WATCH_TENANT:
         try:
             from opi.runtime.periodic.capacity_watcher import CapacityWatcher
@@ -429,6 +440,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     routing_mode_watcher = getattr(app.state, "routing_mode_watcher", None)
     if routing_mode_watcher is not None:
         await routing_mode_watcher.stop()
+
+    failed_sync_reconciler = getattr(app.state, "failed_sync_reconciler", None)
+    if failed_sync_reconciler is not None:
+        await failed_sync_reconciler.stop()
 
     capacity_watcher = getattr(app.state, "capacity_watcher", None)
     if capacity_watcher is not None:

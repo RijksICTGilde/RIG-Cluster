@@ -246,6 +246,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [De ArgoCD-sjablonen coderen elke waarde als YAML-scalar](argocd-sjablonen-codering.md)
 - [Een Application die niet weg wil, en het forceren dat rommel achterlaat](argocd-vastgelopen-verwijdering.md)
 - [Een sync die vastloopt breekt af](vastgelopen-sync-breekt-af.md)
+- [Herstelsync na een mislukte sync](herstelsync-na-mislukte-sync.md)
 - [Forgejo-repositories op de sandbox zijn privé](forgejo-repositories-prive.md)
 - [OPI ondertekent zijn commits](opi-ondertekent-zijn-commits.md)
 - [Wachten op ArgoCD, en wat daarbij een fout is](argocd-sync-wait.md)
