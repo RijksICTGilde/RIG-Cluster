@@ -149,6 +149,7 @@ def build_details_context(name: str) -> dict[str, Any] | None:
         "cluster_base_domains": {},
         "csrf_token": "voorbeeld-token",
         "pending_rollout": {"count": 0, "failed": 0, "since": None, "task_types": [], "rollout_in_progress": False},
+        "deletion": {"project": None, "deployments": {}},
         "service_config_sections": SERVICE_CONFIG_MODAL_FLOWS,
         "deployment_service_actions": {},
         "deployment_service_sections": {},

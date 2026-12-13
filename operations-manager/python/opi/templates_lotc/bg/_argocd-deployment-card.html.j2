@@ -29,6 +29,13 @@
     met een info-icoon. Dat is precies een <c-alert type="info">, en dat scheelt een kaart
     in een kaart.
 #}
+{# Deployment wordt verwijderd: die Application is al uit git.
+   "1 probleem gevonden" zou het verwijderen zelf beschrijven. #}
+{% if being_deleted | default(false) %}
+<nldd-banner variant="info"
+             text="Wordt verwijderd"
+             supporting-text="De status in ArgoCD zegt hier niets meer over: de Application is al weggehaald. Volg de voortgang op het tabblad Taken."></nldd-banner>
+{% else %}
 {% set status = argocd_status.get(deployment.name, {}) %}
 {% set health = status.get('health', 'Unknown') %}
 {% set sync = status.get('sync', 'Unknown') %}
@@ -501,3 +508,4 @@
             {% endif %}
         {% endif %}
 </c-stack>
+{% endif %}

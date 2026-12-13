@@ -69,6 +69,7 @@ from opi.runtime.startup.startup import run_startup_tasks, warm_connector_single
 from opi.services import backup_schedule_report  # noqa: F401
 from opi.services.catalog.sleep_mode.router import sleep_mode_router
 from opi.services.project_store import start_reconcile_poll, stop_reconcile_poll
+from opi.web.deleted_project import ProjectDeletedRedirect
 from opi.web.router import dev_router, web_router
 
 if TYPE_CHECKING:
@@ -731,6 +732,11 @@ def create_app() -> FastAPI:
         """
         logger.exception("Unhandled exception on %s %s", request.method, redact_invite_key_in_path(request.url.path))
         return _error_response(request, 500, None)
+
+    @app.exception_handler(ProjectDeletedRedirect)
+    async def _deleted_project_to_the_list(request: Request, exc: ProjectDeletedRedirect) -> Response:
+        """A page of a project its own delete took away answers with the project list."""
+        return RedirectResponse(url="/projects", status_code=302)
 
     @app.exception_handler(StepUpRequired)
     async def _step_up_required(request: Request, exc: StepUpRequired) -> Response:

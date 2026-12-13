@@ -93,6 +93,7 @@ from opi.utils.naming import extract_domain_from_url
 from opi.utils.totp import totp_now
 from opi.utils.url_paths import local_redirect_path
 from opi.utils.yaml_util import load_yaml_from_string
+from opi.web.deleted_project import redirect_a_deleted_project, whole_page
 from opi.web.project_actions import build_project_action
 from opi.web.security_policy import repo_markdown_html
 from opi.web.step_labels import step_label
@@ -130,7 +131,10 @@ _background_tasks: set[asyncio.Task[None]] = set()
 
 #: The gate of the portal: every route with a project right passes it, without a handler
 #: having to remember. See opi/http/auth/authz.py.
-web_router = APIRouter(dependencies=[Depends(enforce_route_action)])
+web_router = APIRouter(
+    # Redirect to project list before the 404 gate for a @whole_page route (RC-592).
+    dependencies=[Depends(redirect_a_deleted_project), Depends(enforce_route_action)]
+)
 
 #: The preview and test pages, on a router of their own because opi/server.py registers them
 #: only locally and in the sandbox.
@@ -1445,6 +1449,7 @@ async def dashboard(request: Request) -> Response:
 @web_router.get("/projects/{project_name}/backups", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/taken", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/kaart", response_class=HTMLResponse)
+@whole_page
 @requires_sso
 async def project_details(request: Request, project_name: str) -> Response:
     """The project page without a deployment in the path; see :func:`render_project_page`."""
@@ -1471,6 +1476,7 @@ async def project_map_json(request: Request, project_name: str, deployment: str 
 
 @web_router.get("/projects/{project_name}/audit", response_class=HTMLResponse)
 @action(Action.AUDIT_READ)
+@whole_page
 @requires_sso
 async def project_audit(request: Request, project_name: str) -> Response:
     """The audit tab, on a route of its own because it carries an action of its own.
@@ -1486,6 +1492,7 @@ async def project_audit(request: Request, project_name: str) -> Response:
 @action(Action.DEPLOYMENT_READ)
 @web_router.get("/projects/{project_name}/metrics/{deployment_name}", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/backups/{deployment_name}", response_class=HTMLResponse)
+@whole_page
 @requires_sso
 async def project_deployment_details(request: Request, project_name: str, deployment_name: str) -> Response:
     """ONE deployment, on the Deployments, Metrics and Backups tabs.
@@ -1872,6 +1879,19 @@ async def render_project_page(request: Request, project_name: str, deployment_na
             for dep in project_data_decrypted.get("deployments", [])
         }
 
+        # Open delete tasks: the project file goes last, so the page can't tell the
+        # deletion from a breakage (RC-592). No task service: nothing is being deleted.
+        deletion: dict[str, Any] = {"project": None, "deployments": {}}
+        task_service = getattr(request.app.state, "task_service", None)
+        if task_service is not None:
+            try:
+                deletion = {
+                    "project": await task_service.find_open_delete_project(project_name),
+                    "deployments": await task_service.find_open_delete_deployments(project_name),
+                }
+            except SQLAlchemyError:
+                logger.exception("Could not determine open deletes for project %s", project_name)
+
         # The status column of the deployment table on the overview tab. Two sources, both
         # fetched per PROJECT and not per row: the facts of the services, computed above, and
         # ONE bundled query to ArgoCD, so twenty rows do not become twenty ArgoCD requests.
@@ -1883,7 +1903,7 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 project_name, [name for name in deployment_states if name]
             )
         deployment_status_tags = build_deployment_status_column(
-            project_details["deployments"], deployment_states, argocd_statuses
+            project_details["deployments"], deployment_states, argocd_statuses, deletion
         )
 
         def deployment_page_context(dep: dict[str, Any]) -> DeploymentPageContext:
@@ -1975,7 +1995,6 @@ async def render_project_page(request: Request, project_name: str, deployment_na
             "task_types": [],
             "rollout_in_progress": False,
         }
-        task_service = getattr(request.app.state, "task_service", None)
         if task_service is not None:
             try:
                 pending_rollout = await task_service.get_deferred_rollouts(project_name)
@@ -2008,6 +2027,9 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 "cluster_base_domains": cluster_base_domains,
                 "csrf_token": csrf_token,
                 "pending_rollout": pending_rollout,
+                # The open delete tasks of this project: the notice above the tab bar, the
+                # status column and the action buttons all read this.
+                "deletion": deletion,
                 "service_config_sections": SERVICE_CONFIG_MODAL_FLOWS,
                 "deployment_service_actions": deployment_service_actions,
                 # The status labels per row of the deployment table, and the bundled ArgoCD
@@ -2398,6 +2420,20 @@ async def project_resource_usage_fragment(request: Request, project_name: str) -
     )
 
 
+async def _is_being_deleted(request: Request, project_name: str, deployment_name: str) -> bool:
+    """Whether an unfinished delete task covers this deployment, its project included."""
+    task_service = getattr(request.app.state, "task_service", None)
+    if task_service is None:
+        return False
+    try:
+        if await task_service.find_open_delete_project(project_name):
+            return True
+        return deployment_name in await task_service.find_open_delete_deployments(project_name)
+    except SQLAlchemyError:
+        logger.exception("Could not determine open deletes for project %s", project_name)
+        return False
+
+
 @web_router.get("/projects/details/{project_name}/argocd-status/{deployment_name}", response_class=HTMLResponse)
 @action(Action.DEPLOYMENT_READ)
 @requires_sso
@@ -2423,6 +2459,20 @@ async def argocd_status_fragment(
     deployment = Project(project.data or {}).find("deployments", name=deployment_name)
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found")
+
+    # Asked before ArgoCD: the app leaves git minutes before the deployment (RC-592).
+    # This fragment stays a query, not a round trip.
+    if await _is_being_deleted(request, project_name, deployment_name):
+        return render(
+            request,
+            template="bg/_argocd-deployment-card.html.j2",
+            context={
+                "request": request,
+                "project": project,
+                "deployment": deployment,
+                "being_deleted": True,
+            },
+        )
 
     # What the services report about this deployment. Read from the project file and not from
     # the cluster: zero replicas can also mean something went wrong, and the card has to tell

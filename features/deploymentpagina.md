@@ -158,6 +158,43 @@ op het tabblad waar je bent, en de optie die de pagina toont krijgt `selected`
 `static/js/deployment_switch.js` - tonen en verbergen, de keuze onthouden in
 `sessionStorage`, herstellen uit de URL-hash - is hiermee **vervallen en verwijderd**.
 
+## Terwijl er verwijderd wordt
+
+Een verwijdering haalt de ArgoCD-applications en de namespace weg en het projectbestand
+pas als laatste. In dat venster - op de sandbox ongeveer een minuut, met meer deployments
+en data langer - bestaat het project nog voor de pagina terwijl de stand eronder al weg
+is. Zonder iets erbij meldt de pagina dan "Niet in ArgoCD" in de statuskolom en
+"Application not found in ArgoCD" op de ArgoCD-kaart: het verwijderen zelf, gelezen als
+een storing.
+
+De pagina leest daarom bij elke weergave de open verwijdertaken van dit project uit
+`async_tasks` (`find_open_delete_project` en `find_open_delete_deployments` op
+`AsyncTaskService`) en geeft ze als `deletion` mee aan het sjabloon. Wat dat verandert:
+
+- een melding boven de tabbalk, "Dit project wordt verwijderd" of "Deze deployment wordt
+  verwijderd", met een link naar het tabblad **Taken**, waar de voortgang staat;
+- de melding over onverwerkte wijzigingen blijft weg zolang het hele project eraf gaat:
+  "Nu verwerken" vraagt dan om een uitrol van iets dat er straks niet meer is;
+- de statuskolom toont één tag "Wordt verwijderd" in plaats van de ArgoCD-tags, en de
+  ArgoCD-kaart van het fragment zegt alleen dat, zonder ArgoCD iets te vragen;
+- de actieknoppen zijn weg: bij een projectverwijdering alles wat het project wijzigt, bij
+  een deploymentverwijdering de acties van die deployment. Een andere deployment van
+  hetzelfde project houdt de zijne.
+
+Is het project daarna echt weg, dan verwijst de pagina naar `/projects` in plaats van een
+403 of 404 te geven, maar alleen voor wie de verwijdertaak startte en voor een
+platformbeheerder: anders zou het antwoord aan iedereen laten zien dat er een project met
+die naam bestond. De omleiding hangt aan een afgeronde `delete_project`-taak, dus na de
+bewaartermijn (op productie een uur) is het weer een gewone 403 of 404.
+
+Die omleiding zit in `redirect_a_deleted_project` (`opi/web/deleted_project.py`), een
+dependency op `web_router` vóór `enforce_route_action`, en niet in de pagina zelf: die gate
+antwoordt al 404 op een project dat niet meer bestaat, voordat een route draait. Hij kijkt
+alleen naar een GET, zodat een schrijfactie op een verdwenen project de weigering houdt die
+hij nu geeft, en alleen naar een route met `@whole_page`: de drie routes die de hele
+projectpagina renderen. Een fragment of `kaart.json` van een verdwenen project houdt zijn
+404, want htmx volgt een 302 en zou de projectlijst in de kaart wisselen die het ophaalt.
+
 ## Klassen en id's
 
 `deployment-<naam>`, `deployment-actions-<naam>`, `argocd-<naam>` en `data-deployment`
@@ -177,6 +214,7 @@ bestaat niet meer.
 | `tests/e2e/test_lotc_deployments_tab.py` | de pagina toont er een, de doorverwijzingen kloppen, en de keuze blijft staan bij het wisselen van tabblad |
 | `tests/e2e/test_lotc_deploymentstabel.py` | GEOMETRIE in de browser, plus screenshots |
 | `tests/test_lotc_backups_tabblad.py` | het backupblok staat op zijn eigen tabblad en niet meer op dit |
+| `tests/test_project_being_deleted.py` | de melding, de statuskolom, de knoppen en de omleiding terwijl er verwijderd wordt |
 
 Die laatste bestaat om een fout die groen was. NLDD maakt van een tabel een CSS-grid;
 zonder het attribuut `columns` wordt `grid-template-columns: none` en valt elke cel op een

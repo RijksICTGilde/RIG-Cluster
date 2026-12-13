@@ -709,6 +709,27 @@ class AsyncTaskService:
             ).all()
             return {str(name): str(task_id) for name, task_id in rows}
 
+    async def find_open_delete_project(self, project_name: str) -> str | None:
+        """The id of this project's unfinished ``delete_project`` task, or None.
+
+        The project file goes last, so the page keeps rendering a project whose
+        namespace and ArgoCD applications are already gone (RC-592).
+        """
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    select(AsyncTask.id)
+                    .where(
+                        AsyncTask.task_type == TaskType.DELETE_PROJECT,
+                        AsyncTask.project_name == project_name,
+                        AsyncTask.status.in_(_OPEN_STATES),
+                    )
+                    .order_by(AsyncTask.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return str(row) if row else None
+
     async def find_newer_active_tasks(
         self,
         task_id: str,
