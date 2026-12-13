@@ -439,7 +439,7 @@
            hulptekst en niet boven elke lijst. #}
         {% if can('project.edit') and not deletion.project %}
             {% call panel("Acties", "gear") %}
-                {% set component_toevoegen = "openEditModal('modal-edit-component-" ~ (project.components | length) ~ "', 'Component toevoegen')" %}
+                {% set component_toevoegen = "openEditModal('modal-add-component-" ~ (project.components | length) ~ "', 'Component toevoegen')" %}
                 <c-cluster gap="sm">
                     <c-button type="secondary" size="sm" label="Component toevoegen" icon="plus" show-icon="before" @click="{{ component_toevoegen }}" />
                 </c-cluster>

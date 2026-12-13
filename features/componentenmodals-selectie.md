@@ -34,8 +34,13 @@ een eigen venster achter een verse step-up (zie
 Op het tabblad Deployments opent een klik op een component die deployment met alleen dat
 component erin. Op het tabblad Componenten opent "Bewerken" op een componentkaart het
 eigen bewerkscherm van dat component (`modal-edit-component-{index}`), dat er al was:
-dat toont per definitie één component en draagt bovendien het toevoegpad en de
-resource-intentie. De knoppen voor de hele lijst blijven staan.
+dat toont per definitie één component en draagt bovendien de resource-intentie. De
+knoppen voor de hele lijst blijven staan.
+
+Toevoegen loopt sinds RC-593 via een eigen add-flow (`modal-add-component-{index}`): de
+index in de knop is maar een begin, de server bepaalt de echte index op de actuele
+projectdata en hangt het nieuwe component achteraan. `modal-edit-component-{index}` geeft
+een 404 als er geen component op die index staat.
 
 ## Hoe het werkt
 

@@ -17,12 +17,14 @@ from fastapi.responses import HTMLResponse
 
 from opi.core.authz.actions import Action, action
 from opi.core.backup_constants import DEFAULT_BACKUP_RESOURCE_TYPES, validated_backup_resource_types
+from opi.core.config import settings
 from opi.core.request_user import get_current_user
 from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.service_path import smart_get_value, smart_set_value
 from opi.forms.i18n import get_default_nl_translator
 from opi.forms.renderer import FormRenderer
 from opi.forms.visualizers.flows import (
+    IndexedFlow,
     flow_context_from_base,
     get_flow,
     parse_indexed_flow_id,
@@ -248,6 +250,18 @@ def _extract_deployment_index_from_sections(state: WizardState) -> int | None:
             if suffix.isdigit():
                 return int(suffix)
     return None
+
+
+def _new_slot(kind: IndexedFlow, project_data: dict[str, Any]) -> Any:  # noqa: ANN401  # a project-file value
+    """The empty item an add flow writes into.
+
+    The sequence the family names, so the slot carries the defaults its editables declare. A
+    deployment names none: the cluster it lands on is this instance's, which no editable
+    default states.
+    """
+    if kind.new_item_sequence is not None:
+        return _empty_sequence_item(kind.new_item_sequence, project_data)
+    return {"cluster": settings.CLUSTER_MANAGER}
 
 
 def _is_backup_restore_flow(flow_id: str) -> bool:
@@ -684,27 +698,20 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
     if indexed is not None:
         kind, idx = indexed
 
-        # A component flow opened past the end of the list is an add: make the
-        # slot the form writes into.
-        if kind.targets_new_item_when_missing:
-            from opi.forms.visualizers.fields.components import COMPONENTS_SEQUENCE
+        items = list(project_data.get(kind.list_key, []))
 
-            items = list(project_data.get(kind.list_key, []))
-            if idx >= len(items):
-                flow_context["is_new"] = True
-                while len(items) <= idx:
-                    items.append(_empty_sequence_item(COMPONENTS_SEQUENCE, project_data))
-                project_data = {**project_data, kind.list_key: items}
-
-        # An add flow always writes into a fresh slot at the end of the list.
+        # An add flow always writes into a fresh slot at the end of the list as it stands NOW:
+        # the index in the button is only a starting point, and the page it came from may be
+        # stale (a second tab, or an item added since the render).
         if kind.appends_new_item:
-            from opi.core.config import settings
-
-            items = list(project_data.get(kind.list_key, []))
             idx = len(items)
-            items.append({"cluster": settings.CLUSTER_MANAGER})
+            items.append(_new_slot(kind, project_data))
             project_data = {**project_data, kind.list_key: items}
             flow_id = f"{kind.prefix}{idx}"
+            if kind.list_key == "components":
+                flow_context["is_new"] = True
+        elif idx >= len(items):
+            raise HTTPException(status_code=404, detail=f"Dit project heeft geen {kind.list_key}[{idx}]")
 
     # Restoring into a new deployment appends the same kind of slot, but the
     # index travels as builder context: the flow id carries no index.
@@ -823,7 +830,9 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
         ]
 
     # Add-deployment and restore flows need the existing names for the uniqueness check.
-    if (indexed is not None and indexed[0].appends_new_item) or flow_id == "modal-restore":
+    if (indexed is not None and indexed[0].appends_new_item and indexed[0].list_key == "deployments") or (
+        flow_id == "modal-restore"
+    ):
         existing_deployments = (project.data or {}).get("deployments", [])
         existing_names = [d.get("name") for d in existing_deployments if isinstance(d, dict) and d.get("name")]
         state.base_data["existing_deployment_names"] = existing_names

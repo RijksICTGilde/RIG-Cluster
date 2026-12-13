@@ -6,12 +6,13 @@ The sections list is the step order: its first section is step 1. A conditional 
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from opi.forms.editables.fields.config_generated import GENERATED_EDITABLES_PURE
 from opi.forms.editables.flow_target import COMPONENTS_SELECTABLE, FlowTarget, ListSelectable
+from opi.forms.visualizers.fields.components import COMPONENTS_SEQUENCE
 from opi.forms.visualizers.wizard_sections import (
     ATTACHMENTS_SECTION,
     AUTH_WALL_CONFIG_SECTION,
@@ -52,6 +53,7 @@ if TYPE_CHECKING:
 
     from opi.forms.editables.editable import Editable
     from opi.forms.visualizers.sections import FormSection
+    from opi.forms.visualizers.visualizer import EditableVisualizer
 
 
 class FlowMode(Enum):
@@ -408,6 +410,14 @@ def build_component_edit_flow(component_index: int, is_new: bool = False) -> For
     )
 
 
+def build_component_add_flow(component_index: int) -> FormFlow:
+    """Build the modal flow for adding a component; the server decides the index."""
+    return replace(
+        build_component_edit_flow(component_index, is_new=True),
+        flow_id=f"modal-add-component-{component_index}",
+    )
+
+
 def build_deployment_add_flow(
     deployment_index: int,
     component_count: int | None = None,
@@ -568,10 +578,10 @@ class IndexedFlow:
     """Build the flow for an index, given the session context."""
 
     appends_new_item: bool = False
-    """True when opening the flow means adding an item (add-deployment)."""
+    """True when opening the flow means adding an item."""
 
-    targets_new_item_when_missing: bool = False
-    """True when an index past the end of the list means 'add' (component)."""
+    new_item_sequence: EditableVisualizer | None = None
+    """The sequence whose declared defaults seed the slot an appending family writes into."""
 
     context_from_base: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     """What ``build`` needs from the wizard session's base data."""
@@ -608,8 +618,14 @@ INDEXED_FLOWS: tuple[IndexedFlow, ...] = (
         prefix="modal-edit-component-",
         list_key="components",
         build=lambda index, ctx: build_component_edit_flow(index, is_new=bool(ctx.get("is_new"))),
-        targets_new_item_when_missing=True,
         context_from_base=_is_new_context,
+    ),
+    IndexedFlow(
+        prefix="modal-add-component-",
+        list_key="components",
+        build=lambda index, _ctx: build_component_add_flow(index),
+        appends_new_item=True,
+        new_item_sequence=COMPONENTS_SEQUENCE,
     ),
     IndexedFlow(
         prefix="modal-edit-deployment-",

@@ -1079,6 +1079,60 @@
       "global-deployment-selector"
     ]
   },
+  "/projects/test-project-detail/modal-wizard/modal-add-component-1": {
+    "bestemmingen": [],
+    "functies": [
+      "closeEditModal",
+      "kvToggleFormat",
+      "openServiceHelp",
+      "sequenceAdd",
+      "sequenceRemove"
+    ],
+    "htmx": [
+      "hx-post=/projects/test-project-detail/modal-wizard/modal-add-component-2/step/component-edit-2?_wizard_token=<wisselend>"
+    ],
+    "ids": [
+      "components[2]/aliases",
+      "components[2]/command",
+      "components[2]/description",
+      "components[2]/image",
+      "components[2]/name",
+      "components[2]/path-container",
+      "components[2]/path-items",
+      "components[2]/path[0]/match",
+      "components[2]/path[0]/rewrite",
+      "components[2]/ports/inbound-container",
+      "components[2]/ports/inbound-items",
+      "components[2]/ports/inbound[0]",
+      "components[2]/resources/limits/memory",
+      "components[2]/resources/requests/memory",
+      "components[2]/services",
+      "components[2]/services-keycloak",
+      "components[2]/services-postgresql-database",
+      "components[2]/services-publish-on-web",
+      "edit-section-actions",
+      "edit-section-content",
+      "kv-editor-components[2]/aliases",
+      "modal-wizard-form",
+      "modal-wizard-step-inner",
+      "modal-wizard-steps"
+    ],
+    "velden": [
+      "_gerenderde-reeksen[]",
+      "_wizard_token",
+      "components[2]/aliases",
+      "components[2]/command",
+      "components[2]/description",
+      "components[2]/image",
+      "components[2]/name",
+      "components[2]/path[0]/match",
+      "components[2]/path[0]/rewrite",
+      "components[2]/ports/inbound[0]",
+      "components[2]/resources/limits/memory",
+      "components[2]/resources/requests/memory",
+      "components[2]/services[]"
+    ]
+  },
   "/projects/test-project-detail/modal-wizard/modal-add-deployment-1": {
     "bestemmingen": [],
     "functies": [

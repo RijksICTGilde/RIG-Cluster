@@ -129,7 +129,7 @@ AANROEPEN_VAN_HET_PROJECTTABBLAD = {
     "openEditModal('modal-edit-services', 'Services beheren')",
     "openEditModal('modal-edit-component-0', 'Component bewerken - web-app')",
     "openEditModal('modal-edit-component-1', 'Component bewerken - worker')",
-    "openEditModal('modal-edit-component-2', 'Component toevoegen')",
+    "openEditModal('modal-add-component-2', 'Component toevoegen')",
     "openEditModal('modal-edit-keycloak-config', 'Keycloak Authentication configuratie')",
     "openEditModal('modal-edit-postgresql-schemas', 'PostgreSQL Database configuratie')",
     "openConfirmAction('/projects/test-project-detail/actions/delete-component/confirm?target=web-app', "
@@ -175,7 +175,7 @@ def test_geen_enkele_aanroep_van_het_projecttabblad_is_verdwenen(app_server: str
         ("Bewerken", f"/projects/{PROJECT}/modal-wizard/modal-edit-team", "team"),
         # "Component toevoegen" en niet "Toevoegen": ae981a75 gaf het tabblad een eigen
         # Acties-kaart en schreef het opschrift voluit.
-        ("Component toevoegen", f"/projects/{PROJECT}/modal-wizard/modal-edit-component-2", "componenten"),
+        ("Component toevoegen", f"/projects/{PROJECT}/modal-wizard/modal-add-component-2", "componenten"),
     ],
 )
 def test_een_knop_opent_dezelfde_dialoog_als_op_de_oude_pagina(

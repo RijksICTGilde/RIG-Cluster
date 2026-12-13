@@ -200,9 +200,15 @@
     }
 
     window.closeEditModal = function () {
+        // A progress view in the modal means something was already saved, so the list behind
+        // it is stale: reload, as the finish buttons do.
+        var hadProgress = !!document.querySelector('.edit-section-modal.is-open .edit-progress-view');
         window.isEditSubmitting = false;
         window.isEditDirty = false;
         closeAnyOpenModals();
+        if (hadProgress) {
+            window.location.reload();
+        }
     };
 
     window.closeEditModalAndReload = function () {

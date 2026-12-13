@@ -95,6 +95,9 @@ FLOWS = [
     "modal-edit-attachments",
     "modal-edit-component-0",
     "modal-edit-component-1",
+    # The index is only a start: the server opens the add behind the last component, as
+    # modal-add-deployment- does for deployments.
+    "modal-add-component-1",
     "modal-add-deployment-1",
     "modal-edit-deployment-0",
     "modal-edit-domain-0",
