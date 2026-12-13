@@ -33,7 +33,9 @@
 </div>
 {% endif %}
 
-<div id="wizard-step-inner">
+{# data-scroll-key zegt welk scherm dit is, zodat static/js/htmx-formgedrag.js een swap
+   naar een andere stap van een swap binnen de stap kan onderscheiden. #}
+<div id="wizard-step-inner" data-scroll-key="{{ section.section_id }}">
     <c-stack gap="lg">
         <c-stack gap="xs">
             <c-cluster gap="sm" align="center">

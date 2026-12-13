@@ -27,7 +27,7 @@ De voettekst is `nldd-page-footer` met alleen de legal bar: links de versie (met
 
 - **Breed scherm:** zijbalk en pagina staan naast elkaar en scrollen elk apart.
 - **Smal scherm:** NLDD toont alleen de pagina. "Menu" linksboven haalt `has-content` van het hoofdpaneel (`static/js/zijbalk-terug.js`), waarna de split view zelf de zijbalk toont. Een klik in de zijbalk laadt de volgende pagina.
-- **Scrollherstel na een htmx-swap** (`static/js/htmx-formgedrag.js`) leest en zet de scrollpositie van `#hoofdpagina`, of van het venster als NLDD in een kolom staat (`data-scroll="root"`).
+- **Scrollherstel na een htmx-swap** (`static/js/htmx-formgedrag.js`) leest en zet de scrollpositie van `#hoofdpagina`, of van het venster als NLDD in een kolom staat (`data-scroll="root"`). Een swap naar een ander scherm begint bovenaan; het fragment zegt met `data-scroll-key` welk scherm het is.
 
 ## Een eigen zijbalk
 

@@ -366,6 +366,15 @@ class WizardHelper:
         if prev_btn.count() > 0:
             self._click_and_wait_for_step_change(prev_btn.first)
 
+    def click_step(self, title: str) -> None:
+        """Jump to an already completed step through the step bar.
+
+        Only a completed step is clickable, and it is then a button carrying its label in
+        the text attribute; see bg/_wizard-steps.html.j2.
+        """
+        item = self.page.locator(f"nldd-step-bar-item[button][text='{title}']").first
+        self._click_and_wait_for_step_change(item)
+
     def click_review(self) -> None:
         """Click the review/check button on the last step."""
         review_btn = self.page.locator("button:has-text('Controleren'), button[type='submit']").last
