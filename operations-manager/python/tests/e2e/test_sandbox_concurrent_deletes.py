@@ -9,6 +9,9 @@ Three projects is the smallest shape that has the concurrency: the commits race 
 repo, which a single project can never do. The same shape measures the storm of CREATING
 (RC-577): three ``pr-1`` deployments in one window, after which no refresh of
 `user-applications` may have missed its own commit.
+
+The storm at the bottom (RC-579) is about the GitOps repos themselves: several PROJECTS
+deleted in one window, where every write goes to the same deployments and argo repo.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 import pytest
+from tests.e2e.conftest import FORGEJO_PASSWORD, FORGEJO_URL, FORGEJO_USER, FORGEJO_VERIFY_SSL
 from tests.e2e.helpers import cluster, sandbox_api
 from tests.e2e.helpers.lifecycle import RUNNABLE_IMAGE, create_project_with_services
 
@@ -286,3 +290,96 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
             )
         if status == "failed":
             logger.info("Delete of %s/%s ended red without leaving orphans: %s", name, PREVIEW, reason)
+
+
+# ---------------------------------------------------------------------------
+# RC-579: a storm of project deletes on one GitOps repo
+# ---------------------------------------------------------------------------
+
+#: How many projects the storm below creates and then deletes at once. Thirteen replays the
+#: incident of 13-11-2026, where seven of thirteen deletes ended on "Kon na 5 pogingen";
+#: three is the smallest shape that still has the race, and keeps a normal run affordable.
+STORM_PROJECTS = int(os.environ.get("E2E_STORM_PROJECTS", "3"))
+
+#: The two repos every project write lands in, and the cluster directory it writes under.
+DEPLOYMENTS_REPO = os.environ.get("FORGEJO_DEPLOYMENTS_REPO", "rig-admin/zad-deployments")
+ARGO_REPO = os.environ.get("FORGEJO_ARGO_REPO", "rig-admin/zad-argo-user-applications")
+STORM_CLUSTER = os.environ.get("E2E_CLUSTER", "sandboxed-local")
+
+#: What GitRepo logs when a write was refused, and when it gave up after MAX_WRITE_ATTEMPTS.
+PUSH_REJECTED_LINE = "afgewezen ("
+WRITE_GAVE_UP_LINE = "pogingen niet naar"
+
+
+def _repo_entries(repo: str, path: str) -> list[str]:
+    """The names directly under ``path`` in a Forgejo repo; empty when the path is not there."""
+    url = f"{FORGEJO_URL}/api/v1/repos/{repo}/contents/{path}?ref=main"
+    with httpx.Client(verify=FORGEJO_VERIFY_SSL, timeout=30.0) as client:
+        response = client.get(url, auth=(FORGEJO_USER, FORGEJO_PASSWORD))
+    if response.status_code == 404:
+        return []
+    assert response.status_code == 200, f"reading '{path}' in {repo} failed: HTTP {response.status_code}"
+    return [str(entry["name"]) for entry in response.json()]
+
+
+def test_a_storm_of_project_deletes_loses_no_push(
+    sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient
+) -> None:
+    """``STORM_PROJECTS`` projects deleted in one window: every write lands, nothing is left.
+
+    The RC-579 acceptance. The deletes of different projects write to the same two GitOps
+    repos, and before the write lock they overtook each other until the attempts ran out.
+    """
+    secret_key = os.environ.get("E2E_SECRET_KEY") or os.environ.get("ZAD_SECRET_KEY", "")
+    admin = {"sub": "sandbox-e2e-user", "email": _USER_EMAIL, "name": "Sandbox E2E User"}
+    names: list[str] = []
+    page = sandbox_context.new_page()
+    try:
+        for index in range(STORM_PROJECTS):
+            project = create_project_with_services(
+                page,
+                sandbox_url,
+                forgejo,
+                f"rc579-{index}",
+                user_email=_USER_EMAIL,
+                services=["publish-on-web"],
+                create_timeout=600.0,
+            )
+            names.append(project.name)
+    finally:
+        page.close()
+
+    since = _now()
+    try:
+        # Started on all of them before any is waited out: that is the storm.
+        polls = [
+            sandbox_api.start_verwijdering(
+                sandbox_url, name, secret_key=secret_key, gebruiker=admin, verify_ssl=_API_VERIFY_SSL
+            )
+            for name in names
+        ]
+        outcomes = {
+            name: sandbox_api.wacht_tot_de_taak_klaar_is(
+                sandbox_url, poll, secret_key=secret_key, gebruiker=admin, verify_ssl=_API_VERIFY_SSL, timeout=1800
+            )
+            for name, poll in zip(names, polls, strict=True)
+        }
+        logger.info("Delete outcomes of the storm: %s", outcomes)
+
+        log = _opi_log_since(since)
+        assert WRITE_GAVE_UP_LINE not in log, "a write gave up after MAX_WRITE_ATTEMPTS during the storm"
+        assert PUSH_REJECTED_LINE not in log, "a push was refused during the storm, so writes overtook each other"
+
+        for name in names:
+            assert forgejo.wait_for_project_gone(name, timeout=300.0), f"'{name}' is still in zad-projects"
+        left_behind = {
+            repo: sorted(
+                entry for entry in _repo_entries(repo, STORM_CLUSTER) if entry.split("-infrastructure")[0] in names
+            )
+            for repo in (DEPLOYMENTS_REPO, ARGO_REPO)
+        }
+        assert not any(left_behind.values()), f"a deleted project still has a directory in git: {left_behind}"
+    finally:
+        for name in names:
+            with contextlib.suppress(Exception):
+                sandbox_api.delete_project_via_api(sandbox_url, name, "", verify_ssl=_API_VERIFY_SSL, timeout=600)

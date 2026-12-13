@@ -46,7 +46,12 @@ def repo_lock_key(repo_url: str) -> str:
 
 
 def push_lock_for(repo_url: str, branch: str) -> asyncio.Lock:
-    """Return the shared push lock for a (repo, branch), creating it once."""
+    """The shared write lock for a (repo, branch), created once.
+
+    Holds a complete write of :meth:`GitRepo.commit`: read tip, build, push.
+    A rejected push means a writer outside this process, so retry with fetch.
+    """
+    # Lock order: project_write_lock, then this one, then the repo lock of git_repo.
     return _push_locks.setdefault(f"{repo_lock_key(repo_url)}#{branch}", asyncio.Lock())
 
 

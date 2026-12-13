@@ -13,11 +13,12 @@ import asyncio
 import hashlib
 import logging
 import os
+import random
 import shutil
 import tarfile
 import tempfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -48,7 +49,7 @@ from opi.connectors.git import (
     strip_url_credentials,
 )
 from opi.core.config import settings
-from opi.core.connect_retry import retry_on_connect_error
+from opi.core.connect_retry import backoff_delays, retry_on_connect_error
 from opi.core.metrics import PHASE_GIT_PREPARE, PHASE_GIT_PUSH, rollout_phase
 from opi.utils.age import decrypt_password_smart_auto_sync
 from opi.utils.naming import generate_argocd_project_folder_path, generate_infrastructure_argocd_folder_path
@@ -69,6 +70,10 @@ GIT_REPOS_MAX_BYTES = 1024 * 1024 * 1024
 #: How often a write is re-applied to the latest state after a rejected push. The same limit
 #: as the ProjectStore's ``MAX_MUTATION_ATTEMPTS``.
 MAX_WRITE_ATTEMPTS = 5
+
+#: The pause before a write is applied again, doubling from the first up to the cap.
+WRITE_RETRY_FIRST_DELAY_SECONDS = 1.0
+WRITE_RETRY_MAX_DELAY_SECONDS = 8.0
 
 #: The environment for every git command that must stay off the network. The copy is
 #: blobless, and git fetches a missing blob from the promisor remote by itself, without the
@@ -122,6 +127,17 @@ def _repo_key(url: str, branch: str) -> str:
 
 def _repo_lock(key: str) -> asyncio.Lock:
     return _repo_locks.setdefault(key, asyncio.Lock())
+
+
+async def _pause_before_retry(delays: Iterator[float], description: str) -> None:
+    """Sleep the next backoff pause, jittered between half and one and a half times it.
+
+    The jitter keeps two waiters from coming back on the same moment, and the caller must
+    hold no write lock here: a waiting task may not stop the others.
+    """
+    pause = next(delays) * random.uniform(0.5, 1.5)  # noqa: S311  # a pause, not a secret
+    logger.debug("Wacht %.1fs voor de volgende poging op %s", pause, description)
+    await asyncio.sleep(pause)
 
 
 def get_git_repo(url: str, branch: str = "main") -> GitRepo:
@@ -724,74 +740,99 @@ class GitRepo:
     ) -> WriteResult:
         """Build a commit on the latest state and publish it.
 
-        ``build_changes`` gets a reader on the current tip and returns the paths that have to
-        change. When the remote refuses the push (non-fast-forward), ``build_changes`` is
-        called AGAIN on the new tip: read again, apply again, bounded by
-        :data:`MAX_WRITE_ATTEMPTS`. A fetch only happens when the new tip does not come from a
-        write of this process itself.
+        Read, build, and push all happen under the write lock of this (repo, branch), so writes
+        go one after another. A refused push comes from a writer outside this process: then
+        fetch, release the lock, wait with jitter, and retry up to :data:`MAX_WRITE_ATTEMPTS`.
 
         The commit is pushed as a loose object to ``refs/heads/<branch>``, so the remote does
         the compare-and-swap itself and there is no local ref to roll back after a failed push.
         """
         async with self._in_use():
             started = time.monotonic()
+            delays = backoff_delays(WRITE_RETRY_FIRST_DELAY_SECONDS, WRITE_RETRY_MAX_DELAY_SECONDS)
             last_error: Exception | None = None
             for attempt in range(MAX_WRITE_ATTEMPTS):
-                parent = await self.tip(credentials)
-                changes = await build_changes(RepoAt(self, parent, credentials))
-                if not changes:
-                    logger.debug("Niets te committen naar %s: %s", self, message)
-                    return WriteResult(ref=parent, committed=False)
-
-                _guard_changes(changes, self.url)
-                commit = await build_tree_commit(
-                    cwd=self.path, changes=changes, message=message, parent=parent, actor=actor, env=OFFLINE_ENV
-                )
-                if commit is None:
-                    return WriteResult(ref=parent, committed=False)
-
                 try:
-                    await self._push(commit, credentials)
+                    return await self._commit_attempt(
+                        build_changes,
+                        message=message,
+                        actor=actor,
+                        credentials=credentials,
+                        started=started,
+                        attempt=attempt,
+                    )
                 except GitPushConflictError as error:
                     last_error = error
-                    # If the local ref moved meanwhile, another task in this process
-                    # pushed and its tip is already here: retry without network.
-                    moved = await self._local_tip() not in (None, parent)
-                    if not moved:
-                        await self.fetch(credentials)
                     logger.warning(
-                        "Push naar %s afgewezen (%d/%d); opnieuw lezen en toepassen%s: %s",
+                        "Push naar %s afgewezen (%d/%d); opnieuw lezen en toepassen na een fetch: %s",
                         self,
                         attempt + 1,
                         MAX_WRITE_ATTEMPTS,
-                        "" if moved else " na een fetch",
                         message,
                     )
-                    continue
-
-                logger.info(
-                    "Commit %s naar %s geland voor %d pad(en) in %.1fs na %d poging(en): %s",
-                    commit[:8],
-                    self,
-                    len(changes),
-                    time.monotonic() - started,
-                    attempt + 1,
-                    message,
-                )
-                return WriteResult(ref=commit, committed=True, paths=sorted(changes))
+                if attempt + 1 < MAX_WRITE_ATTEMPTS:
+                    await _pause_before_retry(delays, f"push naar {self}")
 
             raise GitPushConflictError(
                 f"Kon na {MAX_WRITE_ATTEMPTS} pogingen niet naar {self.url}#{self.branch} pushen: {last_error}"
             )
 
-    async def _push(self, commit: str, credentials: GitCredentials) -> None:
-        """Push one commit object to our branch, serialized per (repo, branch)."""
-        async with push_lock_for(self.url, self.branch):
-            # One commit without force lands exactly once: a re-run says "up-to-date".
-            await self._with_retry(lambda: self._push_once(commit, credentials), "push naar")
+    async def _commit_attempt(
+        self,
+        build_changes: BuildChanges,
+        *,
+        message: str,
+        actor: Actor | None,
+        credentials: GitCredentials,
+        started: float,
+        attempt: int,
+    ) -> WriteResult:
+        """One attempt of :meth:`commit`, from reading the tip to the landed push.
 
-            # Move our own ref along; it is the remote tip by definition now.
-            await run_git(["update-ref", f"refs/heads/{self.branch}", commit], cwd=self.path, env=OFFLINE_ENV)
+        Raises :class:`GitPushConflictError` when the remote refused the push, with the
+        outside commit already fetched so the next attempt reads it.
+        """
+        waiting = time.monotonic()
+        async with push_lock_for(self.url, self.branch):
+            waited = time.monotonic() - waiting
+            parent = await self.tip(credentials)
+            changes = await build_changes(RepoAt(self, parent, credentials))
+            if not changes:
+                logger.debug("Niets te committen naar %s: %s", self, message)
+                return WriteResult(ref=parent, committed=False)
+
+            _guard_changes(changes, self.url)
+            commit = await build_tree_commit(
+                cwd=self.path, changes=changes, message=message, parent=parent, actor=actor, env=OFFLINE_ENV
+            )
+            if commit is None:
+                return WriteResult(ref=parent, committed=False)
+
+            try:
+                await self._push(commit, credentials)
+            except GitPushConflictError:
+                await self.fetch(credentials)
+                raise
+
+            logger.info(
+                "Commit %s naar %s geland voor %d pad(en) in %.1fs na %d poging(en) en %.1fs wachten: %s",
+                commit[:8],
+                self,
+                len(changes),
+                time.monotonic() - started,
+                attempt + 1,
+                waited,
+                message,
+            )
+            return WriteResult(ref=commit, committed=True, paths=sorted(changes))
+
+    async def _push(self, commit: str, credentials: GitCredentials) -> None:
+        """Push one commit object to our branch. Runs under the write lock of :meth:`commit`."""
+        # One commit without force lands exactly once: a re-run says "up-to-date".
+        await self._with_retry(lambda: self._push_once(commit, credentials), "push naar")
+
+        # Move our own ref along; it is the remote tip by definition now.
+        await run_git(["update-ref", f"refs/heads/{self.branch}", commit], cwd=self.path, env=OFFLINE_ENV)
 
     async def _push_once(self, commit: str, credentials: GitCredentials) -> None:
         """One attempt. Tells a collision, a refusal by the server and an outage apart."""
@@ -1012,6 +1053,7 @@ class GitRepoWorkspace:
         self.last_write = None
         async with project_write_lock(self.repo.url, self.project_name):
             started = time.monotonic()
+            delays = backoff_delays(WRITE_RETRY_FIRST_DELAY_SECONDS, WRITE_RETRY_MAX_DELAY_SECONDS)
             last_error: Exception | None = None
             for attempt in range(MAX_WRITE_ATTEMPTS):
                 # The first attempt takes the working directory as it is. An earlier step of
@@ -1034,6 +1076,8 @@ class GitRepoWorkspace:
                         attempt + 1,
                         MAX_WRITE_ATTEMPTS,
                     )
+                    if attempt + 1 < MAX_WRITE_ATTEMPTS:
+                        await _pause_before_retry(delays, f"'{message}' op {self.repo}")
                     continue
                 if self.last_write is not None and self.last_write.committed:
                     logger.info(
