@@ -46,6 +46,9 @@ ervoor in de plaats staat is dezelfde meting met een **vastgelegde lijst** als b
 Iets ERBIJ is gewoon nieuw werk en faalt niet; iets dat WEG is, is bijna altijd een
 ongeluk.
 
+De poort draait als tweede opdracht van `task test` en als stap van shard 0 in CI, in een
+eigen pytest-proces. Waarom niet in de standaardselectie: `docs/development/toetsen.md`.
+
 De lijst bijwerken:
 
 ```bash

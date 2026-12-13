@@ -40,6 +40,15 @@ gesplitst, met de marker `wide`.
 vier shards (`.github/workflows/ci.yml`): het padfilter en de coverage-drempels gelden over
 beide lagen, dus een toets die naar de brede laag verhuist verdwijnt niet uit de dekking.
 
+Een uitzondering staat naast de snelle laag in plaats van erin:
+`tests/e2e/test_gedragsoppervlak.py`, de poort op het gedragsoppervlak. Die draait als
+tweede opdracht van `task test` en als stap van shard 0 in CI, in een EIGEN pytest-proces.
+Hij heeft geen browser nodig, maar wel `app_server`, en die fixture is session-scoped en
+houdt de monkeypatches van `tests/e2e/testserver.py` open zolang het proces leeft
+(`GitProjectStore.save` en `.mutate` onder meer). In dezelfde run als de unit-laag zien
+alle latere toetsen die stand-ins en falen. Vandaar de e2e-marker, en vandaar het eigen
+proces.
+
 De marker zet je niet met de hand: `tests/conftest.py` markeert als `wide` elke toets die
 `orm_db`, `migration_db` of `_orm_db_url` vraagt, plus elk bestand in `BREDE_BESTANDEN`.
 Die lijst is een MEETWAARDE: het zijn de bestanden die meer dan twee seconden kosten (een

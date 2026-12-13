@@ -17,6 +17,7 @@ Gemeten wordt:
 - elke bestemming: href, form action, en de ``*-href``-varianten die componenten schrijven
 - elk htmx-adres: hx-get, hx-post, hx-delete, hx-put, hx-patch
 - elke aangeroepen JavaScript-functie: uit onclick, @click, onchange, oninput, onsubmit
+- a destination such a JS attribute navigates to with ``location.href = '<address>'``
 - elk besturingselement met een naam: input, select, textarea, en de webcomponenten die
   een echt formulierveld ZIJN
 - elk id waar JavaScript of htmx aan kan hangen
@@ -31,6 +32,10 @@ from html.parser import HTMLParser
 
 HX_ATTRS = ("hx-get", "hx-post", "hx-delete", "hx-put", "hx-patch")
 JS_ATTRS = ("onclick", "@click", "onchange", "oninput", "onsubmit")
+
+#: A navigation that sits in a JS attribute instead of in an href. The toolbar does that
+#: for the appearance choice since the move to nldd-toolbar.
+JS_NAVIGATION = re.compile(r"""(?:window\.)?location\.href\s*=\s*(['"])(.*?)\1""")
 
 #: Waarden die per verzoek verschillen en dus niets zeggen over gedrag: het wizard-token,
 #: CSRF, cache-brekers. Zonder dit meldt elke vergelijking een verschil dat er niet is - en
@@ -71,6 +76,11 @@ def is_ruis(bestemming: str) -> bool:
     return bestemming.startswith(("/static/lotc/", "/static/css/", "/static/js/")) or "unpkg.com" in bestemming
 
 
+def is_destination(value: str) -> bool:
+    """An address you really go to. An anchor or a javascript: link stays on the page."""
+    return bool(value) and not value.startswith(("#", "javascript:")) and not is_ruis(value)
+
+
 class Oppervlak(HTMLParser):
     """Verzamelt wat een pagina DOET, los van hoe hij eruitziet."""
 
@@ -91,8 +101,7 @@ class Oppervlak(HTMLParser):
         for sleutel, waarde in d.items():
             if sleutel not in ("href", "action") and not sleutel.endswith("-href"):
                 continue
-            # Een anker of een javascript:-link is navigatie binnen de pagina.
-            if waarde and not waarde.startswith(("#", "javascript:")) and not is_ruis(waarde):
+            if is_destination(waarde):
                 self.bestemmingen.add(stabiel(waarde))
 
         for sleutel in HX_ATTRS:
@@ -100,7 +109,11 @@ class Oppervlak(HTMLParser):
                 self.htmx.add(f"{sleutel}={stabiel(d[sleutel])}")
 
         for sleutel in JS_ATTRS:
-            self.functies.update(re.findall(r"([A-Za-z_$][\w$]*)\s*\(", d.get(sleutel, "")))
+            script = d.get(sleutel, "")
+            self.functies.update(re.findall(r"([A-Za-z_$][\w$]*)\s*\(", script))
+            for _, address in JS_NAVIGATION.findall(script):
+                if is_destination(address):
+                    self.bestemmingen.add(stabiel(address))
 
         besturing = (
             tag in ("input", "select", "textarea")

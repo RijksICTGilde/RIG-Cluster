@@ -3949,6 +3949,8 @@ tasks:
     dir: operations-manager/python
     cmds:
       - uv run pytest tests/ -v
+      # Surface gate: app_server is session-scoped and keeps test-server mocks open (GitProjectStore.save, .mutate).
+      - uv run pytest tests/e2e/test_gedragsoppervlak.py -m e2e -v --timeout=120
     silent: false
 
   test-wide:
