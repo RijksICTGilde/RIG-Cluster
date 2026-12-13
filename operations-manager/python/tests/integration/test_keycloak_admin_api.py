@@ -175,6 +175,43 @@ class TestRealm:
         assert "view-profile" in after
 
 
+class TestPlatformRealmDisplayName:
+    """The step that renames an EXISTING platform realm (RC-578)."""
+
+    async def test_renames_the_realm_and_leaves_the_rest_alone(
+        self, connector: KeycloakConnector, api: AdminApi, realm: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        await connector.create_realm(realm_name=realm, display_name="RIG Platform")
+        await connector.ensure_required_otp_browser_flow(realm, "required-otp")
+        await connector.ensure_browser_flow(realm, "required-otp")
+        # What an administrator sets themselves, and the admin event log to measure in.
+        api.put(f"/admin/realms/{realm}", {"accessTokenLifespan": 123, "adminEventsEnabled": True})
+        before = api.realm(realm)
+        assert before["displayName"] == "RIG Platform"
+
+        setup = KeycloakSetup()
+        setup.keycloak = connector
+        monkeypatch.setattr(settings, "KEYCLOAK_DEFAULT_REALM", realm)
+        monkeypatch.setattr(settings, "KEYCLOAK_DEFAULT_REALM_DISPLAY_NAME", "ZAD")
+        await setup.ensure_platform_realm_display_name()
+
+        stored = api.realm(realm)
+        assert stored["displayName"] == "ZAD"
+        for field in ("browserFlow", "accessTokenLifespan", "loginTheme", "ssoSessionIdleTimeout", "eventsEnabled"):
+            assert stored[field] == before[field], f"{field} moved along with the display name"
+
+        # A second run finds no difference, so it writes nothing and the realm gets no
+        # further UPDATE in its admin event log.
+        written = len(self._realm_updates(api, realm))
+        await setup.ensure_platform_realm_display_name()
+        assert len(self._realm_updates(api, realm)) == written
+        assert api.realm(realm)["displayName"] == "ZAD"
+
+    @staticmethod
+    def _realm_updates(api: AdminApi, realm: str) -> list[dict[str, Any]]:
+        return api.get(f"/admin/realms/{realm}/admin-events", operationTypes="UPDATE", resourceTypes="REALM")
+
+
 # ==================== Reading and deleting ====================
 
 

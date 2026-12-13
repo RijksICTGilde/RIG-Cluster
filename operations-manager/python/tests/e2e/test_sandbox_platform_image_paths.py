@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import subprocess
 import threading
 import time
@@ -25,7 +24,7 @@ from tests.e2e.conftest import (
     FORGEJO_VERIFY_SSL,
     SANDBOX_TEST_USER,
 )
-from tests.e2e.helpers import cluster, sandbox_api
+from tests.e2e.helpers import cluster, keycloak, sandbox_api
 from tests.e2e.helpers.lifecycle import CreatedProject, create_project_with_services
 from tests.e2e.helpers.wizard import unique_project_name
 from tests.image_pins import declared_platform_image
@@ -384,23 +383,9 @@ def _refresh_project(sandbox_url: str, project_name: str, api_key: str) -> None:
         )
 
 
-def _keycloak_admin_token(keycloak_url: str) -> str:
-    admin = os.environ.get("KEYCLOAK_ADMIN", "")
-    password = os.environ.get("KEYCLOAK_ADMIN_PASSWORD", "")
-    if not admin or not password:
-        pytest.skip('KEYCLOAK_ADMIN/KEYCLOAK_ADMIN_PASSWORD not set; run `eval "$(sandbox-gegevens --env)"`')
-    with httpx.Client(verify=False, timeout=60.0) as client:  # noqa: S501 - sandbox certificate
-        answer = client.post(
-            f"{keycloak_url}/realms/master/protocol/openid-connect/token",
-            data={"client_id": "admin-cli", "username": admin, "password": password, "grant_type": "password"},
-        )
-    answer.raise_for_status()
-    return str(answer.json()["access_token"])
-
-
 def _create_realm_member(keycloak_url: str, realm: str, email: str) -> None:
     """A realm user with a verified email and a known password: the wall's allowlist is by email."""
-    token = _keycloak_admin_token(keycloak_url)
+    token = keycloak.admin_token(keycloak_url)
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     with httpx.Client(verify=False, timeout=60.0) as client:  # noqa: S501 - sandbox certificate
         existing = client.get(f"{keycloak_url}/admin/realms/{realm}/users", headers=headers, params={"email": email})
@@ -447,7 +432,7 @@ class TestWallSession:
         ), f"no wall sidecar in {namespace}"
 
         realm = f"{project}-sandboxed-local"
-        keycloak_url = os.environ.get("E2E_KEYCLOAK_URL", "https://keycloak.sandbox.rijksapp.dev")
+        keycloak_url = keycloak.base_url()
         _create_realm_member(keycloak_url, realm, SANDBOX_TEST_USER["email"])
 
         url = _published_url(project)
