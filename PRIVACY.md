@@ -37,13 +37,15 @@ ZAD gebruikt alleen cookies die nodig zijn om het portaal te laten werken. We ge
 | `zad_scheme` | Onthoudt je keuze voor een lichte of donkere weergave. Alleen als je die keuze maakt | 1 jaar |
 | Cookies van de inlogpagina (Keycloak) | Om in te loggen via SSO Rijk | Maximaal 12 uur |
 
-Gebruikt je applicatie de inlogmuur van ZAD, dan zet ZAD op het domein van je applicatie ook een cookie om bezoekers ingelogd te houden. Die cookie is maximaal 10 uur geldig.
+Gebruikt je applicatie de authorization wall van ZAD, dan zet ZAD op het domein van je applicatie ook een cookie om bezoekers ingelogd te houden. Die cookie is maximaal 10 uur geldig.
 
 ## Bouw je zelf een applicatie op ZAD?
 
 Je bent zelf verantwoordelijk voor de persoonsgegevens in je applicatie, en voor een goede invulling van de AVG: grondslag, bewaartermijnen, beveiliging, de rechten van betrokkenen en het melden van datalekken. Overleg daarover met de privacy officer of FG van je eigen organisatie.
 
 Dat geldt ook voor de accounts in de Keycloak-realm van je project. Die realm is van het project: jullie bepalen zelf wie een account krijgt en wanneer het weg moet.
+
+De logregels van je applicatie en van de authorization wall staan een half jaar bij ODCN, net als die van ZAD zelf. De authorization wall logt daarin het e-mailadres en IP-adres van je bezoekers, en je applicatie wat hij zelf logt. Neem dat op in de privacyverklaring van je applicatie.
 
 Heb je voor je deployment back-ups ingesteld, dan bewaart ZAD die automatisch tot 12 maanden. Back-ups die je zelf met de hand maakt, blijven staan tot je ze verwijdert. Moet je gegevens eerder wissen, houd daar dan rekening mee in je back-up schema, verwijder handmatige back-ups zelf, of neem contact met ons op.
 
