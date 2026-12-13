@@ -15,9 +15,9 @@ het manifest staat in
 ## Hoe het werkt
 
 1. De wall heeft de bezoeker al aangemeld bij Keycloak en stuurt het id-token mee als
-   `Authorization: Bearer` (`--pass-authorization-header`). Een token dat een client zelf
-   meestuurt komt er niet langs: `--skip-auth-strip-headers` staat aan en de wall
-   overschrijft de header.
+   `Authorization: Bearer`. Een token dat een client zelf meestuurt komt er niet langs: de
+   wall zet die header met `preserveRequestValue: false`, dus de waarde van de client wordt
+   eerst weggegooid.
 2. De inlogstap wisselt dat token server-side bij OpenBao in op de jwt-rol van de wall. Hij
    valideert zelf niets: OpenBao controleert de issuer en de audience.
 3. Het antwoord is EEN pagina die het token neerzet waar de UI van OpenBao het bewaart
@@ -33,7 +33,8 @@ verzoek kan daar niets aan veranderen.
 | Route | Gedrag |
 | --- | --- |
 | `GET /zad/vault/<project>` | De inlogstap. Dit is waar de knop "Vault openen" op de projectpagina naartoe wijst |
-| `GET /ui/vault/auth` | Hetzelfde, met het project uit `?namespace=zad/<project>`. Hier komt een lid terecht dat op "Reauthenticate" klikt als zijn token verlopen is |
+| `GET /zad/vault` | Zonder project: de uitlegpagina met de link naar ZAD, status `400`. De wall stuurt ook de kale ingang van de vault hierheen (`/`, `/ui` en `/ui/`), zodat die niet op het inlogscherm van OpenBao uitkomt |
+| `GET /ui/vault/auth` | Hetzelfde als de eerste, met het project uit `?namespace=zad/<project>`. Hier komt een lid terecht dat op "Reauthenticate" klikt als zijn token verlopen is |
 | `GET /healthz` | Altijd `200` (liveness en readiness) |
 
 ## Omgevingsvariabelen

@@ -40,15 +40,19 @@ Hoe dat werkt, van buiten naar binnen:
    realm waar ZAD zelf op inlogt mag langs die wall; wat iemand ziet, bepalen de policies.
    De wall draagt `--skip-provider-button=true`, dus zonder sessie gaat de bezoeker meteen
    door naar Keycloak in plaats van naar een tussenscherm.
-2. De wall stuurt het id-token van Keycloak als `Authorization: Bearer` naar zijn upstream
-   (`--pass-authorization-header`). Een token dat een client zelf meestuurt komt er niet
-   langs: `--skip-auth-strip-headers` staat aan en de wall overschrijft die header.
-3. Twee paden gaan bij de wall niet naar OpenBao maar naar de inlogstap
-   (`images/zad-vault-login`): `/zad/vault/<project>` en `/ui/vault/auth`. Die wisselt het
-   id-token server-side bij OpenBao in op de jwt-rol van de wall, en antwoordt EEN pagina die
-   het token neerzet waar de UI van OpenBao het bewaart en doorstuurt naar de namespace van
-   het project. Het token staat dus alleen in de body van het antwoord aan de ingelogde
-   bezoeker, nooit in een URL en nooit in een log.
+2. De wall stuurt het id-token van Keycloak als `Authorization: Bearer` naar zijn upstream.
+   Een token dat een client zelf meestuurt komt er niet langs: de wall zet die header met
+   `preserveRequestValue: false`, dus de waarde van de client wordt eerst weggegooid.
+3. Drie soorten paden gaan bij de wall niet naar OpenBao maar naar de inlogstap
+   (`images/zad-vault-login`): `/zad/vault/<project>`, `/ui/vault/auth` en de kale ingang.
+   Die wisselt het id-token server-side bij OpenBao in op de jwt-rol van de wall, en antwoordt
+   EEN pagina die het token neerzet waar de UI van OpenBao het bewaart en doorstuurt naar de
+   namespace van het project. Het token staat dus alleen in de body van het antwoord aan de
+   ingelogde bezoeker, nooit in een URL en nooit in een log.
+   De kale ingang `/`, `/ui` en `/ui/` komt uit op `/zad/vault` zonder project, en dat geeft
+   de uitlegpagina met de link naar ZAD in plaats van het inlogscherm van OpenBao (RC-580).
+   Alles onder `/ui/` met iets erachter blijft naar OpenBao gaan, dus een lid dat al is
+   ingelogd houdt zijn UI.
 4. Die rol zit op **dezelfde** auth-mount als de interactieve OIDC-login, want de
    entity-alias van een lid hangt aan de accessor van die mount plus zijn e-mailadres. Zo
    dragen beide manieren van inloggen zijn groepspolicies, en is er geen tweede

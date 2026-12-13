@@ -1,0 +1,89 @@
+# De upstreams en de headers van de Authorization Wall, in de alpha-config van
+# oauth2-proxy. Dit kan niet met --upstream: daar is een pad met een slash erachter een
+# prefix, dus http://openbao-login/ zou alles vangen. Alleen de alpha-config kent een
+# regex-pad met rewriteTarget, en dat is wat de kale ingang nodig heeft (RC-580).
+#
+# De injectRequestHeaders hieronder VERVANGT de standaardlijst van oauth2-proxy, dus de
+# vier X-Forwarded-headers staan er expliciet bij.
+
+# preserveRequestValue: false gooit de waarde die de client zelf meestuurt weg voordat de
+# wall zijn eigen waarde zet. Voor Authorization is dat de kern van de beveiliging: de
+# inlogstap vertrouwt die header blind, dus de wall moet hem bezitten.
+injectRequestHeaders:
+  - name: X-Forwarded-Groups
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: groups
+  - name: X-Forwarded-User
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: user
+  - name: X-Forwarded-Email
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: email
+  - name: X-Forwarded-Preferred-Username
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: preferred_username
+  # Het id-token van Keycloak naar ELKE upstream, ook naar OpenBao zelf. Dat kan: de UI
+  # stuurt zijn eigen X-Vault-Token mee en die gaat voor (gemeten op 2.7.2, 09-12-2026).
+  - name: Authorization
+    preserveRequestValue: false
+    values:
+      - claimSource:
+          claim: id_token
+          prefix: 'Bearer '
+
+providers:
+  # OPI maakt deze client aan in het realm waar ZAD op inlogt en schrijft het Secret
+  # openbao-wall-oidc; zie ensure_platform_setup in opi/manager/vault_manager.py. Daarom
+  # staan hier placeholders en geen realmnaam: die hoort niet in git (RC-545).
+  - id: oidc
+    provider: oidc
+    clientID: ${OIDC_CLIENT_ID}
+    clientSecret: ${OAUTH2_PROXY_CLIENT_SECRET}
+    scope: openid profile email
+    oidcConfig:
+      issuerURL: ${OIDC_ISSUER_URL}
+      insecureAllowUnverifiedEmail: false
+
+server:
+  bindAddress: 0.0.0.0:4180
+
+upstreamConfig:
+  # oauth2-proxy sorteert deze lijst zelf op het langste pad (sortByPathLongest in
+  # pkg/upstream/proxy.go), dus de volgorde hier doet niet mee. Een regex-pad komt altijd
+  # voor de letterlijke paden.
+  upstreams:
+    # De knop "Vault openen" op de projectpagina, met het project erachter.
+    - id: login-step-project
+      path: /zad/vault/
+      uri: http://openbao-login/zad/vault/
+    # Hetzelfde pad zonder project: de uitlegpagina met de link naar ZAD.
+    - id: login-step-bare
+      path: /zad/vault
+      uri: http://openbao-login/zad/vault
+    # Waar de UI van OpenBao heen springt als het token verlopen is.
+    - id: login-step-expired
+      path: /ui/vault/auth
+      uri: http://openbao-login/ui/vault/auth
+    # De kale ingang. /, /ui en /ui/ krijgen de uitlegpagina in plaats van het
+    # inlogscherm van OpenBao: de webapp van OpenBao springt in de BROWSER naar
+    # /ui/vault/auth, dus de upstream daarvoor wordt op een kale ingang nooit geraakt.
+    # Alles onder /ui/ met iets erachter blijft naar OpenBao gaan, anders breekt de UI
+    # voor iemand die al is ingelogd.
+    - id: login-step-entrance
+      path: ^/(ui/?)?$
+      rewriteTarget: /zad/vault
+      uri: http://openbao-login
+    # Zonder namespace: de wall staat in dezelfde namespace als OpenBao, en de CMP zet
+    # die namespace per cluster. Een vaste FQDN zou op ODCN naar rig-system wijzen, dat
+    # daar niet bestaat.
+    - id: openbao
+      path: /
+      uri: http://openbao:8200

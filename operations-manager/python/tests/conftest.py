@@ -899,6 +899,7 @@ BREDE_BESTANDEN = frozenset(
         "test_v2_flow.py",
         "test_v2_responses.py",
         "test_v2_router.py",
+        "test_vault_wall_config_per_overlay.py",
         "test_voortgang_na_verwijderen.py",
         "test_wizardtoken_eigenaar_en_project.py",
         "test_zad_platform_whitelist_dekt_de_render.py",
