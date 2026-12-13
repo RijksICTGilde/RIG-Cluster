@@ -158,6 +158,48 @@ MinIO laat alleen tenant-namespaces binnen, en deze CronJob draait in de platfor
 De regel is smal gehouden op het podlabel `app.kubernetes.io/name: rig-db-platform-backup`,
 niet op de hele namespace.
 
+## Bewaking
+
+Deze CronJob loopt los van OPI, en tot RC-596 meldde niets dat hij was mislukt of niet had
+gedraaid. Op de sandbox slaagde hij in oktober 2026 een week lang geen enkele keer, en
+niemand zag het.
+
+OPI kijkt nu zelf mee. Elke tick van de back-upscheduler (`BACKUP_SCHEDULER_INTERVAL`,
+standaard 600 seconden) leest hij deze CronJob in zijn eigen namespace en beoordeelt drie
+regels:
+
+| Regel | Wanneer |
+|---|---|
+| Uitgebleven | `status.lastSuccessfulTime`, of `metadata.creationTimestamp` zolang er nog nooit een run slaagde, is ouder dan een dag plus `BACKUP_SCHEDULE_CATCH_UP_SECONDS`. |
+| Laatste run mislukt | `status.lastScheduleTime` is later dan `lastSuccessfulTime` en `status.active` is leeg: de run van vannacht is klaar en niet geslaagd. Een run die nog loopt is geen fout. |
+| Niet te lezen | De CronJob is weg of niet te lezen, twee ticks op rij. Eén haperende aanroep is geen melding; twee betekent dat niemand kan zien of de back-up draait. |
+
+Is er een reden, dan volgt een ERROR, die de [log watcher](log-watcher.md) omzet in een
+melding, hoogstens één per `BACKUP_OVERDUE_LOG_INTERVAL_HOURS`:
+
+```
+Platform database backup overdue (CronJob rig-db-platform-backup in rig-system): last successful run was 30 hours ago
+```
+
+Daarnaast staan er twee gauges zonder labels op `/metrics`, ook voordat er voor het eerst
+gekeken is, want een reeks die er niet is lijkt op een back-up waar niemand naar kijkt:
+`opi_platform_backup_last_success_timestamp_seconds` en `opi_platform_backup_unknown`. Zie
+`features/scheduled-backups.md` voor de tabel naast die van de projectback-ups.
+
+De periode van één dag staat vast in de code, want het schema is `30 2 * * *`. Een toets
+houdt het manifest daaraan (`tests/test_rig_db_platform_backup.py`), zodat iemand die het
+schema wijzigt de melding niet ongemerkt laat afwijken.
+
+**Geen kube-state-metrics.** Die zou `kube_cronjob_status_last_successful_time` kunnen
+leveren, maar staat op odcn-staging en odcn-production op `replicas: 0` met uitgecommentarieerde
+RBAC, en een PrometheusRule wordt daar door niets geëvalueerd. De weg die op alle drie de
+clusters werkt is deze: OPI leest de toestand zelf. Het gevolg om te kennen is dat een
+stilstaande OPI ook dit niet meldt, net als bij de projectback-ups.
+
+OPI leest alleen, en alleen deze CronJob: `platform-backup-reader` in
+`bootstrap/rig-system/kustomize/operations-manager/base/` geeft `namespace-manager` een
+`get` op `batch/cronjobs` in de namespace van OPI, in elke overlay.
+
 ## Herstel van één database
 
 Herstel is handwerk met de adminrechten, niet met de leesrol. Alles gebeurt in een pod met

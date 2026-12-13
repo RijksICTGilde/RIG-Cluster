@@ -29,7 +29,8 @@ Manual snapshots (those tagged ``trigger:manual``) are ignored for purpose
 Every tick also records the age of each deployment's last scheduled snapshot in
 ``opi/services/backup_schedule_report.py`` (two gauges on ``/metrics``) and logs one
 ERROR per day for a backup that is not happening at all: see
-``features/scheduled-backups.md``.
+``features/scheduled-backups.md``. The same tick reads the CronJob of the platform's own
+nightly backup, which runs outside OPI: see ``opi/services/platform_backup_report.py``.
 """
 
 from __future__ import annotations
@@ -43,9 +44,10 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from opi.connectors.kubectl import KubectlConnectionError, KubectlExecutionError, create_kubectl_connector
 from opi.core.actor import scheduler_actor, set_actor
 from opi.core.backup_constants import DEFAULT_BACKUP_RESOURCE_TYPES
-from opi.core.cluster_config import get_prefixed_namespace
+from opi.core.cluster_config import get_namespace, get_prefixed_namespace
 from opi.core.config import settings
 from opi.core.rrule_utils import parse_rrule
 from opi.services.backup_schedule_report import (
@@ -53,6 +55,12 @@ from opi.services.backup_schedule_report import (
     backup_schedule_states,
     forget_missing,
     record_schedule_check,
+)
+from opi.services.platform_backup_report import (
+    PLATFORM_BACKUP_CRONJOB,
+    platform_backup_overdue_reason,
+    platform_backup_state,
+    record_platform_backup_check,
 )
 from opi.services.project_store import get_project_store
 from opi.services.tasks.async_task_service import AsyncTaskService, TaskType
@@ -177,6 +185,7 @@ class BackupScheduler:
         self._task: asyncio.Task | None = None
         self._last_sweep_date: date | None = None
         self._last_overdue_log: dict[tuple[str, str], datetime] = {}
+        self._last_platform_overdue_log: datetime | None = None
 
     async def start(self) -> None:
         """Start the scheduler loop as a background task."""
@@ -353,6 +362,42 @@ class BackupScheduler:
         forget_missing(scheduled)
         if record:
             self._log_overdue_backups(now_local)
+            await self._check_platform_backup(now_local)
+
+    async def _check_platform_backup(self, now_local: datetime) -> None:
+        """Read the platform backup CronJob and log one ERROR if overdue.
+
+        Uses the same log throttle as project backups: one per BACKUP_OVERDUE_LOG_INTERVAL_HOURS.
+        """
+        namespace = get_namespace(settings.CLUSTER_MANAGER)
+        try:
+            cronjob = await create_kubectl_connector().get_namespaced_resource(
+                "cronjob", PLATFORM_BACKUP_CRONJOB, namespace
+            )
+        except (KubectlConnectionError, KubectlExecutionError) as exc:
+            # Not reachable is "could not look", which the second tick in a row reports.
+            logger.warning("Could not read CronJob %s in %s: %r", PLATFORM_BACKUP_CRONJOB, namespace, exc)
+            cronjob = None
+        record_platform_backup_check(cronjob)
+
+        reason = platform_backup_overdue_reason(
+            platform_backup_state(),
+            now_local,
+            timedelta(seconds=settings.BACKUP_SCHEDULE_CATCH_UP_SECONDS),
+        )
+        if reason is None:
+            return
+
+        interval = timedelta(hours=settings.BACKUP_OVERDUE_LOG_INTERVAL_HOURS)
+        if self._last_platform_overdue_log is not None and now_local - self._last_platform_overdue_log < interval:
+            return
+        self._last_platform_overdue_log = now_local
+        logger.error(
+            "Platform database backup overdue (CronJob %s in %s): %s",
+            PLATFORM_BACKUP_CRONJOB,
+            namespace,
+            reason,
+        )
 
     def _log_overdue_backups(self, now_local: datetime) -> None:
         """Log one ERROR per deployment whose scheduled backup is not happening.

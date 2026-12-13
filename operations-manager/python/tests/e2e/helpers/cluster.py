@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import datetime
 import json
 import logging
+import re
 import shlex
 import socket
 import subprocess
@@ -440,6 +442,7 @@ def http_get_via_port_forward(
     path: str,
     *,
     timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     """GET ``path`` from a pod's ``remote_port`` over a temporary ``kubectl
     port-forward``.
@@ -455,11 +458,12 @@ def http_get_via_port_forward(
     """
     with port_forward(namespace, pod, remote_port, ready_timeout=timeout) as base_url:
         url = f"{base_url}{path}"
+        request = urllib.request.Request(url, headers=headers or {})  # noqa: S310 (fixed localhost)
         deadline = time.time() + timeout
         last_error: Exception | None = None
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(url, timeout=5.0) as resp:  # noqa: S310 (fixed localhost)
+                with urllib.request.urlopen(request, timeout=5.0) as resp:  # noqa: S310 (fixed localhost)
                     return resp.status, resp.read().decode()
             except urllib.error.HTTPError as exc:
                 # A response with a non-2xx status (e.g. ?strict=1 -> 503) still
@@ -469,6 +473,62 @@ def http_get_via_port_forward(
                 last_error = exc
                 time.sleep(1.0)
         raise RuntimeError(f"GET {url} did not succeed within {timeout:.0f}s: {last_error}")
+
+
+#: OPI's own deployment on the sandbox. Both the metric reads and the log reads below need
+#: it, so it is named here instead of in every test that measures OPI itself.
+OPI_NAMESPACE = "rig-system"
+OPI_DEPLOYMENT = "operations-manager"
+
+
+def opi_pod() -> str:
+    pods = running_pod_names(OPI_NAMESPACE, OPI_DEPLOYMENT)
+    assert pods, f"no running pod with prefix '{OPI_DEPLOYMENT}' in {OPI_NAMESPACE}"
+    return pods[0]
+
+
+def opi_port() -> int:
+    """The port OPI itself serves on, read from its deployment instead of pinned here."""
+    deployment = get_json_strict("get", "deployment", OPI_DEPLOYMENT, "-n", OPI_NAMESPACE)
+    for container in deployment["spec"]["template"]["spec"]["containers"]:
+        if container["name"] in (OPI_DEPLOYMENT, "app"):
+            return int(container["ports"][0]["containerPort"])
+    raise AssertionError(f"no container port on deployment/{OPI_DEPLOYMENT}")
+
+
+def opi_metric(name: str) -> float | None:
+    """One unlabelled metric from OPI's own /metrics, or None when the series is absent.
+
+    /metrics demands the scrape token Prometheus also sends, and it is in the cluster. The
+    port-forward goes past the ingress and the authorization sidecar.
+    """
+    token = secret_values(OPI_NAMESPACE, "prometheus-metrics-auth")["token"]
+    status, body = http_get_via_port_forward(
+        OPI_NAMESPACE,
+        opi_pod(),
+        opi_port(),
+        "/metrics",
+        timeout=60.0,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200, f"/metrics answered {status}"
+    found = re.search(rf"^{name}\s+([0-9.e+-]+)$", body, re.MULTILINE)
+    return float(found.group(1)) if found else None
+
+
+def opi_log_since(moment: str) -> str:
+    """Everything OPI logged since ``moment`` (an RFC3339 timestamp)."""
+    result = _run(
+        ["logs", f"deployment/{OPI_DEPLOYMENT}", "-n", OPI_NAMESPACE, f"--since-time={moment}", "--tail=-1"],
+        timeout=120.0,
+    )
+    assert result.returncode == 0, f"reading the OPI log failed: {result.stderr}"
+    return result.stdout
+
+
+def now_rfc3339() -> str:
+    """Now as kubectl's ``--since-time`` wants it."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 #: The annotation the ArgoCD CMP plugin stamps on every pod template: a hash over all
