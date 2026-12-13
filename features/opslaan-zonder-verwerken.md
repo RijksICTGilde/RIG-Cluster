@@ -65,7 +65,29 @@ want een trage uitrol merk je. Daarom:
   wijzigingen liggen, met het aantal, sinds wanneer de oudste wacht, en de knop
   "Nu verwerken" (dezelfde bevestiging als "Project herverwerken").
 - **API**: `GET /api/v2/projects/{project}/pending-rollout` geeft
-  `{project, count, since, task_types, rollout_in_progress}`. Dit is wat een CLI of script kan pollen.
+  `{project, count, failed, since, task_types, rollout_in_progress}`. Dit is wat een CLI of
+  script kan pollen.
+
+### Een mislukte uitrol is dezelfde drift (RC-585)
+
+Een `rollout_project`-taak die mislukt, heeft zijn wijziging wel opgeslagen (de route schrijft
+in het verzoek zelf) en daarna niet uitgerold. Dat is precies dezelfde drift, dus hij telt mee
+in `count`, met dezelfde knop als uitweg. `failed` zegt hoeveel van `count` een mislukte uitrol
+is, zodat de melding en zad-cli "uitrol mislukt" kunnen onderscheiden van "bewust niet
+uitgerold". Het predicaat leest de kolommen `task_type`, `status` en `affects_deployments`, dus
+het blijft kloppen nadat het opruimen de payload heeft geleegd. Een lege scope telt niet mee:
+die wijziging gaf het cluster niets te doen.
+
+Een taak probeert zijn ronde eerst zelf opnieuw. Levert de verwerking een fout op die van het
+platform komt (`PLATFORM_FAILURES`, waar `KubectlConnectionError` nu bij hoort), dan gaat de
+ronde opnieuw met een oplopende wachttijd van 30, 60, 120 en 120 seconden, elke keer met een
+verse `ProjectManager`. Een storing van een minuut, zoals een kubectl-verbinding die wegvalt,
+breekt de uitrol dus niet meer af. Een fout die niet van het platform komt (een image dat niet
+bestaat, een validatiefout) wordt niet opnieuw geprobeerd. Dekt een nieuwere taak deze scope,
+dan geeft de taak de ronde aan hem over. Na de laatste poging eindigt de taak als `failed`, en
+dan is hij zichtbaar via `count` en `failed`. Een nieuwe poging begint niet meer zodra de taak
+een kwartier bezig is: een ronde kan zelf een connector-timeout duren, en de worker kapt een
+taak af na `TASK_WORKER_MAX_DURATION` (30 minuten).
 
 ### Hoe de drift gemeten wordt
 

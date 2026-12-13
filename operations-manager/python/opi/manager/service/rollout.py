@@ -30,9 +30,16 @@ class RolloutRequest:
 
 
 async def roll_out(
-    request: RolloutRequest, project_manager: ProjectManager, progress: ProgressReporter
+    request: RolloutRequest,
+    project_manager: ProjectManager,
+    progress: ProgressReporter,
+    report_failure: bool = True,
 ) -> dict[str, Any]:
-    """The ``processing`` block a write reports, after processing what it has to."""
+    """The ``processing`` block a write reports, after processing what it has to.
+
+    ``report_failure`` false leaves reporting the failure to the caller: a round that gets
+    another attempt must not mark the whole task failed (RC-585).
+    """
     if not request.requested:
         note_rollout_skipped(progress)
         return skipped_processing()
@@ -50,5 +57,6 @@ async def roll_out(
     if succeeded:
         return {"status": "completed"}
     error = project_manager.get_processing_error()
-    progress.fail_project(error or "Project processing failed")
+    if report_failure:
+        progress.fail_project(error or "Project processing failed")
     return {"status": "failed", **({"error": error} if error else {})}

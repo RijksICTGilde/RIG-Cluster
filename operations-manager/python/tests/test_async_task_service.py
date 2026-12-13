@@ -486,7 +486,7 @@ async def test_no_deferred_rollouts_when_nothing_was_deferred(orm_db):
     await _completed(svc, project="p1", task_type="add_component", payload={"name": "web"})
 
     pending = await svc.get_deferred_rollouts("p1")
-    assert pending == {"count": 0, "since": None, "task_types": [], "rollout_in_progress": False}
+    assert pending == {"count": 0, "failed": 0, "since": None, "task_types": [], "rollout_in_progress": False}
 
 
 async def test_deferred_rollouts_are_counted_and_dated(orm_db):
@@ -505,6 +505,91 @@ async def test_deferred_rollouts_are_scoped_to_one_project(orm_db):
     await _completed(svc, project="p1", task_type="add_component", payload={"name": "web", "rollout": False})
 
     assert (await svc.get_deferred_rollouts("p2"))["count"] == 0
+
+
+async def _failed_rollout(svc, *, project="p1", deployment_names=None):
+    row = await _create(
+        svc,
+        project=project,
+        deployment=None,
+        task_type="rollout_project",
+        payload={"deployment_names": deployment_names},
+    )
+    await svc.fail_task(
+        row["task_id"], error_message="kubectl connection is not available", attempt_count=1, max_attempts=0
+    )
+    return row
+
+
+# ---------------------------------------------------------------------------
+# A rollout that failed left the same drift behind as a deferred one (RC-585): the
+# change is in the project file and the cluster never got it.
+# ---------------------------------------------------------------------------
+
+
+async def test_a_failed_rollout_counts_as_not_rolled_out(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=["d1"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["failed"] == 1
+    assert pending["task_types"] == ["rollout_project"]
+    assert pending["since"] is not None
+
+
+async def test_a_project_wide_failed_rollout_counts_too(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=None)
+
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+
+
+async def test_a_failed_rollout_stops_counting_once_its_deployment_was_processed(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=["d1"])
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_failed_rollout_with_an_empty_scope_does_not_count(orm_db):
+    """A write the cluster had nothing to do for cannot be running behind."""
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=[])
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_rollout_that_succeeded_does_not_count(orm_db):
+    svc = _svc()
+    await _completed(svc, project="p1", task_type="rollout_project", payload={"deployment_names": ["d1"]})
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_failed_rollout_still_counts_after_its_payload_was_emptied(orm_db):
+    """The retention on production is an hour, so the predicate may not need the payload."""
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    async with session_scope() as session:
+        await session.execute(
+            update(AsyncTask)
+            .where(AsyncTask.id == uuid.UUID(row["task_id"]))
+            .values(payload={}, details_purged_at=func.now())
+        )
+
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+
+
+async def test_a_deferred_and_a_failed_change_are_counted_together(orm_db):
+    svc = _svc()
+    await _deferred_image(svc, "d1")
+    await _failed_rollout(svc, deployment_names=["d2"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 2
+    assert pending["failed"] == 1
 
 
 async def test_a_project_wide_reconciliation_clears_everything_before_it(orm_db):
@@ -783,6 +868,26 @@ async def test_cleanup_keeps_a_deferred_rollout_whose_deployment_was_not_reconci
 
     assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 1
     assert await svc.get_task(kept["task_id"]) is not None
+
+
+async def test_cleanup_keeps_a_failed_rollout_that_was_never_rolled_out(orm_db):
+    """Its row is the only record that the project file runs ahead of the cluster (RC-585)."""
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 0
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+    assert (await svc.get_task(row["task_id"]))["payload"] == {"deployment_names": ["d1"]}
+
+
+async def test_cleanup_removes_a_failed_rollout_once_it_was_reconciled(orm_db):
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 1
 
 
 # ---------------------------------------------------------------------------

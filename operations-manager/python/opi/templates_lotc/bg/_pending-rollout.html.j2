@@ -1,9 +1,10 @@
-{# Onverwerkte wijzigingen (RC-46)
+{# Onverwerkte wijzigingen (RC-46, RC-585)
 
-   Wijzigingen die met rollout=false zijn opgeslagen staan wel in het projectbestand maar
-   nog niet in het cluster. Zonder deze melding loopt een project stilletjes uit de pas,
-   en dat is erger dan een trage uitrol: een trage uitrol merk je. Daarom hier: hoeveel,
-   sinds wanneer, en de knop om het alsnog te doen.
+   Wijzigingen die wel in het projectbestand staan en nog niet in het cluster: bewust
+   uitgesteld met rollout=false, of een uitrol die is mislukt (pending_rollout.failed).
+   Zonder deze melding loopt een project stilletjes uit de pas, en dat is erger dan een
+   trage uitrol: een trage uitrol merk je. Daarom hier: hoeveel, sinds wanneer, wat er
+   mis ging, en de knop om het alsnog te doen.
 
    BOVEN DE TABBALK, en niet in een tabblad: de afwijking gaat over het hele project.
 
@@ -28,11 +29,17 @@
 </c-alert>
 {% else %}
 <c-alert type="warning">
+    {% if pending_rollout.failed %}
+    <strong>Uitrollen mislukt: {{ pending_rollout.count }} wijziging{{ 'en' if meervoud else '' }} nog niet uitgerold.</strong>
+    {{ 'Ze staan' if meervoud else 'Hij staat' }} in het projectbestand, maar {{ 'zijn' if meervoud else 'is' }} niet in het cluster aangekomen.
+    {% else %}
     <strong>{{ pending_rollout.count }} wijziging{{ 'en' if meervoud else '' }} nog niet uitgerold.</strong>
     Ze staan in het projectbestand, maar er zijn nog geen manifesten gegenereerd en er is niets naar het cluster gegaan.
+    {% endif %}
     {% if pending_rollout.since %}<br />De oudste wacht sinds {{ pending_rollout.since | dutch_date }}.{% endif %}
     {% if can('project.refresh') %}
     <br />
+    {% if pending_rollout.failed %}Met "Nu verwerken" probeer je de uitrol opnieuw.<br />{% endif %}
     {# Zelfde vorm als de andere knoppen op deze pagina. #}
     {% set herverwerken = "openConfirmAction('/projects/" ~ project.name ~ "/actions/refresh-project/confirm', 'Project herverwerken')" %}
     <c-button size="sm" label="Nu verwerken" icon="refresh" show-icon="before"

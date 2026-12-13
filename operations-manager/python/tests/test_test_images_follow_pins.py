@@ -41,6 +41,7 @@ EXEMPT: dict[str, str] = {
     "code.overheid.nl/robbert.uittenbroek/zad-deployment-demo:0a611d9d": "testdata: een image-verwijzing in een projectbestand, er start niets",
     "zad-web-application-firewall:smoke": "built by task test-web-application-firewall itself, to test it before it is published",
     "python:3.14-alpine": "tool of the measurement (the echo application behind the WAF), not a service the platform deploys",
+    "ghcr.io/rijksictgilde/zad-e2e-bestaat-niet:rc585": "deliberately does not exist, to measure a failure that is not an outage (RC-585)",
 }
 
 

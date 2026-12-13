@@ -21,7 +21,9 @@ import pytest
 from opi.api.task_models import TASK_RESULT_MODELS, task_response_from_dict
 from opi.api.v2.models import error_category_for
 from opi.connectors.git import GitCommandTimeoutError, GitRemoteUnavailableError
+from opi.connectors.kubectl import KubectlConnectionError, KubectlExecutionError
 from opi.core.errors import ErrorCategory
+from opi.services.tasks.task_errors import platform_failure_category
 
 
 @pytest.fixture(autouse=True)
@@ -377,3 +379,16 @@ class TestAGitOutageIsAPlatformFailure:
         result = await _refresh_project(RuntimeError("iets anders"))
 
         assert "error_category" not in result
+
+
+class TestADroppedClusterConnectionIsAPlatformFailure:
+    """RC-585: a kubectl connection that falls away for a minute is the platform, not the project."""
+
+    def test_a_dropped_kubectl_connection_becomes_internal_error(self) -> None:
+        category = platform_failure_category(KubectlConnectionError("kubectl connection is not available"))
+
+        assert category == {"error_category": ErrorCategory.InternalError.value}
+
+    def test_a_kubectl_command_that_exited_non_zero_does_not(self) -> None:
+        """The counter-check: a command the cluster REFUSED can be the project's own manifest."""
+        assert platform_failure_category(KubectlExecutionError("no such resource")) == {}
