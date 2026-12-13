@@ -43,7 +43,11 @@ if TYPE_CHECKING:
     from playwright.sync_api import Browser, BrowserContext, Page
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="the lifecycle suite deletes the project it created"),
+]
 
 # Sandbox uses a real certificate; API calls verify SSL like the Forgejo client.
 _API_VERIFY_SSL = FORGEJO_VERIFY_SSL

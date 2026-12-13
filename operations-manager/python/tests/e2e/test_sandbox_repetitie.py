@@ -49,7 +49,11 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="needs a second deployment with its own TLS override"),
+]
 
 _API_VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
 _USER_EMAIL = os.environ.get("E2E_SANDBOX_USER", "admin@sandbox.rijksapp.dev")

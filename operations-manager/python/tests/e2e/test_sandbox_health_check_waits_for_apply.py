@@ -37,7 +37,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.serial, pytest.mark.timeout(3600)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.serial,
+    pytest.mark.timeout(3600),
+    pytest.mark.own_project(reason="rolls a broken image out and back again"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 

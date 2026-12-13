@@ -40,7 +40,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.slow]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.slow,
+    pytest.mark.own_project(reason="needs the platform services, which is not the shared shape"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 

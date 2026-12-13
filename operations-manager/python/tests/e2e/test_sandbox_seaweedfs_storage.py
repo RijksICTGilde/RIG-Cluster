@@ -49,7 +49,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.serial]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.serial,
+    pytest.mark.own_project(reason="needs the storage service, and runs serially"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 _SERVICE = ServiceType.SEAWEEDFS_STORAGE.value

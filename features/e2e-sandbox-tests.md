@@ -66,6 +66,7 @@ All in `tests/e2e/conftest.py` (fixtures) and `tests/e2e/helpers/` (page objects
 | `sandbox_page` | authenticated `Page` on the live sandbox, **with per-test trace + on-failure screenshot** | sandbox |
 | `sandbox_context` | the authenticated browser context (session-scoped) if you need your own page | sandbox |
 | `forgejo` | read-only `ForgejoClient` to verify `projects/{name}.yaml` | sandbox |
+| `shared_project` | het gedeelde project van deze run (`CreatedProject`), zie "Een project delen of een eigen project" | sandbox |
 | `capture` | `capture(page, "label")` -> saves a named screenshot to the artifact dir | either |
 | `artifact_dir` / `screenshot_dir` | output dirs for traces/screenshots | either |
 
@@ -103,6 +104,37 @@ All in `tests/e2e/conftest.py` (fixtures) and `tests/e2e/helpers/` (page objects
   niet zonder hem kunnen zetten die skip op de MODULE (`skipif(cli_pad() is None, reason=GEEN_CLI)`),
   want een skip in een fixture die aan het project hangt maakt eerst een project op het cluster
   aan om daarna alles over te slaan.
+
+## Een project delen of een eigen project
+
+Een project aanmaken via de wizard kost minuten echte provisioning op de gedeelde sandbox
+(namespace, realm, ArgoCD-applicatie, soms een database), en dat was het grootste deel van
+de looptijd van de sandboxsuite. Daarom is er één gedeeld project per run: de
+session-fixture `shared_project` in `tests/e2e/conftest.py`, met de prefix `e2edeel`,
+aangemaakt bij het eerste gebruik en aan het eind van de sessie verwijderd.
+
+Een module mag `shared_project` nemen als dit allemaal geldt:
+
+- hij gebruikt de standaardvorm van `create_project_via_wizard` (één component `web`, geen
+  extra services);
+- zijn toetsen lezen alleen, of schrijven onder een naam die de module zelf uniek maakt, en
+  zetten geen projectbrede instelling om;
+- ze verwijderen niets, zetten niets in slaapstand, wekken niet, doen geen restore, kloon,
+  rename of uitzetten;
+- de module toetst niet de wizard zelf en meet niets dat een schoon project vraagt;
+- geen toets telt iets in het project dat een andere module kan veranderen (aantal
+  deployments, aantal leden, de inhoud van de AGE-blokken).
+
+Twijfel is een eigen project. Houdt een module een eigen project, dan zegt hij dat met een
+reden: `pytest.mark.own_project(reason="deletes the project")` in zijn `pytestmark`. Een
+module mag beide doen (`test_sandbox_registry_ownership.py` deelt het ene project en maakt
+het tweede zelf aan).
+
+`tests/test_e2e_project_sharing.py` grendelt dit, als gewone unittest in de standaardrun:
+een module die een aanmaakhelper aanroept zonder `own_project` met niet-lege reden is rood,
+en een module die `shared_project` neemt zonder zelf aan te maken mag niet verwijderen. De
+lijst met aanmaakhelpers staat daar op één plek, en een nieuwe helper in `helpers/` die de
+wizardgang loopt en niet in die lijst staat is ook rood.
 
 There is deliberately no separate cleanup registry: a suite that creates projects owns
 their teardown in a module fixture's `finally`, calling `delete_project_via_api`. That

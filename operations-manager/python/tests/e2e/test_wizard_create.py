@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from playwright.sync_api import Page
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.own_project(reason="tests the create wizard itself")]
 
 
 def test_wizard_create_verified_in_forgejo(

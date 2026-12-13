@@ -38,7 +38,11 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="the second project is what the tenant separation is measured against"),
+]
 
 _API_VERIFY_SSL = FORGEJO_VERIFY_SSL
 
@@ -84,11 +88,6 @@ def _create(sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoC
 
 
 @pytest.fixture(scope="module")
-def project_a(sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient) -> Generator[CreatedProject]:
-    yield from _create(sandbox_context, sandbox_url, forgejo)
-
-
-@pytest.fixture(scope="module")
 def project_b(sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient) -> Generator[CreatedProject]:
     yield from _create(sandbox_context, sandbox_url, forgejo)
 
@@ -111,30 +110,30 @@ def _registry_tags() -> list[str]:
 
 
 def test_two_projects_pushing_the_same_name_do_not_collide(
-    sandbox_url: str, project_a: CreatedProject, project_b: CreatedProject, image_tarball: Path
+    sandbox_url: str, shared_project: CreatedProject, project_b: CreatedProject, image_tarball: Path
 ) -> None:
     """The heart of RC-98: two real keys, one image name, two destinations.
 
     Before the fix both pushes landed on ``backend-latest`` and the second overwrote the
     first, which Kubernetes then ran in the other tenant's namespace on the next rollout.
     """
-    response_a = _push(sandbox_url, project_a, image_tarball)
+    response_a = _push(sandbox_url, shared_project, image_tarball)
     assert response_a.status_code == 200, response_a.text
     response_b = _push(sandbox_url, project_b, image_tarball)
     assert response_b.status_code == 200, response_b.text
 
     image_a = response_a.json()["image"]
     image_b = response_b.json()["image"]
-    logger.info("project '%s' pushed to %s", project_a.name, image_a)
+    logger.info("project '%s' pushed to %s", shared_project.name, image_a)
     logger.info("project '%s' pushed to %s", project_b.name, image_b)
 
-    assert image_a == f"{REGISTRY_HOST}/{REGISTRY_ORG}:{project_a.name}_{IMAGE_NAME}-{IMAGE_TAG}"
+    assert image_a == f"{REGISTRY_HOST}/{REGISTRY_ORG}:{shared_project.name}_{IMAGE_NAME}-{IMAGE_TAG}"
     assert image_b == f"{REGISTRY_HOST}/{REGISTRY_ORG}:{project_b.name}_{IMAGE_NAME}-{IMAGE_TAG}"
     assert image_a != image_b
 
     # Not derived from the response: ask the registry which tags it now holds.
     tags = _registry_tags()
-    assert f"{project_a.name}_{IMAGE_NAME}-{IMAGE_TAG}" in tags
+    assert f"{shared_project.name}_{IMAGE_NAME}-{IMAGE_TAG}" in tags
     assert f"{project_b.name}_{IMAGE_NAME}-{IMAGE_TAG}" in tags
     assert f"{IMAGE_NAME}-{IMAGE_TAG}" not in tags, (
         "an unowned flat tag was written; the push is no longer supposed to be able to produce one"
@@ -142,13 +141,13 @@ def test_two_projects_pushing_the_same_name_do_not_collide(
 
 
 def test_a_project_cannot_push_with_another_projects_key(
-    sandbox_url: str, project_a: CreatedProject, project_b: CreatedProject, image_tarball: Path
+    sandbox_url: str, shared_project: CreatedProject, project_b: CreatedProject, image_tarball: Path
 ) -> None:
     """The key decides the owner, so borrowing another project's path changes nothing."""
     borrowed = CreatedProject(
         name=project_b.name,
         display_name=project_b.display_name,
-        api_key=project_a.api_key,
+        api_key=shared_project.api_key,
         deployment_name=project_b.deployment_name,
     )
     response = _push(sandbox_url, borrowed, image_tarball)

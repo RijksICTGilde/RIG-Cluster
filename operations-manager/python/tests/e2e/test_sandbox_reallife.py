@@ -61,7 +61,13 @@ if TYPE_CHECKING:
     from playwright.sync_api import Browser, BrowserContext, Page
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.reallife, pytest.mark.serial]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.reallife,
+    pytest.mark.serial,
+    pytest.mark.own_project(reason="builds project history over rounds and measures what they left behind"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 

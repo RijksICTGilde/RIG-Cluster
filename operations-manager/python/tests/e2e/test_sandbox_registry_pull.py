@@ -78,6 +78,7 @@ pytestmark = [
         shutil.which("docker") is None,
         reason="docker ontbreekt; het testimage kan niet in de registry gezet worden",
     ),
+    pytest.mark.own_project(reason="needs its own private registry in the project file"),
 ]
 
 _VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")

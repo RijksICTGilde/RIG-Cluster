@@ -33,7 +33,11 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="needs the firewall service in front of the component"),
+]
 
 MARKER = "zadwafmarker9"
 _USER_EMAIL = SANDBOX_TEST_USER["email"]
