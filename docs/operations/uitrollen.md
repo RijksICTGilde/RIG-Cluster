@@ -147,6 +147,19 @@ Dezelfde stappen met `CLUSTER_TYPE=odcn-production`, nadat staging gezond is en 
 - `production-infrastructure` synct automatisch vanaf `main`. Een merge naar `main` rolt dus alles uit wat onder `infrastructure/` en de door ArgoCD beheerde delen van `bootstrap/` verandert. Kijk vóór de merge welke paden dat zijn.
 - Wijzigingen op productie gaan alleen via git en deze taken. Read-only kubectl mag; met de hand patchen niet.
 
+## Na de release: Forgejo main gelijk aan GitHub main
+
+Een release komt via een PR op GitHub, en GitHub merget een PR altijd met een eigen merge-commit. Renovate merget daar ook rechtstreeks. Na elke release staat GitHub main dus voor op Forgejo main. Trek Forgejo main daarna gelijk, anders vertrekken `orch ship` en `orch merge` vanaf een oude basis:
+
+```bash
+git fetch origin main && git fetch forgejo main
+git rev-list --left-right --count forgejo/main...origin/main   # verwacht: 0 <n>
+git push forgejo origin/main:main
+git merge --ff-only origin/main                                 # de lokale main
+```
+
+De eerste waarde van `rev-list` moet 0 zijn: dan heeft Forgejo main niets wat GitHub mist, en is de push een fast-forward. Is hij niet 0, dan is er tijdens de release op Forgejo main gemerged. Push dan niet: breng die commits eerst met een PR naar GitHub.
+
 ## Terugrollen
 
 Pin een eerdere tag uit de git-historie van het pinbestand en deploy opnieuw; er wordt niets herbouwd. Voor de OPI: `task pin-operations-manager-image IMAGE_TAG=<tag>`, voor de sidecar: `task pin-cmp-image IMAGE_TAG=<tag>`. Zie [features/image-versioning-calver.md](../../features/image-versioning-calver.md#terugrollen).
