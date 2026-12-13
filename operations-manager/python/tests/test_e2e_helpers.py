@@ -267,6 +267,36 @@ class TestGetJsonStrict:
         assert [item["metadata"]["name"] for item in gelezen["items"]] == ["geheim"]
 
 
+class TestForceCleanupProject:
+    """``force_cleanup_project`` promises in its own docstring never to raise: a cleanup that
+    ends a passing test in red hits every sandbox fixture leaning on
+    ``delete_project_via_api``, not just one test."""
+
+    def test_a_kubectl_timeout_while_cleaning_up_is_not_passed_on(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(cluster, "kubectl_available", lambda: True)
+
+        def _too_slow(_project_name: str) -> None:
+            raise cluster.KubectlTimeout("too slow")
+
+        monkeypatch.setattr(cluster, "_force_cleanup_project", _too_slow)
+
+        with caplog.at_level(logging.WARNING):
+            cluster.force_cleanup_project("rc566-xs5")
+
+        assert "rc566-xs5" in caplog.text, f"the warning does not name the project: {caplog.text}"
+
+    def test_without_a_timeout_the_cleanup_simply_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(cluster, "kubectl_available", lambda: True)
+        called = []
+        monkeypatch.setattr(cluster, "_force_cleanup_project", called.append)
+
+        cluster.force_cleanup_project("rc566-xs5")
+
+        assert called == ["rc566-xs5"]
+
+
 class TestZadCli:
     """Wat de CLI-toetsen aanroepen, en waarmee."""
 

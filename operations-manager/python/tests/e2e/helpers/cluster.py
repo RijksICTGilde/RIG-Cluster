@@ -307,6 +307,13 @@ def force_cleanup_project(project_name: str) -> None:
     """
     if not kubectl_available():
         return
+    try:
+        _force_cleanup_project(project_name)
+    except KubectlTimeout as too_slow:
+        logger.warning("Force cleanup of '%s' hit a kubectl timeout; leftovers stay: %s", project_name, too_slow)
+
+
+def _force_cleanup_project(project_name: str) -> None:
     argo_ns = "rig-system"
     # ArgoCD apps for this project. Mark for deletion, then clear the
     # resources-finalizer (to an empty list - a null merge-patch is ignored) so the

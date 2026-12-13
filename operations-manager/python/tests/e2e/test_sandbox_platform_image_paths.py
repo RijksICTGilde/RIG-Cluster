@@ -16,16 +16,19 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pytest
 import yaml
+from opi.services.services import service_entry_config
 from tests.e2e.conftest import (
     FORGEJO_PASSWORD,
     FORGEJO_PROJECTS_REPO,
     FORGEJO_URL,
     FORGEJO_USER,
     FORGEJO_VERIFY_SSL,
+    SANDBOX_ACTIE_BUDGET_MS,
     SANDBOX_TEST_USER,
 )
 from tests.e2e.helpers import cluster, keycloak, sandbox_api
 from tests.e2e.helpers.lifecycle import CreatedProject, create_project_with_services
+from tests.e2e.helpers.tekst import veld
 from tests.e2e.helpers.wizard import unique_project_name
 from tests.image_pins import declared_platform_image
 
@@ -305,6 +308,33 @@ _LOCAL_ONLY = "local-only"
 
 _MEMBER_PASSWORD = "Wall-session-Probe-1!"
 
+_APP_PAGE = "the application"
+
+#: What each page that can appear behind the wall says about itself. The wall serves two
+#: of its own (`sidecar-authorization-wall.yaml.jinja`), so a check on the Keycloak form
+#: alone passes on either of those; only the title of the app proves the member is through.
+_PAGE_MARKERS = {
+    "<title>e2e-allservices</title>": _APP_PAGE,
+    'id="kc-form-login"': "the login form of Keycloak",
+    "<title>Inloggen</title>": "the sign-in card of the wall",
+    "<title>Inloggen niet gelukt</title>": "the error page of the wall",
+}
+
+#: The realm role the project's role gate demands; the wizard writes this name into
+#: `restrict-access`. A member created straight through the admin API misses it.
+_MEMBER_REALM_ROLE = "allowed-user"
+
+#: A refresh reprovisions the realm and waits for ArgoCD, so it needs the same room as a create.
+_REFRESH_TIMEOUT_S = 900.0
+
+
+def _keycloak_url() -> str:
+    return os.environ.get("E2E_KEYCLOAK_URL", "https://keycloak.sandbox.rijksapp.dev")
+
+
+def _realm(project: str) -> str:
+    return f"{project}-sandboxed-local"
+
 
 @pytest.fixture(scope="module")
 def wall_project(
@@ -327,6 +357,7 @@ def wall_project(
         )
         _switch_realm_to_local_accounts(created.name)
         _refresh_project(sandbox_url, created.name, created.api_key)
+        _assert_realm_has_local_accounts(_keycloak_url(), _realm(created.name))
         logger.info("Project behind the wall: %s", created.name)
         yield created
     finally:
@@ -336,14 +367,22 @@ def wall_project(
 
 
 def _switch_realm_to_local_accounts(project_name: str) -> None:
-    """Put the keycloak service on the `local-only` template, in the project file."""
+    """Change only the template of the keycloak service, in the project file.
+
+    The rest of its config stays: `realms` holds the realm OPI created, with the admin
+    account it generated. Drop that, and the refresh takes the project for one without a
+    realm and refuses to re-create it, so the realm keeps the template it had.
+    """
 
     def mutate(data: dict[str, Any]) -> None:
         services = []
         for entry in data.get("services") or []:
             name = entry if isinstance(entry, str) else next(iter(entry)) if len(entry) == 1 else entry.get("name")
             if name == "keycloak":
-                services.append({"name": "keycloak", "config": {"template": _LOCAL_ONLY}})
+                raw = service_entry_config(entry)
+                config: dict[str, Any] = dict(raw) if isinstance(raw, dict) else {}
+                config["template"] = _LOCAL_ONLY
+                services.append({"name": "keycloak", "config": config})
             else:
                 services.append(entry)
         data["services"] = services
@@ -375,12 +414,31 @@ def _edit_project_file(project_name: str, mutate: Any, message: str) -> None:
 
 
 def _refresh_project(sandbox_url: str, project_name: str, api_key: str) -> None:
-    with httpx.Client(verify=_VERIFY_SSL, timeout=300.0) as client:
-        client.post(
-            f"{sandbox_url.rstrip('/')}/api/v2/projects/{project_name}/:refresh",
-            headers={"X-API-Key": api_key},
-            json={},
-        )
+    """Reprocess the project and wait for the task, so a failed run names its own reason."""
+    task_id = sandbox_api.start_task(
+        sandbox_url,
+        "POST",
+        f"/api/v2/projects/{project_name}/:refresh",
+        api_key,
+        {},
+        verify_ssl=_VERIFY_SSL,
+    )
+    sandbox_api.wait_for_task(sandbox_url, task_id, api_key, verify_ssl=_VERIFY_SSL, timeout=_REFRESH_TIMEOUT_S)
+
+
+def _assert_realm_has_local_accounts(keycloak_url: str, realm: str) -> None:
+    """The realm accepts a password: no identity provider left, and the plain browser flow."""
+    token = _keycloak_admin_token(keycloak_url)
+    headers = {"Authorization": f"Bearer {token}"}
+    with httpx.Client(verify=False, timeout=60.0) as client:  # noqa: S501 - sandbox certificate
+        providers = client.get(f"{keycloak_url}/admin/realms/{realm}/identity-provider/instances", headers=headers)
+        providers.raise_for_status()
+        realm_settings = client.get(f"{keycloak_url}/admin/realms/{realm}", headers=headers)
+        realm_settings.raise_for_status()
+    aliases = [provider.get("alias") for provider in providers.json()]
+    assert not aliases, f"realm {realm} still has identity providers {aliases} after the refresh"
+    browser_flow = realm_settings.json().get("browserFlow")
+    assert browser_flow == "browser", f"realm {realm} has browserFlow {browser_flow!r} after the refresh"
 
 
 def _create_realm_member(keycloak_url: str, realm: str, email: str) -> None:
@@ -407,23 +465,46 @@ def _create_realm_member(keycloak_url: str, realm: str, email: str) -> None:
             },
         )
         assert made.status_code in (201, 409), f"creating the realm member gave {made.status_code}: {made.text[:400]}"
+        _grant_realm_role(client, headers, keycloak_url, realm, email, _MEMBER_REALM_ROLE)
+
+
+def _grant_realm_role(
+    client: httpx.Client, headers: dict[str, str], keycloak_url: str, realm: str, email: str, role: str
+) -> None:
+    """Give the member the role the gate checks, the way the platform gives it to a team member."""
+    found = client.get(f"{keycloak_url}/admin/realms/{realm}/users", headers=headers, params={"email": email})
+    found.raise_for_status()
+    user_id = found.json()[0]["id"]
+    definition = client.get(f"{keycloak_url}/admin/realms/{realm}/roles/{role}", headers=headers)
+    definition.raise_for_status()
+    granted = client.post(
+        f"{keycloak_url}/admin/realms/{realm}/users/{user_id}/role-mappings/realm",
+        headers=headers,
+        json=[definition.json()],
+    )
+    assert granted.status_code in (204, 409), f"granting {role} gave {granted.status_code}: {granted.text[:400]}"
+
+
+@pytest.fixture
+def wall_visitor_page(browser: Any) -> Generator[Any]:
+    """A browser without a platform session: a member of a local-only realm has none either."""
+    context = browser.new_context(ignore_https_errors=True)
+    context.set_default_timeout(SANDBOX_ACTIE_BUDGET_MS)
+    context.set_default_navigation_timeout(SANDBOX_ACTIE_BUDGET_MS)
+    page = context.new_page()
+    try:
+        yield page
+    finally:
+        context.close()
 
 
 class TestWallSession:
-    """Step 3: the wall's session survives its own cookie refresh.
+    """Step 3: a member logs in at the wall with a password and keeps that session past the
+    cookie refresh of the proxy."""
 
-    Not green yet: on the sandbox the Keycloak login form never appears after the card's
-    button, so the realm is not accepting a password even though
-    `_switch_realm_to_local_accounts` put the keycloak service on `local-only` and the
-    refresh ran. The realm user IS created (the admin API answers 201), so what is left to
-    find out is whether switching the template on an EXISTING realm reconfigures its
-    identity provider, or whether the realm has to be created on `local-only`.
-    """
-
-    @pytest.mark.skip(reason="the project realm does not offer a password form yet; see the class docstring")
     @pytest.mark.timeout(1800)
     def test_the_session_survives_the_cookie_refresh(
-        self, sandbox_page: Any, sandbox_url: str, wall_project: CreatedProject
+        self, wall_visitor_page: Any, sandbox_url: str, wall_project: CreatedProject
     ) -> None:
         project = wall_project.name
         namespace = _namespace(project)
@@ -431,31 +512,39 @@ class TestWallSession:
             lambda: "authorization-wall" in cluster.pod_container_names(namespace), timeout=900.0
         ), f"no wall sidecar in {namespace}"
 
-        realm = f"{project}-sandboxed-local"
-        keycloak_url = keycloak.base_url()
-        _create_realm_member(keycloak_url, realm, SANDBOX_TEST_USER["email"])
+        _create_realm_member(_keycloak_url(), _realm(project), SANDBOX_TEST_USER["email"])
 
         url = _published_url(project)
-        page = sandbox_page
+        page = wall_visitor_page
         page.goto(url)
         # The wall answers with its own card first; its button starts the OIDC flow.
         page.get_by_role("button", name="Inloggen").click()
         page.locator("#username").wait_for(timeout=120_000)
-        page.fill("#username", SANDBOX_TEST_USER["email"])
-        page.fill("#password", _MEMBER_PASSWORD)
+        veld(page, "username").fill(SANDBOX_TEST_USER["email"])
+        veld(page, "password").fill(_MEMBER_PASSWORD)
         page.click("#kc-login")
         page.wait_for_load_state("load")
-        logger.info("After login the browser is on %s", page.url)
-        assert "<title>Inloggen</title>" not in page.content(), "the wall did not let the member in"
+        served = _served_page(page.content())
+        logger.info("After login the browser is on %s, serving %s", page.url, served)
+        assert served == _APP_PAGE, f"the wall did not let the member in: {served}"
 
         # --cookie-refresh=3m: past that the proxy renews the cookie on the next request,
         # and a mistake there logs the member out instead.
         time.sleep(_COOKIE_REFRESH_WAIT_S)
-        page.goto(url)
-        logger.info("After %.0fs the browser is on %s", _COOKIE_REFRESH_WAIT_S, page.url)
-        content = page.content()
-        assert "<title>Inloggen</title>" not in content, content[:600]
-        assert "kc-login" not in content, "back at the Keycloak login form"
+        response = page.goto(url)
+        served = _served_page(page.content())
+        logger.info("After %.0fs the browser is on %s, serving %s", _COOKIE_REFRESH_WAIT_S, page.url, served)
+        assert response is not None, "the refreshed request produced no response"
+        assert response.status == 200, f"the refreshed request gave {response.status}"
+        assert served == _APP_PAGE, f"the session did not survive the cookie refresh: {served}"
+
+
+def _served_page(content: str) -> str:
+    """Name the page behind the wall, so a failure says which one was served."""
+    for marker, name in _PAGE_MARKERS.items():
+        if marker in content:
+            return name
+    return f"an unknown page: {content[:300]}"
 
 
 def _published_url(project: str) -> str:
