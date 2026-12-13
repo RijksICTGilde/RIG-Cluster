@@ -62,6 +62,25 @@ class ComponentValuesError(ValueError):
     """
 
 
+class ValueNameExistsError(ComponentValuesError):
+    """ADD was asked for a name the layer already carries.
+
+    ``names`` are those names, so a caller can act on them without parsing the message.
+    """
+
+    def __init__(self, message: str, names: list[str]) -> None:
+        super().__init__(message)
+        self.names = names
+
+
+class ValueNameUnknownError(ComponentValuesError):
+    """PATCH or DELETE was asked for a name the layer does not carry."""
+
+    def __init__(self, message: str, names: list[str]) -> None:
+        super().__init__(message)
+        self.names = names
+
+
 class ValuesOperation(StrEnum):
     """What a request does to the set of values at one layer."""
 
@@ -286,25 +305,27 @@ def apply_operation(
     if operation is ValuesOperation.REPLACE:
         return dict(values or {})
     if operation is ValuesOperation.DELETE:
-        missing = [key for key in (keys or []) if key not in updated]
+        missing = sorted(key for key in (keys or []) if key not in updated)
         if missing:
-            raise ComponentValuesError(f"Onbekende naam/namen: {', '.join(sorted(missing))}.")
+            raise ValueNameUnknownError(f"Onbekende naam/namen: {', '.join(missing)}.", missing)
         for key in keys or []:
             del updated[key]
         return updated
 
     incoming = values or {}
     if operation is ValuesOperation.ADD:
-        existing = [key for key in incoming if key in updated]
+        existing = sorted(key for key in incoming if key in updated)
         if existing:
-            raise ComponentValuesError(
-                f"Bestaat al: {', '.join(sorted(existing))}. Gebruik PATCH om een bestaande waarde te wijzigen."
+            raise ValueNameExistsError(
+                f"Bestaat al: {', '.join(existing)}. Gebruik PATCH om een bestaande waarde te wijzigen.",
+                existing,
             )
     else:
-        missing = [key for key in incoming if key not in updated]
+        missing = sorted(key for key in incoming if key not in updated)
         if missing:
-            raise ComponentValuesError(
-                f"Onbekende naam/namen: {', '.join(sorted(missing))}. Gebruik POST om een nieuwe waarde toe te voegen."
+            raise ValueNameUnknownError(
+                f"Onbekende naam/namen: {', '.join(missing)}. Gebruik POST om een nieuwe waarde toe te voegen.",
+                missing,
             )
     updated.update(incoming)
     return updated

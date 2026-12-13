@@ -181,36 +181,52 @@ def test_the_same_value_twice_does_not_commit_again(values_project, sandbox_url:
     _call(values_project, sandbox_url, "POST", f"{base}?rollout=false", {"values": {"NOOP": "$PUBLIC_HOST"}})
     before = _component(forgejo, values_project.name)["aliases"]
 
-    task = _call(values_project, sandbox_url, "PATCH", f"{base}?rollout=false", {"values": {"NOOP": "$PUBLIC_HOST"}})
+    # ``changed`` sits in the response of the write itself, not in the task result: since
+    # RC-530 the values write happens in the request and the task only rolls it out.
+    with httpx.Client(verify=_VERIFY_SSL, timeout=30.0) as client:
+        written = client.patch(
+            f"{sandbox_url.rstrip('/')}{base}?rollout=false",
+            json={"values": {"NOOP": "$PUBLIC_HOST"}},
+            headers={"X-API-Key": values_project.api_key, "Content-Type": "application/json"},
+        )
 
-    assert (task.get("result") or {}).get("changed") is False, "an unchanged patch reported a change"
+    assert written.status_code == 202, written.text
+    assert written.json()["changed"] is False, "an unchanged patch reported a change"
     after = _component(forgejo, values_project.name)["aliases"]
     assert after == before, "the ciphertext was rewritten for a value that did not change"
 
     _call(values_project, sandbox_url, "DELETE", f"{base}/NOOP?rollout=false")
 
 
-def test_the_refusals_come_back_as_status_codes_not_failed_tasks(values_project, sandbox_url: str) -> None:
+def test_the_refusals_come_back_as_status_codes_not_failed_tasks(
+    values_project, sandbox_url: str, forgejo: ForgejoClient
+) -> None:
     """The guards a caller can act on, measured against the running server."""
     base = f"{sandbox_url.rstrip('/')}/api/v2/projects/{values_project.name}/services"
+    env_path = f"/api/v2/projects/{values_project.name}/services/user-env-vars/values/component/web"
+    env_url = f"{base}/user-env-vars/values/component/web"
     headers = {"X-API-Key": values_project.api_key, "Content-Type": "application/json"}
 
+    # One value to collide with, and the stored block as it stands after it: a refusal
+    # that still wrote would change the ciphertext (RC-589).
+    _call(values_project, sandbox_url, "POST", f"{env_path}?rollout=false", {"values": {"A": "1"}})
+    stored = _component(forgejo, values_project.name)["user-env-vars"]
+
     with httpx.Client(verify=_VERIFY_SSL, timeout=30.0) as client:
-        no_key = client.post(f"{base}/user-env-vars/values/component/web", json={"values": {"A": "1"}})
+        no_key = client.post(env_url, json={"values": {"A": "1"}})
         unknown_component = client.post(
             f"{base}/user-env-vars/values/component/nope", json={"values": {"A": "1"}}, headers=headers
         )
-        bad_name = client.post(
-            f"{base}/user-env-vars/values/component/web", json={"values": {"with-dash": "1"}}, headers=headers
-        )
-        newline_value = client.post(
-            f"{base}/user-env-vars/values/component/web", json={"values": {"A": "two\nlines"}}, headers=headers
-        )
+        bad_name = client.post(env_url, json={"values": {"with-dash": "1"}}, headers=headers)
+        newline_value = client.post(env_url, json={"values": {"A": "two\nlines"}}, headers=headers)
         aliases_on_deployment = client.post(
             f"{base}/aliases/values/deployment/{values_project.deployment_name}/component/web",
             json={"values": {"A": "$B"}},
             headers=headers,
         )
+        name_exists = client.post(f"{env_url}?rollout=false", json={"values": {"A": "2"}}, headers=headers)
+        unknown_patch = client.patch(f"{env_url}?rollout=false", json={"values": {"ONBEKEND": "1"}}, headers=headers)
+        unknown_delete = client.delete(f"{env_url}/ONBEKEND?rollout=false", headers=headers)
 
     assert no_key.status_code == 401
     assert unknown_component.status_code == 404
@@ -219,3 +235,15 @@ def test_the_refusals_come_back_as_status_codes_not_failed_tasks(values_project,
     # No schema change: aliases live on the component only, so there is no route here --
     # a clean 404, not a 500 and not a silent write that would break the schema.
     assert aliases_on_deployment.status_code == 404
+    assert name_exists.status_code == 409, name_exists.text
+    assert name_exists.json()["detail"]["existing"] == ["A"]
+    assert "2" not in name_exists.text, "the refusal quoted the value back"
+    assert unknown_patch.status_code == 404, unknown_patch.text
+    assert unknown_patch.json()["detail"]["unknown"] == ["ONBEKEND"]
+    assert unknown_delete.status_code == 404, unknown_delete.text
+    assert unknown_delete.json()["detail"]["unknown"] == ["ONBEKEND"]
+    assert _component(forgejo, values_project.name)["user-env-vars"] == stored, (
+        "a refusal still wrote to the project file"
+    )
+
+    _call(values_project, sandbox_url, "DELETE", f"{env_path}/A?rollout=false")

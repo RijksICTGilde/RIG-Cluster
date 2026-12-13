@@ -178,7 +178,13 @@ from opi.services.catalog.publish_on_web.subdomain import (
     validate_subdomain_for_domain,
 )
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
-from opi.services.component_values import VALUES_LAYERS, ComponentValuesError, ValuesOperation
+from opi.services.component_values import (
+    VALUES_LAYERS,
+    ComponentValuesError,
+    ValueNameExistsError,
+    ValueNameUnknownError,
+    ValuesOperation,
+)
 from opi.services.component_values import decode as decode_values
 from opi.services.component_values import locate as locate_values_node
 from opi.services.component_values import validate_key as validate_values_key
@@ -4579,6 +4585,12 @@ async def _write_component_values(
     outcome = ValuesWriteOutcome()
     try:
         result = await edit_project_file(request, project_name, values_entrance(change, outcome=outcome), {})
+    except ValueNameExistsError as error:
+        # A name that is already there is a conflict with the current set, not a malformed
+        # request, so the caller can see from the code that PATCH is the way in.
+        raise HTTPException(status_code=409, detail={"detail": str(error), "existing": error.names}) from error
+    except ValueNameUnknownError as error:
+        raise HTTPException(status_code=404, detail={"detail": str(error), "unknown": error.names}) from error
     except ComponentValuesError as error:
         # Never the exception of a failed write itself: that one can carry a decrypted value.
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -4769,9 +4781,14 @@ _VALUES_PLACE = {
 
 #: What each operation promises about a name that is or is not already there.
 _VALUES_RULE = {
-    ValuesOperation.ADD: "A name that is already there fails the whole request; use PATCH to change one.",
-    ValuesOperation.PATCH: "A name that is not there fails the whole request; use POST to add one.",
-    ValuesOperation.DELETE: "A name that is not there fails the whole request.",
+    ValuesOperation.ADD: (
+        "A name that is already there fails the whole request with a 409, naming it in "
+        "`existing`; use PATCH to change one."
+    ),
+    ValuesOperation.PATCH: (
+        "A name that is not there fails the whole request with a 404, naming it in `unknown`; use POST to add one."
+    ),
+    ValuesOperation.DELETE: ("A name that is not there fails the whole request with a 404, naming it in `unknown`."),
     ValuesOperation.CLEAR: "Removes every value at this layer. Nothing stored is still a success.",
 }
 
@@ -4811,6 +4828,33 @@ def _values_description(service_name: str, layer: ConfigLayer, operation: Values
 #: OpenAPI responses shared by every values route.
 _VALUES_RESPONSES: dict[int | str, dict[str, Any]] = {
     202: {"model": ServiceValuesWrittenResponse, "description": "Written; the rollout is queued"},
+}
+
+_VALUES_EXISTS_RESPONSE: dict[int | str, dict[str, Any]] = {
+    409: {
+        "description": "A name is already there; `detail.existing` names them",
+        "content": {
+            "application/json": {"example": {"detail": {"detail": "Bestaat al: TOKEN.", "existing": ["TOKEN"]}}}
+        },
+    }
+}
+_VALUES_UNKNOWN_RESPONSE: dict[int | str, dict[str, Any]] = {
+    404: {
+        "description": "A name is not there; `detail.unknown` names them",
+        "content": {
+            "application/json": {
+                "example": {"detail": {"detail": "Onbekende naam/namen: TOKEN.", "unknown": ["TOKEN"]}}
+            }
+        },
+    }
+}
+
+#: What a refusal on a name looks like, per operation: only ADD can meet one that is
+#: already there, and only PATCH and DELETE one that is not.
+_VALUES_NAME_RESPONSES: dict[ValuesOperation, dict[int | str, dict[str, Any]]] = {
+    ValuesOperation.ADD: _VALUES_EXISTS_RESPONSE,
+    ValuesOperation.PATCH: _VALUES_UNKNOWN_RESPONSE,
+    ValuesOperation.DELETE: _VALUES_UNKNOWN_RESPONSE,
 }
 
 
@@ -4857,7 +4901,7 @@ def _register_service_values_routes(router: APIRouter) -> None:
                     methods=[method],
                     tags=[service_name],
                     status_code=202,
-                    responses=_VALUES_RESPONSES,
+                    responses=_VALUES_RESPONSES | _VALUES_NAME_RESPONSES.get(operation, {}),
                     summary=summary,
                     description=_values_description(service_name, layer, operation),
                 )

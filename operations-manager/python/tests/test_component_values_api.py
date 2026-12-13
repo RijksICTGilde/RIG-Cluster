@@ -213,7 +213,8 @@ class TestWhatGetsWritten:
     def test_deleting_a_name_that_is_not_there_is_refused(self, client, written) -> None:
         response = client.delete(f"{ENV_COMPONENT}/DATABASE_TIMEOUT", headers=HEADERS)
 
-        assert response.status_code == 422, response.text
+        assert response.status_code == 404, response.text
+        assert response.json()["detail"]["unknown"] == ["DATABASE_TIMEOUT"]
         written.assert_not_awaited()
 
     def test_clearing_an_empty_set_changes_nothing(self, client, written) -> None:
@@ -244,7 +245,7 @@ class TestRollout:
         """The task is still there, carrying the flag that counts it as pending."""
         response = client.request(method.upper(), url, headers=HEADERS, params={"rollout": "false"}, json=body)
 
-        assert response.status_code in (202, 422), response.text
+        assert response.status_code in (202, 404), response.text
         if response.status_code == 202:
             assert created_task.call_args.kwargs["payload"]["rollout"] is False
 
@@ -286,6 +287,52 @@ class TestNotFound:
 
         assert response.status_code == 404
         created_task.assert_not_called()
+
+
+class TestARefusalOnANameHasItsOwnStatus:
+    """The status code says which operation to use, so no client parses the Dutch message."""
+
+    def test_adding_a_name_that_is_already_there_is_a_409(self, client, seed, written, created_task) -> None:
+        seed["on"] = True
+
+        response = client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"A": "2"}})
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"]["existing"] == ["A"]
+        written.assert_not_awaited()
+        created_task.assert_not_called()
+
+    def test_patching_a_name_that_is_not_there_is_a_404(self, client, written, created_task) -> None:
+        response = client.patch(ENV_COMPONENT, headers=HEADERS, json={"values": {"ONBEKEND": "1"}})
+
+        assert response.status_code == 404, response.text
+        assert response.json()["detail"]["unknown"] == ["ONBEKEND"]
+        written.assert_not_awaited()
+        created_task.assert_not_called()
+
+    def test_deleting_one_name_that_is_not_there_is_a_404(self, client, written, created_task) -> None:
+        response = client.delete(f"{ENV_COMPONENT}/ONBEKEND", headers=HEADERS)
+
+        assert response.status_code == 404, response.text
+        assert response.json()["detail"]["unknown"] == ["ONBEKEND"]
+        written.assert_not_awaited()
+        created_task.assert_not_called()
+
+    def test_a_name_that_cannot_be_an_env_var_stays_a_422(self, client, written, created_task) -> None:
+        # The invalid input against which the two above are not invalid input at all.
+        response = client.post(ENV_COMPONENT, headers=HEADERS, json={"values": {"with-dash": "1"}})
+
+        assert response.status_code == 422, response.text
+        written.assert_not_awaited()
+        created_task.assert_not_called()
+
+    def test_the_two_codes_are_in_the_spec(self, client) -> None:
+        paths = client.app.openapi()["paths"]
+
+        assert "409" in paths[ENV_COMPONENT_TEMPLATE]["post"]["responses"]
+        assert "404" in paths[ENV_COMPONENT_TEMPLATE]["patch"]["responses"]
+        assert "404" in paths[f"{ENV_COMPONENT_TEMPLATE}/{{value_key}}"]["delete"]["responses"]
+        assert "409" in paths[ENV_COMPONENT_TEMPLATE]["post"]["description"]
 
 
 class TestInvalidPayloads:
