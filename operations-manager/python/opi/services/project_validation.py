@@ -25,6 +25,7 @@ from opi.services.approvals import collect_approval_items, collect_approved_valu
 from opi.services.catalog.approval import ApprovalStatus
 from opi.services.catalog.base import ConfigLayer, Service
 from opi.services.catalog.config_settings import SettingError, check_setting_changes, check_settings
+from opi.services.catalog.publish_on_web.collisions import hostname_collision_refusal
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.shared.storage import STORED_CONTEXT_KEY
 from opi.services.clone_validation import composite_name_collision, other_project_deployments
@@ -1060,6 +1061,13 @@ async def validate_project_structure(
             refusal = composite_name_collision(project_name, dep_name, others)
             if refusal:
                 raise ProjectIntegrityError(refusal)
+
+    # One hostname belongs to one deployment of this project. Here rather than in
+    # DomainConfigEnforcer, which runs without ``previous`` and would refuse an existing
+    # collision as well.
+    hostname_refusal = hostname_collision_refusal(project_data, previous, ProjectFileHandler())
+    if hostname_refusal:
+        raise ProjectIntegrityError(f"Project '{project_name}': {hostname_refusal}")
 
     # A service is only usable where the cluster can deliver it. Here rather than at the
     # form field because a project reaches this point from the wizard, the API and a

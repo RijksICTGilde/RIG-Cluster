@@ -84,7 +84,24 @@ curl -X POST "https://operations-manager/api/v2/projects/my-project/:upsert-depl
 
 - `201` - deployment was created
 - `200` - deployment was updated
+- `422` - the deployment could not be saved; the body holds `{"errors": [...]}`
 - Response includes deployment URLs and processing status
+
+#### 422: het webadres is al van een andere deployment
+
+Twee deployments van een project kunnen geen hostnaam delen. Een upsert die een deployment
+op het webadres van een andere deployment zet, wordt geweigerd:
+
+```json
+{
+  "errors": [
+    "Project 'demo': Deployment 'b' krijgt het webadres 'proef.mijn-app.nl', en dat heeft deployment 'a' van dit project al. Twee deployments kunnen geen webadres delen: kies een domeinvorm met de deploymentnaam erin, of een ander subdomein."
+  ]
+}
+```
+
+Een preview-deployment per PR gebruikt daarom een vorm met de deploymentnaam erin, zoals
+`deployment-subdomain`. Zie `features/domain-format.md`.
 
 ## Examples
 
