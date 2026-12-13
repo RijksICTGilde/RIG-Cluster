@@ -31,7 +31,7 @@ from opi.connectors.git_repo import (
 )
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.actor import get_actor
-from opi.core.cluster_config import get_database_server, is_reserved_project_name
+from opi.core.cluster_config import get_database_server
 from opi.core.config import settings
 from opi.core.metrics import (
     PHASE_GENERATE,
@@ -89,10 +89,7 @@ from opi.services.project_key_secret import ProjectKeySecretHandler
 from opi.services.project_reconciliation_service import record_reconciliation
 from opi.services.project_schema import ProjectIntegrityError, validate_project_schema
 from opi.services.project_store import MutationResult, get_project_store
-from opi.services.project_utils import (
-    RESERVED_PROJECT_NAME_MESSAGE,
-    resolve_deployment_filter,
-)
+from opi.services.project_utils import resolve_deployment_filter
 from opi.services.project_validation import validate_project_structure
 from opi.services.registry import (
     provisioning_services,
@@ -113,6 +110,7 @@ from opi.utils.naming import (
     generate_project_manifest_folder_path,
     get_infrastructure_namespace,
 )
+from opi.utils.project_names import invalid_new_project_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -1173,10 +1171,10 @@ class ProjectManager:
 
             # A project file that turns up here for the first time is a create, even when
             # it was committed straight to zad-projects.
-            if analysis["previous_yaml"] is None and is_reserved_project_name(str(current_yaml.get("name", ""))):
-                raise ProjectIntegrityError(
-                    RESERVED_PROJECT_NAME_MESSAGE.format(name=current_yaml.get("name", "(onbekend)"))
-                )
+            if analysis["previous_yaml"] is None:
+                refusal = invalid_new_project_name(str(current_yaml.get("name", "")))
+                if refusal is not None:
+                    raise ProjectIntegrityError(refusal)
         except Exception as e:
             self._end_step(validate_step, str(e))
             raise

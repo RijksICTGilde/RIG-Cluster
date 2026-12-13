@@ -421,14 +421,6 @@ def project_level_deployment(deployments: list[dict[str, Any]]) -> dict[str, Any
     return min(on_cluster, key=lambda d: str(d["name"]))
 
 
-#: The message for a reserved project name, so the wizard, the API and git all give the
-#: same sentence. See is_reserved_project_name in opi.core.cluster_config.
-RESERVED_PROJECT_NAME_MESSAGE = (
-    "Projectnaam '{name}' is niet beschikbaar: de namespace van dit project zou samenvallen "
-    "met een namespace van het platform zelf. Kies een andere naam."
-)
-
-
 # should_encrypt_user_env_var function removed - all user env vars are now always encrypted
 
 

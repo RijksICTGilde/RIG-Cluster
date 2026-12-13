@@ -11,7 +11,6 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opi.core.actor import get_actor
-from opi.core.cluster_config import is_reserved_project_name
 from opi.services.oom_watcher import reset_oom_tune_attempts
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_errors import platform_failure_fields
@@ -41,8 +40,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
     from opi.manager.project_manager import ProjectManager
     from opi.runtime.tasks.simple_background import _monitor_argocd_and_deployment
     from opi.services.project_store import ConflictError, ProjectExistsError, get_project_store
-    from opi.services.project_utils import RESERVED_PROJECT_NAME_MESSAGE, generate_self_service_project_yaml
-    from opi.utils.project_names import validate_project_name
+    from opi.services.project_utils import generate_self_service_project_yaml
+    from opi.utils.project_names import invalid_new_project_name, validate_project_name
 
     start_time = time.time()
     project_name: str = payload["project_name"]
@@ -71,8 +70,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
             "error_type": "invalid_project_name",
         }
 
-    if payload.get("is_new_project", False) and is_reserved_project_name(project_name):
-        error_msg = RESERVED_PROJECT_NAME_MESSAGE.format(name=project_name)
+    error_msg = invalid_new_project_name(project_name) if payload.get("is_new_project", False) else None
+    if error_msg is not None:
         progress.fail_task(validate_task, error_msg)
         progress.fail_project(error_msg)
         return {

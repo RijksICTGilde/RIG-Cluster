@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 
-from opi.core.cluster_config import CLUSTER_CONFIG, is_reserved_project_name
+from opi.core.cluster_config import CLUSTER_CONFIG
 from opi.core.config import settings
 from opi.forms.editables.enforcers import DomainConfigEnforcer, FieldWarning
 from opi.services import ServiceAdapter
@@ -34,7 +34,6 @@ from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
 from opi.services.project_schema import ProjectIntegrityError, age_pattern_violations
 from opi.services.project_utils import (
-    RESERVED_PROJECT_NAME_MESSAGE,
     ComponentValidationError,
     validate_root_component,
 )
@@ -58,6 +57,7 @@ from opi.utils.naming import (
     registry_tag_owner,
     split_image_reference,
 )
+from opi.utils.project_names import invalid_new_project_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -956,8 +956,10 @@ async def validate_project_structure(
 
     # Only on a create (no previous version): an existing project has to stay saveable, even
     # when its name would be refused today.
-    if previous is None and is_reserved_project_name(str(project_name)):
-        raise ProjectIntegrityError(RESERVED_PROJECT_NAME_MESSAGE.format(name=project_name))
+    if previous is None:
+        refusal = invalid_new_project_name(str(project_name))
+        if refusal is not None:
+            raise ProjectIntegrityError(refusal)
 
     seen_components: set[str] = set()
     for comp in components:

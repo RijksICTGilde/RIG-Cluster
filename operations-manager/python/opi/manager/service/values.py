@@ -12,11 +12,10 @@ import logging
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from opi.manager.service.configure import INVALID_PROJECT_NAME
 from opi.manager.service.errors import InvalidProjectNameError, error_from_result
 from opi.manager.service.rollout import RolloutRequest, roll_out
 from opi.services.tasks import progress_steps as steps
-from opi.utils.project_names import validate_project_name
+from opi.utils.project_names import INVALID_PROJECT_NAME, validate_project_name
 
 if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager

@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from opi.manager.service.configure import (
-    INVALID_PROJECT_NAME,
     ConfigOperation,
     ServiceConfigChange,
     configure_service,
@@ -24,6 +23,7 @@ from opi.manager.service.errors import (
     ServiceChangeError,
 )
 from opi.services.tasks.task_rollout import SKIPPED_REASON
+from opi.utils.project_names import INVALID_PROJECT_NAME
 
 pytestmark = pytest.mark.asyncio
 

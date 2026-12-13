@@ -14,7 +14,6 @@ from opi.api.validation import (
     validate_api_payload,
 )
 from opi.core.authz.actions import Action, action
-from opi.core.cluster_config import is_reserved_project_name
 from opi.core.config import settings
 from opi.core.metrics import register_metric_source
 from opi.http.auth.endpoint_util import (
@@ -28,10 +27,7 @@ from opi.http.task_helpers import (
     task_actor,
 )
 from opi.manager.clone import CLONE_SOURCE_INCOMPLETE
-from opi.manager.project.deployment_upsert import (
-    INVALID_PROJECT_NAME,
-    invalid_deployment_name,
-)
+from opi.manager.project.deployment_upsert import invalid_deployment_name
 from opi.manager.project_manager import ProjectManager
 from opi.services.catalog.base import CHOICES_PROVIDER_KEY
 from opi.services.catalog.image_registries.config_model import (
@@ -49,11 +45,12 @@ from opi.services.clone_validation import validate_clone_readiness
 from opi.services.persistence.subdomain_registry import create_subdomain_connector
 from opi.services.project_environment import Omgeving
 from opi.services.project_store import get_project_store
-from opi.services.project_utils import RESERVED_PROJECT_NAME_MESSAGE, generate_self_service_project_yaml
+from opi.services.project_utils import generate_self_service_project_yaml
 from opi.services.project_validation import validate_component_references
 from opi.utils.age import encrypt_age_content
 from opi.utils.egress_guard import has_direct_clone_source
-from opi.utils.project_names import validate_project_name
+from opi.utils.patterns import PROJECT_NAME_MAX_LENGTH
+from opi.utils.project_names import INVALID_PROJECT_NAME, invalid_new_project_name, validate_project_name
 from opi.utils.yaml_util import load_yaml_from_string
 
 logger = logging.getLogger(__name__)
@@ -675,7 +672,7 @@ class AddServiceRequest(BaseModel):
 
 
 class SelfServiceProjectRequest(BaseModel):
-    project_name: str = Field(..., max_length=63)  # Generated technical name (short, compliant)
+    project_name: str = Field(..., max_length=PROJECT_NAME_MAX_LENGTH)  # Generated technical name
     display_name: str = Field(..., max_length=128)  # User-friendly name from form (maps to name="display-name")
     project_description: str | None = Field(None, max_length=1024)  # Maps to name="project-description"
     cluster: str = Field(..., max_length=63)  # Maps to name="cluster"
@@ -952,16 +949,9 @@ async def create_self_service_project(
     try:
         logger.info(f"Creating self-service project: {project_data.project_name}")
 
-        if not validate_project_name(project_data.project_name):
-            raise HTTPException(
-                status_code=400,
-                detail="Project name must start with lowercase letter, then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters",
-            )
-        if is_reserved_project_name(project_data.project_name):
-            raise HTTPException(
-                status_code=400,
-                detail=RESERVED_PROJECT_NAME_MESSAGE.format(name=project_data.project_name),
-            )
+        refusal = invalid_new_project_name(project_data.project_name)
+        if refusal is not None:
+            raise HTTPException(status_code=400, detail=refusal)
 
         if project_data.domain_format:
             await validate_api_payload(
