@@ -13,7 +13,7 @@
 - **Docs follow the code.** When you remove, rename or move a function, class or file, `git grep` its name in `features/`, `docs/` and `architecture/` and update every reference to what it is now. A changed behaviour gets the same treatment in the feature document that describes it. History in a post-mortem or an ADR stays as written.
 - Python imports must always be at the top of the file, never inline or local. Use `ruff check --select I --fix` to sort and organize imports, then `ruff format .` to format.
 - **Build fast, test locally.** Run the tests for what you changed, never the whole suite. `task test-changed` picks them for you (on the names in the changed files); naming them yourself with `uv run pytest tests/<file> -x -q --tb=short` is just as good. The layers and when each one runs are in `docs/development/toetsen.md`:
-  - **you** run `task test-changed`, and `task test` (the fast layer, a few minutes) when your change is broad;
+  - **you** run `task test-changed`; not `task test` (the fast layer), which runs once per task, at the merge;
   - **the broad layer** (`task test-wide`, a real database and real binaries) and **the live groups** run once per task, in the phase before the merge, not in every round;
   - the browser suite and the sandbox suite run where a task touches the portal.
 
