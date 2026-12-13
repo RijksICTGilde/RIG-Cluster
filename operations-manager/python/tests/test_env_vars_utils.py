@@ -8,6 +8,7 @@ from opi.utils.env_vars import (
     substitute_variables,
     validate_and_parse_env_vars,
 )
+from opi.utils.yaml_util import load_yaml_from_string
 from ruamel.yaml.comments import CommentedMap
 
 
@@ -145,10 +146,10 @@ class TestValidateAndParseEnvVars:
         result = validate_and_parse_env_vars(text)
         assert result == {"DEBUG": "true", "VERBOSE": "false"}
 
-    def test_yaml_with_none_value(self):
+    def test_yaml_with_the_word_null_as_value(self):
         text = "OPTIONAL_VAR: null"
         result = validate_and_parse_env_vars(text)
-        assert result == {"OPTIONAL_VAR": ""}
+        assert result == {"OPTIONAL_VAR": "null"}
 
     def test_yaml_with_none_no_value(self):
         # "OPTIONAL_VAR:" alone is not detected as YAML (regex requires value after colon),
@@ -235,35 +236,63 @@ class TestValidateAndParseEnvVars:
             validate_and_parse_env_vars(cm)
 
 
-class TestYamlEnvVarValuesKeepTheirParsedForm:
-    """Known gap, pinned on purpose: an unquoted value is parsed as YAML 1.2 and then
-    stringified, so the text the author typed is not always the text the container gets.
-    Quoting the value is the way out today."""
+#: Every value shape that YAML 1.2 would otherwise resolve to something else, as written.
+AS_WRITTEN_VALUES = [
+    "0123",
+    "010",
+    "007",
+    "0o17",
+    "0x1F",
+    "1.10",
+    "1e3",
+    "1_000",
+    ".inf",
+    "true",
+    "True",
+    "~",
+    "null",
+    "2026-01-01",
+    "yes",
+    "on",
+]
 
-    @pytest.mark.parametrize(
-        ("text", "value"),
-        [
-            ("A: 0123", "123"),
-            ("A: 010", "10"),
-            ("A: 0o17", "15"),
-            ("A: 0x1F", "31"),
-            ("A: 1.10", "1.1"),
-            ("A: 1e3", "1000.0"),
-            ("A: true", "true"),
-            ("A: yes", "yes"),
-            ("A: on", "on"),
-        ],
-    )
-    def test_an_unquoted_value_comes_back_as_its_parsed_form(self, text, value):
-        assert validate_and_parse_env_vars(text) == {"A": value}
 
-    @pytest.mark.parametrize("text", ["A: '0123'", 'A: "0123"', "A: '1.10'"])
-    def test_a_quoted_value_survives_verbatim(self, text):
-        assert validate_and_parse_env_vars(text)["A"] in ("0123", "1.10")
+class TestYamlEnvVarValuesStayAsWritten:
+    """A value in YAML text reaches the container as the text the author typed."""
 
-    def test_a_date_is_rejected_instead_of_stringified(self):
-        with pytest.raises(ValueError, match="unsupported value type date"):
-            validate_and_parse_env_vars("A: 2026-11-09")
+    @pytest.mark.parametrize("value", AS_WRITTEN_VALUES)
+    def test_an_unquoted_value_stays_as_written(self, value):
+        assert validate_and_parse_env_vars(f"A: {value}") == {"A": value}
+
+    @pytest.mark.parametrize("value", AS_WRITTEN_VALUES)
+    def test_both_input_shapes_give_the_same_value(self, value):
+        assert validate_and_parse_env_vars(f"A: {value}\nB: x") == validate_and_parse_env_vars(f"A={value}\nB=x")
+
+    @pytest.mark.parametrize("text", ["A: '0123'", 'A: "0123"'])
+    def test_a_quoted_value_loses_its_quotes(self, text):
+        assert validate_and_parse_env_vars(text) == {"A": "0123"}
+
+    def test_an_empty_value_is_an_empty_string(self):
+        assert validate_and_parse_env_vars("A:") == {"A": ""}
+
+    @pytest.mark.parametrize("text", ["A:\n  B: 1", "A:\n  - one"])
+    def test_a_mapping_or_a_list_as_a_value_is_rejected(self, text):
+        with pytest.raises(ValueError, match="unsupported value type"):
+            validate_and_parse_env_vars(text)
+
+    def test_the_rejection_does_not_name_the_value(self):
+        with pytest.raises(ValueError, match="unsupported value type") as excinfo:
+            validate_and_parse_env_vars("A:\n  B: secret")
+        assert "secret" not in str(excinfo.value)
+
+
+class TestLegacyMappingValuesKeepTheirParsedForm:
+    """A hand-written ``user-env-vars`` mapping in a project file is read by the
+    project-file loader, so an unquoted number there still needs quoting."""
+
+    def test_a_number_in_a_mapping_arrives_as_a_number(self):
+        mapping = load_yaml_from_string("A: 010\nB: '010'\n")
+        assert validate_and_parse_env_vars(mapping) == {"A": 10, "B": "010"}
 
 
 class TestExtractVariableReferences:

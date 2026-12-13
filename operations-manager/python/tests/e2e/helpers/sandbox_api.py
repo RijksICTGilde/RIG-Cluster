@@ -257,6 +257,7 @@ def add_component(
     component_name: str,
     image: str,
     deployment_names: list[str],
+    env_vars: str | None = None,
     verify_ssl: bool = True,
     timeout: float = 180.0,
 ) -> dict:
@@ -267,11 +268,13 @@ def add_component(
     """
     base = base_url.rstrip("/")
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
-    body = {
+    body: dict = {
         "name": component_name,
         "image": image,
         "deployment_names": deployment_names,
     }
+    if env_vars is not None:
+        body["env_vars"] = env_vars
     with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
         response = client.post(
             f"{base}/api/v2/projects/{project_name}/components",

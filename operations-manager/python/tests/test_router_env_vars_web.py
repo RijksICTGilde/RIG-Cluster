@@ -476,6 +476,16 @@ async def test_saving_asks_the_shared_use_case_to_replace_the_whole_set() -> Non
     assert change.deployment_name is None
 
 
+async def test_yaml_input_keeps_every_value_as_written() -> None:
+    """RC-603: a value in YAML text is stored as the text the author typed."""
+    entrance = MagicMock()
+    rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))
+    with _access_patch(), _save_patches(_engine(), rollout_task, entrance):
+        await _opslaan(_request({"vars": "PORT: 010\nFLAG: True\nSTAMP: 2026-01-01"}), "web")
+
+    assert entrance.call_args.args[0].values == {"PORT": "010", "FLAG": "True", "STAMP": "2026-01-01"}
+
+
 async def test_saving_rolls_out_only_the_deployments_using_the_component() -> None:
     """The task gets the scope the engine read off the difference (RC-481, S4; RC-530, B7)."""
     rollout_task = AsyncMock(return_value=SimpleNamespace(ok=True))

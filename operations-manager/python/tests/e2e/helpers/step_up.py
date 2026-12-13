@@ -15,9 +15,10 @@ from urllib.parse import urlparse
 
 from tests.e2e.conftest import E2E_SECRET_KEY, SANDBOX_ACTIE_BUDGET_MS, SANDBOX_TEST_USER
 from tests.e2e.helpers import sandbox_api
+from tests.e2e.helpers.tabs import open_tab
 
 if TYPE_CHECKING:
-    from playwright.sync_api import Browser, BrowserContext
+    from playwright.sync_api import Browser, BrowserContext, Page
 
 
 def fresh_step_up_session() -> str:
@@ -46,3 +47,28 @@ def context_with_fresh_step_up(browser: Browser, sandbox_url: str) -> BrowserCon
         [{"name": "session", "value": fresh_step_up_session(), "domain": parsed.hostname or "localhost", "path": "/"}]
     )
     return context
+
+
+def fill_env_vars_window(page: Page, sandbox_url: str, project_name: str, component: str, text: str) -> None:
+    """Open the step-up window of ``component`` and save ``text`` as the whole set.
+
+    The page must come from a context carrying a fresh step-up
+    (``context_with_fresh_step_up``), or the OTP dialog gets in the way.
+    """
+    page.goto(f"{sandbox_url}/projects/{project_name}/componenten")
+    page.wait_for_load_state("networkidle")
+    open_tab(page, "componenten")
+    button = (
+        page.locator(".component-card")
+        .filter(has=page.get_by_text(component, exact=True))
+        .first.locator("nldd-button:has-text('Omgevingsvariabelen bewerken')")
+    )
+    button.wait_for(state="visible")
+    button.click()
+    editor = page.locator("#edit-section-inner .kv-editor .cm-content")
+    editor.wait_for(state="visible")
+    editor.click()
+    page.keyboard.press("ControlOrMeta+a")
+    if text:
+        page.keyboard.type(text)
+    page.locator("#edit-section-inner button:has-text('Opslaan')").first.click()

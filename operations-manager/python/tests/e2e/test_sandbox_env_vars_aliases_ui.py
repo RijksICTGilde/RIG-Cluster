@@ -36,7 +36,7 @@ from playwright.sync_api import Error as PlaywrightError
 from tests.e2e.helpers import sandbox_api
 from tests.e2e.helpers.edit_modal import EditModalHelper
 from tests.e2e.helpers.lifecycle import RUNNABLE_IMAGE, naam_en_sleutel_na_de_wizard
-from tests.e2e.helpers.step_up import context_with_fresh_step_up
+from tests.e2e.helpers.step_up import context_with_fresh_step_up, fill_env_vars_window
 from tests.e2e.helpers.wizard import WizardHelper, veldbesturing
 
 if TYPE_CHECKING:
@@ -143,33 +143,6 @@ def _wait_for(check, timeout_s: float = 120):
     return value
 
 
-def _open_window_and_fill(page: Page, sandbox_url: str, project_name: str, tekst: str) -> None:
-    """Open het step-up-venster van component `web` en sla de tekst op.
-
-    De browsercontext draagt een verse step-up-stempel (zie context_with_fresh_step_up),
-    dus de dialoog komt niet ertussen; die is lokale e2e-werk in test_env_vars_venster.py.
-    """
-    from tests.e2e.helpers.tabs import open_tab
-
-    page.goto(f"{sandbox_url}/projects/{project_name}/componenten")
-    page.wait_for_load_state("networkidle")
-    open_tab(page, "componenten")
-    knop = (
-        page.locator(".component-card")
-        .filter(has=page.get_by_text("web", exact=True))
-        .first.locator("nldd-button:has-text('Omgevingsvariabelen bewerken')")
-    )
-    knop.wait_for(state="visible")
-    knop.click()
-    editor = page.locator("#edit-section-inner .kv-editor .cm-content")
-    editor.wait_for(state="visible")
-    editor.click()
-    page.keyboard.press("ControlOrMeta+a")
-    if tekst:
-        page.keyboard.type(tekst)
-    page.locator("#edit-section-inner button:has-text('Opslaan')").first.click()
-
-
 def test_component_aliases_save_through_the_ui(
     envali_project: str, sandbox_url: str, sandbox_page: Page, forgejo: ForgejoClient, capture
 ) -> None:
@@ -219,7 +192,7 @@ def test_component_env_vars_through_the_step_up_window(
     context = context_with_fresh_step_up(browser, sandbox_url)
     page = context.new_page()
     try:
-        _open_window_and_fill(page, sandbox_url, envali_project, "E2E_TOKEN=rc388-secret-value")
+        fill_env_vars_window(page, sandbox_url, envali_project, "web", "E2E_TOKEN=rc388-secret-value")
         capture(page, "component-env-vars-venster")
     finally:
         page.close()
@@ -245,7 +218,7 @@ def test_deployment_component_env_vars_override_through_the_step_up_window(
         context = context_with_fresh_step_up(browser, sandbox_url)
         page = context.new_page()
         try:
-            _open_window_and_fill(page, sandbox_url, envali_project, "E2E_TOKEN=rc388-secret-value")
+            fill_env_vars_window(page, sandbox_url, envali_project, "web", "E2E_TOKEN=rc388-secret-value")
         finally:
             page.close()
             context.close()
