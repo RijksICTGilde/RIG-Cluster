@@ -276,6 +276,20 @@ async def test_the_managed_copy_reads_and_writes_against_forgejo(
     assert await copy.path_unchanged_since(before, "prd/beta", after) is False
 
 
+async def test_is_ancestor_fetches_a_commit_pushed_outside_opi(
+    repo_url: str, api: ForgejoApi, credentials: GitCredentials
+) -> None:
+    """RC-584: another writer's push is a descendant our local copy does not know yet."""
+    copy: GitRepo = get_git_repo(repo_url, "main")
+    ours = await copy.tip(credentials)
+
+    later = api.write_file(REPO, PROJECT_FILE, "name: alfa\nversion: 6\n", message="buiten OPI om")
+
+    assert await copy.is_ancestor(ours, ours, credentials)
+    assert await copy.is_ancestor(ours, later, credentials), "de fetch moest de nieuwe commit van Forgejo binnenhalen"
+    assert not await copy.is_ancestor(later, ours, credentials)
+
+
 async def test_materialize_writes_only_the_paths_of_the_scope(
     repo_url: str, api: ForgejoApi, credentials: GitCredentials, tmp_path: Path
 ) -> None:

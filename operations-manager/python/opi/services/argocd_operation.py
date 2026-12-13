@@ -77,6 +77,29 @@ def read_sync_operation(application: dict[str, Any] | None) -> SyncOperation:
     )
 
 
+def compared_revisions(sync: dict[str, Any]) -> list[str]:
+    """The revisions an Application compared, from `status.sync`.
+
+    A multi-source Application (`spec.sources`, which `user-applications` is in all three
+    overlays) reports them in `revisions`, one per source, and leaves `revision` empty.
+    """
+    return [revision for revision in [*(sync.get("revisions") or []), sync.get("revision")] if revision]
+
+
+def deployment_resource_synced(application: dict[str, Any], name: str) -> bool:
+    """Whether `status.resources` reports the Deployment ``name`` as Synced.
+
+    That is the comparison against the revision the Application compared, so it says the
+    live spec equals what we pushed. An Application without resources, or without this
+    Deployment among them, has not applied it yet.
+    """
+    resources = ((application.get("status") or {}).get("resources")) or []
+    return any(
+        resource.get("kind") == "Deployment" and resource.get("name") == name and resource.get("status") == "Synced"
+        for resource in resources
+    )
+
+
 def describe_sync_waiting(application: dict[str, Any], *, fresh: bool) -> str | None:
     """What ArgoCD itself is still busy with, in plain words, or ``None`` once the sync is done.
 

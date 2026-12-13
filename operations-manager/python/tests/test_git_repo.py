@@ -1406,6 +1406,35 @@ async def test_warm_platform_repos_survives_an_undecryptable_password(
     assert os.path.isdir(_repo(remote).path), "the second repo was still warmed up"
 
 
+@pytest.mark.asyncio
+async def test_is_ancestor_accepts_a_later_commit(remote: Path, tmp_path: Path) -> None:
+    """A commit from another writer after ours still carries our commit (RC-584)."""
+    repo = _repo(remote)
+    ours = await repo.tip(ANON)
+
+    clone = tmp_path / "andere-schrijver"
+    _git(tmp_path, "clone", "-q", str(remote), str(clone))
+    (clone / "prd" / "beta" / "later.yaml").write_text("x\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "beta van een andere taak")
+    _git(clone, "push", "-q", "origin", "main")
+    later = _git(clone, "rev-parse", "HEAD")
+
+    assert await repo.is_ancestor(ours, ours, ANON), "equality needs no git"
+    assert await repo.is_ancestor(ours, later, ANON), "the fetch had to bring the later commit in"
+    assert not await repo.is_ancestor(later, ours, ANON), "our commit does not carry a later one"
+
+
+@pytest.mark.asyncio
+async def test_is_ancestor_says_no_for_a_commit_nobody_has(remote: Path) -> None:
+    """A revision the remote does not have either cannot be judged, so it is not accepted."""
+    repo = _repo(remote)
+    ours = await repo.tip(ANON)
+
+    assert not await repo.is_ancestor(ours, "0" * 40, ANON)
+    assert not await repo.is_ancestor("", ours, ANON)
+
+
 # ---------------------------------------------------------------------------
 # Many writers on one repo (RC-579)
 # ---------------------------------------------------------------------------

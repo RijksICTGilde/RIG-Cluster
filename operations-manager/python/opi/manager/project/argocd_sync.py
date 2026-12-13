@@ -26,7 +26,11 @@ from opi.manager.argo_manager import (
     UMBRELLA_REFRESH_MAX_ATTEMPTS,
     UMBRELLA_REFRESH_MIN_INTERVAL_SECONDS,
 )
-from opi.services.argocd_operation import STUCK_OPERATION_THRESHOLD_SECONDS, terminate_stuck_operation
+from opi.services.argocd_operation import (
+    STUCK_OPERATION_THRESHOLD_SECONDS,
+    compared_revisions,
+    terminate_stuck_operation,
+)
 from opi.services.tasks import progress_steps as steps
 from opi.utils.naming import generate_argocd_application_name
 
@@ -63,15 +67,6 @@ class ArgoSyncAccess(Protocol):
     def _begin_step(self, name: str, subject: str | None = None) -> str | None: ...
 
     def _end_step(self, step_id: str | None, error: str | None = None) -> None: ...
-
-
-def compared_revisions(sync: dict[str, Any]) -> list[str]:
-    """The revisions an Application compared, from `status.sync`.
-
-    A multi-source Application (`spec.sources`, which `user-applications` is in all three
-    overlays) reports them in `revisions`, one per source, and leaves `revision` empty.
-    """
-    return [revision for revision in [*(sync.get("revisions") or []), sync.get("revision")] if revision]
 
 
 class ArgoCDSync:

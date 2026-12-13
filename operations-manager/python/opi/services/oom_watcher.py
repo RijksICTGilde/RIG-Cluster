@@ -37,12 +37,13 @@ import contextlib
 import json
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from opi.connectors.kubectl import KubectlConnectionError, KubectlConnector, KubectlExecutionError
 from opi.connectors.prometheus import get_metrics_connector
 from opi.core.cluster_config import get_namespace_prefix, get_prefixed_namespace
 from opi.core.config import settings
+from opi.services.argocd_operation import deployment_resource_synced
 from opi.services.catalog.base import (
     APPLICATION_CONTAINER_NAME,
     SERVICE_ROLE_LABEL_KEY,
@@ -228,6 +229,9 @@ class PodHealthResult:
     image_pull_image: str | None = None  # the image reference that could not be pulled
     crash_loop_detected: bool = False
     crash_loop_message: str | None = None
+    # The Deployment controller has not processed the spec that is in the cluster yet, so the
+    # current ReplicaSet is still the previous one. No pod was judged; nothing is reported.
+    generation_pending: bool = False
 
 
 @dataclass
@@ -340,6 +344,31 @@ async def _get_current_pod_template_hash(kubectl: KubectlConnector, namespace: s
     return best_hash
 
 
+async def _deployment_generation_applied(kubectl: KubectlConnector, namespace: str, unique_name: str) -> bool | None:
+    """Whether the Deployment controller processed the spec that is in the cluster now.
+
+    None when the Deployment cannot be read or reports no generations; the caller then
+    judges the pods as it did before.
+    """
+    try:
+        args = ["get", "deployment", unique_name, "-n", namespace, "-o", "json"]
+        stdout, stderr, code = await kubectl.run_command(args)
+        if code != 0:
+            logger.warning("Failed to read deployment %s/%s: %s", namespace, unique_name, stderr)
+            return None
+        deployment = json.loads(stdout)
+    except (KubectlConnectionError, KubectlExecutionError, json.JSONDecodeError) as e:
+        logger.warning("Error reading deployment %s/%s: %s", namespace, unique_name, e)
+        return None
+
+    generation = deployment.get("metadata", {}).get("generation")
+    observed = deployment.get("status", {}).get("observedGeneration")
+    if not isinstance(generation, int) or not isinstance(observed, int):
+        logger.warning("Deployment %s/%s reports no generations; judging its pods anyway", namespace, unique_name)
+        return None
+    return observed >= generation
+
+
 async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
     """
     Detect OOM, ImagePullBackOff, and CrashLoopBackOff for one component.
@@ -347,7 +376,9 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
     Runs ``kubectl get pods -o json`` and inspects each container's state for
     all three failure types. Only pods of the Deployment's current generation
     are evaluated (see ``_get_current_pod_template_hash``); pods of a replaced
-    ReplicaSet report a problem that no longer exists.
+    ReplicaSet report a problem that no longer exists. While the controller has not
+    processed the Deployment's current spec, no pod is judged and the result says so in
+    ``generation_pending``.
 
     Failure types:
     - OOM: ``lastState.terminated.reason == "OOMKilled"`` (the cgroup OOM-killer
@@ -370,6 +401,13 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
 
     if not KubectlConnector.is_connected:
         logger.warning("kubectl not connected, cannot check pod health for %s", unique_name)
+        return result
+
+    if await _deployment_generation_applied(kubectl, namespace, unique_name) is False:
+        logger.info(
+            "Deployment %s/%s has not had its new spec applied yet; not judging its pods", namespace, unique_name
+        )
+        result.generation_pending = True
         return result
 
     try:
@@ -779,6 +817,14 @@ async def _run_oom_check(
 
         unique_name = generate_unique_name(deployment_name, component_ref)
         health = await check_pod_health(namespace, unique_name)
+        if health.generation_pending:
+            logger.info(
+                "Health watcher: %s/%s component %s has not had its new spec applied yet; not judged",
+                project_name,
+                deployment_name,
+                component_ref,
+            )
+            continue
         if not health_service.counts_as_failure(health, state):
             continue
 
@@ -965,7 +1011,7 @@ def create_health_check_callback(
     component_refs: dict[str, str] | None = None,
     grace_seconds: int = HEALTH_CHECK_GRACE_SECONDS,
     state: DeploymentState | None = None,
-) -> Callable[[int], Awaitable[None]] | None:
+) -> Callable[[int, dict[str, Any]], Awaitable[None]] | None:
     """
     Build an ``on_progressing`` callback for ``wait_for_application_synced``.
 
@@ -974,6 +1020,11 @@ def create_health_check_callback(
     raises ``DeploymentHealthError`` with per-component failure details
     including user-facing names and captured logs.
 
+    A component is only judged once ArgoCD reports its Deployment as Synced in
+    ``status.resources``: before that the live spec is the previous one, and its pods
+    report the failure of the previous rollout. The grace period and the time limit
+    therefore count per component, from the moment it was applied.
+
     Args:
         project_name: Project name (for OOM attempt tracking)
         deployment_name: Deployment name (user-facing, for OOM attempt tracking)
@@ -981,12 +1032,12 @@ def create_health_check_callback(
         component_names: Unique names of the deployment's components
         component_refs: Mapping from unique name to component reference
             (user-facing name). If None, unique names are used as-is.
-        grace_seconds: Seconds to wait before checking (default 30)
+        grace_seconds: Seconds after a component was applied before its OOM state counts
         state: What the services report about this deployment (RC-28). Passed to the
             judgement, which weighs it; an observed problem is a failure regardless.
 
     Returns:
-        Async callback ``(elapsed_seconds) -> None``. Always non-None: even when
+        Async callback ``(elapsed_seconds, application_status) -> None``. Always non-None: even when
         the OOM auto-tune budget is exhausted, the callback still detects
         ImagePullBackOff and CrashLoopBackOff and raises ``DeploymentHealthError``.
     """
@@ -994,12 +1045,28 @@ def create_health_check_callback(
     last_check_at = 0
     exhaustion_logged = False
     stale_generation_logged: set[str] = set()
+    # Elapsed time at which ArgoCD was first seen to have applied each component.
+    applied_at: dict[str, int] = {}
 
-    async def _callback(elapsed_seconds: int) -> None:
+    def _judgeable(elapsed_seconds: int, status: dict[str, Any]) -> list[str]:
+        """The components whose new spec is applied and still within their time limit."""
+        judgeable: list[str] = []
+        for name in component_names:
+            if name not in applied_at:
+                if not deployment_resource_synced(status, name):
+                    continue
+                applied_at[name] = elapsed_seconds
+                logger.info("Health check: ArgoCD applied %s in %s; judging it from here", name, namespace)
+            if elapsed_seconds - applied_at[name] <= HEALTH_CHECK_MAX_ELAPSED_SECONDS:
+                judgeable.append(name)
+        return judgeable
+
+    async def _callback(elapsed_seconds: int, status: dict[str, Any]) -> None:
         nonlocal last_check_at, exhaustion_logged
 
-        # Stop checking after max elapsed (boot-time failures are fast)
-        if elapsed_seconds > HEALTH_CHECK_MAX_ELAPSED_SECONDS:
+        # Boot-time failures are fast, so stop per component once its own limit is past.
+        judgeable = _judgeable(elapsed_seconds, status)
+        if not judgeable:
             return
 
         # Throttle checks
@@ -1029,22 +1096,26 @@ def create_health_check_callback(
         # lastState.terminated can contain stale data from a previous pod.
         # Once the OOM auto-tune budget is exhausted, stop treating OOM as a
         # detectable failure (no more tune cycles) but keep checking the rest.
-        check_oom = elapsed_seconds >= grace_seconds and not oom_budget_exhausted
+        past_grace = {
+            name
+            for name in judgeable
+            if not oom_budget_exhausted and elapsed_seconds - applied_at[name] >= grace_seconds
+        }
 
         is_first_check = last_check_at == 0
         last_check_at = elapsed_seconds
         log = logger.info if is_first_check else logger.debug
         log(
-            "Health check: probing %d component(s) in %s (elapsed %ds, oom=%s, %d/%d OOM tune cycles used)",
-            len(component_names),
+            "Health check: probing %d component(s) in %s (elapsed %ds, oom for %d, %d/%d OOM tune cycles used)",
+            len(judgeable),
             namespace,
             elapsed_seconds,
-            check_oom,
+            len(past_grace),
             current_attempts,
             OOM_MAX_TUNE_ATTEMPTS,
         )
 
-        unhealthy = await check_all_components_health(namespace, component_names, state)
+        unhealthy = await check_all_components_health(namespace, judgeable, state)
         if not unhealthy:
             logger.info("Health check: no issues detected in %s", namespace)
             return
@@ -1080,7 +1151,9 @@ def create_health_check_callback(
             # exception, pods that OOM instantly on boot (e.g. 25Mi limit) get reported
             # only as CrashLoopBackOff and the auto-tune path never runs.
             oom_actionable = (
-                not oom_budget_exhausted and health.oom_detected and (check_oom or health.crash_loop_detected)
+                not oom_budget_exhausted
+                and health.oom_detected
+                and (health.component_name in past_grace or health.crash_loop_detected)
             )
             # Only ask about the generation for an OOM we would otherwise act on, and
             # say so once per component: this runs on every poll iteration.

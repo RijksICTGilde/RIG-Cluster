@@ -577,6 +577,13 @@ class TestCheckAllComponentsHealth:
 # ---------------------------------------------------------------------------
 
 
+def _applied(*component_names: str) -> dict:
+    """An application status in which ArgoCD applied these components' Deployments."""
+    return {
+        "status": {"resources": [{"kind": "Deployment", "name": name, "status": "Synced"} for name in component_names]}
+    }
+
+
 class TestCreateHealthCheckCallback:
     """Tests for the on_progressing callback factory."""
 
@@ -589,7 +596,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=30)
 
         # Should check but not raise (OOM ignored before grace)
-        await callback(10)
+        await callback(10, _applied("comp-a", "comp-b"))
         mock_check.assert_called_once()
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
@@ -602,7 +609,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=30)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "crash_loop"
 
@@ -623,7 +630,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=30)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].logs == ["FATAL out of memory"]
         mock_kubectl.get_deployment_logs.assert_awaited_once_with("comp-a", "rig-prd-ns", container="app", lines=20)
@@ -634,8 +641,11 @@ class TestCreateHealthCheckCallback:
         mock_check.return_value = [PodHealthResult("comp-a", oom_detected=True)]
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
+        # The grace counts from the moment ArgoCD applied the component, which this first
+        # poll is what establishes.
+        await callback(0, _applied("comp-a"))
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert len(exc_info.value.failures) == 1
         assert exc_info.value.failures[0].failure_type == "oom"
@@ -650,7 +660,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "crash_loop"
 
@@ -663,7 +673,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "image_pull"
 
@@ -671,16 +681,20 @@ class TestCreateHealthCheckCallback:
     @pytest.mark.asyncio
     async def test_multiple_failure_types_in_one_error(self, mock_check):
         """Different components with different failures should all be in one error."""
-        mock_check.return_value = [
-            PodHealthResult("comp-a", oom_detected=True),
-            PodHealthResult("comp-b", image_pull_error="ImagePullBackOff: bad image"),
-        ]
         callback = create_health_check_callback(
             "myproject", "production", "rig-prd-ns", ["comp-a", "comp-b"], grace_seconds=5
         )
 
+        # First poll: nothing wrong yet, and the grace starts here for both components.
+        mock_check.return_value = []
+        await callback(0, _applied("comp-a", "comp-b"))
+        mock_check.return_value = [
+            PodHealthResult("comp-a", oom_detected=True),
+            PodHealthResult("comp-b", image_pull_error="ImagePullBackOff: bad image"),
+        ]
+
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         failures = exc_info.value.failures
         assert len(failures) == 2
@@ -707,7 +721,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=30)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(5)  # well under grace period
+            await callback(5, _applied("comp-a", "comp-b"))  # well under grace period
 
         types = {f.failure_type for f in exc_info.value.failures}
         assert "oom" in types, "OOM must be reported so auto-tune runs"
@@ -720,7 +734,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
         # Should not raise
-        await callback(10)
+        await callback(10, _applied("comp-a", "comp-b"))
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
     @pytest.mark.asyncio
@@ -728,9 +742,9 @@ class TestCreateHealthCheckCallback:
         mock_check.return_value = []
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
-        await callback(10)
-        await callback(15)
-        await callback(20)
+        await callback(10, _applied("comp-a", "comp-b"))
+        await callback(15, _applied("comp-a", "comp-b"))
+        await callback(20, _applied("comp-a", "comp-b"))
 
         assert mock_check.call_count == 3
 
@@ -740,8 +754,8 @@ class TestCreateHealthCheckCallback:
         mock_check.return_value = []
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
 
-        await callback(10)  # check
-        await callback(130)  # > 120s max, should skip
+        await callback(10, _applied("comp-a", "comp-b"))  # check
+        await callback(140, _applied("comp-a", "comp-b"))  # > 120s after it was applied, should skip
 
         mock_check.assert_called_once()
 
@@ -763,7 +777,7 @@ class TestCreateHealthCheckCallback:
         assert callback is not None
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "image_pull"
 
@@ -782,7 +796,7 @@ class TestCreateHealthCheckCallback:
         assert callback is not None
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "crash_loop"
 
@@ -800,7 +814,7 @@ class TestCreateHealthCheckCallback:
         assert callback is not None
 
         # OOM-only: must not raise now that the budget is spent
-        await callback(10)
+        await callback(10, _applied("comp-a", "comp-b"))
 
         # No OOM increment happened: the counter still sits exactly at the cap. It is
         # no longer popped at creation, so "absent" would hide a reset instead of
@@ -827,7 +841,7 @@ class TestCreateHealthCheckCallback:
         assert callback is not None
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a", "comp-b"))
 
         types = {f.failure_type for f in exc_info.value.failures}
         assert types == {"image_pull"}
@@ -854,12 +868,12 @@ class TestCreateHealthCheckCallback:
                 "myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0
             )
             with pytest.raises(DeploymentHealthError):
-                await callback(5)
+                await callback(5, _applied("comp-a", "comp-b"))
             assert _oom_tune_attempts["myproject/production"] == expected
 
         # Next round: budget exhausted -> OOM no longer raises, no further bump.
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0)
-        await callback(5)
+        await callback(5, _applied("comp-a", "comp-b"))
         assert _oom_tune_attempts["myproject/production"] == OOM_MAX_TUNE_ATTEMPTS
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
@@ -880,7 +894,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(5)
+            await callback(5, _applied("comp-a", "comp-b"))
 
         assert exc_info.value.failures[0].failure_type == "oom"
         assert _oom_tune_attempts["myproject/production"] == 1
@@ -894,7 +908,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0)
 
         with pytest.raises(DeploymentHealthError):
-            await callback(5)
+            await callback(5, _applied("comp-a", "comp-b"))
 
         assert _oom_tune_attempts["myproject/production"] == 1
 
@@ -910,7 +924,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0)
 
         with pytest.raises(DeploymentHealthError):
-            await callback(5)
+            await callback(5, _applied("comp-a", "comp-b"))
 
         assert "myproject/production" not in _oom_tune_attempts
 
@@ -936,13 +950,13 @@ class TestCreateHealthCheckCallback:
 
         for callback in (first, second, first):
             with pytest.raises(DeploymentHealthError):
-                await callback(5)
+                await callback(5, _applied("comp-a", "comp-b"))
 
         assert _oom_tune_attempts["myproject/production"] == OOM_MAX_TUNE_ATTEMPTS
 
         # The fourth detection, on either callback, must no longer report an OOM.
-        await second(5)
-        await first(5)
+        await second(5, _applied("comp-a"))
+        await first(5, _applied("comp-a"))
         assert _oom_tune_attempts["myproject/production"] == OOM_MAX_TUNE_ATTEMPTS
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
@@ -963,10 +977,10 @@ class TestCreateHealthCheckCallback:
         with caplog.at_level(logging.WARNING, logger="opi.services.oom_watcher"):
             for _ in range(OOM_MAX_TUNE_ATTEMPTS):
                 with pytest.raises(DeploymentHealthError):
-                    await callback(5)
+                    await callback(5, _applied("comp-a", "comp-b"))
             assert "max OOM tune attempts" not in caplog.text, "not spent yet, nothing to warn about"
 
-            await callback(5)
+            await callback(5, _applied("comp-a", "comp-b"))
             assert "max OOM tune attempts" in caplog.text
             assert "myproject/production" in caplog.text
 
@@ -1445,13 +1459,13 @@ class TestPodGenerationLock:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=0)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(5)
+            await callback(5, _applied("comp-a", "comp-b"))
         assert exc_info.value.failures[0].failure_type == "oom"
         assert exc_info.value.failures[0].pod_template_hash == "fb654fcc5"
 
         # Once the hook has answered that generation, the callback stops reporting it.
         record_oom_tune_generation("myproject", "production", "comp-a", "fb654fcc5")
-        await callback(10)
+        await callback(10, _applied("comp-a", "comp-b"))
 
     def test_the_failure_translates_into_the_hook_input(self):
         """Keyed by reference, with the generation still attached.

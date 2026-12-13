@@ -657,6 +657,46 @@ class GitRepo:
             raise RuntimeError(f"git diff {old_ref[:8]}..{new_ref[:8]} op {self.url} faalde (exit {code}): {stderr}")
         return _split_nul(stdout)
 
+    async def is_ancestor(self, ancestor: str, descendant: str, credentials: GitCredentials) -> bool:
+        """Whether ``descendant`` is ``ancestor`` itself or a commit later in its history.
+
+        Offline first; when the local copy does not know ``descendant`` yet, one fetch and
+        again. Anything git cannot decide gives False: nothing is proven then.
+        """
+        if not ancestor or not descendant:
+            return False
+        if ancestor == descendant:
+            return True
+
+        decided = await self._merge_base_is_ancestor(ancestor, descendant)
+        if decided is not None:
+            return decided
+        try:
+            await self.fetch(credentials)
+        except (RuntimeError, OSError) as error:
+            logger.warning(
+                "Kon %s niet ophalen om te toetsen of %s van %s afstamt: %s",
+                self,
+                descendant[:8],
+                ancestor[:8],
+                error,
+            )
+            return False
+
+        decided = await self._merge_base_is_ancestor(ancestor, descendant)
+        if decided is None:
+            logger.info("%s kent %s niet, dus afstamming van %s is niet te toetsen", self, descendant[:8], ancestor[:8])
+            return False
+        return decided
+
+    async def _merge_base_is_ancestor(self, ancestor: str, descendant: str) -> bool | None:
+        """The git answer, or None when git could not decide (a commit it does not have)."""
+        async with self._in_use():
+            _, _, code = await run_git(
+                ["merge-base", "--is-ancestor", ancestor, descendant], cwd=self.path, env=OFFLINE_ENV
+            )
+        return code == 0 if code in (0, 1) else None
+
     async def path_unchanged_since(self, revision: str, path: str, ref: str) -> bool:
         """Whether ``path`` on ``revision`` is byte for byte what it is on ``ref``.
 
