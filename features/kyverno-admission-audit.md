@@ -45,6 +45,12 @@ De Kyverno-versie staat op een plek: de env-pin `KYVERNO_VERSION` in
 `.github/workflows/aanvalsproef.yml`. De Taskfile-taak leest hem daaruit met `yq`, zodat een
 handmatige uitrol dezelfde versie draait als de CI-toets.
 
+De installatie gaat met `kubectl apply --server-side`. Client-side schrijft de volledige spec
+in de annotatie `kubectl.kubernetes.io/last-applied-configuration`, en voor
+`clusterpolicies.kyverno.io`, `policies.kyverno.io` en `mutatingpolicies.policies.kyverno.io`
+is die te groot: die CRD's worden dan niet aangemaakt en de admission-controller blijft hangen
+op zijn opstartcontrole.
+
 De policies staan nog niet in de GitOps-boom (`infrastructure/bootstrap/infrastructure/kustomization.yaml`
 noemt ze niet). Dat is bewust: de CRD's van Kyverno moeten er zijn voordat een ClusterPolicy
 kan syncen, en een ArgoCD-app die daarop struikelt raakt de hele infrastructuurboom. Dat
