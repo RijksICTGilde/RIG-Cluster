@@ -95,7 +95,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from="production",
             )
 
@@ -113,7 +113,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from="production",
             )
 
@@ -156,7 +156,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr857",
-                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857")],
+                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857", env_vars=None)],
                 clone_from="regelrecht",
             )
 
@@ -195,7 +195,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr884",
-                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr884")],
+                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr884", env_vars=None)],
                 clone_from="regelrecht",
             )
 
@@ -243,7 +243,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr857",
-                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857")],
+                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857", env_vars=None)],
                 clone_from="productie",
             )
 
@@ -283,7 +283,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr-123")],
+                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr-123", env_vars=None)],
                 clone_from="productie",
                 subdomain="pr-123",
             )
@@ -318,7 +318,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             await pm.upsert_deployment(
                 deployment_name="pr857",
-                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857")],
+                components=[SimpleNamespace(reference="editor", image="ghcr.io/org/editor:pr857", env_vars=None)],
                 clone_from="productie",
             )
 
@@ -333,7 +333,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from="production",
             )
 
@@ -359,7 +359,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from="production",
             )
 
@@ -386,7 +386,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from="production",
             )
 
@@ -412,7 +412,7 @@ class TestUpsertDeploymentClone:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-123",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-123", env_vars=None)],
                 clone_from=injected_reference,
             )
 

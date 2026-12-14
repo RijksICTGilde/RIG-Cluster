@@ -197,7 +197,7 @@ Zie [inkomende-events.md](inkomende-events.md).
 Een body kan een ANDER doelwit noemen dan het pad of `@deployment_from`. Dan toetst de
 route die tweede handeling zelf, met `require_api_action(request, project, action,
 deployment=...)` (`opi/http/auth/endpoint_util.py`), op de principal die de poort al herkende.
-Op `:upsert-deployment` zijn dat er vijf:
+Op `:upsert-deployment` zijn dat er zes:
 
 | veld in de body | handeling | gewogen tegen |
 |---|---|---|
@@ -206,6 +206,7 @@ Op `:upsert-deployment` zijn dat er vijf:
 | `cloneFrom` | `deployment.clone-from` | de BRONdeployment |
 | `forceClone` (zonder `cloneFrom`) | `deployment.clone-from` | de bron die al in het projectbestand staat |
 | `domain_format`, `subdomain`, `base_domain` | `deployment.domain-set` | het project |
+| `env_vars` op een component | `service.write-values` | het project |
 
 `cloneFrom` kopieert de database van de bron naar het doel, dus de bron is wat geteld
 moet worden. Klonen VANAF productie is daarom ops, ongeacht waar het naartoe gaat:
@@ -228,6 +229,11 @@ mee uit `deployment.write`. Een veld dat de opgeslagen waarde herhaalt verzet ni
 vraagt dus ook geen `deployment.domain-set`: een pijplijn stuurt bij elke deploy dezelfde
 `subdomain` mee.
 
+`env_vars` op een component zet dezelfde waarden als de values-endpoints, op de
+deployment-component-laag, dus het vraagt hetzelfde recht als die endpoints. Een pijplijn
+met `ops-ci` vervangt daarmee wel een image op productie, maar stuurt geen `env_vars` mee;
+die gaan via `ops` met een verse tweede factor. Een lege map zet niets en vraagt niets.
+
 `developer-ci` leest alles wat `viewer` leest. `ops-ci` leest alleen de afloop terug:
 `project.read`, `deployment.read` en `task.read`, wat de pijplijn na een deploy opvraagt.
 Dat is de rol die productie bereikt, dus die houdt het smal.
@@ -246,7 +252,7 @@ verklaringen op die routes zorgen dat een pijplijn daarmee kan wat zijn rol belo
   als `ontwikkeling`, zodat de route zijn eigen 404 geeft en `--ignore-not-found` werkt.
 - `@weighed_action_from(image_only_upsert)` op de upsert: een upsert op een bestaande
   deployment die alleen images vervangt (bekende componenten, geen kloon, dezelfde
-  markering, geen domeinwijziging) weegt als `deployment.image-replace`. Zo deployt
+  markering, geen domeinwijziging en geen `env_vars`) weegt als `deployment.image-replace`. Zo deployt
   `ops-ci` via de action naar productie, en blijft al het andere `deployment.write`.
 
 ## Zie ook

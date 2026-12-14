@@ -82,7 +82,7 @@ async def test_an_upsert_records_the_send_email_request_too() -> None:
 
     result = await pm.upsert_deployment(
         deployment_name="prod",
-        components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+        components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
     )
 
     assert result["success"] is True

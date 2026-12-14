@@ -363,7 +363,9 @@ async def handle_upsert_deployment(payload: dict, progress: PersistentTaskProgre
     change = DeploymentUpsert(
         project_name=project_name,
         deployment_name=deployment_name,
-        components=[SimpleNamespace(reference=c["reference"], image=c["image"]) for c in components],
+        components=[
+            SimpleNamespace(reference=c["reference"], image=c["image"], env_vars=c.get("env_vars")) for c in components
+        ],
         clone_from=payload.get("clone_from") or payload.get("cloneFrom"),
         force_clone=payload.get("force_clone") or payload.get("forceClone", False),
         domain_format=payload.get("domain_format"),

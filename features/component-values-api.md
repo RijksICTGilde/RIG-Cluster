@@ -349,6 +349,13 @@ curl -X POST "$BASE/user-env-vars/values/deployment/deployment-1/component/backe
 Deze waarde wint bij het uitrollen van de gelijknamige waarde op het component; de
 component-waarde blijft gewoon staan.
 
+Dezelfde laag wordt gezet door `env_vars` op een component in de body van
+`POST /api/v2/projects/{project}/:upsert-deployment`, met dezelfde validatie, dezelfde
+versleutelde opslag en hetzelfde recht `service.write-values`. Dat is de weg voor een
+pijplijn die een nieuwe image met zijn configuratie in één aanroep uitrolt; verwijderen
+gaat alleen via de endpoints hier. Zie
+[upsert-deployment-api.md](upsert-deployment-api.md).
+
 ### Aliassen (alleen op een component)
 
 ```bash

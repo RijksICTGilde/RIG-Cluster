@@ -184,11 +184,11 @@ from opi.services.component_values import (
     ValueNameExistsError,
     ValueNameUnknownError,
     ValuesOperation,
+    validate_values,
 )
 from opi.services.component_values import decode as decode_values
 from opi.services.component_values import locate as locate_values_node
 from opi.services.component_values import validate_key as validate_values_key
-from opi.services.component_values import validate_value as validate_values_value
 from opi.services.config_lists import PatchableList, patchable_lists
 from opi.services.config_singular import overflowing_list, singular_config_model, to_singular, to_stored
 from opi.services.credential_rotation import rotatable_services_for_deployment, services_with_pending_clone
@@ -1188,7 +1188,9 @@ async def upsert_deployment_v2(
 
     An absent deployment is created, with its cluster, namespace and repository filled in
     from the project when there is only one of each. An existing one has the images of the
-    components you name written, plus the settings in the body.
+    components you name written, plus the settings in the body. A component may carry
+    `env_vars` as well: those names are set on it inside this deployment, stored encrypted,
+    so a new image and the configuration it needs travel in one call and one rollout.
 
     The write happens in this request, so a refusal is a 4xx right away. What is left is the
     rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
@@ -4466,9 +4468,7 @@ class ServiceValuesPayload(BaseModel):
     def _valid(cls, values: dict[str, str]) -> dict[str, str]:
         if not values:
             raise ValueError("Geef minstens een naam/waarde-paar op.")
-        for key, value in values.items():
-            validate_values_key(key)
-            validate_values_value(key, value)
+        validate_values(values)
         return values
 
 

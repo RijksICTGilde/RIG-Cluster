@@ -78,7 +78,7 @@ class TestFirstDeploymentOnEmptyProject:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="productie",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1", env_vars=None)],
             )
 
         assert result["success"] is True, result
@@ -97,7 +97,7 @@ class TestFirstDeploymentOnEmptyProject:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="productie",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1", env_vars=None)],
             )
 
         assert result["success"] is True, result
@@ -119,7 +119,7 @@ class TestFirstDeploymentOnEmptyProject:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-1",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:pr-1", env_vars=None)],
                 clone_from="productie",
             )
 

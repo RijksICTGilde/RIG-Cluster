@@ -11,9 +11,18 @@ from opi.forms.editables.enforcers import DomainConfigEnforcer, FieldWarning
 from opi.manager.project.errors import ProjectChangeError, result_from_error
 from opi.manager.project.notices import approval_notices, certificate_warnings
 from opi.services.approvals import ensure_approval_requests
+from opi.services.catalog.base import ConfigLayer
 from opi.services.catalog.image_registries.resolution import set_deployment_component_registry
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, set_domain_setting
 from opi.services.clone_validation import derive_deployment_from_source, resolve_clone_source_deployment
+from opi.services.component_values import (
+    ComponentValuesError,
+    ValuesOperation,
+    apply_operation,
+    decode,
+    encode,
+    locate,
+)
 from opi.services.project import Project
 from opi.services.project_environment import Omgeving, environment_markings, log_production_downgrades
 from opi.services.project_file_handler import ProjectFileHandler
@@ -21,7 +30,9 @@ from opi.services.project_store import ConcurrencyError, ConflictError
 from opi.services.project_utils import normalize_container_image
 from opi.services.project_validation import validate_component_references
 from opi.services.redeploy import run_redeploy_hooks
+from opi.services.registry import get_service
 from opi.services.services import deployment_index
+from opi.services.services_enums import ServiceType
 
 if TYPE_CHECKING:
     from opi.manager.project.access import ProjectFileAccess
@@ -33,10 +44,11 @@ _UPSERT_CONFLICT_RETRIES = 5
 
 
 class ComponentReference(Protocol):
-    """What an upsert needs of the router's ComponentReference: which component, which image."""
+    """What an upsert needs of the router's ComponentReference: component, image, env vars."""
 
     reference: str
     image: str
+    env_vars: dict[str, str] | None
 
 
 @dataclass(frozen=True)
@@ -98,6 +110,46 @@ def _apply_component_images(
             logger.info(f"Added new component '{component.reference}' with image '{normalized_image}'")
 
     return warnings
+
+
+def _apply_component_env_vars(
+    request: DeploymentUpsertRequest, project_data: dict[str, Any], change_parts: list[str]
+) -> None:
+    """Set the environment variables the request carries on this deployment's components.
+
+    The stored set is left alone when the names already hold these values: AGE encrypts
+    differently every time, so re-encrypting an unchanged set would commit on every call.
+
+    Raises:
+        ProjectChangeError: when the stored values cannot be read or the new ones not
+            encrypted, with ``error_type`` ``invalid_values``.
+    """
+    owned_property = get_service(ServiceType.USER_ENV_VARS).owned_property
+    if owned_property is None:  # pragma: no cover - the service declares it, a registry test holds that
+        return
+    for component in request.components:
+        if not component.env_vars:
+            continue
+        node = locate(project_data, ConfigLayer.DEPLOYMENT_COMPONENT, component.reference, request.deployment_name)
+        if node is None:
+            raise ProjectChangeError(
+                f"Component '{component.reference}' not found in deployment '{request.deployment_name}'",
+                "component_not_found",
+            )
+        try:
+            current = decode(node.get(owned_property), project_data)
+            updated = apply_operation(current, ValuesOperation.SET, values=component.env_vars)
+            if updated == current:
+                continue
+            node[owned_property] = encode(updated, project_data)
+        except ComponentValuesError as error:
+            logger.warning(
+                "Env vars for component '%s' in deployment '%s' were refused",
+                component.reference,
+                request.deployment_name,
+            )
+            raise ProjectChangeError(str(error), "invalid_values") from error
+        change_parts.append(f"{component.reference} env vars")
 
 
 def _update_commit_message(request: DeploymentUpsertRequest, project_name: str, change_parts: list[str]) -> str:
@@ -505,6 +557,7 @@ async def _write_existing_deployment(
     deployment = Project(project_data).find("deployments", name=request.deployment_name)
     if deployment is not None:
         written.warnings.extend(_apply_component_images(request, deployment, written.change_parts))
+        _apply_component_env_vars(request, project_data, written.change_parts)
         _apply_deployment_settings(request, deployment, project_data)
     await _refuse_invalid_domain_config(project_data, project_name, request)
     written.warnings.extend(certificate_warnings(project_data, request.deployment_name))
@@ -536,6 +589,7 @@ async def _write_new_deployment(
     # A project created through POST /api/v2/projects has no `deployments` key, so the first
     # deployment added to it creates the list (RC-66).
     project_data.setdefault("deployments", []).append(new_deployment)
+    _apply_component_env_vars(request, project_data, written.change_parts)
 
     await _refuse_invalid_domain_config(project_data, project_name, request)
     written.warnings.extend(certificate_warnings(project_data, request.deployment_name))

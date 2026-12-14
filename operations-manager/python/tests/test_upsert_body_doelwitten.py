@@ -27,7 +27,7 @@ from opi.api.router import UpdateImageRequest, UpsertDeploymentRequest
 from opi.api.v2.router import update_image_v2, upsert_deployment_v2
 from opi.core.authz.actions import Action, action, deployment_from, deployment_of, marking_if_absent
 from opi.core.config import settings
-from opi.http.auth.endpoint_util import default_marking, deployment_in_body, enforce
+from opi.http.auth.endpoint_util import default_marking, deployment_in_body, enforce, image_only_upsert
 from opi.services.members import MemberKind
 from opi.services.project_members import hash_of
 from opi.services.project_roles import build_resource, resource_path
@@ -468,3 +468,44 @@ async def test_the_image_route_on_production_is_image_replace_registry_and_all(
         else:
             got, reason = answer.status_code, answer.body
     assert got == expected, reason
+
+
+_IMAGE_WITH_ENV_VARS = [{"reference": "web", "image": "ghcr.io/minbzk/web:2", "env_vars": {"A_ONE": "1"}}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("token", "deployment"),
+    [(TOKEN_CI, "dev1"), (TOKEN_OPS_CI, "prod1"), (TOKEN_OPS_CI, "dev1")],
+)
+async def test_env_vars_in_the_body_ask_for_service_write_values(
+    token: str, deployment: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An upsert that sets values asks for the right the values endpoints ask for (RC-624).
+
+    Neither pipeline role holds it, so a pipeline deploys an image and leaves the values to
+    ``ops``, on production with a second factor.
+    """
+    body = {"deploymentName": deployment, "components": _IMAGE_WITH_ENV_VARS}
+    await _roep_de_upsert_aan(token, body, 403, monkeypatch, _project())
+
+
+def test_image_only_upsert_is_not_image_only_with_env_vars() -> None:
+    """With values in the body the upsert replaces more than images, so the shortcut is off."""
+    project = _project()
+    store = MagicMock()
+    store.get.return_value = project
+    with patch("opi.http.auth.endpoint_util.get_project_store", return_value=store):
+        images = UpsertDeploymentRequest(deploymentName="dev1", components=_IMAGE)
+        with_values = UpsertDeploymentRequest(deploymentName="dev1", components=_IMAGE_WITH_ENV_VARS)
+        empty_values = UpsertDeploymentRequest(
+            deploymentName="dev1", components=[{"reference": "web", "image": "ghcr.io/minbzk/web:2", "env_vars": {}}]
+        )
+
+        assert image_only_upsert(project_name=project.name, deployment_data=images) is Action.DEPLOYMENT_IMAGE_REPLACE
+        assert image_only_upsert(project_name=project.name, deployment_data=with_values) is None
+        # An empty map sets nothing, so it stays an image replace.
+        assert (
+            image_only_upsert(project_name=project.name, deployment_data=empty_values)
+            is Action.DEPLOYMENT_IMAGE_REPLACE
+        )

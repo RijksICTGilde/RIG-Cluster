@@ -75,7 +75,7 @@ class TestForceCloneSourceGuard:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1", env_vars=None)],
                 clone_from="ander-project-prod",
                 force_clone=True,
             )
@@ -94,7 +94,7 @@ class TestForceCloneSourceGuard:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1", env_vars=None)],
                 clone_from="productie",
                 force_clone=True,
             )

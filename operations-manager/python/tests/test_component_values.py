@@ -227,6 +227,16 @@ class TestTheOperations:
         assert refusal.value.names == ["B"]
         assert isinstance(refusal.value, ComponentValuesError)
 
+    def test_set_adds_a_new_name_and_replaces_an_existing_one(self) -> None:
+        assert apply_operation({"A": "1"}, ValuesOperation.SET, values={"A": "2", "B": "3"}) == {"A": "2", "B": "3"}
+
+    def test_set_keeps_the_names_it_does_not_carry(self) -> None:
+        """One pipeline run sends its own variables; the rest stay (RC-624)."""
+        assert apply_operation({"A": "1", "B": "2"}, ValuesOperation.SET, values={"B": "3"}) == {"A": "1", "B": "3"}
+
+    def test_set_refuses_no_name(self) -> None:
+        assert apply_operation({}, ValuesOperation.SET, values={"NEW": "1"}) == {"NEW": "1"}
+
     def test_clear_empties_the_whole_layer(self) -> None:
         assert apply_operation({"A": "1", "B": "2"}, ValuesOperation.CLEAR) == {}
 

@@ -77,7 +77,7 @@ class TestUpsertCommitMessage:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
             )
 
         assert result["success"] is True
@@ -92,7 +92,7 @@ class TestUpsertCommitMessage:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="worker", image="ghcr.io/org/worker:v1")],
+                components=[SimpleNamespace(reference="worker", image="ghcr.io/org/worker:v1", env_vars=None)],
             )
 
         assert result["success"] is True
@@ -107,7 +107,7 @@ class TestUpsertCommitMessage:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v1", env_vars=None)],
             )
 
         assert result["success"] is True
@@ -134,7 +134,7 @@ class TestUpsertConflictRetry:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
             )
 
         assert result["success"] is True
@@ -151,7 +151,7 @@ class TestUpsertConflictRetry:
         with patch("opi.manager.project.deployment_mutations.ensure_approval_requests"):
             result = await pm.upsert_deployment(
                 deployment_name="pr-372",
-                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+                components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
             )
 
         assert result["success"] is False

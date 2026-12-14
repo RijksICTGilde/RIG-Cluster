@@ -95,12 +95,10 @@ class ForgejoClient:
             if isinstance(entry, dict) and entry.get("name", "").endswith(".yaml")
         }
 
-    def project_file_history(self, project_name: str) -> tuple[datetime.datetime | None, datetime.datetime | None]:
-        """The first and the last commit moment of this project file, or ``(None, None)``.
+    def project_commits(self, project_name: str) -> list[dict]:
+        """Every commit on this project file, newest first; empty when there is no file.
 
-        The first is when the project was created (what the sandbox sweep measures age on),
-        the last when it was changed (what the sweep reads "still in use" from). Forgejo
-        returns commits newest first, so the last page carries the oldest.
+        Forgejo returns commits newest first, so the last page carries the oldest.
         """
         commits: list[dict] = []
         for page in range(1, _MAX_HISTORY_PAGES + 1):
@@ -111,12 +109,21 @@ class ForgejoClient:
             )
             response = self._get_with_retry(url)
             if response.status_code in (404, 409):
-                return None, None
+                return []
             response.raise_for_status()
             batch = response.json()
             commits.extend(batch)
             if len(batch) < _HISTORY_PAGE_SIZE:
                 break
+        return commits
+
+    def project_file_history(self, project_name: str) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+        """The first and the last commit moment of this project file, or ``(None, None)``.
+
+        The first is when the project was created (what the sandbox sweep measures age on),
+        the last when it was changed (what the sweep reads "still in use" from).
+        """
+        commits = self.project_commits(project_name)
         if not commits:
             return None, None
         return _commit_time(commits[-1]), _commit_time(commits[0])
