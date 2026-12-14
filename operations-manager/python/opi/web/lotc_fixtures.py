@@ -386,7 +386,7 @@ def page_data(slug: str) -> dict[str, Any]:
             "flow_title": flow.title,
             "flow_id": "create-project",
             "project_name": None,
-            "steps": state.get_steps(get_section_metadata(sections)),
+            "steps": state.get_steps(get_section_metadata(sections), sections[0].section_id),
             "section": sections[0],
             "step_html": _render_step_html(request, sections[0], yaml_data={}),
             "preset_html": "",

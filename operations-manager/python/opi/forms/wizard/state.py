@@ -19,6 +19,9 @@ from opi.services.services import service_entry_body
 #: The same pair the service packages declare and ``service_path`` resolves.
 _SERVICE_LIST_KEYS = SERVICE_VIRTUALIZE
 
+REVIEW_STEP = "__review__"
+"""The value ``current_step`` carries while the summary is on screen."""
+
 CLEARED_FIELD = "__wizard-field-cleared__"
 """Tombstone marker for fields the user cleared in a wizard step.
 
@@ -421,12 +424,16 @@ class WizardState:
     def get_steps(
         self,
         sections: dict[str, tuple[str, str | None]],
+        current: str,
     ) -> WizardSteps:
         """Build a WizardSteps navigation context; *sections* maps a section_id onto
         its (title, icon).
+
+        *current* is the step being RENDERED, not the stored ``current_step``: the step bar
+        has to mark what is on screen, and a GET renders without storing anything.
         """
         return WizardSteps(
-            current=self.current_step,
+            current=current,
             all=list(self.active_sections),
             titles={sid: sections[sid][0] for sid in self.active_sections if sid in sections},
             icons={sid: sections[sid][1] for sid in self.active_sections if sid in sections},

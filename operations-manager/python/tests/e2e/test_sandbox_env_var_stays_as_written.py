@@ -39,7 +39,13 @@ if TYPE_CHECKING:
     from playwright.sync_api import Browser, BrowserContext
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.slow, pytest.mark.timeout(1500)]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.slow,
+    pytest.mark.timeout(1500),
+    pytest.mark.own_project(reason="needs its own env vars in a running container"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 _COMPONENT = "web"

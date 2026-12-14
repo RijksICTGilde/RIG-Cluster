@@ -60,12 +60,17 @@ def test_wizard_identity_step_advances(app_server: str, auth_page: Page) -> None
     auth_page.wait_for_load_state("networkidle")
 
 
-def test_wizard_start_page_links_to_create(app_server: str, auth_page: Page) -> None:
-    """The wizard start page contains a link to the create-project flow."""
+def test_wizard_start_page_posts_to_create(app_server: str, auth_page: Page) -> None:
+    """The start page begins the create flow with a POST (RC-609), not with a link.
+
+    Beginning replaces the wizard in progress, and a GET may not change anything, so the
+    button is a form submit.
+    """
     wizard = WizardHelper(auth_page, app_server)
     wizard.start()
-    create_link = auth_page.locator("a[href*='create-project']")
-    assert create_link.count() > 0
+    form = auth_page.locator("form[action='/forms/wizard/create-project/new'][method='post']")
+    assert form.count() > 0
+    assert auth_page.locator("a[href*='create-project']").count() == 0, "a link would be a writing GET"
 
 
 def test_keycloak_template_moet_gekozen_worden(app_server: str, auth_page: Page) -> None:

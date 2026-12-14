@@ -526,7 +526,7 @@ def _render_modal_step(
     flow = get_flow(flow_id, **_flow_context_from_state(state, flow_id))
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     # Flatten the per-field warnings into a plain message list for the banner.
     warning_messages = [msg for msgs in (warnings or {}).values() for msg in msgs]
@@ -884,7 +884,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
 @action(Action.PROJECT_READ)
 @requires_sso
 async def modal_wizard_load_step(request: Request, project_name: str, flow_id: str, section_id: str) -> HTMLResponse:
-    """Load a step (for back-navigation)."""
+    """Load a step (for back-navigation). Renders only: a GET changes nothing about the state."""
     reject_misfired_form_get(request)
     _check_flow_access(request, project_name, flow_id)
 
@@ -895,9 +895,6 @@ async def modal_wizard_load_step(request: Request, project_name: str, flow_id: s
 
     flow = get_flow(flow_id, **_flow_context_from_state(state, flow_id))
     section = _get_section_from_flow(flow, section_id)
-
-    state.current_step = section_id
-    save_modal_state_by_token(wizard_token, state)
 
     yaml_data = state.get_merged_data()
 
@@ -1218,43 +1215,17 @@ async def modal_wizard_confirm(request: Request, project_name: str, flow_id: str
     return await _modal_do_submit(request, wizard_token, project_name, flow_id)
 
 
-@detail_edit_router.get(
-    "/{project_name}/modal-wizard/modal-backup/select-deployment",
-    response_class=HTMLResponse,
-)
-@action(Action.PROJECT_READ)
-@requires_sso
-async def backup_select_deployment(request: Request, project_name: str) -> HTMLResponse:
-    """HTMX endpoint: re-render the backup step partial when deployment changes."""
-    require_on_any_deployment(request, Action.BACKUP_CREATE, project_name)
-
-    wizard_token = _get_wizard_token(request)
-    state = load_modal_state_for(request, wizard_token, project_name)
-    if not state or state.flow_id != "modal-backup":
-        raise HTTPException(status_code=400, detail=_SESSION_EXPIRED)
-
-    selected = request.query_params.get("deployment_name", "")
-    if state.base_data:
-        state.base_data["_selected_deployment"] = selected
-        save_modal_state_by_token(wizard_token, state)
-
-    flow = get_flow("modal-backup")
-    section = _get_section_from_flow(flow, "backup-select")
-    yaml_data = state.get_merged_data()
-    step_html = _render_section_html(section, yaml_data, locked_services=None)
-
-    rendered = _render_modal_step(request, wizard_token, state, "modal-backup", section, step_html, project_name)
-    return HTMLResponse(content=rendered)
-
-
-@detail_edit_router.get(
+@detail_edit_router.post(
     "/{project_name}/modal-wizard/modal-restore/select-restore-mode",
     response_class=HTMLResponse,
 )
 @action(Action.PROJECT_READ)
 @requires_sso
 async def restore_select_mode(request: Request, project_name: str) -> HTMLResponse:
-    """HTMX endpoint: re-render the restore target step when mode changes."""
+    """HTMX endpoint: re-render the restore target step when mode changes.
+
+    A POST because it stores the chosen mode in the modal state.
+    """
     require_on_any_deployment(request, Action.RESTORE_RUN, project_name)
 
     wizard_token = _get_wizard_token(request)
@@ -1345,7 +1316,7 @@ def _render_modal_review(
         )
 
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, state.current_step)
 
     warnings: list[str] = []
 
