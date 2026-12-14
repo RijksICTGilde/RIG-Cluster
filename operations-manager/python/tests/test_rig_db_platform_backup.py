@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 import yaml
 from opi.services.platform_backup_report import PLATFORM_BACKUP_CRONJOB, PLATFORM_BACKUP_PERIOD
+from tests.image_pins import declared_platform_image
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -116,6 +117,11 @@ def test_de_image_staat_niet_op_een_bewegende_tag(cronjob: dict) -> None:
     image = _container(cronjob)["image"]
     assert "@sha256:" in image, image
     assert not image.endswith(":latest"), image
+
+
+def test_the_image_follows_the_same_pin_as_the_project_backup_pods(cronjob: dict) -> None:
+    """Ensure this cronjob always uses the same backup-image pin as declared in `images.yaml`."""
+    assert _container(cronjob)["image"] == declared_platform_image("rig-backup")
 
 
 def test_geen_geheim_als_waarde_in_de_podspec(cronjob: dict) -> None:

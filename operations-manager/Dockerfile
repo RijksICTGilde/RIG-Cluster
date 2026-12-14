@@ -53,8 +53,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     age \
     tini
 
-# pg_dump 17 weigert een dump van PostgreSQL 18; PGDG-client voor 18-servers.
-# De repo-sleutel komt uit postgresql-client-common, dus er wordt niets los opgehaald.
+# pg_dump 17 refuses to dump PostgreSQL 18, so the PGDG client is needed for 18 servers.
+# The repository key comes from postgresql-client-common, so nothing is fetched separately.
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends postgresql-client-common \

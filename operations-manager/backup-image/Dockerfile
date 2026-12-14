@@ -16,7 +16,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     DEBIAN_FRONTEND=noninteractive
 
 # Install system dependencies. upgrade pulls Debian security updates to keep the container-scan gate green.
-# pg_dump 17 weigert een dump van PostgreSQL 18; PGDG-client voor 18-servers.
+# pg_dump 17 refuses to dump PostgreSQL 18, so the PGDG client is needed for 18 servers.
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
     curl \
     ca-certificates \

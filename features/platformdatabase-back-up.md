@@ -209,7 +209,7 @@ dezelfde image, in de namespace van het platform.
 DB=operations_manager
 
 kubectl run herstel -n rig-system --rm -it --restart=Never \
-  --image=ghcr.io/minbzk/base-images/rig-backup@sha256:3de60a9f38f9166a36e100561665eee86cc6a1723ccba5089803392b257a7e0c \
+  --image=ghcr.io/minbzk/base-images/rig-backup@sha256:83de51e121e4f022f26699e04a3da2944f0fb18b95b7c3a6dd3a4a16a982a774 \
   --env=KOPIA_PASSWORD="$(kubectl get secret platform-backup-credentials -n rig-system -o jsonpath='{.data.KOPIA_PASSWORD}' | base64 -d)" \
   --env=AWS_ACCESS_KEY_ID="$(kubectl get secret operations-manager-env-secrets -n rig-system -o jsonpath='{.data.BACKUP_S3_ACCESS_KEY}' | base64 -d)" \
   --env=AWS_SECRET_ACCESS_KEY="$(kubectl get secret operations-manager-env-secrets -n rig-system -o jsonpath='{.data.BACKUP_S3_SECRET_KEY}' | base64 -d)" \
@@ -256,7 +256,7 @@ Gemeten op de sandbox: zie "Gemeten" hieronder.
 - `platform-backup-credentials` in de namespace van het platform
 - `operations-manager-env-secrets` voor het endpoint en de sleutels van de bestemming
 - de back-upbestemming (MinIO) met een bucket `rig-platform-db`, die de run zelf aanmaakt met object lock
-- `ghcr.io/minbzk/base-images/rig-backup` (kopia, mc, PostgreSQL 17-client)
+- `ghcr.io/minbzk/base-images/rig-backup` (kopia, mc, PostgreSQL 18-client)
 
 ## Gemeten
 
