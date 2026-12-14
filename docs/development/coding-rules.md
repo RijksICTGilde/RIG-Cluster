@@ -231,7 +231,8 @@ De aantallen zijn de meting van opschoonronde 1, op de import-paren na: die zijn
 opschoonronde 6, die ze van 183 naar 57 bracht. De ruff-getallen zijn de overtredingen in `opi/`
 zonder `migrations`; de baseline noteert per bestand welke regel, en dat zijn 700 regels in 315
 bestanden. De conventiecheck meet `opi/` en `tests/`, en zijn baseline telt 27074 regels in 1199
-bestanden.
+bestanden. `task test-changed` en `task test` draaien hem als eerste stap, zodat
+elke fase van de pijplijn en de merge hem toetsen.
 
 ```bash
 task lint-baseline                  # ruff: een regel die een bestand niet meer overtreedt verdwijnt

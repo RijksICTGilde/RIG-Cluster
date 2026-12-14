@@ -3990,6 +3990,7 @@ tasks:
     desc: "De snelle laag: de unit-suite zonder de brede laag (zie docs/development/toetsen.md)"
     dir: operations-manager/python
     cmds:
+      - task: code-conventions
       - uv run pytest tests/ -v
       # Surface gate: app_server is session-scoped and keeps test-server mocks open (GitProjectStore.save, .mutate).
       - uv run pytest tests/e2e/test_gedragsoppervlak.py -m e2e -v --timeout=120
@@ -4014,6 +4015,7 @@ tasks:
     vars:
       BASE: '{{.BASE | default "origin/main"}}'
     cmds:
+      - task: code-conventions
       - |
         BESTANDEN=$(uv run python scripts/tests_for_changes.py --base "{{.BASE}}")
         if [ -z "$BESTANDEN" ]; then
