@@ -244,8 +244,8 @@ COPY --chown=appuser:appuser operations-manager/python/static/swagger-ui ./stati
 COPY --chown=appuser:appuser operations-manager/python/static/redoc ./static/redoc
 COPY --chown=appuser:appuser operations-manager/python/opi ./opi
 
-# platform.json staat niet in git: elke bouwplek genereert hem vooraf (task zad-map). Zonder
-# deze controle levert een bouwplek die dat vergeet een lege platformkaart (zonder melding).
+# platform.json is not in git: every build site generates it first (task zad-map). Without
+# this check a build site that forgets it ships an empty platform map, silently.
 RUN test -s opi/services/zad_map/platform.json
 
 # Switch to non-root user
