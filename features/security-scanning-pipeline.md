@@ -146,7 +146,7 @@ De gate draait met de Trivy-default `vuln,secret`, dus een sleutel die per ongel
 image belandt zet hem ook rood. Eén bestand is daarop uitgezonderd: de snakeoil-testsleutel
 die het Debian-pakket `ssl-cert` in de postgresql-base achterlaat. Die uitzondering staat in
 de `secrets`-sectie van `.trivyignore.yaml` en is op pad gescoped, niet op id, zodat elk
-ander bestand en de vijf andere images gewoon meetellen.
+ander bestand en de zes andere images gewoon meetellen.
 
 De matrix dekt twee soorten rijen. Een rij met een `dockerfile` bouwt de image lokaal en
 scant die: dat bewaakt wat de volgende publicatie oplevert. Een rij met een `pin` bouwt
@@ -159,12 +159,13 @@ in de rij, dan noemt het bestand alleen de versie en wordt die eraan geplakt.
 | `argocd-rig` | `spec.version` uit de overlay `odcn-production` | ArgoCD zelf, dat niemand hier bouwt |
 | `rig-backup-pin` | `rig-backup` uit `catalog/platform/images.yaml` | de back-up- en restorepods en de platform-backup-cronjob |
 | `web-application-firewall-pin` | `web-application-firewall` uit `catalog/web_application_firewall/images.yaml` | de WAF-sidecar van de diensten die hem gebruiken |
+| `zad-waker-pin` | `zad-waker` uit `catalog/sleep_mode/images.yaml` | de wekker- en shutdownpods van slapende en uitgezette deployments |
 
-De twee `-pin`-rijen staan NAAST de Dockerfile-rij van dezelfde image, want die twee meten
+De drie `-pin`-rijen staan NAAST de Dockerfile-rij van dezelfde image, want die twee meten
 verschillende dingen: tot RC-620 scande alleen de Dockerfile-build, en die stond groen
 terwijl de digest die de back-upcredentials draagt 19 CRITICAL en 280 oplosbare HIGH had.
 
-Die twee rijen zijn **advisory**: hun gate-stap draait met `continue-on-error`, en een rode
+Die drie rijen zijn **advisory**: hun gate-stap draait met `continue-on-error`, en een rode
 scan schrijft een `::warning::` plus een blok in de stapsamenvatting in plaats van de merge
 te blokkeren. Een verouderde pin repareer je door opnieuw te publiceren en de pin op te
 hogen, en dat is een eigen taak; die zou anders elke PR tegenhouden die er niets mee te
@@ -285,10 +286,11 @@ een `schedule` die elke nacht de images herbouwt zonder laagcache (`no-cache`), 
 een `nightly-<datum>`-tag plus `latest` en zet geen git-tag: CalVer hoort bij een merge die
 iemand doet. De poort staat ook voor die nachtelijke push.
 
-Twee van de vijf images hebben geen eigen apt-laag: `postgresql-with-dictionaries` kopieert
-alleen woordenboeken in de CNPG-base, en `keycloak-zad` voegt providers toe aan de
-Keycloak-base. Voor die twee levert de nachtelijke herbouw alleen op wat de base-tag zelf
-intussen heeft gekregen.
+Drie van de zes images hebben geen eigen apt-laag: `postgresql-with-dictionaries` kopieert
+alleen woordenboeken in de CNPG-base, `keycloak-zad` voegt providers toe aan de
+Keycloak-base, en `zad-waker` draait op distroless met een gepinde base-digest. Voor die
+eerste twee levert de nachtelijke herbouw alleen op wat de base-tag zelf intussen heeft
+gekregen; voor `zad-waker` niets, tot die digest omhoog gaat.
 
 **Laag B, het bouwgereedschap, gaat via Renovate** (`features/renovate.md`) met twee
 afspraken:

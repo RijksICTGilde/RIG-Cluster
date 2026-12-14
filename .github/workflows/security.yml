@@ -43,6 +43,7 @@ env:
     deb.debian.org:80
     esm.ubuntu.com:443
     files.pythonhosted.org:443
+    gcr.io:443
     ghcr.io:443
     github.com:443
     index.crates.io:443
@@ -58,6 +59,7 @@ env:
     raw.githubusercontent.com:443
     registry-1.docker.io:443
     registry.k8s.io:443
+    registry.npmjs.org:443
     release-assets.githubusercontent.com:443
     repo.maven.apache.org:443
     repo1.maven.org:443
@@ -204,6 +206,10 @@ jobs:
             dockerfile: images/web-application-firewall/Dockerfile
             context: images/web-application-firewall
             target: ""
+          - name: zad-waker
+            dockerfile: images/zad-waker/Dockerfile
+            context: images/zad-waker
+            target: ""
           # Geen Dockerfile: upstream plus patches via images/argocd-rig/Taskfile.yaml.
           # Gescand wordt wat productie draait; versie uit overlay zodat hij niet dubbel staat.
           - name: argocd-rig
@@ -219,6 +225,10 @@ jobs:
           - name: web-application-firewall-pin
             pin: operations-manager/python/opi/services/catalog/web_application_firewall/images.yaml
             pin_query: .web-application-firewall
+            advisory: true
+          - name: zad-waker-pin
+            pin: operations-manager/python/opi/services/catalog/sleep_mode/images.yaml
+            pin_query: .zad-waker
             advisory: true
     steps:
       - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3

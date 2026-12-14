@@ -742,6 +742,16 @@ class TestManifestImages:
         """Dit is de verwijzing die productie krijgt: de configmap daar zet hem niet."""
         assert _is_gepind(settings.BACKUP_IMAGE), settings.BACKUP_IMAGE
 
+    def test_the_waker_pin_is_pinned(self) -> None:
+        """Read from the file, not from settings: the autouse fixture puts test values there.
+
+        This is the reference every cluster gets; no configmap overrides it any more.
+        """
+        path = platform_images_module.CATALOG_DIR / "sleep_mode" / "images.yaml"
+        reference = platform_images_module._parse(path.read_text(encoding="utf-8"), path)["zad-waker"]
+
+        assert _is_gepind(reference), reference
+
 
 #: De overlays van infrastructuurcomponenten die op een ODCN-cluster terechtkomen. Daar kan
 #: Docker Hub niet bij, en een image dat niet al in git naar de rcr-proxy wijst, wordt door

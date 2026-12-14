@@ -1,2 +1,3 @@
-# Eigen image, overlays pinnen het via SLEEP_MODE_WAKER_IMAGE.
-zad-waker: ghcr.io/minbzk/base-images/zad-waker:latest
+# Eigen image, op digest zodat vast staat wat er draait. Ophogen: publiceren met
+# `task publish-waker` en de nieuwe digest hier zetten.
+zad-waker: ghcr.io/minbzk/base-images/zad-waker@sha256:5a1e5db9f724a9924f85f06b66632946fdcf872555892e0ab151122d8fd6b66b

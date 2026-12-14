@@ -50,8 +50,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: app
-          image: "ghcr.io/minbzk/base-images/zad-waker:latest"
-          imagePullPolicy: "Always"
+          image: "ghcr.io/minbzk/base-images/zad-waker@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          imagePullPolicy: "IfNotPresent"
           ports:
             - containerPort: 8080
               name: http

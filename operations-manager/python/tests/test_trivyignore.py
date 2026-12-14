@@ -78,11 +78,31 @@ def test_every_pin_query_resolves_in_its_own_file(image: dict[str, Any]) -> None
     )
 
 
+#: Every own image with a Dockerfile here needs a building row in the matrix.
+OWN_IMAGE_DOCKERFILES = {
+    "operations-manager": "operations-manager/Dockerfile",
+    "rig-backup": "operations-manager/backup-image/Dockerfile",
+    "cmp-kustomize-sops": "images/cmp-kustomize-sops/Dockerfile",
+    "postgresql-with-dictionaries": "images/postgresql-with-dictionaries/Dockerfile",
+    "keycloak-zad": "images/keycloak-zad/Dockerfile",
+    "web-application-firewall": "images/web-application-firewall/Dockerfile",
+    "zad-waker": "images/zad-waker/Dockerfile",
+}
+
+
+@pytest.mark.parametrize("name", sorted(OWN_IMAGE_DOCKERFILES))
+def test_every_own_image_dockerfile_row_exists(name: str) -> None:
+    """Without a building row an image is absent from the Security tab and has no gate."""
+    rows = {image["name"]: image for image in _matrix_images()}
+    assert name in rows, f"{name} has no row in container-scan"
+    assert rows[name].get("dockerfile") == OWN_IMAGE_DOCKERFILES[name]
+
+
 def test_only_the_pin_rows_that_must_not_block_are_advisory() -> None:
     """argocd-rig stays blocking: it is its only scan, there is no Dockerfile build beside it."""
     images = _matrix_images()
     advisory = {image["name"] for image in images if image.get("advisory")}
-    assert advisory == {"rig-backup-pin", "web-application-firewall-pin"}
+    assert advisory == {"rig-backup-pin", "web-application-firewall-pin", "zad-waker-pin"}
     argocd = next(image for image in images if image["name"] == "argocd-rig")
     assert "advisory" not in argocd
 

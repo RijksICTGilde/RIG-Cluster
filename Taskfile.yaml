@@ -1967,15 +1967,30 @@ tasks:
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-waker:
-    desc: "Build and publish the zad-waker (sleep-mode) image to GitHub Container Registry"
+    desc: "Bouw de zad-waker-image (slaapstand) en push hem naar GHCR (CalVer + latest)"
+    summary: |
+      Dezelfde vorm als publish-backup-image. Zet de digest daarna in sleep_mode/images.yaml
+      met de hand.
     deps: [requirements-check]
+    vars:
+      IMAGE_VERSION:
+        sh: scripts/calver-tag.sh images/zad-waker
+    preconditions:
+      - sh: 'case "{{.IMAGE_VERSION}}" in *-dirty) exit 1 ;; esac'
+        msg: |
+          {{.IMAGE_VERSION}} komt van ongecommitte bron in images/zad-waker.
+          Commit de wijziging eerst, dan beschrijft de tag wat je publiceert.
     cmds:
+      - |
+        echo "Image version: {{.IMAGE_VERSION}}"
       - task: docker-build-and-push
         vars:
           BUILD_CONTEXT: images/zad-waker
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: zad-waker
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.IMAGE_VERSION}}'
+          EXTRA_TAG: latest
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-vault-login:

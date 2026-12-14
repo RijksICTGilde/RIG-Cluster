@@ -173,8 +173,8 @@ class TestBuildWakerDeploymentValues:
         assert values["env_from_configmaps"] == ["PR-1-frontend-waker-config"]
         assert values["env_from_secrets"] == ["PR-1-frontend-waker-token"]
         assert values["probe_readiness_failure_threshold"] == 1
-        # :latest default -> Always
-        assert values["imagePullPolicy"] == "Always"
+        # digest default -> IfNotPresent
+        assert values["imagePullPolicy"] == "IfNotPresent"
 
     def test_pinned_image_tag_uses_ifnotpresent(self, monkeypatch) -> None:
         from opi.core.config import settings
@@ -184,6 +184,16 @@ class TestBuildWakerDeploymentValues:
             app_name="a", namespace="ns", project_name="p", deployment_name="PR-1", cluster="local", port=8080
         )
         assert values["imagePullPolicy"] == "IfNotPresent"
+
+    def test_latest_image_tag_uses_always(self, monkeypatch) -> None:
+        """That branch stays for whoever sets the image to `:latest` by hand."""
+        from opi.core.config import settings
+
+        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", "ghcr.io/minbzk/base-images/zad-waker:latest")
+        values = manifests.build_waker_deployment_values(
+            app_name="a", namespace="ns", project_name="p", deployment_name="PR-1", cluster="local", port=8080
+        )
+        assert values["imagePullPolicy"] == "Always"
 
     def test_renders_valid_deployment(self) -> None:
         values = manifests.build_waker_deployment_values(

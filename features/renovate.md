@@ -286,7 +286,9 @@ levert niets op.
 - **Eigen images zonder upstream-versiereeks** (`argocd-rig`, `zad-waker`,
   `rig-cmp-argo-kustomize-sops`, `kopia`). De sidecar staat sinds RC-348 op een digest; ophogen
   gaat met `task pin-cmp-image` en is een deploybeslissing, dus ook de digest-update blijft
-  uit.
+  uit. `zad-waker` staat sinds RC-626 op een digest, met dezelfde reden: ophogen betekent
+  publiceren, de digest zetten en OPI uitrollen. De Go- en npm-afhankelijkheden binnen
+  `images/zad-waker/` volgt Renovate wel, via `gomod` en `npm`.
 - **Lokale sandboxverwijzingen** (`localhost:5001/...`, `operations-manager:latest`): er
   is geen registry om een versie bij op te zoeken.
 - **De klant-major van postgresql** (`ghcr.io/cloudnative-pg/postgresql:17` in de

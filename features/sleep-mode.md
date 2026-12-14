@@ -355,9 +355,12 @@ Twee eigenschappen die hieraan vastzitten:
 `images/zad-waker/` (Go, distroless, non-root UID 1001). Gepubliceerd naar
 `ghcr.io/minbzk/base-images/zad-waker`; OPI's ghcr->RCR-rewrite regelt de pull op ODCN.
 
-- **Publiceren naar ghcr:** `task publish-waker` (multi-platform build + push, net als de
-  andere base-images). Dat is de enige bouwweg: ook de sandbox pullt de gepubliceerde
-  `:latest`, zodat er maar een tag in omloop is.
+- **Publiceren naar ghcr:** `task publish-waker` (multi-platform build + push met een
+  CalVer-tag plus `latest`, net als de andere base-images). Dat is de enige bouwweg: elk
+  cluster pullt de gepubliceerde image.
+- **Gepind op een digest** in `opi/services/catalog/sleep_mode/images.yaml`, de standaard
+  van `SLEEP_MODE_WAKER_IMAGE`. Een tag in ghcr is te overschrijven, een digest niet, dus
+  elke wekkerpod draait dezelfde binary.
 
 Hetzelfde image draagt sinds RC-524 de uitgezet-pagina: `ZAD_WAKE_MODE=disabled` geeft op
 elk pad een vaste pagina met HTTP 503, belt OPI niet en heeft geen token nodig. Een
@@ -379,10 +382,11 @@ met de hand nagebouwde stijl.
 registry, dus een nieuwe OPI-versie brengt geen nieuwe wekker mee en omgekeerd:
 
 1. `task publish-waker`;
-2. bestaande wekkerpods draaien nog de oude binary tot ze opnieuw worden aangemaakt. Bij
-   `:latest` (`imagePullPolicy: Always`) is dat de eerstvolgende keer dat een deployment in
-   slaapstand gaat; bij een pinned tag moet ook `SLEEP_MODE_WAKER_IMAGE` mee. Wie een
-   draaiende wekker meteen wil verversen doet `kubectl -n <ns> rollout restart deploy/<waker>`.
+2. de digest van die publicatie in `opi/services/catalog/sleep_mode/images.yaml` zetten
+   (`docker buildx imagetools inspect ghcr.io/minbzk/base-images/zad-waker:latest` noemt hem);
+3. een OPI-release, want die pin zit in de code. Bestaande wekkerpods draaien nog de oude
+   binary tot hun project opnieuw wordt verwerkt. Wie een draaiende wekker meteen wil
+   verversen doet `kubectl -n <ns> rollout restart deploy/<waker>`.
 
 Er is geen speciale zorg voor "oud en nieuw naast elkaar": beide versies lezen hetzelfde,
 bevroren `state`-contract (`starting | ready`), dus een oude wekker blijft correct werken —
@@ -401,12 +405,13 @@ Operationele toggles (env-overschrijfbaar), in `opi/core/config.py`:
 | `SLEEP_MODE_PACE_SECONDS` | `15` | Pauze tussen gewijzigde projecten |
 | `SLEEP_MODE_WAKING_TIMEOUT_MINUTES` | `10` | Terug naar `awake` als `waking` vastloopt |
 | `SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS` | `120` | Minimale pauze tussen twee re-renders van een wake die niet aankwam |
-| `SLEEP_MODE_WAKER_IMAGE` | `ghcr.io/minbzk/base-images/zad-waker:latest` | Wekkerimage |
+| `SLEEP_MODE_WAKER_IMAGE` | de pin uit `sleep_mode/images.yaml` | Wekkerimage |
 
 Deze settings horen in de standaard OPI-configmap, niet ad-hoc als env. Ze staan in de
-overlays `bootstrap/rig-system/kustomize/operations-manager/overlays/*/configmap.yaml`:
-de sandbox zet de pinned `:sandbox`-tag + `SLEEP_MODE_SWEEP_MINUTES=1` (snelle cyclus voor
-de E2E), productie zet de RCR-mirror-ref (sleep-mode zelf blijft daar uit tot gevalideerd).
+overlays `bootstrap/rig-system/kustomize/operations-manager/overlays/*/configmap.yaml`.
+`SLEEP_MODE_WAKER_IMAGE` zet geen enkele overlay nog sinds RC-566: de pin uit
+`sleep_mode/images.yaml` geldt overal, en op ODCN herschrijft OPI die ghcr-referentie naar
+de RCR-spiegel. De sandbox zet wel `SLEEP_MODE_SWEEP_MINUTES=1` (snelle cyclus voor de E2E).
 
 ## Afhankelijkheden
 
