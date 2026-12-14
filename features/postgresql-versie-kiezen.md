@@ -120,6 +120,12 @@ vergelijken en blijft het image staan. Zie `features/postgresql-scope-and-schema
    `bootstrap/rig-system/kustomize/operations-manager/overlays/<cluster>/network-policy.yaml`.
    Die laag rolt met `task deploy-operations-manager` uit, niet via ArgoCD.
 5. Noem de imagetag als uitzondering in `TestVasteVersies` (`tests/test_image_layer_guard.py`).
+6. Zet `postgresql-client-<versie>` in beide Dockerfiles als de nieuwe versie hoger is.
+   `pg_dump` weigert een server die nieuwer is, dus falen klonen en back-up zonder deze stap.
+7. Publiceer het backup-image met `task publish-backup-image` en zet de digest in
+   `opi/services/catalog/platform/images.yaml` (`rig-backup`) en in
+   `infrastructure/bootstrap/infrastructure/postgresql/database/base/platform-backup-cronjob.yaml`.
+   De backup-pods gebruiken die digest; zonder deze stap faalt backup op de nieuwe server.
 
 Verder is er niets: de keuzelijst in het portaal, de guard, de hosts, de egressregels van de
 tenant-baseline en de sweep lezen allemaal uit `postgres_servers`.

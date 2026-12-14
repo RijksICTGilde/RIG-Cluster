@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from opi.core import platform_images as platform_images_module
+from opi.core.cluster_config import SHARED_POSTGRES_CLUSTERS
 from opi.core.config import settings
 from opi.core.platform_images import platform_images
 from opi.utils.naming import split_image_reference
@@ -495,6 +496,41 @@ class TestAptLayers:
             or "--mount=type=cache,target=/var/lib/apt" not in line
         ]
         assert missing == []
+
+
+POSTGRESQL_CLIENT = re.compile(r"\bpostgresql-client-(\d+)\b")
+
+
+def _installed_postgresql_client_version(text: str) -> int:
+    lines = [line for _, line in _instructions(text) if POSTGRESQL_CLIENT.search(line)]
+    assert lines, "no postgresql-client-<version> installed"
+    versions = {int(version) for line in lines for version in POSTGRESQL_CLIENT.findall(line)}
+    assert len(versions) == 1, f"multiple postgresql-client versions in the same Dockerfile: {versions}"
+    return versions.pop()
+
+
+class TestPostgresqlClientVersion:
+    """pg_dump refuses a server newer than itself: features/postgresql-versie-kiezen.md.
+
+    The PGDG client in both Dockerfiles must cover at least the highest server version in
+    SHARED_POSTGRES_CLUSTERS, or cloning and the database backup fail once that version rolls out.
+    """
+
+    @pytest.mark.parametrize("dockerfile", [DOCKERFILE, BACKUP_DOCKERFILE], ids=["opi", "backup"])
+    def test_the_client_covers_the_highest_server_version(self, dockerfile: Path) -> None:
+        highest_server = max(int(version) for version in SHARED_POSTGRES_CLUSTERS)
+        client = _installed_postgresql_client_version(dockerfile.read_text())
+
+        assert client >= highest_server, (
+            f"{dockerfile}: postgresql-client-{client} does not cover server {highest_server}"
+        )
+
+    def test_the_guard_sees_a_client_left_behind(self) -> None:
+        """Without this test the one above says nothing once the Dockerfile changes shape."""
+        current = _installed_postgresql_client_version(DOCKERFILE.read_text())
+        left_behind = DOCKERFILE.read_text().replace(f"postgresql-client-{current}", f"postgresql-client-{current - 1}")
+
+        assert _installed_postgresql_client_version(left_behind) == current - 1
 
 
 # Elke image van derden onder deze paden noemt een volledige versie: drie of meer

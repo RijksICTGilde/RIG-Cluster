@@ -51,8 +51,16 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     gnupg2 \
     ca-certificates \
     age \
-    tini \
-    postgresql-client
+    tini
+
+# pg_dump 17 weigert een dump van PostgreSQL 18; PGDG-client voor 18-servers.
+# De repo-sleutel komt uit postgresql-client-common, dus er wordt niets los opgehaald.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends postgresql-client-common \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "${VERSION_CODENAME}")-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18
 
 # Install kubectl - cached unless kubectl version changes
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \

@@ -34,6 +34,7 @@ env:
     *.blob.core.windows.net:443
     agent.api.stepsecurity.io:443
     api.github.com:443
+    apt.postgresql.org:443
     archive.ubuntu.com:80
     astral.sh:443
     auth.docker.io:443
