@@ -209,6 +209,17 @@ jobs:
           - name: argocd-rig
             registry: ghcr.io/minbzk/base-images/argocd-rig
             pin: bootstrap/rig-system/kustomize/overlays/odcn-production/argocd-deployment.yaml
+          # De digests die vandaag draaien, naast de Dockerfile-build.
+          # Build scant volgende publicatie, deze meten wat draait nu.
+          # Advisory: oude pins repareer je met republish, niet via PR.
+          - name: rig-backup-pin
+            pin: operations-manager/python/opi/services/catalog/platform/images.yaml
+            pin_query: .rig-backup
+            advisory: true
+          - name: web-application-firewall-pin
+            pin: operations-manager/python/opi/services/catalog/web_application_firewall/images.yaml
+            pin_query: .web-application-firewall
+            advisory: true
     steps:
       - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
@@ -235,14 +246,24 @@ jobs:
         id: scan
         env:
           PIN: ${{ matrix.image.pin }}
+          PIN_QUERY: ${{ matrix.image.pin_query || '.spec.version' }}
           REGISTRY: ${{ matrix.image.registry }}
           NAME: ${{ matrix.image.name }}
         run: |
-          if [ -n "$PIN" ]; then
-            echo "ref=${REGISTRY}:$(yq '.spec.version' "$PIN")" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$PIN" ]; then
             echo "ref=${NAME}:scan" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          PINNED="$(yq "$PIN_QUERY" "$PIN")"
+          if [ -z "$PINNED" ] || [ "$PINNED" = "null" ]; then
+            echo "::error::$PIN_QUERY geeft niets in $PIN"
+            exit 1
+          fi
+          # Een registry in de matrix betekent: het bestand noemt alleen de versie.
+          if [ -n "$REGISTRY" ]; then
+            PINNED="${REGISTRY}:${PINNED}"
+          fi
+          echo "ref=$PINNED" >> "$GITHUB_OUTPUT"
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
@@ -262,6 +283,9 @@ jobs:
       # Scant hetzelfde image als de SARIF, maar faalt op oplosbare HIGH/CRITICAL die niet in
       # .trivyignore.yaml staan. SARIF-upload staat op if: always() zodat het Security-tabblad gevuld blijft.
       - name: Fail on fixable HIGH or CRITICAL
+        id: gate
+        # Advisory-rijen blokkeren niet; volgende stap maakt ze zichtbaar.
+        continue-on-error: ${{ matrix.image.advisory == true }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
@@ -271,6 +295,22 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           trivyignores: '.trivyignore.yaml'
+
+      - name: Meld een kwetsbare pin in de samenvatting
+        if: ${{ matrix.image.advisory == true && steps.gate.outcome == 'failure' }}
+        env:
+          REF: ${{ steps.scan.outputs.ref }}
+          PIN: ${{ matrix.image.pin }}
+          NAME: ${{ matrix.image.name }}
+        run: |
+          echo "::warning title=Gepinde image is kwetsbaar::$REF heeft oplosbare HIGH/CRITICAL"
+          {
+            echo "## $NAME: de gepinde image is kwetsbaar"
+            echo
+            echo "\`$REF\` (gepind in \`$PIN\`) heeft oplosbare HIGH of CRITICAL."
+            echo "Publiceer de image opnieuw en hoog de pin op; de bevindingen staan in het"
+            echo "Security-tabblad onder \`trivy-$NAME\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3

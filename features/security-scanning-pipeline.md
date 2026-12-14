@@ -50,7 +50,7 @@ Manual trigger via GitHub Actions UI.
 | `dependency-audit` | pip-audit | Python deps against PyPI/OSV | Push, PR, weekly |
 | `secret-scan` | `scripts/scan-secrets.py` | Every tracked file in the branch tree | Push, PR, weekly |
 | `secret-scan-history` | `scripts/scan-secrets.py --history` | Every blob that ever existed, minus `scripts/secret-scan-baseline.json` | Weekly and on demand |
-| `container-scan` | Trivy | The five images CI builds plus `argocd-rig` (HIGH/CRITICAL), en de configuratie van hun Dockerfile | Push, PR, weekly |
+| `container-scan` | Trivy | De images die CI bouwt plus de gepinde images die draaien (HIGH/CRITICAL), en de configuratie van hun Dockerfile | Push, PR, weekly |
 | `manifest-scan` | Trivy | De Kubernetes-manifesten in `bootstrap/` en `infrastructure/`, zonder de sandbox | Push, PR, weekly |
 | `sbom` | Trivy | CycloneDX SBOM | Main only |
 | `gitleaks` | gitleaks | sleutelvormen in de boom, met de vendorregels | Push, PR, weekly |
@@ -148,11 +148,38 @@ die het Debian-pakket `ssl-cert` in de postgresql-base achterlaat. Die uitzonder
 de `secrets`-sectie van `.trivyignore.yaml` en is op pad gescoped, niet op id, zodat elk
 ander bestand en de vijf andere images gewoon meetellen.
 
-De matrix dekt de vijf images die CI zelf bouwt, plus `argocd-rig`. Die laatste bouwt niets:
-hij scant de gepinde productie-image, met de versie uit
-`bootstrap/rig-system/kustomize/overlays/odcn-production/argocd-deployment.yaml` zodat die
-niet op twee plekken staat. Het pakket `minbzk/base-images/argocd-rig` staat publiek, dus er
-is geen registry-login nodig en de entry blokkeert net als de andere vijf.
+De matrix dekt twee soorten rijen. Een rij met een `dockerfile` bouwt de image lokaal en
+scant die: dat bewaakt wat de volgende publicatie oplevert. Een rij met een `pin` bouwt
+niets en scant de referentie die in git staat: dat bewaakt wat er vandaag draait. De
+`pin_query` is het yq-pad naar die referentie in dat bestand; staat er ook een `registry`
+in de rij, dan noemt het bestand alleen de versie en wordt die eraan geplakt.
+
+| Pin-rij | Leest | Dekt |
+|---|---|---|
+| `argocd-rig` | `spec.version` uit de overlay `odcn-production` | ArgoCD zelf, dat niemand hier bouwt |
+| `rig-backup-pin` | `rig-backup` uit `catalog/platform/images.yaml` | de back-up- en restorepods en de platform-backup-cronjob |
+| `web-application-firewall-pin` | `web-application-firewall` uit `catalog/web_application_firewall/images.yaml` | de WAF-sidecar van de diensten die hem gebruiken |
+
+De twee `-pin`-rijen staan NAAST de Dockerfile-rij van dezelfde image, want die twee meten
+verschillende dingen: tot RC-620 scande alleen de Dockerfile-build, en die stond groen
+terwijl de digest die de back-upcredentials draagt 19 CRITICAL en 280 oplosbare HIGH had.
+
+Die twee rijen zijn **advisory**: hun gate-stap draait met `continue-on-error`, en een rode
+scan schrijft een `::warning::` plus een blok in de stapsamenvatting in plaats van de merge
+te blokkeren. Een verouderde pin repareer je door opnieuw te publiceren en de pin op te
+hogen, en dat is een eigen taak; die zou anders elke PR tegenhouden die er niets mee te
+maken heeft. De bevindingen blijven in het Security-tabblad staan onder de eigen categorie
+`trivy-<naam>-pin`. `argocd-rig` blijft blokkeren: dat is zijn enige scan, want hij heeft
+geen Dockerfile.
+
+De gepinde pakketten onder `minbzk/base-images` staan publiek, dus er is geen
+registry-login nodig. De pins van `operations-manager` en van de SOPS-sidecar hebben geen
+pin-rij: die staan in git op het pad van de `rcr.rijksapps.nl`-spiegel, die de runner niet
+kan bereiken, en ze worden bij elke release opnieuw gepubliceerd en opgehoogd.
+
+`rig-backup` staat op twee plekken in git, in `images.yaml` en in de
+platform-backup-cronjob. De pin-rij leest de eerste; dat de tweede dezelfde digest noemt
+bewaakt `tests/test_rig_db_platform_backup.py`.
 
 ### Waar de bevindingen vandaan komen
 
@@ -241,8 +268,8 @@ trivy image --severity HIGH,CRITICAL --ignore-unfixed --ignorefile .trivyignore.
 Neem dezelfde Trivy als CI, `TRIVY_SCANNER_VERSION` in `security.yml`: een andere versie
 meet andere aantallen.
 
-Voor `argocd-rig` hoef je niets te bouwen: `trivy image` op
-`ghcr.io/minbzk/base-images/argocd-rig:<versie uit de overlay>` haalt hem zelf op.
+Voor een pin-rij hoef je niets te bouwen: geef `trivy image` de referentie uit het bestand
+dat de rij leest, dan haalt hij hem zelf op.
 
 ## De toeleverketen van de images
 

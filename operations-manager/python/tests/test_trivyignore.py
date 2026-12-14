@@ -49,6 +49,60 @@ def _uitzonderingen() -> list[dict[str, Any]]:
     return [regel for soort in inhoud.values() for regel in (soort or [])]
 
 
+def _matrix_images() -> list[dict[str, Any]]:
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["container-scan"]["strategy"]["matrix"]["image"]
+
+
+def _pin_rows() -> list[dict[str, Any]]:
+    """The rows that build nothing but read a reference from git: argocd-rig and the -pin rows."""
+    return [image for image in _matrix_images() if image.get("pin")]
+
+
+def _resolve_pin_query(pin_file: Path, pin_query: str) -> Any:
+    """A minimal resolver for the dotted paths used here, matching what `yq` would read."""
+    value: Any = yaml.safe_load(pin_file.read_text())
+    for key in pin_query.strip(".").split("."):
+        assert isinstance(value, dict), f"{pin_query} hits a non-dict at {key!r}"
+        value = value.get(key)
+    return value
+
+
+@pytest.mark.parametrize("image", _pin_rows(), ids=lambda image: image["name"])
+def test_every_pin_query_resolves_in_its_own_file(image: dict[str, Any]) -> None:
+    """A wrong pin_query or a moved key yields 'null' in the workflow, not a failure at PR time."""
+    pin_query = image.get("pin_query", ".spec.version")
+    pin_file = REPO_ROOT / image["pin"]
+    assert pin_file.is_file(), f"{image['name']}: pin {image['pin']} does not exist"
+    assert _resolve_pin_query(pin_file, pin_query), (
+        f"{image['name']}: {pin_query} resolves to nothing in {image['pin']}"
+    )
+
+
+def test_only_the_pin_rows_that_must_not_block_are_advisory() -> None:
+    """argocd-rig stays blocking: it is its only scan, there is no Dockerfile build beside it."""
+    images = _matrix_images()
+    advisory = {image["name"] for image in images if image.get("advisory")}
+    assert advisory == {"rig-backup-pin", "web-application-firewall-pin"}
+    argocd = next(image for image in images if image["name"] == "argocd-rig")
+    assert "advisory" not in argocd
+
+
+def test_only_advisory_rows_get_continue_on_error_on_the_gate() -> None:
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["container-scan"]["steps"]
+    gate = next(step for step in steps if step.get("name") == "Fail on fixable HIGH or CRITICAL")
+    assert gate["id"] == "gate", "the reporting step reads steps.gate.outcome, so this step needs id: gate"
+    assert gate["continue-on-error"] == "${{ matrix.image.advisory == true }}"
+
+
+def test_a_vulnerable_advisory_pin_reports_itself_in_the_summary() -> None:
+    """A red advisory scan does not block, but must not vanish silently either."""
+    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["container-scan"]["steps"]
+    report = next(step for step in steps if step.get("name") == "Meld een kwetsbare pin in de samenvatting")
+    assert report["if"] == "${{ matrix.image.advisory == true && steps.gate.outcome == 'failure' }}"
+    assert "GITHUB_STEP_SUMMARY" in report["run"]
+    assert "::warning" in report["run"]
+
+
 def test_de_gate_verwijst_naar_de_uitzonderingslijst() -> None:
     stappen = yaml.safe_load(WORKFLOW.read_text())["jobs"]["container-scan"]["steps"]
     verwijzingen = [stap.get("with", {}).get("trivyignores") for stap in stappen]
