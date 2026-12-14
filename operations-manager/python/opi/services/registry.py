@@ -461,6 +461,19 @@ def deployment_component_service_editables() -> list[Editable]:
     return editables
 
 
+def deployment_service_visualizers() -> list[EditableVisualizer]:
+    """Deployment visualizers every service contributes, in ``config_component_order``.
+
+    The visualizer counterpart of ``deployment_service_editables`` for the fields a service
+    hooks into the deployment-edit form itself (``config_deployment_visualizers``). A
+    service whose deployment config lives in its own modal contributes nothing here.
+    """
+    visualizers: list[EditableVisualizer] = []
+    for service in sorted(SERVICES.values(), key=lambda s: s.config_component_order):
+        visualizers.extend(service.config_deployment_visualizers())
+    return visualizers
+
+
 def deployment_component_service_visualizers() -> list[EditableVisualizer]:
     """As ``deployment_component_service_editables``, for the visualizers."""
     visualizers: list[EditableVisualizer] = []

@@ -75,6 +75,28 @@ class TestComponentLayerSectionsAreDerived:
         assert section.editables == service.config_component_visualizers()
         assert section.layout == service.config_component_layout()
 
+    def test_the_deployment_layer_is_derived_too(self) -> None:
+        """RC-629: a service may put a field of the deployment itself in the deployment-edit
+        form, instead of a modal of its own. The layer counts and the section is built from
+        the same two hooks."""
+        service = SERVICES[ServiceType.HIGH_AVAILABILITY]
+        section = service.config_form_section(ConfigLayer.DEPLOYMENT)
+
+        assert ConfigLayer.DEPLOYMENT in service.config_layers()
+        assert section is not None
+        assert section.editables == service.config_deployment_visualizers()
+        assert section.layout == service.config_deployment_layout()
+
+    def test_a_service_with_its_own_deployment_modal_keeps_it(self) -> None:
+        """The six services that answer for the deployment layer themselves are untouched by
+        that default: their section is their own, not one assembled from empty hooks."""
+        service = SERVICES[ServiceType.SEND_EMAIL]
+        section = service.config_form_section(ConfigLayer.DEPLOYMENT)
+
+        assert service.config_deployment_visualizers() == []
+        assert section is not None
+        assert section.editables != []
+
     def test_no_section_when_the_service_has_no_component_fields(self) -> None:
         assert SERVICES[ServiceType.KEYCLOAK].config_form_section(ConfigLayer.COMPONENT) is None
 

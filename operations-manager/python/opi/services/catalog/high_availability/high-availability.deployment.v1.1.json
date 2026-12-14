@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "description": "Config model for the ``high-availability`` service on the deployment layer.",
+  "properties": {
+    "enabled": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Whether every component of this deployment that can runs two instances; a component with its own instance count keeps that count, and one with persistent storage stays on one.",
+      "title": "Enabled"
+    }
+  },
+  "title": "HighAvailabilityDeploymentConfig",
+  "type": "object"
+}

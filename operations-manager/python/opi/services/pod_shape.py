@@ -71,26 +71,29 @@ def derive_pod_shape(
     this deployment's application pods are meant to be absent (sleeping, switched off);
     otherwise the highest minimum any service asks for, and at least one.
 
-    A ``single_pod`` answer wins over a higher minimum, with a log: the conflict is
-    refused at save time, and a project file that already holds one must not put two pods
-    on a volume that can only be attached to one of them.
+    A ``single_pod`` answer wins over a higher minimum. A minimum that does not yield gets
+    a log with it: the conflict is refused at save time, and a project file that already
+    holds one must not put two pods on a volume that can only be attached to one of them. A
+    minimum that yields (``PodShapeAnswer.preferably``) is answered rather than overruled,
+    so it stays silent.
     """
     deployment_name = deployment.get("name", "")
     answers = pod_shape_answers(project_data, deployment, deployment_component)
     single = next((answer for answer in answers if answer.single_pod_reason), None)
     minimum = max((answer.minimum or 1 for answer in answers), default=1)
+    insisted = max((answer.minimum or 1 for answer in answers if not answer.yields_to_single_pod), default=1)
 
     # The strategy does not depend on the count: a component held at zero still has to be
     # replaced the way its volumes allow once it comes back.
     strategy = STRATEGY_RECREATE if single is not None else STRATEGY_ROLLING_UPDATE
 
-    if single is not None and minimum > 1:
+    if single is not None and insisted > 1:
         logger.warning(
             "Component '%s' in deployment '%s' asks for %d instances, but %s tolerates no second pod "
             "(%s); rolling out with one",
             deployment_component.get("reference", ""),
             deployment_name,
-            minimum,
+            insisted,
             single.service,
             single.single_pod_reason,
         )
@@ -106,6 +109,9 @@ def pod_shape_conflicts(project_data: dict[str, Any]) -> list[str]:
     One generic check for both directions: neither service names the other, so switching
     on high availability where a volume cannot follow, and adding such a volume where high
     availability is already on, are refused by the same rule with the same sentence.
+
+    A minimum that yields (``PodShapeAnswer.preferably``) is not a conflict: it asked for
+    every component that can, and one that cannot is an answer.
     """
     messages: list[str] = []
     for deployment in project_data.get("deployments", []) or []:
@@ -116,7 +122,10 @@ def pod_shape_conflicts(project_data: dict[str, Any]) -> list[str]:
                 continue
             answers = pod_shape_answers(project_data, deployment, entry)
             single = next((answer for answer in answers if answer.single_pod_reason), None)
-            wants_more = next((answer for answer in answers if (answer.minimum or 1) > 1), None)
+            wants_more = next(
+                (answer for answer in answers if (answer.minimum or 1) > 1 and not answer.yields_to_single_pod),
+                None,
+            )
             if single is None or wants_more is None:
                 continue
             messages.append(

@@ -1,6 +1,6 @@
 # Hoge beschikbaarheid
 
-Draai een component in meer dan een instantie, verdeeld over de nodes van het cluster. Gaat er dan een node onderhoud in, dan blijft de andere instantie je applicatie bedienen en merkt een bezoeker er niets van. Je zet het per deployment en per component aan, dus meestal alleen op je productie-deployment.
+Draai een component in meer dan een instantie, verdeeld over de nodes van het cluster. Gaat er dan een node onderhoud in, dan blijft de andere instantie je applicatie bedienen en merkt een bezoeker er niets van. Je zet het per deployment aan, dus meestal alleen op je productie-deployment.
 
 ## Wanneer gebruik je dit?
 
@@ -18,11 +18,11 @@ Twee instanties betekent dat je applicatie twee keer naast elkaar draait, op dez
 - **Geen interne planner die maar een keer mag lopen.** Een taak die elk uur start, loopt met twee instanties twee keer. Gebruik een slot in de database, of haal de taak uit de applicatie.
 - **Geen staat op de schijf van de pod.** Wat de ene instantie wegschrijft, ziet de andere niet.
 
-Een component met **permanente opslag** kan hier niet aan meedoen: een volume op dit platform hangt aan een pod en kan niet aan twee pods tegelijk. Probeer je het toch, dan wordt het opslaan geweigerd met een melding die beide kanten noemt.
+Een component met **permanente opslag** kan hier niet aan meedoen: een volume op dit platform hangt aan een pod en kan niet aan twee pods tegelijk. Zo'n component blijft op een instantie, ook met de schakelaar aan, en de kaart **Instanties** op de deploymentpagina zegt dat erbij. Zet je bij dat component zelf 2 neer, dan wordt het opslaan geweigerd met een melding die beide kanten noemt.
 
 ## Wat wordt er ingesteld?
 
-Je zet per component op een deployment het **aantal instanties** op 1 of 2. Op 2 gebeurt er dit:
+Je zet in **Deployment bewerken** de schakelaar **Hoge beschikbaarheid** aan. Elk component van die deployment dat het kan draait dan twee instanties. Wil je een component anders, zet dan bij dat component **Aantal instanties** op 1 of 2: leeg volgt de schakelaar, een waarde wint. Op 2 gebeurt er dit:
 
 - de deployment draait twee pods in plaats van een;
 - de pods worden over verschillende nodes verdeeld, zodat onderhoud aan een node er maar een raakt;

@@ -624,14 +624,18 @@ class PodShapeContext:
 class PodShapeAnswer:
     """What one service asks of a component's pods: a minimum count, or a single pod.
 
-    Exactly one of the two, which is why there are two constructors and no third field:
-    ``at_least`` says this service needs at least that many pods running,
-    ``single_pod`` says the option this service manages does not tolerate a second one
-    and carries the reason a user reads.
+    Exactly one of the two: ``at_least`` says this service needs at least that many pods
+    running, ``single_pod`` says the option this service manages does not tolerate a second
+    one and carries the reason a user reads.
 
     The two together on one component are a conflict, refused at save time
     (``pod_shape_conflicts``). A project file that already holds one renders with the
     single pod, because two pods on an RWO volume wedge on multi-attach anyway.
+
+    ``preferably`` is a minimum that YIELDS to a single pod instead of conflicting with it:
+    a blanket wish for every component of a deployment, where a component that cannot have
+    a second pod is an answer and not a mistake. It renders with the single pod, silently
+    and without refusing the save.
     """
 
     #: ``ServiceType.value`` of the service that asks this.
@@ -640,6 +644,8 @@ class PodShapeAnswer:
     minimum: int | None = None
     #: Why a second pod does not work, or None when this answer is an ``at_least``.
     single_pod_reason: str | None = None
+    #: True when this minimum steps aside for a ``single_pod`` instead of conflicting with it.
+    yields_to_single_pod: bool = False
 
     def __post_init__(self) -> None:
         if (self.minimum is None) == (self.single_pod_reason is None):
@@ -654,6 +660,11 @@ class PodShapeAnswer:
     def at_least(cls, service: ServiceType, minimum: int) -> PodShapeAnswer:
         """This service needs at least ``minimum`` pods of the component."""
         return cls(service=service.value, minimum=minimum)
+
+    @classmethod
+    def preferably(cls, service: ServiceType, minimum: int) -> PodShapeAnswer:
+        """This service would like ``minimum`` pods, unless another service allows only one."""
+        return cls(service=service.value, minimum=minimum, yields_to_single_pod=True)
 
     @classmethod
     def single_pod(cls, service: ServiceType, reason: str) -> PodShapeAnswer:
@@ -1230,11 +1241,12 @@ class Service(ABC):
         is a standalone wizard step and the service builds it itself (keycloak,
         sleep-mode, ...).
 
-        The component and deployment-component layers are different: those fields are
-        *embedded* in the per-component form rather than shown as their own step. This
-        default builds that section from what the service already declares for the layer
-        (its visualizers + its layout nodes). A service with no fields at the layer still
-        returns None.
+        The other three layers are different: those fields are *embedded* in the form the
+        user is already in (the component form, the deployment-edit form) rather than shown
+        as their own step. This default builds that section from what the service already
+        declares for the layer (its visualizers + its layout nodes). A service with no
+        fields at the layer still returns None, so a deployment-level service with its own
+        modal (``deployment_form_section``) keeps answering for itself.
 
         Answering the hook at the layer where the config actually lives is what
         ``tests/test_service_config_layers.py`` locks: a service that carries config
@@ -1252,6 +1264,9 @@ class Service(ABC):
                 self.config_deployment_component_layout(),
             )
             title = f"{self.definition.name} (per deployment-component)"
+        elif layer is ConfigLayer.DEPLOYMENT:
+            visualizers, layout = self.config_deployment_visualizers(), self.config_deployment_layout()
+            title = f"{self.definition.name} (per deployment)"
         else:
             return None
 
@@ -1322,6 +1337,8 @@ class Service(ABC):
                 if layer is ConfigLayer.COMPONENT
                 else bool(self.config_deployment_component_layout())
                 if layer is ConfigLayer.DEPLOYMENT_COMPONENT
+                else bool(self.config_deployment_layout())
+                if layer is ConfigLayer.DEPLOYMENT
                 else False
             )
             has_setting = any(setting.allows(layer) for setting in self.config_settings())
@@ -1480,6 +1497,21 @@ class Service(ABC):
 
     def config_deployment_component_visualizers(self) -> list[EditableVisualizer]:
         """The visualizers this service contributes to the per-deployment component form."""
+        return []
+
+    def config_deployment_layout(self) -> list[LayoutChild]:
+        """Layout node(s) this service hooks into the deployment-edit form itself.
+
+        The deployment counterpart of ``config_component_layout()``: a field of the
+        deployment as a whole, next to its environment and above its components. A service
+        whose deployment config is a block of its own keeps its own modal
+        (``deployment_form_section``) instead; this hook is for a service with one or two
+        fields that belong in the form the user is already in.
+        """
+        return []
+
+    def config_deployment_visualizers(self) -> list[EditableVisualizer]:
+        """The visualizers this service contributes to the deployment-edit form."""
         return []
 
     def config_api_fields(self, layer: ConfigLayer) -> list[str]:

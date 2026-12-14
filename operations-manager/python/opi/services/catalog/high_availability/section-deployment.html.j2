@@ -10,20 +10,22 @@
         <nldd-icon icon="rectangle-stack" size="32"></nldd-icon>
         <nldd-title size="5">
             <h3>Instanties</h3>
-            <span slot="supporting-text">Hoeveel pods elk component hoort te draaien</span>
+            <span slot="supporting-text">Hoeveel pods elk component hoort te draaien, en waar dat aantal vandaan komt</span>
         </nldd-title>
         {{ service_help_button(section.help_template, 'Hoge beschikbaarheid') }}
     </nldd-container>
     <nldd-container padding="16">
-        <nldd-table columns="2fr 1fr" accessible-label="Instanties per component">
+        <nldd-table columns="2fr 1fr 3fr" accessible-label="Instanties per component">
             <nldd-table-row slot="header">
                 <nldd-text-cell text="**Component**"></nldd-text-cell>
                 <nldd-text-cell text="**Instanties**"></nldd-text-cell>
+                <nldd-text-cell text="**Bron**"></nldd-text-cell>
             </nldd-table-row>
             {% for row in ctx.components %}
                 <nldd-table-row>
                     <nldd-text-cell text="{{ row.reference }}"></nldd-text-cell>
                     <nldd-text-cell text="{{ row.instances }}"></nldd-text-cell>
+                    <nldd-text-cell text="{{ row.source }}"></nldd-text-cell>
                 </nldd-table-row>
             {% endfor %}
         </nldd-table>

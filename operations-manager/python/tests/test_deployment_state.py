@@ -118,6 +118,55 @@ class TestTheEventIsRegistryDriven:
         assert all(service.listens_to(UIEvent.DEPLOYMENT_STATE) for service in participants)
 
 
+class TestHighAvailabilityReportsWhatReallyRuns:
+    """RC-629: the "HA" badge next to the health verdict, for a deployment that really runs
+    more than one instance of something. Part of it is still serving traffic, so the verdict
+    itself stays the thing to report.
+    """
+
+    def _project(self, *, switch: bool = False, persistent: bool = False) -> dict:
+        component: dict = {"name": "web", "type": "single", "services": ["publish-on-web"]}
+        services: list = ["publish-on-web", "high-availability"]
+        if persistent:
+            services.append("persistent-storage")
+            component["services"] = [
+                "publish-on-web",
+                {"persistent-storage": {"config": [{"name": "data", "size": "1Gi", "mount-path": "/data"}]}},
+            ]
+        deployment: dict = {
+            "name": "productie",
+            "cluster": "odcn-production",
+            "namespace": "proj",
+            "components": [{"reference": "web", "image": "ghcr.io/org/web:1"}],
+        }
+        if switch:
+            deployment["services"] = [{"name": "high-availability", "config": {"enabled": True}}]
+        return {"name": "proj", "services": services, "components": [component], "deployments": [deployment]}
+
+    def test_the_switch_puts_the_badge_next_to_the_verdict(self) -> None:
+        state = collect_deployment_state(self._project(switch=True), "productie")
+
+        assert state.accompanying_badges == ["HA"]
+        assert state.replacing_badges == []
+        assert state.expects_no_application_pods is False
+        assert "twee instanties" in state.summaries[0]
+
+    def test_without_the_switch_there_is_no_badge(self) -> None:
+        assert collect_deployment_state(self._project(), "productie").facts == []
+
+    def test_a_deployment_held_at_one_pod_by_storage_claims_nothing(self) -> None:
+        """The switch is on and nothing runs twice, so the word would say the opposite of
+        what is true."""
+        state = collect_deployment_state(self._project(switch=True, persistent=True), "productie")
+
+        assert state.facts == []
+
+    def test_collecting_the_state_terminates(self) -> None:
+        """The fact is derived from the pod-shape answers and not from ``derive_pod_shape``,
+        which reads this very state."""
+        assert collect_deployment_state(self._project(switch=True), "productie").facts
+
+
 def _waker_project(
     *,
     components: list[dict] | None = None,

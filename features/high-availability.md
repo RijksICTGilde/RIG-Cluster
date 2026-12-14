@@ -1,6 +1,6 @@
 # Hoge beschikbaarheid: meer instanties per component, verdeeld over nodes
 
-Een afnemer zet per deployment, per component, het aantal instanties op 1 of 2. Op 2 draaien er twee pods, verdeeld over verschillende nodes, met een rollende uitrol die er eerst een bij zet en een PodDisruptionBudget dat het cluster er bij onderhoud maar een tegelijk laat weghalen.
+Een afnemer zet per deployment een schakelaar om, en elk component dat het kan draait twee instanties: verdeeld over verschillende nodes, met een rollende uitrol die er eerst een bij zet en een PodDisruptionBudget dat het cluster er bij onderhoud maar een tegelijk laat weghalen. Wie het per component anders wil, zet daar zelf een aantal neer.
 
 ## Waarom
 
@@ -11,11 +11,32 @@ Een PodDisruptionBudget op een enkele pod start geen tweede pod, en ODCN weigert
 ## Hoe je het aanzet
 
 1. Kies de dienst **Hoge beschikbaarheid** op projectniveau. Dat is een eenmalige keuze; er is geen vinkje per component, want de keuze per component is het aantal zelf.
-2. Zet op de deployment, bij het component, **Aantal instanties** op 2. Typisch alleen op de productie-deployment.
+2. Zet in **Deployment bewerken** de schakelaar **Hoge beschikbaarheid** aan. Typisch alleen op de productie-deployment. Elk component van die deployment dat het kan draait dan twee instanties.
+3. Wil je een component anders, zet dan bij dat component **Aantal instanties** op 1 of 2. Leeg volgt de deployment, een waarde wint.
 
-De waarde staat in het projectbestand op `deployments[*].components[*].services.high-availability.config.instances` en is begrensd op 1 tot 2. Die grens zit op het type (`IntegerSetting` in `opi/services/catalog/high_availability/instances.py`), dus elke schrijfweg weigert een andere waarde: de wizard, de modal, de config-API en een projectbestand dat via de projects-repo binnenkomt.
+De schakelaar staat in het projectbestand op `deployments[*].services[high-availability].config.enabled`, het aantal per component op `deployments[*].components[*].services.high-availability.config.instances`. Dat aantal is begrensd op 1 tot 2. Die grens zit op het type (`IntegerSetting` in `opi/services/catalog/high_availability/instances.py`), dus elke schrijfweg weigert een andere waarde: de wizard, de modal, de config-API en een projectbestand dat via de projects-repo binnenkomt. Beide velden zijn ook via de config-API te zetten, op de deploymentlaag en op de deployment-componentlaag.
+
+Een schakelaar die je niet aanraakt of uitzet schrijft niets: geen `enabled: false` en geen leeg entry in elke deployment bij elke save.
 
 Er is **geen approval** voor. De bovengrens van 2 en de conflictcheck hieronder zijn de enige poorten, en het quotum van de tenant is de enige rem op de resources. Een eenmalige approval per project kan later via `service_use_approval()`; alles wat de dienst aanzet leest uit een plek, dus daar hoort dan een `is_approved` bij.
+
+### Welk aantal geldt
+
+| `instances` op het component | schakelaar op de deployment | permanente opslag (RWO) | resultaat |
+|---|---|---|---|
+| leeg | uit of afwezig | maakt niet uit | 1 |
+| leeg | aan | nee | 2 |
+| leeg | aan | ja | 1, de kaart **Instanties** zegt waarom; opslaan lukt |
+| 1 | aan | maakt niet uit | 1 |
+| 2 | maakt niet uit | nee | 2 |
+| 2 | maakt niet uit | ja | opslaan geweigerd |
+
+Bestaande projectbestanden met een 2 op een component werken precies zoals ze deden; er is geen datamigratie.
+
+## Wat de deploymentpagina laat zien
+
+- De kaart **Instanties** noemt per component het aantal dat echt rendert, met de bron erbij: `deployment` (het volgt de schakelaar), `eigen waarde`, of de reden waarom het component op een blijft.
+- De deploymentkaart krijgt de tag **HA** zodra minstens een component van die deployment echt meer dan een instantie draait. Staat de schakelaar aan terwijl alles door opslag op een blijft, dan is er geen tag: die zou het tegenovergestelde zeggen van wat er draait.
 
 ## Wat er in de manifesten verandert
 
@@ -40,7 +61,9 @@ Een volume op dit platform is `ReadWriteOnce` (`get_storage_access_modes()`), en
 
 > component 'web' in deployment 'productie': high-availability vraagt 2 instanties, maar persistent-storage verdraagt geen tweede pod: een permanent volume op dit cluster kan maar aan een pod tegelijk hangen
 
-Die weigering werkt in beide richtingen: hoge beschikbaarheid aanzetten op een component met opslag, en opslag toevoegen aan een component met hoge beschikbaarheid, lopen door dezelfde regel. Staat het conflict toch in een bestaand projectbestand, dan rendert het met een pod en `Recreate`, met een log: twee pods op een RWO-volume lopen anders vast op multi-attach. Komt er een cluster met `ReadWriteMany`, dan geeft de opslagdienst geen bezwaar meer en werkt hoge beschikbaarheid met opslag zonder codewijziging.
+Die weigering geldt voor een **eigen** aantal 2 op zo'n component: dat is een uitspraak over dit ene component. De schakelaar van de deployment vraagt het voor alle componenten tegelijk, en wijkt daarom (`PodShapeAnswer.preferably`): het component met opslag blijft op een pod met `Recreate`, het opslaan lukt, en de kaart **Instanties** zegt waarom.
+
+De weigering van een eigen aantal werkt in beide richtingen: hoge beschikbaarheid aanzetten op een component met opslag, en opslag toevoegen aan een component met hoge beschikbaarheid, lopen door dezelfde regel. Staat het conflict toch in een bestaand projectbestand, dan rendert het met een pod en `Recreate`, met een log: twee pods op een RWO-volume lopen anders vast op multi-attach. Komt er een cluster met `ReadWriteMany`, dan geeft de opslagdienst geen bezwaar meer en werkt hoge beschikbaarheid met opslag zonder codewijziging.
 
 Tijdelijke schijfruimte (emptyDir) is geen bezwaar: elke pod krijgt zijn eigen volume.
 
@@ -80,7 +103,7 @@ Op de sandbox (kind, een node) is de skew altijd 0 en is de spreiding geen beper
 | onderdeel | plek |
 |---|---|
 | de dienst | `opi/services/catalog/high_availability/` |
-| het aantal en zijn grens | `opi/services/catalog/high_availability/instances.py` |
+| het aantal, de schakelaar en de grens | `opi/services/catalog/high_availability/instances.py` |
 | de afleiding van aantal en strategie | `opi/services/pod_shape.py` |
 | de haak die elke dienst krijgt | `Service.pod_shape` in `opi/services/catalog/base.py` |
 | het bezwaar van permanente opslag | `opi/services/catalog/persistent_storage/__init__.py` |

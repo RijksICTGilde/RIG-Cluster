@@ -379,7 +379,7 @@ for you. Pick the layer from where the value belongs, then implement that row:
 |---|---|---|---|
 | `PROJECT` | Its own wizard step / modal, shown when the service is selected | `config_editables(PROJECT)`, `config_form_section(PROJECT)`, `config_section_id`, optionally `modal_flow_id` | Register the section and add it to the flows, see below |
 | `COMPONENT` | A fieldset inside the per-component form | `config_editables(COMPONENT)`, `config_component_visualizers()`, `config_component_layout()`, `config_component_order` | **None.** The registry collects it automatically |
-| `DEPLOYMENT` | A per-deployment modal behind a button on the deployment card | `config_editables(DEPLOYMENT)`, `config_form_section(DEPLOYMENT)`, a `deployment_form_section(index)` and an `actions_provider` button built with `deployment_modal_action` | An `IndexedFlow` in `flows.py` (cross-domain-access and postgresql-database are the examples). Deployment-level config is often OPI-managed state; exempt such a layer with `form_exempt_layers` |
+| `DEPLOYMENT` | A fieldset in **Deployment bewerken**, or a per-deployment modal behind a button on the deployment card | A field or two in the form the user is already in: `config_editables(DEPLOYMENT)`, `config_deployment_visualizers()`, `config_deployment_layout()` (RC-629, high-availability). A block of its own: also `config_form_section(DEPLOYMENT)`, a `deployment_form_section(index)` and an `actions_provider` button built with `deployment_modal_action` | **None** for the fieldset, the registry collects it like the component layer. For a modal: an `IndexedFlow` in `flows.py` (cross-domain-access and postgresql-database are the examples). Deployment-level config is often OPI-managed state; exempt such a layer with `form_exempt_layers` |
 | `DEPLOYMENT_COMPONENT` | A fieldset inside the per-deployment component form | `config_editables(DEPLOYMENT_COMPONENT)`, `config_deployment_component_visualizers()`, `config_deployment_component_layout()` | **None.** The registry collects it, like the component layer (RC-25) |
 
 **De config-route van de API is er voor drie lagen, en de vierde is opt-in.** Project,
@@ -404,10 +404,12 @@ there is no form (OPI-written state, API-only on purpose).
 an unanswered layer and a stale exemption for a layer that no longer carries config. Before
 RC-25 half the catalog had config nobody could reach, which is what that test now prevents.
 
-For the component and deployment-component layers you get the section for free: the base
-class builds it from the visualizers and layout nodes you already declare, so it can never
-show a different field set than the component form does. Only the project layer needs a
-hand-built section (and the flow wiring below).
+For the component, deployment and deployment-component layers you get the section for free:
+the base class builds it from the visualizers and layout nodes you already declare, so it can
+never show a different field set than the form does. Only the project layer needs a
+hand-built section (and the flow wiring below), and so does a deployment-level service that
+wants its own modal: it fills `config_form_section(DEPLOYMENT)` itself and contributes no
+visualizers to the deployment-edit form.
 
 `config_api_fields(layer)` is separate from all of this: it tells the API/YAML validator which
 field names the layer accepts, so an error message can name them. Declare it per layer, even
@@ -1277,8 +1279,15 @@ hook is synchronous and gets no connector, because it also runs while a save is 
 
 ```python
 PodShapeAnswer.at_least(self.service_type, instances)      # I need at least this many pods
+PodShapeAnswer.preferably(self.service_type, instances)    # ... unless another service allows one
 PodShapeAnswer.single_pod(self.service_type, "<reason>")   # my option cannot have a second
 ```
+
+`preferably` is the soft form of the minimum, for a wish about every component of a
+deployment at once: a component that cannot have a second pod is an ANSWER to such a wish and
+not a mistake, so it renders with the single pod, silently, and the save is not refused.
+high-availability uses it for the switch per deployment and `at_least` for a count a user put
+on one component.
 
 Like `validate_project`, the hook is asked of EVERY service and not only of the ones the
 project selected: a rule about what may NOT get a second pod would otherwise be avoidable
@@ -1298,7 +1307,8 @@ manifest build and the save check):
 - **the conflict** -- `at_least(n > 1)` next to a `single_pod` is one generic refusal in
   `validate_project_structure`, with the reasons of both sides. Neither service names the
   other, so the refusal holds in both directions. A project file that already carries the
-  conflict renders with the single pod, with a log.
+  conflict renders with the single pod, with a log. A `preferably` is no conflict and gets
+  no log: it yields.
 
 high-availability and persistent-storage are the two users; see
 `features/high-availability.md`.

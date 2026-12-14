@@ -11,6 +11,7 @@ so these tests measure it directly instead of through a rendered manifest. Two h
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 from unittest.mock import patch
 
@@ -36,13 +37,19 @@ from opi.services.project_validation import validate_project_structure
 PERSISTENT_MOUNT = {"name": "data", "size": "1Gi", "mount-path": "/data"}
 
 
-def _project(*, instances: int | None = None, persistent: bool = False, disabled: bool = False) -> dict[str, Any]:
+def _project(
+    *,
+    instances: int | None = None,
+    persistent: bool = False,
+    disabled: bool = False,
+    switch: bool | None = None,
+) -> dict[str, Any]:
     services: list[Any] = ["publish-on-web", "sleep-mode"]
     component_services: list[Any] = ["publish-on-web"]
     if persistent:
         services.append("persistent-storage")
         component_services.append({"persistent-storage": {"config": [PERSISTENT_MOUNT]}})
-    if instances is not None:
+    if instances is not None or switch is not None:
         services.append("high-availability")
 
     entry: dict[str, Any] = {"reference": "web", "image": "ghcr.io/org/web:1"}
@@ -51,19 +58,26 @@ def _project(*, instances: int | None = None, persistent: bool = False, disabled
     if disabled:
         entry["disabled"] = True
 
+    deployment: dict[str, Any] = {
+        "name": "productie",
+        "cluster": "odcn-production",
+        "namespace": "proj",
+        "components": [entry],
+    }
+    if switch is not None:
+        deployment["services"] = [{"name": "high-availability", "config": {"enabled": switch}}]
+
     return {
         "name": "proj",
         "services": services,
         "components": [{"name": "web", "type": "single", "services": component_services}],
-        "deployments": [
-            {
-                "name": "productie",
-                "cluster": "odcn-production",
-                "namespace": "proj",
-                "components": [entry],
-            }
-        ],
+        "deployments": [deployment],
     }
+
+
+def _switched_on() -> dict[str, Any]:
+    """A deployment with the switch on, as the project file stores it."""
+    return {"name": "productie", "services": [{"name": "high-availability", "config": {"enabled": True}}]}
 
 
 def _shape(project_data: dict[str, Any]) -> PodShape:
@@ -107,6 +121,44 @@ class TestTheCount:
         project_data = _project(instances=2)
         shut_down(project_data, "productie", reason="onderhoud", by="iemand@example.com")
         assert _shape(project_data).replicas == 0
+
+
+class TestThePrecedence:
+    """The table from the plan, for the manifest (``derive_pod_shape``) and for the save
+    (``pod_shape_conflicts``): an own count wins, the switch decides for a component without
+    one, and storage holds a component at one without refusing the save."""
+
+    def test_no_switch_is_one_pod(self) -> None:
+        assert _count_and_strategy(_project(switch=False)) == (1, STRATEGY_ROLLING_UPDATE)
+
+    def test_the_switch_gives_two(self) -> None:
+        assert _count_and_strategy(_project(switch=True)) == (2, STRATEGY_ROLLING_UPDATE)
+
+    def test_the_switch_yields_to_storage(self) -> None:
+        assert _count_and_strategy(_project(switch=True, persistent=True)) == (1, STRATEGY_RECREATE)
+
+    def test_the_switch_next_to_storage_still_saves(self) -> None:
+        assert pod_shape_conflicts(_project(switch=True, persistent=True)) == []
+
+    def test_an_own_one_wins_over_the_switch(self) -> None:
+        assert _count_and_strategy(_project(instances=1, switch=True)) == (1, STRATEGY_ROLLING_UPDATE)
+
+    def test_an_own_two_next_to_storage_is_still_refused(self) -> None:
+        messages = pod_shape_conflicts(_project(instances=2, switch=True, persistent=True))
+        assert len(messages) == 1
+        assert "high-availability" in messages[0]
+
+    def test_the_yielding_wish_logs_nothing(self, caplog: pytest.LogCaptureFixture) -> None:
+        """A component that cannot have a second pod is an answer to the switch, not a
+        misconfiguration, so it does not deserve a warning on every render."""
+        with caplog.at_level(logging.WARNING, logger="opi.services.pod_shape"):
+            _shape(_project(switch=True, persistent=True))
+        assert caplog.records == []
+
+    def test_an_own_count_next_to_storage_still_logs(self, caplog: pytest.LogCaptureFixture) -> None:
+        with caplog.at_level(logging.WARNING, logger="opi.services.pod_shape"):
+            _shape(_project(instances=2, persistent=True))
+        assert len(caplog.records) == 1
 
 
 class TestTheStrategy:
@@ -210,21 +262,31 @@ class TestPersistentStorageAnswer:
 
 class TestDeploymentComponentInstances:
     """``deployment_component_instances`` reads both shapes a deployment-component's
-    ``services`` block takes: the map keyed by service name, and the service-entry list."""
+    ``services`` block takes: the map keyed by service name, and the service-entry list.
+
+    Plus the deployment's switch, which decides for a component that sets no count.
+    """
 
     def test_without_the_service_the_default_is_one(self) -> None:
-        assert deployment_component_instances({"reference": "web"}) == 1
+        assert deployment_component_instances({}, {"reference": "web"}) == 1
 
     def test_the_map_form(self) -> None:
         entry = {"reference": "web", "services": {"high-availability": {"config": {"instances": 2}}}}
-        assert deployment_component_instances(entry) == 2
+        assert deployment_component_instances({}, entry) == 2
 
     def test_the_list_form(self) -> None:
         entry = {
             "reference": "web",
             "services": [{"name": "high-availability", "config": {"instances": 2}}],
         }
-        assert deployment_component_instances(entry) == 2
+        assert deployment_component_instances({}, entry) == 2
+
+    def test_the_switch_decides_for_a_component_without_a_count(self) -> None:
+        assert deployment_component_instances(_switched_on(), {"reference": "web"}) == 2
+
+    def test_an_own_count_wins_over_the_switch(self) -> None:
+        entry = {"reference": "web", "services": {"high-availability": {"config": {"instances": 1}}}}
+        assert deployment_component_instances(_switched_on(), entry) == 1
 
 
 class TestThePodDisruptionBudget:
@@ -261,3 +323,12 @@ class TestThePodDisruptionBudget:
         project_data = _project(instances=2)
         project_data["components"][0]["disabled"] = True
         assert self._specs(project_data) == []
+
+    def test_the_switch_gets_one_budget(self) -> None:
+        specs = self._specs(_project(switch=True))
+        assert [spec.filename for spec in specs] == ["productie-high-availability-web-pdb"]
+
+    def test_a_component_the_switch_cannot_reach_gets_none(self) -> None:
+        """The switch is on, the component stays on one pod because of its volume, so there
+        is nothing for a budget to protect."""
+        assert self._specs(_project(switch=True, persistent=True)) == []

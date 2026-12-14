@@ -123,6 +123,9 @@ class TestParticipationIsDerived:
             ServiceType.SLEEP_MODE,
             ServiceType.DEPLOYMENT_HEALTH,
             ServiceType.DEPLOYMENT_SHUTDOWN,
+            # RC-629: the "HA" badge, a fact about a deployment that really runs more than
+            # one instance of something.
+            ServiceType.HIGH_AVAILABILITY,
         }
         assert {s.service_type for s in listeners(UIEvent.PROJECT_SECTIONS)} == {
             ServiceType.KEYCLOAK,
