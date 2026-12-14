@@ -272,7 +272,7 @@ jobs:
           trivyignores: '.trivyignore.yaml'
 
       - name: Upload Trivy results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: always()
         with:
           sarif_file: 'trivy-${{ matrix.image.name }}.sarif'
@@ -306,7 +306,7 @@ jobs:
           trivyignores: '.trivyignore.yaml'
 
       - name: Upload Trivy config results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: ${{ always() && !matrix.image.pin }}
         with:
           sarif_file: 'trivy-config-${{ matrix.image.name }}.sarif'
@@ -361,7 +361,7 @@ jobs:
           trivyignores: '.trivyignore.yaml'
 
       - name: Upload Trivy config results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: always()
         with:
           sarif_file: 'trivy-config-${{ matrix.map }}.sarif'
@@ -486,7 +486,7 @@ jobs:
           "
 
       - name: Upload semgrep results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: always()
         with:
           sarif_file: semgrep.sarif
@@ -544,7 +544,7 @@ jobs:
         run: uv run python -m opi.tools.aanvalsproef kube-linter "$GITHUB_WORKSPACE/kube-linter.json"
 
       - name: Upload kube-linter results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: always()
         with:
           sarif_file: kube-linter.sarif
@@ -565,7 +565,7 @@ jobs:
         run: uv run python -m opi.tools.aanvalsproef checkov "$GITHUB_WORKSPACE/results_json.json"
 
       - name: Upload checkov results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@ce5e7eeac396d720fe2d802714996c8ce561e311 # v3
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
         if: always()
         with:
           sarif_file: results_sarif.sarif
