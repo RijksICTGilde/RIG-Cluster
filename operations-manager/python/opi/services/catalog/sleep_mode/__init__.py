@@ -99,20 +99,30 @@ class SleepModeService(Service):
           this deliberately does NOT excuse their absence; a wake that never produces
           pods must still be visible as a problem.
         * ``awake`` -- nothing to report.
+        * a missing waker -- the deployment gets no waker page, so every hostname answers
+          503 while it sleeps and only the button and the API wake it. Reported while awake
+          too, and it rewrites the ``sleeping`` fact, which must not promise a wake on the
+          first visit there is nothing to serve.
 
         Read from the project file (the service's own record), never from the cluster.
         """
         from opi.services.catalog.sleep_mode.state import STATE_SLEEPING, STATE_WAKING, read
 
         sleep = read(ctx.project_data, ctx.deployment_name)
+        missing_waker = self._missing_waker_fact(ctx, sleep.state)
+        facts: list[DeploymentStateFact] = []
         if sleep.state == STATE_SLEEPING:
-            return [
+            if missing_waker is None:
+                sleeping = "de componenten zijn naar nul geschaald en worden gewekt bij het eerste bezoek."
+            else:
+                sleeping = (
+                    'de componenten zijn naar nul geschaald en zijn te wekken met de knop "Applicatie wekken" '
+                    "of via de API."
+                )
+            facts.append(
                 DeploymentStateFact(
                     service=self.service_type.value,
-                    summary=(
-                        "Deze deployment slaapt: de componenten zijn naar nul geschaald en worden "
-                        "gewekt bij het eerste bezoek."
-                    ),
+                    summary=f"Deze deployment slaapt: {sleeping}",
                     expects_no_application_pods=True,
                     # Sleeping and switched off must never collapse into one word: a
                     # sleeping deployment comes back by itself on the first visit, a
@@ -120,9 +130,9 @@ class SleepModeService(Service):
                     badge="Slaapstand",
                     details={"state": sleep.state},
                 )
-            ]
-        if sleep.state == STATE_WAKING:
-            return [
+            )
+        elif sleep.state == STATE_WAKING:
+            facts.append(
                 DeploymentStateFact(
                     service=self.service_type.value,
                     summary="Deze deployment wordt gewekt uit de slaapstand; de componenten starten op.",
@@ -131,8 +141,60 @@ class SleepModeService(Service):
                     expects_no_application_pods=False,
                     details={"state": sleep.state, "expires-at": sleep.expires_at},
                 )
-            ]
-        return []
+            )
+        if missing_waker is not None:
+            facts.append(missing_waker)
+        return facts
+
+    def _missing_waker_fact(self, ctx: DeploymentStateContext, sleep_state: str) -> DeploymentStateFact | None:
+        """The fact that this deployment gets no waker while sleep-mode applies to it.
+
+        Reported while the deployment is still awake as well, and scoped to deployments
+        sleep-mode actually touches (``match``, or slept by hand).
+        """
+        from opi.services.catalog.deployment_shutdown.state import is_shut_down
+        from opi.services.catalog.sleep_mode import config as sleep_config
+        from opi.services.catalog.sleep_mode.config import SleepModeConfigError
+        from opi.services.catalog.sleep_mode.manifests import pick_waker, waker_candidates
+        from opi.services.catalog.sleep_mode.state import STATE_AWAKE
+        from opi.services.project_file_handler import ProjectFileHandler
+
+        if is_shut_down(ctx.project_data, ctx.deployment_name):
+            return None
+        try:
+            config = sleep_config.load(ctx.project_data, ctx.deployment.get("cluster", ""))
+        except SleepModeConfigError:
+            # A broken config should not break the page; the config form reports it.
+            return None
+        if config is None or not config.waker:
+            return None
+        if not config.matches(ctx.deployment_name) and sleep_state == STATE_AWAKE:
+            return None
+
+        candidates = waker_candidates(ctx.project_data, ctx.deployment, ProjectFileHandler())
+        # No web component means no hostname that could 503, so nothing to report.
+        if not candidates or pick_waker(candidates, config.waker_component) is not None:
+            return None
+
+        named = " en ".join(candidates)
+        if config.waker_component is None:
+            summary = (
+                f"Deze deployment krijgt geen wekker: de web-componenten {named} komen in aanmerking en er is "
+                "geen wekker-component gekozen. Tijdens de slaapstand geeft elk adres een 503. Kies bij "
+                "Slaapstand configuratie onder Wekker-component het component dat bezoekers als eerste openen."
+            )
+        else:
+            summary = (
+                "Deze deployment krijgt geen wekker: het gekozen wekker-component staat niet op het web met "
+                "standaard-TLS. Tijdens de slaapstand geeft elk adres een 503. Kies bij Slaapstand configuratie "
+                f"onder Wekker-component een component dat wel op het web staat: {named}."
+            )
+        return DeploymentStateFact(
+            service=self.service_type.value,
+            summary=summary,
+            expects_no_application_pods=False,
+            details={"waker": "missing", "candidates": candidates},
+        )
 
     @on(ActionEvent.REDEPLOY)
     async def wake_on_rollout(self, ctx: RedeployContext) -> list[str]:

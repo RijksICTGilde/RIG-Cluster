@@ -289,6 +289,8 @@ def add_component(
     image: str,
     deployment_names: list[str],
     env_vars: str | None = None,
+    services: list[str] | None = None,
+    port: int | None = None,
     verify_ssl: bool = True,
     timeout: float = 180.0,
 ) -> dict:
@@ -306,6 +308,10 @@ def add_component(
     }
     if env_vars is not None:
         body["env_vars"] = env_vars
+    if services is not None:
+        body["services"] = services
+    if port is not None:
+        body["port"] = port
     with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
         response = client.post(
             f"{base}/api/v2/projects/{project_name}/components",

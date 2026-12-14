@@ -54,24 +54,12 @@ def ops_api_url(cluster: str) -> str:
     return f"http://operations-manager.{ops_namespace}.svc.cluster.local:8000"
 
 
-def select_waker_component(
+def waker_candidates(
     project_data: dict[str, Any],
     deployment: dict[str, Any],
-    waker_component: str | None,
     handler: ProjectFileHandler,
-) -> str | None:
-    """Pick the one component that gets the waker, or None.
-
-    ``waker_component`` is the project's explicit choice (``config.waker-component``), or
-    None to let the rule below decide. It is a plain name rather than the sleep-mode config
-    because deployment-shutdown places its own pod in front of the same Service and asks
-    the same question, without a sleep-mode config to ask it with.
-
-    1. ``waker-component`` set and web-published with standard TLS -> that one.
-    2. Exactly one web-published (standard TLS) component -> that one.
-    3. Zero, or two-or-more without ``waker-component`` -> no waker, and a log line
-       naming the candidates. Not picking is honest: the deployment still sleeps and is
-       wakeable via the UI/API, and one waker per hostname would waste a pod each.
+) -> list[str]:
+    """The deployment's components that could carry a waker: web-published, standard TLS.
 
     A component behind an authorization wall IS a candidate. The wall moves the Service
     to the oauth2-proxy port and the caller hands that port straight to the waker, so the
@@ -91,10 +79,46 @@ def select_waker_component(
         if tls in _UNSUPPORTED_TLS:
             continue
         web.append(ref)
+    return web
+
+
+def pick_waker(candidates: list[str], waker_component: str | None) -> str | None:
+    """Which candidate gets the waker, or None.
+
+    1. ``waker-component`` set and among the candidates -> that one.
+    2. Exactly one candidate -> that one.
+    3. Zero candidates, or two-or-more without ``waker-component`` -> no waker. Not
+       picking is honest: the deployment still sleeps and is wakeable via the UI/API, and
+       one waker per hostname would waste a pod each.
+
+    Pure and silent, so the deployment page can ask the same question as the renderer
+    without logging a warning on every render.
+    """
+    if waker_component is not None:
+        return waker_component if waker_component in candidates else None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def select_waker_component(
+    project_data: dict[str, Any],
+    deployment: dict[str, Any],
+    waker_component: str | None,
+    handler: ProjectFileHandler,
+) -> str | None:
+    """Pick the one component that gets the waker, or None, and log why not.
+
+    ``waker_component`` is the project's explicit choice (``config.waker-component``), or
+    None to let ``pick_waker`` decide. It is a plain name rather than the sleep-mode config
+    because deployment-shutdown places its own pod in front of the same Service and asks
+    the same question, without a sleep-mode config to ask it with.
+    """
+    deployment_name = deployment.get("name", "")
+    web = waker_candidates(project_data, deployment, handler)
+    picked = pick_waker(web, waker_component)
+    if picked is not None:
+        return picked
 
     if waker_component is not None:
-        if waker_component in web:
-            return waker_component
         logger.warning(
             "sleep-mode: waker-component '%s' on deployment '%s' is not web-published with standard TLS; "
             "no waker (candidates: %s)",
@@ -102,11 +126,7 @@ def select_waker_component(
             deployment_name,
             web,
         )
-        return None
-
-    if len(web) == 1:
-        return web[0]
-    if not web:
+    elif not web:
         logger.info("sleep-mode: deployment '%s' has no standard-TLS web component; no waker", deployment_name)
     else:
         logger.warning(

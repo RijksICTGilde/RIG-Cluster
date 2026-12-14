@@ -375,3 +375,22 @@ class TestTheWakerListensWhereTheServiceSends:
                 port=port,
             )
             assert deployment["application_port"] == int(configmap["data"]["ZAD_PORT"])
+
+
+class TestPickWaker:
+    """The selection rule on its own, without a project or a log line."""
+
+    def test_one_candidate_is_picked(self) -> None:
+        assert manifests.pick_waker(["frontend"], None) == "frontend"
+
+    def test_no_candidate_no_waker(self) -> None:
+        assert manifests.pick_waker([], None) is None
+
+    def test_two_candidates_without_a_choice_no_waker(self) -> None:
+        assert manifests.pick_waker(["frontend", "admin"], None) is None
+
+    def test_two_candidates_with_a_valid_choice(self) -> None:
+        assert manifests.pick_waker(["frontend", "admin"], "admin") == "admin"
+
+    def test_a_choice_outside_the_candidates_no_waker(self) -> None:
+        assert manifests.pick_waker(["frontend"], "worker") is None

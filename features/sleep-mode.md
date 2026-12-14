@@ -38,6 +38,7 @@ heeft met standaard-TLS.
 |---|---|---|---|
 | Geen web-gepubliceerd component | nee | n.v.t. | knop in de UI, API |
 | Wel web, `waker: false` | nee | 503 van de router | knop in de UI, API |
+| Meerdere web-componenten, geen `waker-component` | nee | 503 van de router | knop in de UI, API |
 | `wake-mode: manual` | ja | uitlegpagina zonder knop | knop in de UI, API |
 | `wake-mode: confirm` | ja | pagina met knop | bezoeker na een klik, plus bovenstaande |
 | `wake-mode: auto` | ja | laadpagina, wekt direct | bezoeker bij het eerste verzoek, plus bovenstaande |
@@ -92,6 +93,14 @@ Er komt **één wekker per deployment**. Volgorde:
 3. Anders (nul, of twee of meer web-componenten zonder `waker-component`): **geen wekker**,
    met een waarschuwing in de logs die de kandidaten opsomt. De deployment slaapt gewoon en
    is te wekken via de knop of de API.
+
+   Is er wel een web-component maar krijgt de deployment toch geen wekker, dan staat dat ook
+   op de deploymentpagina, onder "Slaapstand": welke componenten in aanmerking komen, dat elk
+   adres tijdens de slaapstand een 503 geeft, en dat je bij "Slaapstand configuratie" onder
+   "Wekker-component" het component kiest dat bezoekers als eerste openen. De melding
+   verschijnt ook als de deployment nog wakker is, zodat je het weet voor de 503 er is, en
+   alleen voor deployments die de slaapstand raakt (onder `match`, of met de hand in slaap
+   gezet).
 
 Verwijst `waker-component` naar een niet-bestaand component, dan faalt de config luid.
 
