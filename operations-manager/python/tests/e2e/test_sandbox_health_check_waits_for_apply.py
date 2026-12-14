@@ -179,3 +179,34 @@ def test_the_deployment_page_shows_no_image_error_during_the_way_back(
         assert state in ("completed", "superseded"), f"taak {task_id} eindigde als {state}: {reason}"
     finally:
         page.close()
+
+
+def _component_failures(task: dict | None, task_id: str) -> list[dict]:
+    """The per-component failures of a finished task, as a client reads them."""
+    assert task is not None, f"taak {task_id} werd niet klaar binnen {TASK_TIMEOUT}s"
+    return ((task.get("result") or {}).get("processing") or {}).get("component_failures") or []
+
+
+def test_the_task_result_names_the_component_that_cannot_pull(project: CreatedProject, sandbox_url: str) -> None:
+    """RC-607: what the client gets back, not what the OPI log says.
+
+    The tests above read the log; a client only sees the task. A broken image has to come
+    back as a row in ``processing.component_failures``, and the way back without one.
+    """
+    broken_task = _set_image(sandbox_url, project, BROKEN_IMAGE)
+    task = sandbox_api.finished_task(
+        sandbox_url, broken_task, project.api_key, verify_ssl=_VERIFY_SSL, timeout=TASK_TIMEOUT
+    )
+    rows = _component_failures(task, broken_task)
+    logger.info("Kapot image: taak %s meldde %s", broken_task, rows)
+    assert [(row.get("component"), row.get("failure_type")) for row in rows].count((COMPONENT, "image_pull")) == 1, (
+        f"taak {broken_task} meldde {rows}"
+    )
+
+    back_task = _set_image(sandbox_url, project, RUNNABLE_IMAGE)
+    back = sandbox_api.finished_task(
+        sandbox_url, back_task, project.api_key, verify_ssl=_VERIFY_SSL, timeout=TASK_TIMEOUT
+    )
+    assert not _component_failures(back, back_task), (
+        f"de terugweg meldde nog iets: {_component_failures(back, back_task)}"
+    )

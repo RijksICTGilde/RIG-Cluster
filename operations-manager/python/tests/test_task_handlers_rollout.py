@@ -11,8 +11,11 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from opi.api.task_models import RolloutProjectResult
 from opi.connectors.kubectl import KubectlConnectionError
+from opi.services.oom_watcher import ComponentFailure, DeploymentHealthError
 from opi.services.tasks.task_supersede import TaskSuperseded
+from tests.test_verdwenen_applicatie_tijdens_wacht import DEPLOYMENT, _project_manager
 
 PM_PATH = "opi.manager.project_manager.ProjectManager"
 
@@ -366,3 +369,40 @@ async def test_an_outage_that_lasts_does_report_the_failure_on_the_real_progress
 
     assert reported_failure(result, progress) is not None
     assert progress.project_failure == "kubectl weg"
+
+
+@pytest.mark.asyncio
+async def test_an_image_that_does_not_exist_is_a_success_with_a_component_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a client polls after replacing an image: not a failed task, but the reason.
+
+    An image that is not built yet is normal in CI, so the round succeeds and the component
+    that cannot start is a row in ``processing.component_failures`` (RC-607). Measured on the
+    real ProjectManager, from the ``DeploymentHealthError`` of the wait up to the task result.
+    """
+    from opi.runtime.tasks.task_handlers_rollout import handle_rollout_project
+
+    failure = ComponentFailure(
+        component_name="pr-244-web",
+        component_reference="web",
+        failure_type="image_pull",
+        message="manifest unknown",
+        deployment_name=DEPLOYMENT["name"],
+        image="ghcr.io/example/web:does-not-exist",
+    )
+    manager = _project_manager(
+        monkeypatch, wacht_fout=DeploymentHealthError(failures=[failure], namespace=DEPLOYMENT["namespace"])
+    )
+    with patch(PM_PATH, return_value=manager):
+        result = await handle_rollout_project(
+            {"project_name": "mpfb-8wh", "deployment_names": [DEPLOYMENT["name"]]}, _progress()
+        )
+
+    answer = RolloutProjectResult.model_validate(result)
+    assert answer.status == "success"
+    assert answer.processing is not None
+    rows = answer.processing.component_failures or []
+    assert [(row.component, row.deployment, row.failure_type, row.image) for row in rows] == [
+        ("web", "pr-244", "image_pull", "ghcr.io/example/web:does-not-exist")
+    ]

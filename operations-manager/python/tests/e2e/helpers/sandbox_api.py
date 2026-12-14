@@ -209,6 +209,43 @@ def wait_for_task(
         return _wait_for_task(client, base, task_id, headers, timeout=timeout)
 
 
+def finished_task(
+    base_url: str,
+    task_id: str,
+    api_key: str,
+    *,
+    verify_ssl: bool = True,
+    timeout: float = 180.0,
+) -> dict | None:
+    """Poll a task until it reaches a terminal state and return its whole record.
+
+    Nothing is asserted about the outcome, unlike wait_for_task(): a round that leaves a
+    component unhealthy is a completed task whose result says why
+    (``result.processing.component_failures``), and that result is what a client reads.
+    None when the task did not finish before the timeout.
+    """
+    base = base_url.rstrip("/")
+    headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
+    deadline = time.monotonic() + timeout
+    lasting_error: str | None = None
+    with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
+        while time.monotonic() < deadline:
+            response = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
+            if response.status_code == 200:
+                return response.json()
+            if response.status_code != 202:
+                # A 5xx while polling is a platform hiccup (a database connection that
+                # dropped), not an outcome of the task: keep polling, and report it only if
+                # it lasts until the deadline.
+                assert response.status_code >= 500, (
+                    f"unexpected task poll status {response.status_code}: {response.text}"
+                )
+                lasting_error = f"task poll kept answering {response.status_code}: {response.text}"
+            time.sleep(3.0)
+    assert lasting_error is None, lasting_error
+    return None
+
+
 def task_outcome(
     base_url: str,
     task_id: str,
@@ -225,28 +262,22 @@ def task_outcome(
     this one took over, so this task's ArgoCD wait was abandoned by design. It is
     recorded as a completed task carrying result.status == "superseded".
     """
-    base = base_url.rstrip("/")
-    headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
-    deadline = time.monotonic() + timeout
-    with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
-        while time.monotonic() < deadline:
-            response = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
-            if response.status_code == 200:
-                task = response.json()
-                status = task.get("status")
-                if status != "completed":
-                    return "failed", f"task status '{status}': {task}"
-                if (task.get("result") or {}).get("status") == "superseded":
-                    return "superseded", None
-                try:
-                    _assert_no_subtask_failure(task_id, task)
-                except AssertionError as exc:
-                    return "failed", str(exc)
-                return "completed", None
-            if response.status_code != 202:
-                return "failed", f"unexpected task poll status {response.status_code}: {response.text}"
-            time.sleep(3.0)
-    return "running", None
+    try:
+        task = finished_task(base_url, task_id, api_key, verify_ssl=verify_ssl, timeout=timeout)
+    except AssertionError as exc:
+        return "failed", str(exc)
+    if task is None:
+        return "running", None
+    status = task.get("status")
+    if status != "completed":
+        return "failed", f"task status '{status}': {task}"
+    if (task.get("result") or {}).get("status") == "superseded":
+        return "superseded", None
+    try:
+        _assert_no_subtask_failure(task_id, task)
+    except AssertionError as exc:
+        return "failed", str(exc)
+    return "completed", None
 
 
 def add_component(

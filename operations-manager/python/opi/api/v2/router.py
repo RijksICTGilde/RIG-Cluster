@@ -1626,7 +1626,14 @@ class ImageWrittenResponse(RolloutTail):
     tags=["deployments"],
     status_code=202,
     responses={
-        202: {"model": ImageWrittenResponse, "description": "Written; the rollout is queued"},
+        202: {
+            "model": ImageWrittenResponse,
+            "description": (
+                "Written; the rollout is queued. Its task result carries "
+                "'processing.component_failures': a row per component that did not come up "
+                "healthily, an image that does not pull above all."
+            ),
+        },
         404: {"description": "No such deployment, or no such component in it"},
     },
 )

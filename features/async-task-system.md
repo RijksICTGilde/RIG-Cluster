@@ -322,11 +322,20 @@ Each handler extracts the logic currently inline in `opi/api/router.py` and `opi
 |-----------------|----------------|-------------|
 | `handle_create_project()` | `simple_background.process_project_background()` | entire file |
 | `handle_upsert_deployment()` | `router.upsert_deployment()` | ~884 |
-| `handle_update_image()` | `router.update_deployment_image()` | ~1265 |
+| `handle_update_image()` | geen producent meer sinds RC-530, zie de noot onder de tabel | - |
 | `handle_delete_deployment()` | `router.delete_project_deployment()` | ~1674 |
 | `handle_clone_database()` | `router.clone_database_from_external()` | ~1745 |
 | `handle_clone_bucket()` | `router.clone_bucket_from_external()` | ~1883 |
 | `handle_refresh_deployment()` | `router.refresh_deployment()` | ~1494 |
+
+Sinds RC-530 heeft `update_image` geen producent meer. `PUT /api/v2/projects/{name}/deployments/{dep}/image`
+en de push met `deployment` en `component` schrijven het projectbestand in het verzoek zelf en zetten
+een `rollout_project`-taak in de rij voor alleen die deployment; `handle_rollout_project()`
+(`opi/runtime/tasks/task_handlers_rollout.py`) doet de uitrol. Het resultaat van die taak is
+`RolloutProjectResult` en draagt per component een rij in `processing.component_failures`, dus een
+image dat niet bestaat is zichtbaar als `failure_type: image_pull` op een taak die als `success`
+eindigt, net als bij een upsert. `handle_update_image()` draait alleen nog voor een taak die al in
+de rij stond toen die versie startte.
 
 Each handler receives:
 - The deserialized `payload` dict (from the JSONB column)

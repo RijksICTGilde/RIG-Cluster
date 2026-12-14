@@ -21,6 +21,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -1989,3 +1990,124 @@ class TestSeaweedfsEisenRapport:
         assert "## G1 bucket aanmaken" in inhoud
         assert "**werkt**" in inhoud
         assert "exit 0" in inhoud
+
+
+def _task_response(status_code: int, payload: dict | None = None, text: str = "") -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = payload or {}
+    response.text = text or json.dumps(payload or {})
+    return response
+
+
+def _client_answering(*responses: MagicMock) -> MagicMock:
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.get.side_effect = list(responses)
+    return client
+
+
+class TestFinishedTask:
+    """RC-607: a 5xx while polling is a platform hiccup, not an outcome of the task."""
+
+    def test_a_completed_task_comes_back_as_is(self) -> None:
+        client = _client_answering(_task_response(200, {"status": "completed", "result": {"status": "success"}}))
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-1", "key")
+
+        assert task == {"status": "completed", "result": {"status": "success"}}
+
+    def test_a_running_task_is_polled_again(self) -> None:
+        client = _client_answering(_task_response(202), _task_response(200, {"status": "completed"}))
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-2", "key")
+
+        assert task == {"status": "completed"}
+
+    def test_a_single_5xx_is_polled_past_instead_of_read_as_the_outcome(self) -> None:
+        """A database connection that drops briefly must not report the task as failed."""
+        client = _client_answering(
+            _task_response(503, text="database connection dropped"),
+            _task_response(200, {"status": "completed"}),
+        )
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-3", "key")
+
+        assert task == {"status": "completed"}
+
+    def test_a_5xx_that_lasts_is_reported_after_all(self) -> None:
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.get.return_value = _task_response(500, text="broken")
+
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+            pytest.raises(AssertionError, match="task poll kept answering 500"),
+        ):
+            sandbox_api.finished_task("https://zad.test", "task-4", "key")
+
+    def test_no_terminal_state_before_the_deadline_gives_none_not_an_error(self) -> None:
+        client = _client_answering(_task_response(202), _task_response(202))
+
+        clock = iter([0.0, 1.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            task = sandbox_api.finished_task("https://zad.test", "task-5", "key")
+
+        assert task is None
+
+    def test_an_unexpected_status_below_500_fails_immediately(self) -> None:
+        client = _client_answering(_task_response(404, text="not found"))
+
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            pytest.raises(AssertionError, match="unexpected task poll status 404"),
+        ):
+            sandbox_api.finished_task("https://zad.test", "task-6", "key")
+
+
+class TestTaskOutcomeOnFinishedTask:
+    """``task_outcome`` now leans on ``finished_task``; its four outcomes must still hold."""
+
+    def test_a_lasting_outage_comes_back_as_failed_not_as_an_exception(self) -> None:
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.get.return_value = _task_response(500, text="broken")
+
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            status, reason = sandbox_api.task_outcome("https://zad.test", "task-7", "key")
+
+        assert status == "failed"
+        assert reason is not None
+        assert "500" in reason
+
+    def test_no_terminal_state_before_the_deadline_stays_running(self) -> None:
+        client = _client_answering(_task_response(202))
+
+        clock = iter([0.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            status, reason = sandbox_api.task_outcome("https://zad.test", "task-8", "key")
+
+        assert (status, reason) == ("running", None)
