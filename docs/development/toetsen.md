@@ -106,6 +106,21 @@ soort komt uit wat het bestand gebruikt (`scripts/suite_inventory.py`), niet uit
 Het overzicht hoort op de PR en niet in de repo: het veroudert bij elke wijziging. Draai de
 task als je wilt weten waar de tijd heen gaat, niet per taak.
 
+## Wat een run aan geheugen kost
+
+Gemeten op 14 december 2026 (piekgeheugen per proces):
+
+| run | piek |
+|---|---|
+| `task test` (18.700 toetsen) | 840 MB |
+| `task test-wide` (3.564 toetsen) | 924 MB |
+| de oppervlaktegate van `task test` | 274 MB |
+
+De piek varieert tientallen MB per run, dus verschillen van die orde zijn geen signaal. Na
+de collectie staat er 450 MB vast (testmodules en imports). Wat `log_cli = false` in
+`pyproject.toml` bespaart is terminaluitvoer (11,6 MB per run) en geen geheugen. De
+logregels van een FALENDE test blijven zichtbaar met `log_level = "INFO"`.
+
 ## Drie regels
 
 **Toets de uitkomst, niet de aanroep.** `assert_called_once_with` toetst dat wij onze eigen

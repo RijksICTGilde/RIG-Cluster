@@ -48,7 +48,7 @@ if TYPE_CHECKING:
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.sandbox,
-    pytest.mark.own_project(reason="adds deployments of its own to collide"),
+    pytest.mark.own_project(reason="writes a second deployment and a stored collision into the project it measures"),
 ]
 
 _API_VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")

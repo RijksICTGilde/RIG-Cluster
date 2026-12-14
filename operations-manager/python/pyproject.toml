@@ -313,8 +313,10 @@ asyncio_mode = "auto"
 filterwarnings = [
     "ignore::UserWarning"
 ]
-log_cli = true
-log_cli_level = "INFO"
+# De logregels van een FALENDE test blijven zichtbaar (log_level vangt ze op INFO); live
+# meeschrijven per test kostte 11,6 MB terminaluitvoer en 44 seconden systeemtijd per run.
+log_cli = false
+log_level = "INFO"
 faulthandler_timeout = 60
 markers = [
    "slow: marks tests as slow",

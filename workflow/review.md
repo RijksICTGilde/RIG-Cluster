@@ -8,7 +8,7 @@ Checklist for reviewing a PR on this repo. Most of these are strong expectations
 - No duplicated logic. Look for similarly named patterns elsewhere before accepting a new helper; prefer reuse (DRY).
 - Methods live in the file/class where they belong (connectors for external calls, managers for orchestration, services for business logic, forms for wizard/edit behaviour).
 - Python imports are at the top of the file, never inline or local. Verify with `ruff check --select I`.
-- **Post-dev validation is the merge gate, not a checklist suggestion.** `uv run ruff check .`, `uv run ruff format --check .`, and `uv run pyright` must ALL be clean. A single lint error or type error means the branch is not mergeable → verdict **rework**, never approve.
+- **Post-dev validation is the merge gate, not a checklist suggestion.** `uv run ruff check .`, `uv run ruff format --check .`, and `task typecheck` must ALL be clean. A single lint error or type error means the branch is not mergeable → verdict **rework**, never approve.
 
 ## Test coverage
 
@@ -32,7 +32,7 @@ If a PR changes an endpoint, a project-file write, or a UI/wizard flow without a
 
 **Approve means the branch is mergeable.** That is a hard gate, not a judgement call:
 
-- `uv run ruff check .` clean, `uv run ruff format --check .` clean, `uv run pyright` clean.
+- `uv run ruff check .` clean, `uv run ruff format --check .` clean, `task typecheck` clean.
 - The tests for what the PR touched pass (`task test-changed`, or `uv run pytest tests/<file> -x -q --tb=short`). You do not need to run the broad layer, the live groups or the e2e suite yourself - the broad layer runs in the test phase (`test.md`), the others need a live sandbox - but everything you *can* run for the changed code must pass.
 
 A single lint error, type error, or failing touched-test is **red → rework**, never approve. Do not wave red checks through as "non-blocking" or "minor": if it isn't green, it isn't mergeable.

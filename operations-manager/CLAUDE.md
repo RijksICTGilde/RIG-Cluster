@@ -12,7 +12,7 @@ uv sync                    # Install dependencies
 uv run pytest tests/ -q    # Run tests
 uv run ruff check . --fix  # Lint
 uv run ruff format .       # Format
-uv run pyright             # Type check
+task typecheck             # Type check (pyright in batches)
 ```
 
 ## Module Architecture

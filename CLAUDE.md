@@ -213,7 +213,7 @@ Geldt voor alle code, commentaar, documentatie en commit-berichten in deze repo.
 cd operations-manager/python
 uv run ruff check . --fix
 uv run ruff format .
-uv run pyright
+task typecheck            # pyright in batches; BATCH=1000 is de enkele doorgang van 1,4 GB
 ```
 
 ## SOPS Secret Management

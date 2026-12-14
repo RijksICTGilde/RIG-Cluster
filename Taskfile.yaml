@@ -3929,6 +3929,19 @@ tasks:
       - uv run lint-imports
     silent: true
 
+  typecheck:
+    desc: "Pyright over de hele python-boom, maar in batches (BATCH= voor de omvang)"
+    summary: |
+      Pyright houdt de typeinformatie van alles wat hij checkt in een node-heap, dus een
+      enkele doorgang piekt op 1,4 GB. Per batch een eigen proces: de piek volgt de
+      batchomvang en niet de omvang van de repo.
+
+      Grotere batches zijn sneller en vragen meer geheugen; BATCH=1000 is de enkele doorgang.
+    dir: operations-manager/python
+    cmds:
+      - uv run python ../../scripts/pyright_batches.py {{if .BATCH}}--batch {{.BATCH}}{{end}}
+    silent: true
+
   golden-pipeline-baseline:
     desc: "Leg de golden-uitvoer van de manifestpipeline opnieuw vast; lees de diff regel voor regel"
     dir: operations-manager/python

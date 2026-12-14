@@ -23,7 +23,7 @@ Build the merge result first — merge `main` into the branch, no rebase and no 
 ```
 uv run ruff check .
 uv run ruff format --check .
-uv run pyright
+task typecheck
 ```
 
 All three clean. These take seconds and they are exactly what catches this class: a duplicate definition or an unused import does not survive a linter, however green the tests are.

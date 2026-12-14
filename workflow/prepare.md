@@ -41,7 +41,7 @@ uitrolconfiguratie van een cluster.
 ```bash
 uv run pytest tests/test_project_service.py -x -q --tb=short   # quick smoke test (unit)
 uv run ruff check . --fix                                        # lint
-uv run pyright                                                   # type check
+task typecheck                                                   # type check
 ```
 
 If these pass, the environment is ready.

@@ -1569,7 +1569,7 @@ cd operations-manager/python
 uv run pytest tests/test_service_providers.py tests/test_service_config_schema.py \
               tests/test_service_help.py \
               tests/test_golden_manifests.py tests/test_flow_registry_snapshot.py -q
-uv run ruff check . --fix && uv run ruff format . && uv run pyright
+uv run ruff check . --fix && uv run ruff format . && task typecheck
 ```
 
 | Test | Fails when |

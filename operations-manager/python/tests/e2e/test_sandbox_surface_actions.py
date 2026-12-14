@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 pytestmark = [
     pytest.mark.e2e,
     pytest.mark.sandbox,
-    pytest.mark.own_project(reason="deletes a component of the project it measures"),
+    pytest.mark.own_project(reason="deletes a component and reprocesses the project it measures"),
 ]
 
 logger = logging.getLogger(__name__)

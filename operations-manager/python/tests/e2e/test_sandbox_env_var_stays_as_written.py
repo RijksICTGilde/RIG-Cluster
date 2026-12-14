@@ -44,7 +44,7 @@ pytestmark = [
     pytest.mark.sandbox,
     pytest.mark.slow,
     pytest.mark.timeout(1500),
-    pytest.mark.own_project(reason="needs its own env vars in a running container"),
+    pytest.mark.own_project(reason="writes env vars on its own component and reads them in the container"),
 ]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL

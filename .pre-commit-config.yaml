@@ -40,9 +40,11 @@ repos:
 
   - repo: local
     hooks:
+      # Pyright in batches, net als `task typecheck`: dezelfde runner, en de geheugenpiek
+      # volgt de batchomvang. CI heeft geen go-task, dus de hook roept het script aan.
       - id: pyright
         name: pyright
-        entry: uv run --directory operations-manager/python pyright
+        entry: uv run --directory operations-manager/python python ../../scripts/pyright_batches.py
         language: system
         files: ^operations-manager/python/.*\.py$
         pass_filenames: false
