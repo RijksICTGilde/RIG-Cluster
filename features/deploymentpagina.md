@@ -119,6 +119,10 @@ Ze zijn samengevoegd, met het tweede als uitgangspunt - dat draagt de acties en 
 Bovenin dat paneel staan nu het cluster, wat de diensten over deze deployment melden, en de
 ArgoCD-statuskaart die zichzelf laadt.
 
+In dat paneel laadt ook het OOM-fragment zichzelf. Dat meldt geheugengebrek van de laatste
+24 uur, en daaronder in "Automatisch bijgestelde resources" per container de nieuwste
+bijstelling van het platform, van beide bronnen (zie `features/auto-resource-tuning.md`).
+
 ## 5. Een deployment per pagina
 
 De tabbladen Deployments en Metrics renderden **alle** deployments en verborgen er alles

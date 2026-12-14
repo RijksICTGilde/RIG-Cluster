@@ -20,7 +20,7 @@ from fastapi import HTTPException
 from fastapi.responses import HTMLResponse
 from opi.http.render.templates_lotc import templates_lotc as templates
 from opi.services import resource_tuning_service
-from opi.services.resource_tuning_service import observe_recent_oom_kills
+from opi.services.resource_tuning_service import ResourceTune, latest_resource_tunes, observe_recent_oom_kills
 from opi.web.router import oom_status_fragment
 
 TEMPLATE = "bg/_oom-status.html.j2"
@@ -56,7 +56,7 @@ def _project(components: list[str]) -> dict[str, Any]:
 
 def _render(**context: Any) -> str:
     context.setdefault("oom_components", [])
-    context.setdefault("oom_tunes", [])
+    context.setdefault("resource_tunes", [])
     context.setdefault("oom_window_hours", 24)
     context.setdefault("deployment", {"name": "preview"})
     context.setdefault("project", {"name": "dd-mco"})
@@ -127,19 +127,157 @@ def test_wat_de_tuner_deed_blijft_staan_zonder_meting() -> None:
     groen, en juist dan is dit het enige dat nog vertelt dat er iets gebeurd is.
     """
     uitvoer = _render(
-        oom_tunes=[
-            {
-                "component": "placeholder",
-                "timestamp": "2026-09-01T17:05:09.031078+00:00",
-                "limit": "192Mi",
-                "count": 2,
-            }
+        resource_tunes=[
+            ResourceTune(
+                component="placeholder",
+                timestamp="2026-09-01T17:05:09.031078+00:00",
+                source="oom-watcher",
+                requests={"memory": "192Mi"},
+                limits={"memory": "192Mi"},
+                oom_count=2,
+            )
         ]
     )
 
     assert "192Mi" in uitvoer
     assert "placeholder" in uitvoer
-    assert "2 keer verhoogd" in uitvoer
+    assert "(2 keer)" in uitvoer
+
+
+def test_a_nightly_tune_without_an_oom_is_on_the_screen() -> None:
+    """A lowering or a CPU change carries no OOM, so it was visible nowhere."""
+    output = _render(
+        resource_tunes=[
+            ResourceTune(
+                component="web",
+                timestamp="2026-12-14T03:11:00+00:00",
+                source="auto-tune",
+                requests={"memory": "128Mi", "cpu": "50m"},
+                limits={"memory": "160Mi", "cpu": "1"},
+                oom_count=0,
+            )
+        ]
+    )
+
+    assert "web" in output
+    assert "14 december 2026" in output
+    assert "bijgesteld op het gemeten gebruik" in output
+    assert "geheugen request 128Mi en limit 160Mi" in output
+    assert "CPU request 50m en limit 1" in output
+    assert "auto-tune-resources: false" in output
+
+
+def test_an_auto_tune_after_ooms_names_what_the_count_counts() -> None:
+    """The count is of oom-watcher entries, so behind "bijgesteld op het gemeten gebruik"
+    a bare "(2 keer)" would read as two adjustments on measured usage."""
+    output = _render(
+        resource_tunes=[
+            ResourceTune(
+                component="web",
+                timestamp="2026-12-14T03:11:00+00:00",
+                source="auto-tune",
+                requests={"memory": "128Mi"},
+                limits={"memory": "160Mi"},
+                oom_count=2,
+            )
+        ]
+    )
+
+    assert "(2 keer verhoogd na geheugengebrek)" in output
+
+
+def _deployment(components: list[dict[str, Any]]) -> dict[str, Any]:
+    return {"name": "preview", "components": components}
+
+
+def test_a_container_without_history_yields_nothing() -> None:
+    assert latest_resource_tunes(_deployment([{"reference": "web"}])) == []
+
+
+def test_the_newest_entry_counts_even_without_an_oom() -> None:
+    """An auto-tune after an oom-watcher is the last act; the OOM stays counted."""
+    tunes = latest_resource_tunes(
+        _deployment(
+            [
+                {
+                    "reference": "web",
+                    "resources": {
+                        "history": [
+                            {"timestamp": "2026-12-14T03:00:00+00:00", "limits": {"cpu": "1"}, "source": "auto-tune"},
+                            {
+                                "timestamp": "2026-12-01T03:00:00+00:00",
+                                "limits": {"memory": "320Mi"},
+                                "source": "oom-watcher",
+                            },
+                        ]
+                    },
+                }
+            ]
+        )
+    )
+
+    assert [(t.component, t.source, t.limits, t.oom_count) for t in tunes] == [("web", "auto-tune", {"cpu": "1"}, 1)]
+
+
+def test_a_sidecar_gets_a_line_of_its_own() -> None:
+    tunes = latest_resource_tunes(
+        _deployment(
+            [
+                {
+                    "reference": "web",
+                    "resources": {
+                        "history": [
+                            {"timestamp": "2026-12-14T03:00:00+00:00", "limits": {"cpu": "1"}, "source": "auto-tune"}
+                        ]
+                    },
+                    "sidecar-resources": {
+                        "web-application-firewall": {
+                            "history": [
+                                {
+                                    "timestamp": "2026-12-14T03:00:00+00:00",
+                                    "limits": {"memory": "320Mi"},
+                                    "source": "auto-tune",
+                                }
+                            ]
+                        }
+                    },
+                }
+            ]
+        )
+    )
+
+    assert [t.component for t in tunes] == ["web", "web (web-application-firewall)"]
+
+
+def test_an_unexpected_history_does_not_break_the_page() -> None:
+    """A history that is not a list, or entries that are not dicts, come from a
+    hand-edited project file and must not give a 500."""
+    deployment = _deployment(
+        [
+            {"reference": "web", "resources": {"history": "kapot"}},
+            {"reference": "api", "resources": {"history": ["kapot"]}},
+            {"reference": "db", "resources": "kapot"},
+        ]
+    )
+
+    assert latest_resource_tunes(deployment) == []
+
+
+def test_unexpected_requests_and_limits_stay_empty() -> None:
+    """The template reads both as a mapping, so a hand-edited string there would give a 500."""
+    tunes = latest_resource_tunes(
+        _deployment(
+            [
+                {
+                    "reference": "web",
+                    "resources": {"history": [{"source": "auto-tune", "requests": "kapot", "limits": "kapot"}]},
+                }
+            ]
+        )
+    )
+
+    assert [(t.requests, t.limits) for t in tunes] == [({}, {})]
+    assert "web" in _render(resource_tunes=tunes)
 
 
 def _store_with(project_data: dict[str, Any]) -> Any:
@@ -205,8 +343,8 @@ async def test_a_sidecars_oom_names_the_sidecar_not_the_component_alone() -> Non
 
 @pytest.mark.asyncio
 async def test_a_sidecars_tune_is_listed_under_its_own_name() -> None:
-    """A sidecar keeps its oom-watcher history under ``sidecar-resources``. Reading only the
-    component's own history left a solved sidecar OOM looking unanswered on the screen."""
+    """A sidecar keeps its own history under ``sidecar-resources``. Reading only the
+    component's own history left its adjustment nowhere on the screen."""
     project_data = _project(["web"])
     project_data["deployments"][0]["components"][0]["sidecar-resources"] = {
         "web-application-firewall": {
@@ -233,13 +371,15 @@ async def test_a_sidecars_tune_is_listed_under_its_own_name() -> None:
     ):
         await oom_status_fragment(MagicMock(), "dd-mco", "preview")
 
-    assert render_mock.call_args.kwargs["context"]["oom_tunes"] == [
-        {
-            "component": "web (web-application-firewall)",
-            "timestamp": "2026-12-01T03:11:00+00:00",
-            "limit": "320Mi",
-            "count": 1,
-        }
+    assert render_mock.call_args.kwargs["context"]["resource_tunes"] == [
+        ResourceTune(
+            component="web (web-application-firewall)",
+            timestamp="2026-12-01T03:11:00+00:00",
+            source="oom-watcher",
+            requests={},
+            limits={"memory": "320Mi"},
+            oom_count=1,
+        )
     ]
 
 

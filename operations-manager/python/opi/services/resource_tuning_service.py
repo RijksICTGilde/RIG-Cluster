@@ -32,6 +32,7 @@ from opi.services.catalog.resource_tuning.config import resource_tuning_config
 from opi.services.deployment_state import collect_deployment_state
 from opi.services.project import Project
 from opi.services.project_file_handler import (
+    SIDECAR_RESOURCES_KEY,
     ProjectFileHandler,
     ResourceFloor,
     UserResourceIntent,
@@ -1035,6 +1036,55 @@ def container_oom_label(component: str, container: str) -> str:
     if container == APPLICATION_CONTAINER_NAME:
         return component
     return f"{component} ({container})"
+
+
+@dataclass(frozen=True)
+class ResourceTune:
+    """The newest adjustment the platform made to one container of a deployment."""
+
+    component: str
+    timestamp: str | None
+    source: str
+    requests: dict[str, str]
+    limits: dict[str, str]
+    oom_count: int
+
+
+def latest_resource_tunes(deployment: dict[str, Any]) -> list[ResourceTune]:
+    """Per container of a deployment the newest adjustment, from either source.
+
+    A lowering and a CPU change carry no OOM, so filtering on ``oom-watcher`` left
+    everything the nightly round did invisible. The history is newest first, so the
+    first entry is the last act; ``oom_count`` counts the increases after a shortage.
+    """
+    tunes: list[ResourceTune] = []
+    for comp in deployment.get("components") or []:
+        reference = comp.get("reference")
+        if not reference:
+            continue
+        # The app container and every tuned sidecar: a sidecar keeps its own history under
+        # sidecar-resources, and without it its adjustment is nowhere on the screen.
+        histories: list[tuple[str, Any]] = [(APPLICATION_CONTAINER_NAME, comp.get("resources"))]
+        histories += sorted((comp.get(SIDECAR_RESOURCES_KEY) or {}).items())
+        for container, resources in histories:
+            history = resources.get("history") if isinstance(resources, dict) else None
+            entries = [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
+            if not entries:
+                continue
+            newest = entries[0]
+            requests = newest.get("requests")
+            limits = newest.get("limits")
+            tunes.append(
+                ResourceTune(
+                    component=container_oom_label(reference, container),
+                    timestamp=newest.get("timestamp"),
+                    source=newest.get("source") or "",
+                    requests=requests if isinstance(requests, dict) else {},
+                    limits=limits if isinstance(limits, dict) else {},
+                    oom_count=sum(1 for entry in entries if entry.get("source") == "oom-watcher"),
+                )
+            )
+    return sorted(tunes, key=lambda tune: tune.component)
 
 
 @dataclass(frozen=True)

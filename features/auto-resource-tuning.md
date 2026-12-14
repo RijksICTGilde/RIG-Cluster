@@ -216,11 +216,18 @@ only. It reads two sources, which can occur independently:
   pod still exists, so it reads empty precisely after the tuner replaced the pod.
   Measured against `mimir-prd` on 1 September 2026: the instant query returned
   nothing while the 24h range returned both killed pods.
-- The `resources.history` entries with `source: oom-watcher` from the project file,
-  plus the same entries per sidecar under `sidecar-resources.<name>.history`.
-  Free (the file is already loaded) and durable: this outlives the metrics window,
-  the events and the pod. Both sources name a sidecar as `component (sidecar)`, so a
-  solved sidecar OOM does not read as unanswered.
+- The `resources.history` entries from the project file, plus the same entries per
+  sidecar under `sidecar-resources.<name>.history`. Free (the file is already loaded)
+  and durable: this outlives the metrics window, the events and the pod. Both sources
+  name a sidecar as `component (sidecar)`, so a solved sidecar OOM does not read as
+  unanswered.
+
+  `latest_resource_tunes` gives the newest entry per container from **both** sources,
+  so the block "Automatisch bijgestelde resources" also shows what the nightly round
+  did: a lowering, or a CPU change that carried no OOM. It shows the new value, the
+  date and the source in plain language, and no previous value: the project file does
+  not record one, and deriving it from an older entry is wrong because the history is
+  pruned to five entries and folded.
 
 It sits on the deployment panel as its own lazy fragment, not inside the ArgoCD
 card, so an unreachable metrics backend cannot hold up the ArgoCD status. There is

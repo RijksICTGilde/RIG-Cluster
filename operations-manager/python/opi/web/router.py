@@ -2530,10 +2530,9 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
     There is exactly ONE per page, like the ArgoCD card: the deployment panel renders only the
     deployment from the path, so this is no query per row.
     """
-    from opi.services.project_file_handler import SIDECAR_RESOURCES_KEY
     from opi.services.resource_tuning_service import (
         OOM_OBSERVATION_WINDOW_HOURS,
-        container_oom_label,
+        latest_resource_tunes,
         observe_recent_oom_kills,
     )
 
@@ -2554,31 +2553,7 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
 
     # What the tuner has already done. Free, because it stands in the project file that is
     # loaded above anyway, and unlike the measurement it outlives every retention period.
-    # Newest first, so the first oom-watcher entry per component is the tuner's last act.
-    tunes: list[dict[str, Any]] = []
-    for comp in deployment.get("components") or []:
-        reference = comp.get("reference")
-        if not reference:
-            continue
-        # The app container and every tuned sidecar: a sidecar keeps its own history under
-        # sidecar-resources, and without it a solved sidecar OOM reads as unanswered.
-        histories: list[tuple[str, Any]] = [(APPLICATION_CONTAINER_NAME, comp.get("resources"))]
-        histories += sorted((comp.get(SIDECAR_RESOURCES_KEY) or {}).items())
-        for container, resources in histories:
-            entries = [
-                entry for entry in ((resources or {}).get("history") or []) if entry.get("source") == "oom-watcher"
-            ]
-            if not entries:
-                continue
-            newest = entries[0]
-            tunes.append(
-                {
-                    "component": container_oom_label(reference, container),
-                    "timestamp": newest.get("timestamp"),
-                    "limit": (newest.get("limits") or {}).get("memory"),
-                    "count": len(entries),
-                }
-            )
+    tunes = latest_resource_tunes(deployment)
 
     observations = await observe_recent_oom_kills(project_data, deployment_name)
 
@@ -2590,7 +2565,7 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
             "project": project,
             "deployment": deployment,
             "oom_components": [o.label for o in observations],
-            "oom_tunes": sorted(tunes, key=lambda t: t["component"]),
+            "resource_tunes": tunes,
             "oom_window_hours": OOM_OBSERVATION_WINDOW_HOURS,
         },
     )
