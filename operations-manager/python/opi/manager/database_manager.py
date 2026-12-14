@@ -1162,6 +1162,22 @@ class DatabaseManager:
 
         return db_host, admin_username, admin_password
 
+    def _database_names_with_generations(
+        self, project_data: dict[str, Any], project_name: str, deployment_name: str
+    ) -> list[str]:
+        """The base database name of a deployment plus the generational names it may carry.
+
+        The range runs past the generation in the YAML because a partial clone leaves a
+        generation behind that the YAML never recorded.
+        """
+        names = [generate_database_name(project_name, deployment_name, None)]
+        max_generation = self._get_deployment_database_generation(project_data, deployment_name) or 0
+        for generation in range(1, max_generation + 10):
+            versioned_name = generate_database_name(project_name, deployment_name, generation)
+            if versioned_name not in names:
+                names.append(versioned_name)
+        return names
+
     async def delete_resources_for_deployment(
         self, project_data: dict[str, Any], deployment: dict[str, Any]
     ) -> dict[str, Any]:
@@ -1193,17 +1209,7 @@ class DatabaseManager:
 
             db_username = generate_database_name(project_name, deployment_name, None)
 
-            # Build list of all databases to delete: base name + all generational versions.
-            # Check both the YAML generation and discover versions from PostgreSQL
-            # to handle cases where the YAML is out of sync (e.g. partial delete).
-            base_db_name = generate_database_name(project_name, deployment_name, None)
-            databases_to_delete = [base_db_name]
-            current_generation = self._get_deployment_database_generation(project_data, deployment_name)
-            max_gen = current_generation or 0
-            for gen in range(1, max_gen + 10):
-                versioned_name = generate_database_name(project_name, deployment_name, gen)
-                if versioned_name not in databases_to_delete:
-                    databases_to_delete.append(versioned_name)
+            databases_to_delete = self._database_names_with_generations(project_data, project_name, deployment_name)
             if len(databases_to_delete) > 1:
                 logger.info(f"Will attempt to delete {len(databases_to_delete)} database(s): {databases_to_delete}")
 
@@ -1315,6 +1321,28 @@ class DatabaseManager:
 
         return deletion_results
 
+    async def _existing_databases_to_mark(
+        self, project_data: dict[str, Any], project_name: str, deployment_name: str
+    ) -> list[str]:
+        """Which of a deployment's database names, base plus generations, are on the server.
+
+        A server that cannot be listed yields the base name only; the reconciliation job
+        picks up the generations later, so the deletion does not break on it.
+        """
+        candidates = self._database_names_with_generations(project_data, project_name, deployment_name)
+        try:
+            self._ensure_connection()
+            databases = await self.postgres_connector.list_databases()
+        except PostgresExecutionError:
+            logger.warning(
+                "Could not list the databases on %s, marking only the base name of deployment %s",
+                self._db_host,
+                deployment_name,
+            )
+            return candidates[:1]
+        present = {name for db in databases if (name := db.get("name") or db.get("datname"))}
+        return [candidate for candidate in candidates if candidate in present]
+
     async def handle_service_removal(
         self,
         project_name: str,
@@ -1345,29 +1373,36 @@ class DatabaseManager:
 
         if marked_for_deletion_service is not None:
             db_name = generate_database_name(project_name, deployment_name)
-            for rtype, rname in [
-                ("postgresql_database", db_name),
-                ("postgresql_user", db_name),
-            ]:
+            databases_to_mark = await self._existing_databases_to_mark(project_data, project_name, deployment_name)
+            for database_name in databases_to_mark:
                 await marked_for_deletion_service.mark_resource(
-                    resource_type=rtype,
-                    resource_name=rname,
+                    resource_type="postgresql_database",
+                    resource_name=database_name,
                     project_name=project_name,
                     deployment_name=deployment_name,
                     cluster=cluster,
                     metadata={"server": self._db_host},
                 )
-            result["operations"].append(
-                {
-                    "type": "mark_for_deletion",
-                    "resource_type": "postgresql_database",
-                    "resource_name": db_name,
-                    "status": "marked",
-                }
+                result["operations"].append(
+                    {
+                        "type": "mark_for_deletion",
+                        "resource_type": "postgresql_database",
+                        "resource_name": database_name,
+                        "status": "marked",
+                    }
+                )
+            await marked_for_deletion_service.mark_resource(
+                resource_type="postgresql_user",
+                resource_name=db_name,
+                project_name=project_name,
+                deployment_name=deployment_name,
+                cluster=cluster,
+                metadata={"server": self._db_host},
             )
             logger.info(
-                "Marked database resources for deferred deletion: %s (project=%s, deployment=%s)",
+                "Marked database resources for deferred deletion: user %s, databases %s (project=%s, deployment=%s)",
                 db_name,
+                databases_to_mark,
                 project_name,
                 deployment_name,
             )

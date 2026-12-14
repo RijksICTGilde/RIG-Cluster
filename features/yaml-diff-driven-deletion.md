@@ -135,12 +135,29 @@ A unique index on `(resource_type, resource_name, cluster)` prevents duplicate m
 | Type | Example Name | Metadata |
 |------|-------------|----------|
 | `postgresql_database` | `myproject_staging` | `{"server": "postgresql.kind"}` |
+| `postgresql_database` (kloongeneratie) | `myproject_staging_v1` | `{"server": "postgresql.kind"}` |
 | `postgresql_user` | `myproject_staging` | `{"server": "postgresql.kind"}` |
 | `minio_bucket` | `myproject-staging` | `{"server_alias": "minio"}` |
 | `minio_user` | `myproject_staging` | `{"server_alias": "minio"}` |
 | `minio_policy` | `myproject_staging-myproject-staging-policy` | `{"server_alias": "minio"}` |
 | `backup_data` | `backup-rig-myproject-local/local/rig-myproject` | `{"s3_bucket": "...", "s3_prefix": "...", "kopia_password": "...", "namespace": "..."}` |
 | `namespace` | `rig-myproject` | `{"has_marked_pvcs": true}` |
+
+## Kloondatabases en hun gebruiker
+
+Een `forceClone` of een half afgebroken kloon laat een generatie achter
+(`myproject_staging_v1`, `_v2`). Die databases horen bij dezelfde deployment, dus het
+markeerpad markeert elke generatie die op de server staat, naast de basisnaam en de
+gebruiker.
+
+PostgreSQL weigert `DROP USER` zolang de rol nog een database bezit, dus een gebruiker gaat
+pas weg als al zijn databases weg zijn. Vindt de nachtrun bij een verlopen gebruikersmark nog
+databases van die gebruiker, dan markeert hij ze zelf, mits ze aan alle eisen voldoen: de
+gebruiker is de eigenaar, de naam is de gebruikersnaam zelf of `<gebruikersnaam>_v<cijfers>`,
+de database staat niet in de expected set en heeft nog geen mark. Zo'n mark krijgt zijn eigen
+grace period en is dus terug te halen. De gebruiker blijft die run staan, zonder fout, onder
+`waiting` in de samenvatting. Een database die niet aan de eisen voldoet wordt nooit
+aangeraakt: de gebruiker blijft dan met een waarschuwing wachten tot een mens kijkt.
 
 ## Accident Recovery
 

@@ -15,6 +15,7 @@ Deletion ordering:
 import asyncio
 import logging
 import os
+import re
 import shutil
 from typing import TYPE_CHECKING, Any
 
@@ -89,9 +90,11 @@ async def cleanup_project(
     await _purge_marks(project_expired, service, results, dry_run, expected=expected)
 
     logger.info(
-        "Cleanup for project '%s': purged=%d, errors=%d, dry_run=%s",
+        "Cleanup for project '%s': purged=%d, marked=%d, waiting=%d, errors=%d, dry_run=%s",
         project_name,
         len(results["purged"]),
+        len(results.get("marked", [])),
+        len(results.get("waiting", [])),
         len(results["errors"]),
         dry_run,
     )
@@ -153,7 +156,16 @@ async def _purge_marks(
             results["errors"].extend(servers.errors)
             for mark in db_marks:
                 await _purge_on_holder(servers, mark, _purge_postgres_database, service, results, dry_run)
+            existing_marks = (
+                {(m["resource_type"], m["resource_name"], m["cluster"]) for m in await service.get_all_marks()}
+                if db_user_marks
+                else set()
+            )
             for mark in db_user_marks:
+                if await _defer_user_owning_databases(
+                    servers, mark, service, results, dry_run, expected, existing_marks
+                ):
+                    continue
                 await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
         except Exception as e:
             error_msg = f"Failed to initialize PostgreSQL connector for purge: {e}"
@@ -283,10 +295,11 @@ async def reconcile(
     # is forbidden: a wrong expected set would schedule live resources for deletion.
 
     logger.info(
-        "Reconciliation complete: purged=%d, marked=%d, unmarked=%d, errors=%d",
+        "Reconciliation complete: purged=%d, marked=%d, unmarked=%d, waiting=%d, errors=%d",
         len(results["purged"]),
         len(results["marked"]),
         len(results["unmarked"]),
+        len(results.get("waiting", [])),
         len(results["errors"]),
     )
 
@@ -358,6 +371,66 @@ async def _purge_postgres_database(
         logger.exception(error_msg)
         results["errors"].append(error_msg)
         await record_mark_outcome(mark, "refused", cause="error")
+
+
+async def _defer_user_owning_databases(
+    servers: SharedPostgresServers,
+    mark: dict,
+    service: MarkedForDeletionService,
+    results: dict[str, Any],
+    dry_run: bool,
+    expected: dict[str, set[tuple[str, str]]] | None,
+    existing_marks: set[tuple[str, str, str]],
+) -> bool:
+    """Whether the user keeps its mark because it still owns databases, and mark those.
+
+    ``DROP USER`` fails on a role that still owns a database, so the purge would report the
+    same error every night. A database that is unmistakably this user's own, by owner and by
+    name, is marked here and goes in its own grace period; anything else is left for a human.
+    """
+    username = mark["resource_name"]
+    holder = servers.holder(username, of_roles=True)
+    if holder is None:
+        return False
+
+    purged_this_run = {p["name"] for p in results["purged"] if p["type"] == "postgresql_database"}
+    owned = {name for name, owner in (holder.database_owners or {}).items() if owner == username} - purged_this_run
+    if not owned:
+        return False
+
+    cluster = mark["cluster"]
+    expected_databases = (expected or {}).get("postgresql_database", set())
+    own_name = re.compile(rf"^{re.escape(username)}(_v\d+)?$")
+    to_mark = sorted(
+        name
+        for name in owned
+        if own_name.match(name)
+        and (name, cluster) not in expected_databases
+        and ("postgresql_database", name, cluster) not in existing_marks
+    )
+
+    for name in to_mark:
+        if not dry_run:
+            await service.mark_resource(
+                resource_type="postgresql_database",
+                resource_name=name,
+                project_name=mark["project_name"],
+                deployment_name=mark["deployment_name"],
+                cluster=cluster,
+                metadata={"server": holder.host, "marked_by": "reconciliation", "owner_mark": mark["id"]},
+            )
+        results.setdefault("marked", []).append({"type": "postgresql_database", "name": name, "cluster": cluster})
+
+    logger.warning(
+        "Keeping PostgreSQL user '%s': it still owns %d database(s), %d of which are now marked for deletion",
+        username,
+        len(owned),
+        len(to_mark),
+    )
+    results.setdefault("waiting", []).append(
+        {"type": "postgresql_user", "name": username, "cluster": cluster, "databases_owned": len(owned)}
+    )
+    return True
 
 
 async def _purge_postgres_user(

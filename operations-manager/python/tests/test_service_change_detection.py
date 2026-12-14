@@ -137,6 +137,7 @@ class TestDatabaseHandleServiceRemoval:
         # The mark records the server the database is actually on, so the manager's bound host
         # has to be there; spec= does not carry an instance attribute.
         mgr._db_host = "rig-db-rw.rig-system.svc.cluster.local"
+        mgr._existing_databases_to_mark = AsyncMock(return_value=["proj_dep"])
         mgr.delete_resources_for_deployment = AsyncMock(
             return_value={"service": "database", "operations": [], "errors": [], "success": True}
         )

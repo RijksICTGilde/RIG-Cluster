@@ -123,6 +123,10 @@ productie staat `RECONCILIATION_DRY_RUN=false` in de configmap van de operations
 Zonder die regel is de standaard dry-run, en logt de nachtelijke run alleen wat hij zou
 verwijderen.
 
+Kloonrestanten van een gemarkeerde gebruiker hoeven hier niet meer langs: de nachtrun
+markeert ze zelf en ruimt ze in de volgende ronde op
+(`features/yaml-diff-driven-deletion.md`).
+
 ### Veiligheidslagen (lessen van waggl-9et)
 
 1. `build_expected_resources` (`opi/services/expected_resources.py`) leest
