@@ -9,6 +9,7 @@ import logging
 import os
 import socket
 import uuid
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
@@ -729,6 +730,55 @@ class AsyncTaskService:
                 )
             ).scalar_one_or_none()
             return str(row) if row else None
+
+    async def find_failed_deletes(self, within_days: int) -> list[dict]:
+        """Failed delete tasks of this cluster from the last ``within_days``, oldest first.
+
+        Only the newest failure per project and deployment: a delete that failed twice is
+        one piece of work that did not get done, not two (RC-608).
+        """
+        since = datetime.now(UTC) - timedelta(days=within_days)
+        async with session_scope() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AsyncTask)
+                        .where(
+                            AsyncTask.task_type.in_((TaskType.DELETE_DEPLOYMENT, TaskType.DELETE_PROJECT)),
+                            AsyncTask.cluster == self._cluster,
+                            AsyncTask.status == "failed",
+                            AsyncTask.completed_at >= since,
+                        )
+                        .order_by(AsyncTask.completed_at.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        newest: dict[tuple[str, str, str], dict] = {}
+        for row in rows:
+            newest.setdefault((row.task_type, row.project_name, row.deployment_name or ""), row.to_dict())
+        return sorted(newest.values(), key=lambda task: task["completed_at"])
+
+    async def find_tasks_since(self, project_name: str, after: datetime) -> list[dict]:
+        """Every task of this project created after ``after``, whatever its status.
+
+        For a caller that has to know whether anything happened to the project since: an
+        open task alone does not answer that, because a recreate may already have finished.
+        """
+        async with session_scope() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AsyncTask)
+                        .where(AsyncTask.project_name == project_name, AsyncTask.created_at > after)
+                        .order_by(AsyncTask.created_at.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return [row.to_dict() for row in rows]
 
     async def find_newer_active_tasks(
         self,

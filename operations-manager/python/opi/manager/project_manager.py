@@ -534,6 +534,14 @@ class ProjectManager:
         """Get the original exception from the most recent processing failure."""
         return getattr(self, "_processing_exception", None)
 
+    def note_processing_exception(self, exception: Exception) -> None:
+        """Keep the exception an operation broke on, for a caller that reports on its kind.
+
+        For an operation that answers a result instead of raising: the result carries the
+        error as text, and a platform outage is only recognisable as an exception (RC-608).
+        """
+        self._processing_exception = exception
+
     async def get_repositories(self) -> list[dict[str, Any]]:
         """
         Get all repositories defined in project.

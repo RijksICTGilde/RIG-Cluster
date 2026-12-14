@@ -1004,3 +1004,53 @@ async def test_get_task_with_an_id_that_is_no_uuid_is_none(orm_db):
     svc = _svc()
     assert await svc.get_task("geen-uuid") is None
     assert await svc.get_task("1' OR 1=1") is None
+
+
+async def _failed_delete(svc, *, project: str, deployment: str | None, task_type: str = "delete_deployment"):
+    row = await _create(svc, project=project, deployment=deployment, task_type=task_type, payload={"x": 1})
+    await svc.fail_task(row["task_id"], error_message="git weg", attempt_count=3, max_attempts=3)
+    return row
+
+
+async def test_find_failed_deletes_gives_the_newest_per_scope(orm_db):
+    """A delete that failed twice is one piece of work that did not get done (RC-608)."""
+    svc = _svc()
+    await _failed_delete(svc, project="p1", deployment="pr-1")
+    newest = await _failed_delete(svc, project="p1", deployment="pr-1")
+    await _failed_delete(svc, project="p1", deployment=None, task_type="delete_project")
+
+    found = await svc.find_failed_deletes(within_days=7)
+
+    assert [(task["task_type"], task["deployment_name"]) for task in found] == [
+        ("delete_deployment", "pr-1"),
+        ("delete_project", None),
+    ]
+    assert found[0]["task_id"] == newest["task_id"]
+
+
+async def test_find_failed_deletes_leaves_out_what_is_too_old_or_not_a_delete(orm_db):
+    svc = _svc()
+    old = await _failed_delete(svc, project="p1", deployment="pr-1")
+    await _age(old["task_id"], 8 * 24)
+    recent = await _failed_delete(svc, project="p2", deployment="pr-2")
+    other_type = await _create(svc, project="p3", deployment="pr-3", task_type="update_image")
+    await svc.fail_task(other_type["task_id"], error_message="weg", attempt_count=3, max_attempts=3)
+    other_cluster = await _create(svc, project="p4", deployment="pr-4", task_type="delete_deployment", cluster="c2")
+    await svc.fail_task(other_cluster["task_id"], error_message="weg", attempt_count=3, max_attempts=3)
+    completed = await _completed(svc, project="p5", deployment="pr-5", task_type="delete_deployment", payload={})
+
+    found = await svc.find_failed_deletes(within_days=7)
+
+    assert [task["task_id"] for task in found] == [recent["task_id"]]
+    assert completed["task_id"] not in [task["task_id"] for task in found]
+
+
+async def test_find_tasks_since_sees_a_recreate_that_already_finished(orm_db):
+    """An open task alone does not answer "has anything happened since" (RC-608)."""
+    svc = _svc()
+    failed = await _failed_delete(svc, project="p1", deployment="pr-1")
+    recreate = await _completed(svc, project="p1", deployment="pr-1", task_type="upsert_deployment", payload={})
+
+    since = await svc.find_tasks_since("p1", datetime.fromisoformat(failed["created_at"]))
+
+    assert [task["task_id"] for task in since] == [recreate["task_id"]]

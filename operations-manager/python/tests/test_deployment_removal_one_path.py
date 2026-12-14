@@ -125,6 +125,40 @@ class TestD4ForceOnBothPaths:
         assert any("still stands" in error for error in result["errors"]), result["errors"]
 
 
+class TestForceModeKeepsTheExceptionForARetry:
+    """RC-608: under force, a critical error only survives as text in the result, so a
+    caller that wants to recognise a platform outage needs the exception itself."""
+
+    @pytest.mark.asyncio
+    async def test_a_critical_error_is_noted_on_the_project_manager(self) -> None:
+        mock_pm = _make_project_manager_mock()
+        outage = RuntimeError("git weg")
+        mock_pm.get_argo_workspace = AsyncMock(side_effect=outage)
+        # note_processing_exception is a sync method; the base mock is an AsyncMock, whose
+        # unconfigured attributes default to AsyncMock too.
+        mock_pm.note_processing_exception = MagicMock()
+        deployment = _make_deployment()
+        request = DeploymentRemoval(
+            project_name="test-project",
+            deployment_name="pr-42",
+            trigger=RemovalTrigger.EXPLICIT,
+            deployment=deployment,
+            project_data=_make_project_data(deployments=[deployment]),
+            force=True,
+        )
+
+        with (
+            patch("opi.manager.project.deployment_removal.create_argo_connector", return_value=_argo()),
+            patch("opi.manager.project.deployment_removal.marking_service", AsyncMock(return_value=None)),
+            patch("os.path.exists", return_value=False),
+        ):
+            result = await remove_deployment(request, DeleteProjectManager(mock_pm))
+
+        assert result.success is False
+        assert any("git weg" in error for error in result.errors), result.errors
+        mock_pm.note_processing_exception.assert_called_once_with(outage)
+
+
 class TestD5TheProjectFileEditReadsTheResult:
     """D5, kaartje #402: a half-failed removal used to end as a green round, because only an
     exception reached the caller and the removal catches nearly everything itself."""

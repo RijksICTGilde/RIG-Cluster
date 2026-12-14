@@ -29,14 +29,16 @@ async def test_lege_store_slaat_de_run_over() -> None:
     store = MagicMock()
     store.get_all = MagicMock(return_value=[])
 
+    requeue = AsyncMock(return_value={"requeued": [], "skipped": []})
     with (
         patch("opi.runtime.periodic.reconciliation_scheduler.get_project_store", return_value=store),
+        patch("opi.runtime.periodic.reconciliation_scheduler.requeue_failed_deletes", new=requeue),
         patch("opi.jobs.reconciliation.reconcile", new=AsyncMock()) as mock_reconcile,
     ):
         result = await scheduler.run_once()
 
     mock_reconcile.assert_not_called()
-    assert result == {"skipped": "empty project store"}
+    assert result == {"skipped": "empty project store", "requeued_deletes": {"requeued": [], "skipped": []}}
 
 
 @pytest.mark.asyncio
@@ -49,14 +51,19 @@ async def test_draait_standaard_in_dry_run() -> None:
     store.get_all = MagicMock(return_value=[project])
 
     reconcile_mock = AsyncMock(return_value={"purged": [], "unmarked": [], "errors": []})
+    requeue = AsyncMock(return_value={"requeued": [], "skipped": []})
     with (
         patch("opi.runtime.periodic.reconciliation_scheduler.get_project_store", return_value=store),
+        patch("opi.runtime.periodic.reconciliation_scheduler.requeue_failed_deletes", new=requeue),
         patch("opi.jobs.reconciliation.reconcile", new=reconcile_mock),
     ):
         await scheduler.run_once()
 
     assert reconcile_mock.await_args.kwargs["dry_run"] is True
     assert reconcile_mock.await_args.kwargs["project_yamls"] == [project.data]
+    # Asking a failed delete again does not follow RECONCILIATION_DRY_RUN: it was already
+    # asked for, and the guard protects what has been created again since (RC-608).
+    assert requeue.await_args.kwargs["dry_run"] is False
 
 
 @pytest.mark.asyncio

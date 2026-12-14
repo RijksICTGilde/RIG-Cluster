@@ -39,6 +39,8 @@ from opi.connectors.git import (
     credential_env,
     git_push_rejection_reason,
     git_stderr_detail,
+    is_git_auth_failure,
+    is_git_network_failure,
     is_git_push_collision,
     is_git_push_server_error,
     project_write_lock,
@@ -47,9 +49,10 @@ from opi.connectors.git import (
     run_git,
     run_git_bytes,
     strip_url_credentials,
+    with_remote_retry,
 )
 from opi.core.config import settings
-from opi.core.connect_retry import backoff_delays, retry_on_connect_error
+from opi.core.connect_retry import backoff_delays
 from opi.core.metrics import PHASE_GIT_PREPARE, PHASE_GIT_PUSH, rollout_phase
 from opi.utils.age import decrypt_password_smart_auto_sync
 from opi.utils.naming import generate_argocd_project_folder_path, generate_infrastructure_argocd_folder_path
@@ -299,44 +302,6 @@ class RepoAt:
 BuildChanges = Callable[[RepoAt], Awaitable[dict[str, FileChange | None]]]
 
 
-#: Markers in git's stderr that mean the remote was never reached or dropped us halfway.
-_NETWORK_MARKERS = (
-    "could not resolve host",
-    "failed to connect to",
-    "connection refused",
-    "connection timed out",
-    "connection reset",
-    "early eof",
-    "unexpected disconnect",
-    "rpc failed",
-    "the requested url returned error: 5",
-    "gnutls_handshake() failed",
-    "ssl_connect",
-    "tls connection was non-properly terminated",
-)
-
-#: Markers that mean the server refused our credentials. Repeating that changes nothing.
-_AUTH_MARKERS = (
-    "authentication failed",
-    "the requested url returned error: 401",
-    "the requested url returned error: 403",
-)
-
-
-def is_git_network_failure(stderr: str) -> bool:
-    """Whether a failed git call could not reach the remote, so repeating it may help."""
-    lowered = stderr.lower()
-    if any(marker in lowered for marker in _AUTH_MARKERS):
-        return False
-    return any(marker in lowered for marker in _NETWORK_MARKERS)
-
-
-def is_git_auth_failure(stderr: str) -> bool:
-    """Whether the remote refused our credentials."""
-    lowered = stderr.lower()
-    return any(marker in lowered for marker in _AUTH_MARKERS)
-
-
 class GitRepo:
     """The managed copy of one (remote, branch). Never keeps credentials."""
 
@@ -569,25 +534,14 @@ class GitRepo:
     async def _with_retry[T](self, operation: Callable[[], Awaitable[T]], description: str) -> T:
         """Retry a network step to our remote for as long as it is unreachable.
 
-        Comply or explain: ``retry_on_connect_error`` only retries failures where the
-        connection never came up. For git it may be wider, and why is stated at each call next
-        to the operation itself. A timeout is NOT retried, and a collision runs through the
-        loop in :meth:`commit`, not through here.
+        A collision runs through the loop in :meth:`commit`, not through here.
         """
-        try:
-            return await retry_on_connect_error(
-                operation,
-                budget_seconds=GIT_RETRY_BUDGET_SECONDS,
-                description=f"{description} {self.url}#{self.branch}",
-                retry_on=(GitRemoteUnavailableError,),
-            )
-        except GitRemoteUnavailableError as error:
-            raise GitRemoteUnavailableError(
-                f"De git-server van {self.url}#{self.branch} is niet bereikbaar, ook niet na herhalen "
-                f"gedurende {GIT_RETRY_BUDGET_SECONDS}s. Dit ligt aan het platform, niet aan het project; "
-                f"probeer het later opnieuw. Detail: {error.detail}",
-                error.detail,
-            ) from error
+        return await with_remote_retry(
+            operation,
+            remote=f"{self.url}#{self.branch}",
+            description=description,
+            budget_seconds=GIT_RETRY_BUDGET_SECONDS,
+        )
 
     async def read_file(self, path: str, ref: str, credentials: GitCredentials | None = None) -> bytes | None:
         """The content of one path on ``ref``, or None when it is not there.

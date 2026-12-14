@@ -339,6 +339,16 @@ def apply_manifest(manifest: str, *, timeout: float = 60.0) -> None:
         raise RuntimeError(f"kubectl apply mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}")
 
 
+def kubectl(*args: str, timeout: float = 60.0) -> str:
+    """``kubectl <args>``: stdout on success, an error naming the first arguments on failure."""
+    result = _run(list(args), timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"kubectl {' '.join(args[:3])} mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}"
+        )
+    return result.stdout
+
+
 def delete_resource(*args: str, timeout: float = 60.0) -> None:
     """``kubectl delete <args>``, tolerant: cleaning up must never fail a measurement."""
     _run(["delete", *args, "--ignore-not-found"], timeout=timeout)

@@ -224,7 +224,7 @@ async def test_a_dropped_cluster_connection_is_tried_again_and_then_succeeds() -
     healed = _manager(processed=True)
     with (
         patch(PM_PATH, side_effect=[broken, healed]),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()) as slept,
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()) as slept,
     ):
         result = await handle_rollout_project({"project_name": "demo"}, _progress())
 
@@ -244,7 +244,7 @@ async def test_the_pause_shows_as_a_step_in_the_progress_panel() -> None:
     progress = _progress()
     with (
         patch(PM_PATH, side_effect=[broken, _manager(processed=True)]),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()),
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()),
     ):
         await handle_rollout_project({"project_name": "demo"}, progress)
 
@@ -259,7 +259,7 @@ async def test_a_failure_that_is_not_an_outage_is_not_tried_again() -> None:
     pm = _manager(processed=False, error="image bestaat niet", exception=ValueError("image bestaat niet"))
     with (
         patch(PM_PATH, return_value=pm),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()) as slept,
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()) as slept,
     ):
         result = await handle_rollout_project({"project_name": "demo"}, _progress())
 
@@ -278,7 +278,7 @@ async def test_an_outage_that_lasts_ends_as_a_failed_task() -> None:
     ]
     with (
         patch(PM_PATH, side_effect=managers),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()) as slept,
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()) as slept,
     ):
         result = await handle_rollout_project({"project_name": "demo"}, _progress())
 
@@ -295,7 +295,7 @@ async def test_a_task_that_ran_out_of_its_window_does_not_start_another_attempt(
     with (
         patch(PM_PATH, return_value=pm),
         patch("opi.runtime.tasks.task_handlers_rollout._RETRY_WINDOW_SECONDS", 0.0),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()) as slept,
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()) as slept,
     ):
         result = await handle_rollout_project({"project_name": "demo"}, _progress())
 
@@ -314,7 +314,7 @@ async def test_a_newer_task_that_covers_this_scope_takes_the_round_over() -> Non
     with (
         patch(PM_PATH, return_value=broken),
         patch("opi.services.tasks.task_supersede.find_superseding_task", AsyncMock(return_value=newer)),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()) as slept,
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()) as slept,
         pytest.raises(TaskSuperseded) as handover,
     ):
         await handle_rollout_project({"project_name": "demo"}, _progress())
@@ -339,7 +339,7 @@ async def test_a_healed_round_leaves_no_failure_on_the_real_progress_manager() -
     broken = _manager(processed=False, error="kubectl weg", exception=KubectlConnectionError("niet beschikbaar"))
     with (
         patch(PM_PATH, side_effect=[broken, _manager(processed=True)]),
-        patch("opi.runtime.tasks.task_handlers_rollout._FIRST_PAUSE_SECONDS", 0.0),
+        patch("opi.runtime.tasks.platform_rounds.FIRST_PAUSE_SECONDS", 0.0),
     ):
         result = await handle_rollout_project({"project_name": "demo"}, progress)
     await progress.close()
@@ -362,7 +362,7 @@ async def test_an_outage_that_lasts_does_report_the_failure_on_the_real_progress
     progress = PersistentTaskProgressManager("task-1", "demo", AsyncMock())
     with (
         patch(PM_PATH, side_effect=managers),
-        patch("opi.runtime.tasks.task_handlers_rollout.asyncio.sleep", AsyncMock()),
+        patch("opi.runtime.tasks.platform_rounds.asyncio.sleep", AsyncMock()),
     ):
         result = await handle_rollout_project({"project_name": "demo"}, progress)
     await progress.close()

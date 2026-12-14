@@ -8,17 +8,19 @@ thing in the task list and cannot narrow the round to the deployments that chang
 
 from __future__ import annotations
 
-import asyncio
 import logging
-import time
 from typing import TYPE_CHECKING, Any
 
-from opi.core.connect_retry import backoff_delays
+from opi.runtime.tasks.platform_rounds import (
+    FIRST_PAUSE_SECONDS,
+    MAX_ATTEMPTS,
+    PAUSE_CAP_SECONDS,
+    RETRY_WINDOW_SECONDS,
+    platform_outage,
+    rounds_until_the_platform_answers,
+)
 from opi.services.oom_watcher import reset_oom_tune_attempts
-from opi.services.tasks.progress_steps import waiting_for_cluster
-from opi.services.tasks.task_errors import PLATFORM_FAILURES
 from opi.services.tasks.task_rollout import rollout_requested
-from opi.services.tasks.task_supersede import raise_if_superseded
 
 if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager
@@ -27,17 +29,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Rounds a platform outage gets, and the pauses in between: 30, 60, 120, 120 seconds, so
-#: the pauses add up to five and a half minutes. The first pause is at least one run of the
-#: kubectl connection probe (``_CONNECTION_PROBE_SECONDS``).
-_MAX_ATTEMPTS = 5
-_FIRST_PAUSE_SECONDS = 30.0
-_PAUSE_CAP_SECONDS = 120.0
-
-#: No new attempt once the task has been going this long. A round itself can take a connector
-#: timeout (``GIT_CLONE_TIMEOUT_SECONDS`` is 300 s), so the attempts alone could outlast
-#: ``TASK_WORKER_MAX_DURATION`` and have the worker kill the task mid-round.
-_RETRY_WINDOW_SECONDS = 900.0
+#: The shared round settings under this handler's own names.
+_MAX_ATTEMPTS = MAX_ATTEMPTS
+_FIRST_PAUSE_SECONDS = FIRST_PAUSE_SECONDS
+_PAUSE_CAP_SECONDS = PAUSE_CAP_SECONDS
+_RETRY_WINDOW_SECONDS = RETRY_WINDOW_SECONDS
 
 
 async def handle_rollout_project(payload: dict, progress: PersistentTaskProgressManager) -> dict:
@@ -64,32 +60,17 @@ async def handle_rollout_project(payload: dict, progress: PersistentTaskProgress
     )
 
     logger.info("Rolling out the saved change in project '%s' (deployments: %s)", project_name, deployment_names)
-    result = await _rounds_until_the_platform_answers(request, progress)
+    result, _ = await rounds_until_the_platform_answers(
+        lambda: _one_round(request, progress),
+        progress,
+        "rolling out",
+        window_seconds=_RETRY_WINDOW_SECONDS,
+    )
     # Only now, so a round that still had an attempt left does not leave a project failure
     # behind that the worker turns into a permanent one (RC-585).
     if result["status"] == "failed":
         progress.fail_project(result["processing"].get("error") or "Project processing failed")
     return result
-
-
-async def _rounds_until_the_platform_answers(request: RolloutRequest, progress: PersistentTaskProgressManager) -> dict:
-    """The result of the first round that did not fail on a platform outage, or of the last.
-
-    Stops trying after ``_MAX_ATTEMPTS`` rounds or once ``_RETRY_WINDOW_SECONDS`` has gone,
-    whichever comes first.
-    """
-    pauses = backoff_delays(_FIRST_PAUSE_SECONDS, _PAUSE_CAP_SECONDS)
-    give_up_after = time.monotonic() + _RETRY_WINDOW_SECONDS
-    attempt = 0
-    while True:
-        attempt += 1
-        result, outage = await _one_round(request, progress)
-        if outage is None:
-            return result
-        pause = next(pauses)
-        if attempt >= _MAX_ATTEMPTS or time.monotonic() + pause > give_up_after:
-            return result
-        await _pause_before_retry(progress, pause, attempt + 1, outage)
 
 
 async def _one_round(
@@ -128,23 +109,7 @@ async def _one_round(
         "processing": processing,
         "urls": urls,
     }
-    return result, exception if isinstance(exception, PLATFORM_FAILURES) else None
-
-
-async def _pause_before_retry(
-    progress: PersistentTaskProgressManager, pause: float, attempt: int, outage: BaseException
-) -> None:
-    """Wait out a platform outage, as a step in the progress panel.
-
-    Gives way first: a newer task that covers this scope will redo the round anyway.
-    """
-    await raise_if_superseded("waiting out a platform outage before rolling out again")
-    logger.warning(
-        "Rollout failed on %s, attempt %d of %d in %.0fs", type(outage).__name__, attempt, _MAX_ATTEMPTS, pause
-    )
-    step = progress.add_task(waiting_for_cluster(attempt, _MAX_ATTEMPTS))
-    await asyncio.sleep(pause)
-    progress.complete_task(step)
+    return result, platform_outage(exception)
 
 
 def _web_addresses(

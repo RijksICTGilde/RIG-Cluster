@@ -13,7 +13,7 @@ from urllib.parse import ParseResult, urlparse, urlunparse
 
 from opi.core.actor import Actor, get_actor
 from opi.core.config import settings
-from opi.core.connect_retry import backoff_delays
+from opi.core.connect_retry import backoff_delays, retry_on_connect_error
 from opi.core.metrics import PHASE_GIT_PREPARE, PHASE_GIT_PUSH, rollout_phase
 from opi.core.subprocess_env import child_env
 from opi.utils.age import decrypt_password_smart_auto_sync
@@ -22,6 +22,7 @@ from opi.utils.sops import CMP_ENV_NAME, CMP_ENV_PLAINTEXT_FILENAME, TO_SOPS_SUF
 from opi.utils.yaml_util import YAMLError, load_yaml_safe
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
     from types import TracebackType
 
 logger = logging.getLogger(__name__)
@@ -456,6 +457,72 @@ _URL_USERINFO = re.compile(r"(?i)(https?://)[^\s/@'\"]+@")
 def git_stderr_detail(stderr: str) -> str:
     """Git's stderr as a single line, with no credentials in a URL left in it."""
     return _URL_USERINFO.sub(r"\1", " ".join(stderr.split()))
+
+
+#: Markers in git's stderr that mean the remote was never reached or dropped us halfway.
+_NETWORK_MARKERS = (
+    "could not resolve host",
+    "failed to connect to",
+    "connection refused",
+    "connection timed out",
+    "connection reset",
+    "early eof",
+    "unexpected disconnect",
+    "rpc failed",
+    "the requested url returned error: 5",
+    "gnutls_handshake() failed",
+    "ssl_connect",
+    "tls connection was non-properly terminated",
+)
+
+#: Markers that mean the server refused our credentials. Repeating that changes nothing.
+_AUTH_MARKERS = (
+    "authentication failed",
+    "the requested url returned error: 401",
+    "the requested url returned error: 403",
+)
+
+
+def is_git_network_failure(stderr: str) -> bool:
+    """Whether a failed git call could not reach the remote, so repeating it may help."""
+    lowered = stderr.lower()
+    if any(marker in lowered for marker in _AUTH_MARKERS):
+        return False
+    return any(marker in lowered for marker in _NETWORK_MARKERS)
+
+
+def is_git_auth_failure(stderr: str) -> bool:
+    """Whether the remote refused our credentials."""
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _AUTH_MARKERS)
+
+
+async def with_remote_retry[T](
+    operation: Callable[[], Awaitable[T]],
+    remote: str,
+    description: str,
+    budget_seconds: float,
+) -> T:
+    """Repeat a network step to ``remote`` for as long as the server is unreachable.
+
+    Comply or explain: ``retry_on_connect_error`` only retries failures where the connection
+    never came up. For git it is wider, and why is stated at each call next to the operation
+    itself. A timeout is NOT retried.
+    """
+    try:
+        return await retry_on_connect_error(
+            operation,
+            budget_seconds=budget_seconds,
+            description=f"{description} {remote}",
+            retry_on=(GitRemoteUnavailableError,),
+        )
+    except GitRemoteUnavailableError as error:
+        raise GitRemoteUnavailableError(
+            f"De git-server van {remote} is niet bereikbaar, ook niet na herhalen "
+            f"gedurende {budget_seconds}s. Dit ligt aan het platform, niet aan het project; "
+            f"probeer het later opnieuw. Detail: {error.detail}",
+            error.detail,
+        ) from error
 
 
 def is_git_push_collision(stderr: str) -> bool:
@@ -930,10 +997,49 @@ class GitConnector:
         logger.debug(f"Cloning repository to {self.__working_dir}")
 
         with rollout_phase(PHASE_GIT_PREPARE):
-            await self._clone_into_working_dir()
+            # Read-only, and every attempt starts in an empty directory, so repeating it
+            # cannot leave anything behind.
+            await with_remote_retry(
+                self._clone_into_working_dir,
+                remote=strip_url_credentials(self.repo_url),
+                description="kloon van",
+                budget_seconds=GIT_RETRY_BUDGET_SECONDS,
+            )
+
+    def _empty_working_dir(self) -> None:
+        """Clear the working directory, so the next clone starts in an empty one.
+
+        Emptied and not removed: the directory belongs to this connector and ``close()``
+        takes it away.
+        """
+        for entry in os.scandir(self.__working_dir):
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry.path, ignore_errors=True)
+            else:
+                os.unlink(entry.path)
+
+    def _clone_remote_error(self, stderr: str) -> RuntimeError:
+        """A clone that could not reach the remote or was refused by it, as one sentence.
+
+        Only for a stderr that :func:`is_git_network_failure` or :func:`is_git_auth_failure`
+        recognised; the same message as :meth:`GitRepo._remote_error` gives.
+        """
+        remote = strip_url_credentials(self.repo_url)
+        detail = git_stderr_detail(stderr)
+        if is_git_network_failure(stderr):
+            return GitRemoteUnavailableError(
+                f"De git-server van {remote} is niet bereikbaar. "
+                f"Dit ligt aan het platform, niet aan het project. Detail: {detail}",
+                detail,
+            )
+        return RuntimeError(
+            f"De git-server van {remote} weigert de inloggegevens van OPI. "
+            f"Dit ligt aan het platform, niet aan het project. Detail: {detail}"
+        )
 
     async def _clone_into_working_dir(self) -> None:
         """Clone the repository into the (empty) working directory, trying strategies in turn."""
+        self._empty_working_dir()
         try:
             # Try to detect the remote default branch first
             remote_default_branch = await self._get_remote_default_branch()
@@ -972,11 +1078,16 @@ class GitConnector:
             if code != 0:
                 # Strategy 1 is the clean attempt (correct branch, empty dir), so its
                 # error is the real reason a clone can't happen (DNS, auth, host, ...).
-                # The later fallbacks clone into the now non-empty working dir and only
-                # emit "Cloning into '.'...", so keep strategy 1's message (collapsed to
-                # one line) for the final report instead of the last fallback's noise.
+                # Kept (collapsed to one line) for the final report, because a fallback
+                # that fails on a missing branch says less than this one does.
                 primary_error = " ".join(stderr.split()) or f"git clone exited with code {code}"
                 logger.debug(f"Clone with branch '{target_branch}' failed: {stderr}")
+
+                # An unreachable or refusing server is not a branch that is missing: the
+                # fallbacks would run into the same wall, and only this error says whose
+                # fault it is. Repeating it is up to :func:`with_remote_retry`.
+                if is_git_network_failure(stderr) or is_git_auth_failure(stderr):
+                    raise self._clone_remote_error(stderr)
 
                 # Strategy 2: If configured branch fails and differs from remote default, try remote default
                 if remote_default_branch != target_branch:
@@ -992,6 +1103,7 @@ class GitConnector:
                         ".",
                     ]
 
+                    self._empty_working_dir()
                     stdout, stderr, code = await self._run_git_command(clone_cmd_default, cwd=self.__working_dir)
 
                     if code == 0:
@@ -1008,6 +1120,7 @@ class GitConnector:
 
                 clone_cmd_no_branch = ["clone", *history_args, self.repo_url_with_path, "."]
 
+                self._empty_working_dir()
                 stdout, stderr, code = await self._run_git_command(clone_cmd_no_branch, cwd=self.__working_dir)
 
                 if code != 0:
@@ -1016,6 +1129,7 @@ class GitConnector:
 
                     clone_cmd_no_depth = ["clone", self.repo_url_with_path, "."]
 
+                    self._empty_working_dir()
                     stdout, stderr, code = await self._run_git_command(clone_cmd_no_depth, cwd=self.__working_dir)
 
                     if code != 0:

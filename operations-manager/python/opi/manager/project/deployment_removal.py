@@ -209,6 +209,9 @@ async def remove_deployment(request: DeploymentRemoval, deletes: DeleteProjectMa
         if not request.force:
             raise DeploymentRemovalError(str(e)) from e
         logger.warning("Force mode: returning results with critical error instead of raising")
+        # Under force the error only survives as text in the result, and a caller that wants
+        # to try again after an outage needs the exception itself.
+        deletes.project_manager.note_processing_exception(e)
         return DeploymentRemovalResult(results)
 
     if request.force and results["errors"]:

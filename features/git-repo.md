@@ -245,10 +245,14 @@ zeggen of het aan het project of aan het platform ligt.
 | Kapotte kopie (`index.lock`, ontbrekende objecten, een fetch die om een andere reden faalt) | n.v.t. | weggegooid en opnieuw gekloond |
 
 De indeling gebeurt op de stderr van git (`is_git_network_failure`, `is_git_auth_failure`
-in `git_repo.py`). De indeling van een PUSH-uitkomst staat in `git.py`
+in `git.py`). De kloon van de `GitConnector` behandelt een onbereikbare server sinds RC-608
+hetzelfde: dezelfde indeling, dezelfde `GitRemoteUnavailableError`, hetzelfde budget, en
+geen fallbackstrategie die tegen dezelfde muur loopt. De indeling van een PUSH-uitkomst
+staat in `git.py`
 (`is_git_push_collision`, `git_push_rejection_reason`), naast de twee uitzonderingen zelf,
 en geldt voor beide schrijfwegen: `GitRepo` en de `GitConnector` van de ProjectStore. Daar
-stond hij eerst in `git_repo.py`, maar `git.py` kan daar niet uit importeren. `ls-remote`, `fetch` en `clone` lezen alleen, dus een herhaling kan op de
+stond hij eerst in `git_repo.py`, maar `git.py` kan daar niet uit importeren; de indeling van
+een netwerk- en auth-fout is om dezelfde reden naar `git.py` verhuisd. `ls-remote`, `fetch` en `clone` lezen alleen, dus een herhaling kan op de
 remote niets anders achterlaten. De push herhaalt BINNEN `push_lock_for`, die dus maximaal
 het budget plus de time-outs bezet blijft: hij zet één commit zonder force op de branch, dus
 een poging die toch landde geeft "Everything up-to-date" en een remote die ergens anders

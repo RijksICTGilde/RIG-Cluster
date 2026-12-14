@@ -503,6 +503,12 @@ class Settings(BaseSettings):
     RECONCILIATION_HOUR: int = 3  # local time (Europe/Amsterdam)
     RECONCILIATION_DRY_RUN: bool = True
 
+    # Failed deletes that the nightly run asks for again, at most, oldest first. A cap so
+    # the first night after a rollout does not start a week of deletes at once. Does not
+    # follow RECONCILIATION_DRY_RUN: the delete was asked for by a human or by a CI, and the
+    # guard protects whatever has been created again since.
+    DELETE_RETRY_PER_NIGHT: int = 10
+
     # The retention loop of the audit trail. No switch to turn it off: without the loop
     # notification_events keeps personal data without a term.
     AUDIT_RETENTION_HOUR: int = 4  # local time (Europe/Amsterdam)

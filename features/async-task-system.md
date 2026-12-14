@@ -366,6 +366,37 @@ its subtask "Component toevoegen" had failed -- measured in
 A task that succeeds is unchanged: `complete_task()`, `progress_percent: 100`,
 `current_step: Done`.
 
+#### Rondes bij een storing van het platform
+
+Een ronde die faalt op een `PLATFORM_FAILURES`-fout (een onbereikbare git-server, een
+kubectl-verbinding die wegvalt, een timeout van een connector) is geen permanente fout: er
+is niets aan het project te repareren. `opi/runtime/tasks/platform_rounds.py` probeert zo'n
+ronde daarom opnieuw, tot vijf keer met oplopende pauzes (30, 60, 120, 120 seconden) en
+hooguit 15 minuten in totaal. Elke ronde krijgt een eigen `ProjectManager`, de pauze staat
+als stap "wacht op het cluster" in het voortgangspaneel, en een nieuwere taak voor dezelfde
+scope gaat voor (`raise_if_superseded`). De rollout gebruikt dit, en `delete_deployment` en
+`delete_project` ook: alle drie lezen de vastgelegde staat opnieuw en zijn idempotent.
+
+Elke andere fout gaat meteen door: een image dat niet bestaat, bestaat op een tweede poging
+nog steeds niet.
+
+#### Een mislukte delete krijgt 's nachts een herkansing
+
+De rondes vangen een storing van minuten op. Een storing van uren niet: op 13-10-2026 was
+github.com vijf uur onbereikbaar en bleven vier projecten achter met een deployment die weg
+had moeten zijn. De nachtelijke reconciliation-run (`opi/jobs/failed_deletes.py`, ook via
+`POST /api/v2/admin/reconciliation/trigger`) vraagt daarom elke mislukte delete van de
+afgelopen **7 dagen** opnieuw aan, de oudste eerst en hooguit `DELETE_RETRY_PER_NIGHT` (10)
+per nacht. Per project en deployment telt alleen de nieuwste mislukte taak.
+
+Overgeslagen wordt wat al klaar is (de deployment staat niet meer in het projectbestand, of
+het project bestaat niet meer), wat al een open taak heeft, en wat een nieuwere taak voor
+dezelfde scope heeft overgenomen: een CI die delete en recreate stuurt, mag nooit zijn
+nieuwe deployment kwijtraken. Is de ProjectStore leeg, dan slaat de stap helemaal over, net
+als de rest van de run. De herkansing hangt niet aan `RECONCILIATION_DRY_RUN`: die vlag
+beschermt het purgen van gemarkeerde resources, terwijl een delete al door een mens of een
+CI gevraagd was. De nieuwe taak staat in het takenoverzicht met de scheduler als aanmaker.
+
 ### Instance Identification
 
 ```python

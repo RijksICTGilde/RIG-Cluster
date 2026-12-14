@@ -129,6 +129,7 @@ async def trigger_reconciliation(
     Reconciliation performs three operations:
     1. Unmarks resources that reappeared in project YAMLs (git revert recovery).
     2. Purges resources that are marked AND past the grace period.
+    3. Asks again for a delete that failed on a platform outage (``requeued_deletes``).
 
     Uses all currently loaded project YAML definitions as the source of truth.
 
@@ -138,11 +139,14 @@ async def trigger_reconciliation(
         curl -X POST "http://localhost:9595/api/v2/admin/reconciliation/trigger?dry_run=false" \\
           -H "Authorization: Bearer $ZAD_TOKEN"
     """
+    from opi.jobs.failed_deletes import requeue_failed_deletes
     from opi.jobs.reconciliation import reconcile
+    from opi.services.tasks.async_task_service import AsyncTaskService
 
     all_projects = get_project_store().get_all()
     project_yamls: list[dict[str, Any]] = [p.data for p in all_projects if p.data]
 
+    requeued = await requeue_failed_deletes(AsyncTaskService(cluster=settings.CLUSTER_MANAGER), dry_run=dry_run)
     results = await reconcile(
         project_yamls=project_yamls,
         grace_period_days=grace_period_days,
@@ -155,6 +159,7 @@ async def trigger_reconciliation(
             "projects_evaluated": len(project_yamls),
             "dry_run": dry_run,
             "grace_period_days": grace_period_days or settings.DELETION_GRACE_PERIOD_DAYS,
+            "requeued_deletes": requeued,
             **results,
         },
         status_code=200,

@@ -56,6 +56,10 @@ async def _reconciliation(headers: dict[str, str]) -> Any:
     with (
         patch.object(admin_module, "get_project_store", _leeg_project_store),
         patch("opi.jobs.reconciliation.reconcile", AsyncMock(return_value={})),
+        # Not get_project_store: requeue_failed_deletes reads its own module's binding of
+        # it, so patching admin_module's does not reach it, and the route would otherwise
+        # touch the real database (RC-608).
+        patch("opi.jobs.failed_deletes.requeue_failed_deletes", AsyncMock(return_value={})),
     ):
         return await admin_module.trigger_reconciliation(
             request=_request(headers, "/api/v2/admin/reconciliation/trigger", admin_module.trigger_reconciliation),
