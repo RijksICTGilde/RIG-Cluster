@@ -246,6 +246,12 @@
       "dependencyDashboardApproval": true
     },
     {
+      "description": "Keycloak levert deze API zelf (scope provided), dus de versie volgt Keycloak en niet de nieuwste major",
+      "matchPackageNames": ["jakarta.ws.rs:jakarta.ws.rs-api"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "Een major komt alleen op het dashboard. Pas na een vinkje maakt Renovate de PR",
       "matchUpdateTypes": ["major"],
       "dependencyDashboardApproval": true
