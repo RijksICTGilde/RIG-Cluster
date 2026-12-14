@@ -1498,6 +1498,8 @@ tasks:
       # image die uitgerold wordt, en de CalVer-tag zou dan een andere commit noemen dan
       # de image over zichzelf meldt.
       - task: version:generate
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - task: docker-build-and-push
         vars:
           BUILD_CONTEXT: .
@@ -2147,6 +2149,8 @@ tasks:
   security-scan-image:
     desc: "Scan operations-manager Docker image for vulnerabilities with Trivy"
     cmds:
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - docker build -t opi:scan -f operations-manager/Dockerfile .
       - trivy image --severity HIGH,CRITICAL opi:scan
 
@@ -3838,6 +3842,8 @@ tasks:
   dev-full:
     desc: "Start full local development environment (postgres + operations-manager)"
     cmds:
+      # Deze taak bouwt het OPI-image via compose: zonder deze stap weigert de Dockerfile.
+      - task: zad-map
       - |
         echo "Starting full development environment..."
         docker compose -f docker-compose.dev.yaml --profile full up -d
@@ -6092,6 +6098,8 @@ tasks:
       # buildcontext, en opi/core/version.py laat dat bestand voorgaan op de ingebakken
       # build-args. Een image kon zo een commit van dagen eerder over zichzelf melden.
       - task: version:generate
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - task: sandbox:build-builder
       - |
         echo "Building operations-manager Docker image..."
@@ -6136,6 +6144,12 @@ tasks:
       # Waarom hier en niet in een cron: docs/sandbox/sandbox-kind-registry.md.
       - task: sandbox:prune-registry
     silent: true
+
+  zad-map:
+    desc: "Write opi/services/zad_map/platform.json from this commit (feeds the platform map)"
+    dir: operations-manager/python
+    cmds:
+      - uv run python -m opi.tools.zad_map_platform
 
   version:generate:
     desc: "Write opi/version.json from git (feeds the /version endpoint and footer)"

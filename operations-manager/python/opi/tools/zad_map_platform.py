@@ -2,8 +2,11 @@
 
 ``opi/services/zad_map/platform.json`` describes per system what it is, which cluster it
 runs in, which OPI connector talks to it, which catalog services lean on it and where to
-read further. The file sits in the repo because the sources are NOT in the image:
-``infrastructure/`` and ``features/`` are not copied along (see the Dockerfile).
+read further. The file is NOT in the repo: every image build generates it from the commit
+it builds, because the sources (``infrastructure/``, ``features/``) are not copied into the
+image (see the Dockerfile).
+
+Only files git tracks count as a source, so a file git ignores never changes the map.
 
 Sources:
 - ``infrastructure/bootstrap/clusters/<cluster>/kustomization.yaml``: what runs per
@@ -15,16 +18,17 @@ Sources:
 Usage::
 
     uv run python -m opi.tools.zad_map_platform           # write platform.json
-    uv run python -m opi.tools.zad_map_platform --check   # exit 1 when it is out of date
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import re
+import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+
+from opi.core.subprocess_env import child_env
 
 ROOT = Path(__file__).resolve().parents[4]
 OUTPUT = Path(__file__).resolve().parents[1] / "services" / "zad_map" / "platform.json"
@@ -171,12 +175,27 @@ DOC_PREFIX = {
 _RESOURCE = re.compile(r"\s*(#)?\s*-\s*\.\./\.\./infrastructure/([a-z-]+)/")
 
 
-def cluster_status(root: Path) -> dict[str, dict[str, str]]:
+def tracked_files(root: Path) -> frozenset[str]:
+    """The repo-relative paths git tracks. A file git ignores is no source for the map."""
+    argv = ["git", "-C", str(root), "ls-files", "-z"]  # git comes from the PATH
+    listing = subprocess.run(  # noqa: S603  # no shell
+        argv, capture_output=True, text=True, check=True, env=child_env()
+    ).stdout
+    return frozenset(path for path in listing.split("\0") if path)
+
+
+def tracked_under(tracked: frozenset[str], prefix: str, suffix: str) -> list[str]:
+    return [path for path in tracked if path.startswith(prefix) and path.endswith(suffix)]
+
+
+def cluster_status(root: Path, tracked: frozenset[str]) -> dict[str, dict[str, str]]:
     """What each cluster kustomization names: ``aan``, or ``uit`` when the line is commented out."""
     status: dict[str, dict[str, str]] = {}
     for cluster in CLUSTERS:
-        text = (root / "infrastructure/bootstrap/clusters" / cluster / "kustomization.yaml").read_text()
-        for line in text.splitlines():
+        relative = f"infrastructure/bootstrap/clusters/{cluster}/kustomization.yaml"
+        if relative not in tracked:
+            continue
+        for line in (root / relative).read_text().splitlines():
             match = _RESOURCE.match(line)
             if not match:
                 continue
@@ -187,14 +206,15 @@ def cluster_status(root: Path) -> dict[str, dict[str, str]]:
     return status
 
 
-def state_per_cluster(root: Path, system_id: str, listed: dict[str, str]) -> dict[str, str]:
+def state_per_cluster(tracked: frozenset[str], system_id: str, listed: dict[str, str]) -> dict[str, str]:
     """``aan``/``uit`` per the cluster kustomization; ``elders`` when there is an overlay but
     no line; ``afwezig`` when the system does not exist in that cluster; ``cluster`` when we
     have no rollout for it; ``extern`` outside ``infrastructure/``."""
-    folder = root / "infrastructure/bootstrap/infrastructure" / system_id
-    if not folder.is_dir():
+    prefix = f"infrastructure/bootstrap/infrastructure/{system_id}/"
+    paths = [path for path in tracked if path.startswith(prefix)]
+    if not paths:
         return dict.fromkeys(CLUSTERS, "extern")
-    overlays = {path.name for path in folder.rglob("overlays/*")}
+    overlays = {path.split("/overlays/", 1)[1].split("/")[0] for path in paths if "/overlays/" in path}
     result = {}
     for cluster in CLUSTERS:
         if not overlays and cluster not in listed:
@@ -209,13 +229,13 @@ def state_per_cluster(root: Path, system_id: str, listed: dict[str, str]) -> dic
     return result
 
 
-def connector_usage(opi: Path) -> dict[str, int]:
+def connector_usage(root: Path, tracked: frozenset[str]) -> dict[str, int]:
     """How often OPI imports each connector, outside the connectors themselves."""
     counts: dict[str, int] = {}
-    for path in sorted(opi.rglob("*.py")):
-        if "connectors" in path.parts and path.parent.name == "connectors":
+    for relative in sorted(tracked_under(tracked, "operations-manager/python/opi/", ".py")):
+        if PurePosixPath(relative).parent.name == "connectors":
             continue
-        for match in re.finditer(r"from opi\.connectors\.([a-z_]+)", path.read_text(errors="ignore")):
+        for match in re.finditer(r"from opi\.connectors\.([a-z_]+)", (root / relative).read_text(errors="ignore")):
             counts[match.group(1)] = counts.get(match.group(1), 0) + 1
     return counts
 
@@ -228,11 +248,11 @@ def doc_title(path: Path) -> str:
 
 
 def build(root: Path) -> dict:
-    opi = root / "operations-manager/python/opi"
-    status = cluster_status(root)
-    usage = connector_usage(opi)
-    catalog = opi / "services/catalog"
-    features = sorted((root / "features").glob("*.md"))
+    tracked = tracked_files(root)
+    status = cluster_status(root, tracked)
+    usage = connector_usage(root, tracked)
+    catalog = "operations-manager/python/opi/services/catalog/"
+    features = sorted(path for path in tracked_under(tracked, "features/", ".md") if path.count("/") == 1)
 
     systems = []
     for system_id, (title, group, what) in SYSTEMS.items():
@@ -241,14 +261,14 @@ def build(root: Path) -> dict:
         for service, target in SERVICE_SYSTEM.items():
             if target != system_id:
                 continue
-            folder = catalog / CATALOG_DIR.get(service, service.replace("-", "_"))
-            help_file = folder / "help.md"
-            services.append({"name": service, "title": doc_title(help_file) if help_file.exists() else service})
+            help_file = f"{catalog}{CATALOG_DIR.get(service, service.replace('-', '_'))}/help.md"
+            service_title = doc_title(root / help_file) if help_file in tracked else service
+            services.append({"name": service, "title": service_title})
         prefixes = DOC_PREFIX.get(system_id, ())
         docs = [
-            {"file": f"features/{path.name}", "title": doc_title(path)}
+            {"file": path, "title": doc_title(root / path)}
             for path in features
-            if prefixes and path.name.startswith(prefixes)
+            if prefixes and PurePosixPath(path).name.startswith(prefixes)
         ]
         systems.append(
             {
@@ -257,7 +277,7 @@ def build(root: Path) -> dict:
                 "group": group,
                 "layer": LAYER[system_id],
                 "what": what,
-                "clusters": state_per_cluster(root, system_id, status.get(system_id, {})),
+                "clusters": state_per_cluster(tracked, system_id, status.get(system_id, {})),
                 "connectors": [
                     {"name": name, "file": f"opi/connectors/{name}.py", "uses": usage[name]} for name in connectors
                 ],
@@ -272,19 +292,13 @@ def as_text(data: dict) -> str:
     return json.dumps(data, indent=1, ensure_ascii=False) + "\n"
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="exit 1 als platform.json verouderd is")
-    args = parser.parse_args(argv)
-
+def main() -> int:
     text = as_text(build(ROOT))
-    if args.check:
-        if not OUTPUT.exists() or OUTPUT.read_text() != text:
-            print(f"{OUTPUT} loopt achter op de repo. Bijwerken: uv run python -m opi.tools.zad_map_platform")
-            return 1
-        return 0
-    OUTPUT.write_text(text)
-    print(f"{len(json.loads(text)['systems'])} systemen geschreven naar {OUTPUT}")
+    # Write only on a real change: skaffold dev rebuilds on a changed file in the build
+    # context, so an unconditional write would make every build trigger the next one.
+    if not OUTPUT.exists() or OUTPUT.read_text() != text:
+        OUTPUT.write_text(text)
+    print(f"{len(json.loads(text)['systems'])} systemen in {OUTPUT}")
     return 0
 
 

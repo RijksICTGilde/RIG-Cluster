@@ -996,3 +996,67 @@ class TestPlatformImages:
         copy.write_text('LABEL = "zad.rig/config-hash: ignore"\nPATH = "opi/core/config.py"\n')
 
         assert _platform_image_references(copy) == []
+
+
+#: What every build spot has to call first; the Taskfile task is named after it.
+PLATFORM_MAP_JSON = "opi/services/zad_map/platform.json"
+PLATFORM_MAP_MODULE = "opi.tools.zad_map_platform"
+SKAFFOLD_CONFIGS = sorted((REPO_ROOT / "operations-manager").glob("skaffold-*.yaml"))
+
+
+def _builds_the_image(cmds: object) -> bool:
+    """A task that really builds the OPI Dockerfile, not one that reads an ARG out of it."""
+    text = yaml.safe_dump(cmds)
+    if "operations-manager/Dockerfile" not in text:
+        return False
+    return any(marker in text for marker in ("docker build", "buildx build", "DOCKERFILE_PATH"))
+
+
+class TestPlatformMap:
+    """platform.json is not in git: every build spot makes it, and the Dockerfile refuses without."""
+
+    def test_the_dockerfile_refuses_an_image_without_the_map(self, app_stage: list[str]) -> None:
+        """Without this check a build spot that forgets the generation ships an empty map."""
+        assert any(line.startswith("RUN ") and f"test -s {PLATFORM_MAP_JSON}" in line for line in app_stage)
+
+    def test_the_map_is_not_in_git(self) -> None:
+        """Generated out of the whole repo: checked in it falls behind as soon as two PRs merge."""
+        tracked = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", f"operations-manager/python/{PLATFORM_MAP_JSON}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert tracked == ""
+
+    def test_infrastructure_stays_out_of_the_build_context(self) -> None:
+        """The map's sources do not belong in the context: that is where git-ignored files sit."""
+        lines = [line.strip() for line in DOCKERIGNORE.read_text().splitlines()]
+
+        assert "infrastructure/" in lines
+
+    def test_every_taskfile_build_generates_the_map_first(self) -> None:
+        """Forgetting it only shows when the Dockerfile refuses, and then the build is already running."""
+        tasks = yaml.safe_load(TASKFILE.read_text())["tasks"]
+        builders = {name: body for name, body in tasks.items() if _builds_the_image(body.get("cmds", []))}
+        assert builders
+
+        missing = [name for name, body in builders.items() if "zad-map" not in yaml.safe_dump(body["cmds"])]
+        assert missing == []
+
+    @pytest.mark.parametrize("config", SKAFFOLD_CONFIGS, ids=lambda path: path.name)
+    def test_every_skaffold_build_generates_the_map_first(self, config: Path) -> None:
+        for artifact in yaml.safe_load(config.read_text())["build"]["artifacts"]:
+            if artifact.get("docker", {}).get("dockerfile") != "operations-manager/Dockerfile":
+                continue
+            hooks = yaml.safe_dump(artifact.get("hooks", {}))
+
+            assert PLATFORM_MAP_MODULE in hooks, config.name
+
+    def test_every_workflow_that_builds_the_image_generates_the_map(self) -> None:
+        workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+        building = [path for path in workflows if "operations-manager/Dockerfile" in path.read_text()]
+        assert building
+
+        missing = [path.name for path in building if PLATFORM_MAP_MODULE not in path.read_text()]
+        assert missing == []

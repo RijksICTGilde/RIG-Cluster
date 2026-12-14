@@ -2780,7 +2780,7 @@ async def platform_map(request: Request) -> Response:
 @action(Action.PORTAL_READ)
 @requires_sso
 async def platform_map_json(request: Request) -> JSONResponse:
-    """The graph behind /platform, from the platform.json in the repo."""
+    """The graph behind /platform, from the platform.json the image build generated."""
     return JSONResponse(platform_graph().as_json())
 
 

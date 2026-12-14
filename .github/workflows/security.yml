@@ -231,6 +231,12 @@ jobs:
         if: ${{ !matrix.image.pin }}
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
+      # Zie de stap met dezelfde naam in docker.yml. Alleen deze image heeft hem nodig.
+      - name: Genereer platform.json
+        if: ${{ matrix.image.name == 'operations-manager' }}
+        working-directory: operations-manager/python
+        run: python3 -m opi.tools.zad_map_platform
+
       - name: Build image for scanning
         if: ${{ !matrix.image.pin }}
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
@@ -626,6 +632,11 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # Zie de stap met dezelfde naam in docker.yml.
+      - name: Genereer platform.json
+        working-directory: operations-manager/python
+        run: python3 -m opi.tools.zad_map_platform
 
       - name: Build image for SBOM
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
