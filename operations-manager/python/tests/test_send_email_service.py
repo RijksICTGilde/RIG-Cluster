@@ -67,6 +67,7 @@ from opi.services.catalog.send_email import (
     deployment_messages_per_day,
 )
 from opi.services.catalog.send_email.config_model import MAX_MESSAGES_PER_DAY, SendEmailConfig
+from opi.services.catalog.send_email.editables import SEND_EMAIL_FROM_NAME_EDITABLE
 from opi.services.project_validation import ProjectIntegrityError, validate_approval_decisions
 from opi.services.registry import get_service
 from opi.services.secrets import SendEmailSecret
@@ -2853,6 +2854,32 @@ class TestDeWeergavenaamStaatOpDeRelay:
         assert herladen == []
 
     @pytest.mark.asyncio
+    async def test_existing_keycloak_account_gets_the_new_sender_name(self, monkeypatch) -> None:
+        """A cluster whose relay still holds the old name gets the new one on the next boot.
+
+        This is why RC-628 needs no migration: ``set_sender`` writes on a DIFFERENCE.
+        """
+        account = settings.MAIL_KEYCLOAK_ACCOUNT
+        written: list[dict] = []
+        reloaded: list[int] = []
+        stored = {f"{MAIL_SENDER_NAME_PREFIX}.{account}": "Rijksapps"}
+        connector, server = await self._connector(written, reloaded, stored)
+        connector.get_principal = AsyncMock(return_value={"name": account})  # type: ignore[method-assign]
+        connector.update_principal = AsyncMock()  # type: ignore[method-assign]
+        connector.set_rate_limit = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        monkeypatch.setattr(settings, "MAIL_RELAY_API_URL", "http://relay")
+        monkeypatch.setattr(settings, "CLUSTER_MANAGER", "sandboxed-local")
+        monkeypatch.setattr(MailManager, "_read_keycloak_secret", AsyncMock(return_value="uit-de-bootstrap"))
+        monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
+        try:
+            await MailManager.ensure_keycloak_account()
+        finally:
+            await server.close()
+
+        assert stored[f"{MAIL_SENDER_NAME_PREFIX}.{account}"] == "Gebruikerstoegang ZAD Applicaties"
+        assert reloaded == [1], "one write action, so one rebuild of the relay"
+
+    @pytest.mark.asyncio
     async def test_zonder_naam_verdwijnt_de_sleutel_en_de_regel(self) -> None:
         """Geen naam is een geldige uitkomst, geen terugval: dan vertrekt de post met een
         kaal PROJECTadres. De sleutel gaat weg in plaats van leeg te worden, zodat een
@@ -3427,11 +3454,13 @@ class TestHetAfzenderadresPerAccount:
 
     def test_een_account_met_een_adres_krijgt_beide_toekenningen(self) -> None:
         tabel = render_sender_table(
-            {"zad-keycloak": "Rijksapps"}, {"zad-keycloak": "noreply-inloggen@rijksoverheid.nl"}
+            {"zad-keycloak": "Gebruikerstoegang ZAD Applicaties"},
+            {"zad-keycloak": "noreply-inloggen@rijksoverheid.nl"},
         )
         assert (
             'if string :is "${env.authenticated_as}" "zad-keycloak" '
-            '{ set "naam" "Rijksapps"; set "afzender" "noreply-inloggen@rijksoverheid.nl"; }'
+            '{ set "naam" "Gebruikerstoegang ZAD Applicaties"; '
+            'set "afzender" "noreply-inloggen@rijksoverheid.nl"; }'
         ) in tabel
 
     def test_een_account_zonder_adres_krijgt_geen_afzenderregel(self) -> None:
@@ -3729,6 +3758,24 @@ class TestHetKeycloakAccountKomtUitDeBootstrap:
         assert kwargs["from_address"] == kwargs["sender_address"]
         assert kwargs["bounce_address"] == kwargs["sender_address"]
         assert kwargs["from_name"] == settings.MAIL_KEYCLOAK_FROM_NAME
+
+    @pytest.mark.asyncio
+    async def test_login_mail_sender_name_is_gebruikerstoegang_zad_applicaties(self, monkeypatch) -> None:
+        """The literal name recipients see, pinned here because it is a WORDING decision."""
+        monkeypatch.setattr(MailManager, "_read_keycloak_secret", AsyncMock(return_value="w"))
+        ensured = self._record_relay(monkeypatch)
+
+        await MailManager.ensure_keycloak_account()
+
+        assert ensured.await_args.kwargs["from_name"] == "Gebruikerstoegang ZAD Applicaties"
+
+    def test_the_sender_name_passes_every_validator(self) -> None:
+        """The name travels through the same layers as a project's own, so it has to pass
+        them: the relay's script guard and the form validator."""
+        name = settings.MAIL_KEYCLOAK_FROM_NAME
+
+        render_sender_table({settings.MAIL_KEYCLOAK_ACCOUNT: name})
+        assert SEND_EMAIL_FROM_NAME_EDITABLE.validator.validate(name) == []
 
     @pytest.mark.asyncio
     async def test_de_drie_plekken_noemen_hetzelfde_afzenderadres(self, monkeypatch) -> None:

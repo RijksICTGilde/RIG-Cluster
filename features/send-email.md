@@ -560,7 +560,7 @@ De `From:` en de envelope komen langs twee wegen tot stand — de relay leidt de
 ```bash
 MAIL_RELAY_PASSWORD=<geheim> uv run python scripts/mail_identity_check.py --user zad-keycloak \
     --verwacht-adres noreply-rijksapp@rijksoverheid.nl \
-    --verwacht-naam "Rijksapps"
+    --verwacht-naam "Gebruikerstoegang ZAD Applicaties"
 ```
 
 RC-159 gaf `zad-keycloak` een eigen lokaal deel in de `From:`, waardoor die twee wegen uiteenliepen en het script een `--verwacht-envelope` nodig had. Sinds RC-175 vertrekt inlogpost onder het kale adres en vallen ze weer samen; die vlag is eruit.

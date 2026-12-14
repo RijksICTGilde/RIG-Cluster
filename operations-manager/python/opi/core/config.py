@@ -629,7 +629,7 @@ class Settings(BaseSettings):
     #:
     #: This is ONE account for ALL realms, so the name can never carry a project: wanting
     #: that ends the one-account arrangement.
-    MAIL_KEYCLOAK_FROM_NAME: str = "Rijksapps"
+    MAIL_KEYCLOAK_FROM_NAME: str = "Gebruikerstoegang ZAD Applicaties"
 
     # Default budget and the line between choosing and requesting: up to this number a
     # project decides itself, above it requires platform approval (RC-400).
