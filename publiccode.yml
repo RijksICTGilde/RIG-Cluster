@@ -1,0 +1,54 @@
+# This repository adheres to the publiccode.yml standard by including this
+# metadata file that makes public software easily discoverable.
+# More info at https://github.com/publiccodeyml/publiccode.yml
+
+publiccodeYmlVersion: "0.7"
+
+name: ZAD
+url: "https://github.com/RijksICTGilde/RIG-Cluster"
+landingURL: "https://zad.rijksapps.nl"
+softwareType: standalone/web
+platforms:
+  - web
+categories:
+  - it-development
+developmentStatus: stable
+
+description:
+  nl:
+    shortDescription: ZAD maakt het uitrollen van software voor overheidsprojecten eenvoudig, snel en toegankelijk.
+    longDescription: >
+      ZAD (Zelfservice Applicatie Deployment) is het geheel aan gereedschap dat het uitrollen
+      van software voor overheidsprojecten eenvoudig, snel en toegankelijk maakt. Je beschrijft
+      wat je applicatie nodig heeft; het platform levert dat, rolt het uit en houdt het
+      draaiend. Het draait nu in ODC-Noord, maar is ontworpen om op elk Kubernetes-cluster te
+      werken.
+
+
+      Eén declaratief projectbestand beschrijft je deployments en de services die ze gebruiken
+      (PostgreSQL, Keycloak, S3-opslag, Redis, mail). ZAD levert die services, genereert de
+      inloggegevens en de manifesten, en ArgoCD rolt ze uit.
+
+
+      ZAD werkt volgens GitOps, maar wordt bediend via een portaal of een CLI in plaats van via
+      Git. Het vertaalt functionele eisen naar technische oplossingen, zodat het uitrollen van
+      een applicatie geen platform-engineeringkennis vraagt.
+    features:
+      - Zelfservice portaal
+      - GitOps met ArgoCD
+      - Provisioning van databases, opslag en SSO
+      - Generatie van Kubernetes-manifesten
+
+legal:
+  license: EUPL-1.2
+
+maintenance:
+  type: internal
+  contacts:
+    - name: ZAD-team (ODI)
+      email: robbert.uittenbroek@rijksoverheid.nl
+
+localisation:
+  availableLanguages:
+    - nl
+  localisationReady: false
