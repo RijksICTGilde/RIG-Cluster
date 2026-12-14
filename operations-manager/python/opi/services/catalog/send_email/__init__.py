@@ -676,19 +676,24 @@ class SendEmailService(Service):
             return []
 
         deployment_name = ctx.deployment["name"]
-        components = self.components_using_service(ctx)
-        if not components:
-            return []
+        # The chart chooses the labels of a helm release's pods, so its rule covers the whole
+        # namespace (an empty pod selector).
+        scopes: list[tuple[str, dict[str, str]]] = [
+            (component, {"app": generate_unique_name(deployment_name, component)})
+            for component in self.components_using_service(ctx)
+        ]
+        if self.helm_release_of_deployment_uses_service(ctx.project_data, ctx.deployment):
+            scopes.append(("helm-release", {}))
 
         relay_namespace = get_mail_relay_namespace(ctx.cluster)
         return [
             DeploymentManifestSpec(
-                filename=f"{deployment_name}-{self.service_type.value}-{component}-network-policy",
+                filename=f"{deployment_name}-{self.service_type.value}-{scope}-network-policy",
                 template_path="service-network-policy.yaml.jinja",
                 values={
-                    "name": generate_network_policy_name(f"{self.service_type.value}-{component}", deployment_name),
+                    "name": generate_network_policy_name(f"{self.service_type.value}-{scope}", deployment_name),
                     "namespace": ctx.namespace,
-                    "pod_selector": {"app": generate_unique_name(deployment_name, component)},
+                    "pod_selector": pod_selector,
                     "ingress": [],
                     "egress": [
                         {
@@ -699,5 +704,5 @@ class SendEmailService(Service):
                     ],
                 },
             )
-            for component in components
+            for scope, pod_selector in scopes
         ]

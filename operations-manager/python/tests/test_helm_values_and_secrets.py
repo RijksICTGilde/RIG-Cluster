@@ -16,7 +16,7 @@ import pytest
 from opi.generation.manifests import ManifestGenerator
 from opi.manager.project.helm_deployment import HelmDeployment
 from opi.manager.project_manager import ProjectManager
-from opi.services.secrets import DatabaseSecret, KeycloakSecret, MinIOSecret, RedisSecret
+from opi.services.secrets import DatabaseSecret, KeycloakSecret, MinIOSecret, RedisSecret, SendEmailSecret
 from opi.utils.sops import sops_filenames
 from ruamel.yaml import YAML
 
@@ -80,6 +80,16 @@ def _redis_secret() -> RedisSecret:
     )
 
 
+def _send_email_secret() -> SendEmailSecret:
+    return SendEmailSecret(
+        host="mailrelay.rig-system",
+        port=587,
+        username="demo-production",
+        password="smtp-dummy-geheim",
+        from_address="noreply@rijksoverheid.nl",
+    )
+
+
 class TestHelmValuesContext:
     """The alias context a Helm or helmfile deployment resolves its values against."""
 
@@ -140,6 +150,7 @@ class TestHelmValuesContext:
                 "minio": _minio_secret(),
                 "keycloak": _keycloak_secret(),
                 "redis": _redis_secret(),
+                "send-email": _send_email_secret(),
             },
         )
 
@@ -159,12 +170,22 @@ class TestHelmValuesContext:
         assert context["KEYCLOAK_REALM"] == "demo"
         assert context["REDIS_HOST"] == "redis.rig-system"
         assert context["REDIS_URL"] == "redis://demo:redis-dummy-geheim@redis.rig-system:6379/0"
+        assert context["SMTP_HOST"] == "mailrelay.rig-system"
+        assert context["SMTP_USERNAME"] == "demo-production"
+        assert context["SMTP_PASSWORD"] == "smtp-dummy-geheim"
+        assert context["SMTP_FROM"] == "noreply@rijksoverheid.nl"
 
     @pytest.mark.asyncio
     async def test_ports_stay_integers(self) -> None:
         """A quoted port in a values file is a type error in the chart, not a cosmetic one."""
         helm = _helm(
-            _deployment(), {"database": _database_secret(), "minio": _minio_secret(), "redis": _redis_secret()}
+            _deployment(),
+            {
+                "database": _database_secret(),
+                "minio": _minio_secret(),
+                "redis": _redis_secret(),
+                "send-email": _send_email_secret(),
+            },
         )
 
         context = await helm.get_helm_values_context("production")
@@ -172,14 +193,17 @@ class TestHelmValuesContext:
         assert context["DATABASE_SERVER_PORT"] == 5432
         assert context["OBJECT_STORE_PORT"] == 9000
         assert context["REDIS_PORT"] == 6379
-        for key in ("DATABASE_SERVER_PORT", "OBJECT_STORE_PORT", "REDIS_PORT"):
+        assert context["SMTP_PORT"] == 587
+        for key in ("DATABASE_SERVER_PORT", "OBJECT_STORE_PORT", "REDIS_PORT", "SMTP_PORT"):
             assert isinstance(context[key], int), key
 
     @pytest.mark.asyncio
     async def test_a_deployment_without_services_gets_no_credentials(self) -> None:
         context = await _helm(_deployment()).get_helm_values_context("production")
 
-        assert not [key for key in context if key.startswith(("DATABASE_", "OBJECT_STORE_", "OIDC_", "REDIS_"))]
+        assert not [
+            key for key in context if key.startswith(("DATABASE_", "OBJECT_STORE_", "OIDC_", "REDIS_", "SMTP_"))
+        ]
 
 
 class TestDeploymentSecrets:
@@ -205,6 +229,7 @@ class TestDeploymentSecrets:
                 "database": _database_secret(),
                 "minio": _minio_secret(),
                 "redis": _redis_secret(),
+                "send-email": _send_email_secret(),
             },
         )
 
@@ -212,7 +237,7 @@ class TestDeploymentSecrets:
 
         assert created == [
             sops_filenames(f"production-{service}-secret").plaintext
-            for service in ("keycloak", "database", "minio", "redis")
+            for service in ("keycloak", "database", "minio", "redis", "send-email")
         ]
         assert sorted(path.name for path in tmp_path.iterdir()) == sorted(created)
 
@@ -243,3 +268,14 @@ class TestDeploymentSecrets:
         created = await helm.create_deployment_secrets("production", str(tmp_path), "rig-demo", CLUSTER)
 
         assert created == [sops_filenames("production-minio-secret").plaintext]
+
+    @pytest.mark.asyncio
+    async def test_the_mail_password_is_stored_where_the_mail_manager_reads_it(self, tmp_path: Path) -> None:
+        """Without this Secret every run would set a new password on the relay."""
+        helm = _helm(_deployment(), {"send-email": _send_email_secret()})
+
+        created = await helm.create_deployment_secrets("production", str(tmp_path), "rig-demo", CLUSTER)
+
+        manifest = YAML(typ="safe").load((tmp_path / created[0]).read_text())
+        assert manifest["metadata"]["name"] == SendEmailSecret.get_secret_name("production")
+        assert SendEmailSecret.from_k8s_secret_data(manifest["stringData"]) == _send_email_secret()

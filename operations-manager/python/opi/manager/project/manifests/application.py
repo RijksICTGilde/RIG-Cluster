@@ -34,7 +34,7 @@ from opi.manager.project.aliases import (
     resolve_aliases,
     scope_direct_aliases_to_component,
 )
-from opi.manager.project.emitters import emit_letsencrypt_issuer
+from opi.manager.project.emitters import emit_letsencrypt_issuer, emit_service_deployment_manifests
 from opi.manager.project.manifests.contributions import apply_manifest_contributions, collect_manifest_contributions
 from opi.manager.project.manifests.routing import (
     ROUTE_MANIFEST_TYPES,
@@ -77,7 +77,6 @@ from opi.services.catalog.shared.storage_size import resolve_component_storage
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.pod_shape import PodShape, derive_pod_shape
 from opi.services.project_file_handler import extract_service_names_from_component
-from opi.services.registry import deployment_manifest_services
 from opi.services.secrets import BaseSecret, KeycloakSecret, PlatformSecret, UserSecret
 from opi.services.sidecars import component_sidecars
 from opi.utils.age import project_private_key_or_none
@@ -698,7 +697,6 @@ class ApplicationManifests:
         self._emit_service_deployment_manifests(
             project_data=project_data,
             deployment=deployment,
-            deployment_name=deployment_name,
             namespace=namespace,
             cluster=cluster,
             project_name=project_name,
@@ -2195,7 +2193,6 @@ class ApplicationManifests:
         *,
         project_data: dict[str, Any],
         deployment: dict[str, Any],
-        deployment_name: str,
         namespace: str,
         cluster: str,
         project_name: str,
@@ -2217,20 +2214,7 @@ class ApplicationManifests:
             cluster=cluster,
             namespace=namespace,
         )
-        for service in deployment_manifest_services():
-            for spec in service.contribute_deployment_manifests(ctx):
-                self._host._manifest_generator.create_manifest_file(
-                    template_path=os.path.join(MANIFEST_TEMPLATES_DIR, spec.template_path),
-                    values=spec.values,
-                    output_dir=output_dir,
-                    output_filename=spec.filename,
-                    use_sops=False,
-                )
-                created_files.append(f"{spec.filename}.yaml")
-                logger.info(
-                    f"Created {service.service_type.value} deployment manifest '{spec.filename}.yaml' "
-                    f"for deployment '{deployment_name}'"
-                )
+        created_files.extend(emit_service_deployment_manifests(self._host._manifest_generator, ctx, output_dir))
 
     async def create_kustomization_file(
         self,

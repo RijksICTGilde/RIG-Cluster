@@ -329,6 +329,48 @@ class TestTheNetworkPolicy:
         assert peer["podSelector"]["matchLabels"] == {"app": "rig-mail-relay"}
 
 
+class TestTheNetworkPolicyOfAHelmRelease:
+    """The chart picks a helm release's pod labels, so its rule covers the namespace."""
+
+    def _ctx(self, project: dict) -> DeploymentManifestContext:
+        return DeploymentManifestContext(
+            project_name="myproject",
+            project_data=project,
+            deployment=project["deployments"][0],
+            cluster="sandboxed-local",
+            namespace="rig-myproject",
+        )
+
+    @staticmethod
+    def _helmfile_project(services: list[str], approval: str = "approved") -> dict:
+        project = _project(approval=approval)
+        project["components"] = []
+        project["helmfile"] = [{"name": "docs", "services": services}]
+        project["deployments"][0].pop("components")
+        project["deployments"][0]["helmfile"] = [{"reference": "docs"}]
+        return project
+
+    def test_a_helmfile_using_the_service_gets_one_namespace_wide_rule(self) -> None:
+        from opi.generation.manifests import render_template
+
+        specs = SERVICE.contribute_deployment_manifests(
+            self._ctx(self._helmfile_project([ServiceType.SEND_EMAIL.value]))
+        )
+
+        assert [spec.filename for spec in specs] == [f"prod-{ServiceType.SEND_EMAIL.value}-helm-release-network-policy"]
+        rendered = YAML().load(render_template(specs[0].template_path, specs[0].values))
+        assert rendered["spec"]["podSelector"] == {}
+        assert rendered["spec"]["policyTypes"] == ["Egress"]
+        assert rendered["spec"]["egress"][0]["ports"] == [{"protocol": "TCP", "port": RELAY_POD_PORT}]
+
+    def test_a_helmfile_without_the_service_gets_nothing(self) -> None:
+        assert SERVICE.contribute_deployment_manifests(self._ctx(self._helmfile_project(["redis"]))) == []
+
+    def test_without_approval_a_helmfile_gets_nothing(self) -> None:
+        project = self._helmfile_project([ServiceType.SEND_EMAIL.value], approval="requested")
+        assert SERVICE.contribute_deployment_manifests(self._ctx(project)) == []
+
+
 class TestTheOneAccountPath:
     """Aanvulling 4: two callers, one implementation."""
 

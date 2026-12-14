@@ -14,6 +14,7 @@ from opi.core.cluster_config import (
 )
 from opi.generation.manifests import MANIFEST_TEMPLATES_DIR
 from opi.services.catalog.platform.network_policies import legacy_deployment_policy_filenames
+from opi.services.registry import deployment_manifest_services
 from opi.utils.naming import (
     generate_issuer_manifest_name,
     generate_issuer_name,
@@ -24,8 +25,33 @@ from opi.utils.naming import (
 
 if TYPE_CHECKING:
     from opi.generation.manifests import ManifestGenerator
+    from opi.services.catalog.base import DeploymentManifestContext
 
 logger = logging.getLogger(__name__)
+
+
+def emit_service_deployment_manifests(
+    manifest_generator: ManifestGenerator,
+    ctx: DeploymentManifestContext,
+    output_dir: str,
+) -> list[str]:
+    """Write the deployment-wide manifests the services contribute; returns their filenames."""
+    created_files: list[str] = []
+    for service in deployment_manifest_services():
+        for spec in service.contribute_deployment_manifests(ctx):
+            manifest_generator.create_manifest_file(
+                template_path=os.path.join(MANIFEST_TEMPLATES_DIR, spec.template_path),
+                values=spec.values,
+                output_dir=output_dir,
+                output_filename=spec.filename,
+                use_sops=False,
+            )
+            created_files.append(f"{spec.filename}.yaml")
+            logger.info(
+                f"Created {service.service_type.value} deployment manifest '{spec.filename}.yaml' "
+                f"for deployment '{ctx.deployment['name']}'"
+            )
+    return created_files
 
 
 def emit_acme_network_policy(

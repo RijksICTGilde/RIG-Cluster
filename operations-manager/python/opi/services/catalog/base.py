@@ -1912,6 +1912,18 @@ class Service(ABC):
                 using.add(name)
         return sorted(using)
 
+    def helm_release_of_deployment_uses_service(self, project_data: dict[str, Any], deployment: dict[str, Any]) -> bool:
+        """Whether a helm-chart or helmfile that deployment rolls out ticked this service."""
+        for key in ("helm-charts", "helmfile"):
+            local = {ref.get("reference") for ref in deployment.get(key, []) or [] if isinstance(ref, dict)}
+            for definition in project_data.get(key, []) or []:
+                if not isinstance(definition, dict) or definition.get("name") not in local:
+                    continue
+                names = [service_entry_name(entry) for entry in definition.get("services", []) or []]
+                if self.service_type.value in names:
+                    return True
+        return False
+
 
 def offers_component_checkbox(service: Service) -> bool:
     """Whether a component ticks this service on and off in the per-component picker.
