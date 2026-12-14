@@ -2530,8 +2530,10 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
     There is exactly ONE per page, like the ArgoCD card: the deployment panel renders only the
     deployment from the path, so this is no query per row.
     """
+    from opi.services.project_file_handler import SIDECAR_RESOURCES_KEY
     from opi.services.resource_tuning_service import (
         OOM_OBSERVATION_WINDOW_HOURS,
+        container_oom_label,
         observe_recent_oom_kills,
     )
 
@@ -2558,22 +2560,25 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
         reference = comp.get("reference")
         if not reference:
             continue
-        entries = [
-            entry
-            for entry in ((comp.get("resources") or {}).get("history") or [])
-            if entry.get("source") == "oom-watcher"
-        ]
-        if not entries:
-            continue
-        newest = entries[0]
-        tunes.append(
-            {
-                "component": reference,
-                "timestamp": newest.get("timestamp"),
-                "limit": (newest.get("limits") or {}).get("memory"),
-                "count": len(entries),
-            }
-        )
+        # The app container and every tuned sidecar: a sidecar keeps its own history under
+        # sidecar-resources, and without it a solved sidecar OOM reads as unanswered.
+        histories: list[tuple[str, Any]] = [(APPLICATION_CONTAINER_NAME, comp.get("resources"))]
+        histories += sorted((comp.get(SIDECAR_RESOURCES_KEY) or {}).items())
+        for container, resources in histories:
+            entries = [
+                entry for entry in ((resources or {}).get("history") or []) if entry.get("source") == "oom-watcher"
+            ]
+            if not entries:
+                continue
+            newest = entries[0]
+            tunes.append(
+                {
+                    "component": container_oom_label(reference, container),
+                    "timestamp": newest.get("timestamp"),
+                    "limit": (newest.get("limits") or {}).get("memory"),
+                    "count": len(entries),
+                }
+            )
 
     observations = await observe_recent_oom_kills(project_data, deployment_name)
 
@@ -2584,7 +2589,7 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
             "request": request,
             "project": project,
             "deployment": deployment,
-            "oom_components": [o.component for o in observations],
+            "oom_components": [o.label for o in observations],
             "oom_tunes": sorted(tunes, key=lambda t: t["component"]),
             "oom_window_hours": OOM_OBSERVATION_WINDOW_HOURS,
         },

@@ -4,6 +4,9 @@
 {% set waf_port = web_application_firewall.port %}
 {% set waf_configmap = name ~ "-waf-conf" %}
 {% if section == 'container' %}
+{# De resources komen uit sidecar_resources: de declaratie van de dienst, of de override
+   die de resource-tuner voor deze container heeft weggeschreven. #}
+{% set resources = sidecar_resources['web-application-firewall'] %}
         - name: web-application-firewall
           image: {{ image('web-application-firewall') }}
           env:
@@ -67,11 +70,11 @@
               mountPath: /var/cache/nginx
           resources:
             requests:
-              memory: "64Mi"
-              cpu: "50m"
+              memory: {{ resources.requests_memory | tojson }}
+              cpu: {{ resources.requests_cpu | tojson }}
             limits:
-              memory: "256Mi"
-              cpu: "500m"
+              memory: {{ resources.limits_memory | tojson }}
+              cpu: {{ resources.limits_cpu | tojson }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true

@@ -60,6 +60,11 @@ class ResourceTuningConfig(BaseModel):
     #: never writes to it -- it only writes deployment overrides -- so the ratio cannot
     #: drift along with the increases.
     max_growth_factor: float
+    #: How many deployments may get a sidecar resource change in one nightly sweep. The
+    #: first sweeps after a rollout give every sidecar its first override, and each one
+    #: rolls a deployment's pods; the rest follows on the nights after. An OOM increase
+    #: ignores this: it must not wait a night.
+    sidecar_changes_per_sweep: int
     #: Below this observed max (Mi) the measurement is treated as "no data" rather
     #: than as a real value. A container that actually ran uses more than this within
     #: seconds; a fraction of a Mi is the footprint of a pod that barely existed

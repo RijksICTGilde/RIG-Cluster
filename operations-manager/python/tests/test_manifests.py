@@ -12,6 +12,7 @@ from unittest.mock import patch
 import pytest
 from jinja2 import UndefinedError
 from opi.generation.manifests import ManifestGenerator, cmp_env_rejection, render_template
+from opi.services.sidecars import declared_sidecar_resources
 from ruamel.yaml import YAML
 from tests.platform_image_fixtures import TEST_IMAGES
 
@@ -905,6 +906,7 @@ class TestRenderRealTemplates:
                 "cluster": "local",
                 "hostname": "app.example.com",
                 "sidecars": ["authorization-wall"],
+                "sidecar_resources": declared_sidecar_resources("authorization-wall"),
                 "authorization_wall": {
                     "issuer_url": "https://keycloak.example.com/realms/test",
                     "client_id": "my-client",
@@ -979,6 +981,7 @@ class TestRenderRealTemplates:
                 "cluster": "local",
                 "hostname": "app.example.com",
                 "sidecars": ["authorization-wall"],
+                "sidecar_resources": declared_sidecar_resources("authorization-wall"),
                 "authorization_wall": {
                     "issuer_url": "https://keycloak.example.com/realms/test",
                     "client_id": "my-client",

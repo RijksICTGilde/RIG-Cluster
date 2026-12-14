@@ -45,7 +45,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.slow, pytest.mark.serial]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.slow,
+    pytest.mark.serial,
+    pytest.mark.own_project(reason="removes a cluster secret and token to stage a missing envFrom secret"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 

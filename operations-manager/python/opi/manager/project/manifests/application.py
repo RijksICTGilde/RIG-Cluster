@@ -79,6 +79,7 @@ from opi.services.pod_shape import PodShape, derive_pod_shape
 from opi.services.project_file_handler import extract_service_names_from_component
 from opi.services.registry import deployment_manifest_services
 from opi.services.secrets import BaseSecret, KeycloakSecret, PlatformSecret, UserSecret
+from opi.services.sidecars import component_sidecars
 from opi.utils.age import project_private_key_or_none
 from opi.utils.env_vars import substitute_known_variables
 from opi.utils.naming import (
@@ -123,6 +124,29 @@ class ComponentContributions:
     uses_authorization_wall: bool
 
 
+def _sidecar_resources(
+    file_handler: ProjectFileHandler,
+    project_data: dict[str, Any],
+    deployment_name: str,
+    component_reference: str,
+) -> dict[str, dict[str, str]]:
+    """Per sidecar of this component the resources it renders with.
+
+    What the service declares, with the resource tuner's override on top: the same merge
+    the application container gets from its catalog component and its deployment override.
+    """
+    resources: dict[str, dict[str, str]] = {}
+    for spec in component_sidecars(project_data, component_reference):
+        merged = dict(spec.resources)
+        override = file_handler.extract_deployment_component_resources(
+            project_data, deployment_name, component_reference, sidecar=spec.name
+        )
+        if override:
+            merged.update(override)
+        resources[spec.name] = merged
+    return resources
+
+
 @dataclass
 class ComponentSettings:
     """What one component's manifests are built from, as read from the project file."""
@@ -140,6 +164,9 @@ class ComponentSettings:
     component_security: dict[str, Any] | None
     command_override: list[str] | None
     component_resources: dict[str, Any]
+    #: Per sidecar of this component the resources it renders with: what its service
+    #: declares, with the resource tuner's override on top.
+    sidecar_resources: dict[str, dict[str, str]]
     pod_shape: PodShape
     user_env_vars: dict[str, Any]
     attachment_secret_mounts: list[dict[str, str]]
@@ -962,6 +989,10 @@ class ApplicationManifests:
             logger.info(f"Found deployment-level resource overrides for component: {component_name}")
             component_resources.update(deployment_resources)
 
+        sidecar_resources = _sidecar_resources(
+            self._host._project_file_handler, project_data, deployment_name, component_reference
+        )
+
         # Extract disabled state - disabled components get replicas: 0
         # Check deployment-level first, falls back to component-definition level
         is_disabled, disabled_reason = self._host._project_file_handler.extract_deployment_component_disabled(
@@ -1086,6 +1117,7 @@ class ApplicationManifests:
             component_security=component_security,
             command_override=command_override,
             component_resources=component_resources,
+            sidecar_resources=sidecar_resources,
             pod_shape=pod_shape,
             user_env_vars=user_env_vars,
             attachment_secret_mounts=attachment_secret_mounts,
@@ -1315,6 +1347,8 @@ class ApplicationManifests:
             "resources_requests_cpu": settings.component_resources["requests_cpu"],
             "resources_limits_memory": settings.component_resources["limits_memory"],
             "resources_limits_cpu": settings.component_resources["limits_cpu"],
+            # Per sidecar its own resources; each sidecar template reads its own entry.
+            "sidecar_resources": settings.sidecar_resources,
             # Replicas (0 when the component is off or the deployment runs nothing)
             "replicas": settings.pod_shape.replicas,
             # Optional per-component pod securityContext override (sandbox-only).

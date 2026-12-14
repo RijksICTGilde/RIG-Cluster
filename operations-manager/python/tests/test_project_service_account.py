@@ -18,6 +18,7 @@ from opi.services.catalog.base import ProjectManifestContext
 from opi.services.catalog.platform import PlatformService
 from opi.services.registry import project_manifest_services
 from opi.services.services_enums import ServiceType
+from opi.services.sidecars import declared_sidecar_resources
 from opi.utils.naming import generate_project_service_account_name
 
 MANIFESTS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manifests")
@@ -162,6 +163,7 @@ class TestDePodsDraaienErOp:
                 "tool_args": ["--bind=0.0.0.0"],
                 "secret_name": "dbconsole-demo",
                 "hostname": "dbconsole-demo.example.com",
+                "sidecar_resources": declared_sidecar_resources("authorization-wall"),
                 "authorization_wall": {
                     "issuer_url": "https://keycloak.example.com/realms/demo",
                     "client_id": "demo",

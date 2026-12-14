@@ -384,6 +384,20 @@ class VolumeMountSpec:
     sub_path: str | None = None
 
 
+@dataclass(frozen=True)
+class SidecarSpec:
+    """One sidecar a service puts in the pod, and the resources it runs on by default.
+
+    ``name`` is both the template name (``sidecar-<name>.yaml.jinja``) and the container
+    name, so the resource tuner can address the container it measures. ``resources`` are
+    the flat keys of ``project_file_handler`` and are the default the manifest renders
+    without an override, as well as the floor the tuner stays above.
+    """
+
+    name: str
+    resources: dict[str, str]
+
+
 @dataclass
 class ManifestContribution:
     """What a provider adds to a component's manifests.
@@ -442,6 +456,10 @@ class ComponentHealth:
     """
 
     oom_detected: bool = False
+    #: The containers that were OOM-killed: the application container, a sidecar, or
+    #: both. Empty means the application container, which is what every caller reported
+    #: before the detection became per container.
+    oom_containers: list[str] = field(default_factory=list)
     crash_loop: bool = False
     image_pull_error: str | None = None
     #: pod-template-hash of the pod the OOM was seen on; None when unknown. The OOM
@@ -977,6 +995,11 @@ class Service(ABC):
     #: the pod. Read by ``component_fronting_services`` so a caller holding only the project
     #: file knows which port a component is reached on.
     front_port: ClassVar[int | None] = None
+    #: The sidecars this service adds to a component's pod, with the resources they run
+    #: on by default. The single declaration: ``contribute_manifest_context`` names them
+    #: through ``sidecar_names``, the manifest renders their resources, and the resource
+    #: tuner measures and tunes each one as a container of its own.
+    sidecars: ClassVar[tuple[SidecarSpec, ...]] = ()
     #: Service types that activate this provider's manifest contribution. Empty means
     #: "just my own service_type"; the shared postgres/redis providers override this to
     #: also fire for their namespace variant (mirroring the provisioning grouping), so
@@ -1029,6 +1052,11 @@ class Service(ABC):
                 f"{cls.__name__}: the last config migration step lands on {versions[-1]}, "
                 f"but config_schema_version is {cls.config_schema_version!r}"
             )
+
+    @property
+    def sidecar_names(self) -> list[str]:
+        """This service's sidecar names, as ``ManifestContribution.sidecars`` carries them."""
+        return [spec.name for spec in self.sidecars]
 
     def config_model_for(self, layer: ConfigLayer) -> type[BaseModel] | None:
         """The model that validates this service's config *at ``layer``*.

@@ -36,7 +36,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from opi.connectors.kubectl import KubectlConnectionError, KubectlConnector, KubectlExecutionError
@@ -221,6 +221,10 @@ class PodHealthResult:
 
     component_name: str
     oom_detected: bool = False
+    # The containers that were OOM-killed: the application container, a sidecar, or both.
+    # The tune that follows raises exactly these, so a sidecar hitting its limit no longer
+    # lands on the application container.
+    oom_containers: list[str] = field(default_factory=list)
     # pod-template-hash of the pod the OOM was observed on; None when it could not be
     # determined. Same hash on a later detection means the previous increase has not
     # rolled out yet, so that detection is not new evidence.
@@ -259,14 +263,19 @@ def component_health_from_oom_failures(failures: list[ComponentFailure]) -> dict
     """Turn OOM failures into the observation hook's input, keyed by component reference.
 
     Carries the pod generation along: without it the hook cannot tell this evidence from the
-    next pod's and tunes twice on one OOM.
+    next pod's and tunes twice on one OOM. Several failures of one component (its
+    application container and a sidecar) fold into one entry naming both containers.
     """
-    return {
-        (f.component_reference or f.component_name): ComponentHealth(
-            oom_detected=True, oom_pod_template_hash=f.pod_template_hash or None
+    health: dict[str, ComponentHealth] = {}
+    for failure in failures:
+        key = failure.component_reference or failure.component_name
+        entry = health.setdefault(
+            key, ComponentHealth(oom_detected=True, oom_pod_template_hash=failure.pod_template_hash or None)
         )
-        for f in failures
-    }
+        container = failure.container_name or MAIN_CONTAINER_NAME
+        if container not in entry.oom_containers:
+            entry.oom_containers.append(container)
+    return health
 
 
 class DeploymentHealthError(Exception):
@@ -555,6 +564,8 @@ async def check_pod_health(namespace: str, unique_name: str) -> PodHealthResult:
                             exit_code,
                         )
                         result.oom_detected = True
+                        if container_name not in result.oom_containers:
+                            result.oom_containers.append(container_name)
                         result.oom_pod_template_hash = pod_template_hash or current_pod_template_hash
 
                 # Check waiting state for CrashLoop. The image-pull half of the waiting
@@ -760,6 +771,7 @@ async def apply_oom_tune(
     component_refs: list[str],
     pod_hashes: dict[str, str | None],
     source: str,
+    containers: dict[str, list[str]] | None = None,
 ) -> bool:
     """Tune the memory limits for observed OOM kills and queue the refresh.
 
@@ -769,8 +781,11 @@ async def apply_oom_tune(
 
     ``pod_hashes`` maps each component unique name to the pod generation the OOM was seen
     on and is handed to the observation hook, which tunes once per generation; the runner
-    records that generation once its commit succeeded. ``source`` only reaches the log
-    lines. Returns True when the tune committed a change, and a refresh was queued for it.
+    records that generation once its commit succeeded. ``containers`` maps a component
+    reference to the containers that were killed, so the tune raises the sidecar that ran
+    out instead of the application container beside it; without an entry the application
+    container is meant. ``source`` only reaches the log lines. Returns True when the tune
+    committed a change, and a refresh was queued for it.
     """
     if oom_tune_budget_spent(project_name, deployment_name):
         logger.warning(
@@ -797,6 +812,7 @@ async def apply_oom_tune(
     component_health = {
         ref: ComponentHealth(
             oom_detected=True,
+            oom_containers=list((containers or {}).get(ref) or [MAIN_CONTAINER_NAME]),
             oom_pod_template_hash=pod_hashes.get(generate_unique_name(deployment_name, ref)),
         )
         for ref in component_refs
@@ -884,6 +900,7 @@ async def _run_oom_check(
     health_service = deployment_health_service()
     oom_component_refs: list[str] = []
     oom_pod_hashes: dict[str, str | None] = {}  # unique_name -> the generation that OOM'd
+    oom_containers: dict[str, list[str]] = {}  # component reference -> the containers that OOM'd
     image_pull_refs: list[str] = []  # components that cannot pull, reported only
     components = target_dep.get("components", [])
     for comp in components:
@@ -910,6 +927,7 @@ async def _run_oom_check(
             if oom_is_fresh_evidence(project_name, deployment_name, unique_name, health.oom_pod_template_hash):
                 oom_component_refs.append(component_ref)
                 oom_pod_hashes[unique_name] = health.oom_pod_template_hash
+                oom_containers[component_ref] = list(health.oom_containers or [MAIN_CONTAINER_NAME])
             else:
                 logger.info(
                     "Health watcher: OOM for %s/%s component %s is on pod generation %s, "
@@ -957,6 +975,7 @@ async def _run_oom_check(
         oom_component_refs,
         oom_pod_hashes,
         source=f"fire-and-forget check (attempt {attempt}/{max_attempts})",
+        containers=oom_containers,
     )
     if committed:
         schedule_oom_check(
@@ -1237,7 +1256,9 @@ def create_health_check_callback(
                     )
             if oom_actionable:
                 has_oom = True
-                failures.append(
+                # One failure per killed container: the tune that follows raises exactly
+                # the container that ran out, and the report names it too.
+                failures.extend(
                     ComponentFailure(
                         component_name=health.component_name,
                         failure_type="oom",
@@ -1245,8 +1266,10 @@ def create_health_check_callback(
                         deployment_name=deployment_name,
                         component_reference=comp_ref,
                         logs=logs,
+                        container_name=container,
                         pod_template_hash=health.oom_pod_template_hash or "",
                     )
+                    for container in health.oom_containers or [MAIN_CONTAINER_NAME]
                 )
             if health.image_pull_error:
                 failures.append(
@@ -1576,6 +1599,7 @@ async def handle_observed_oom_kill(kill: ObservedOomKill, source: str) -> bool:
         [component_ref],
         {kill.app_name: kill.pod_template_hash},
         source=f"{source} ({kill.pod_name} container {kill.container_name})",
+        containers={component_ref: [kill.container_name or MAIN_CONTAINER_NAME]},
     )
 
 

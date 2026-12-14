@@ -92,6 +92,17 @@ The authorization wall is configured automatically from the project's existing K
 | Cookie Secret | Random 32-byte key, generated on the first deploy and kept on later ones (to rotate it, see `sops-skip-unchanged-reencryption.md`) |
 | Redirect URL | `https://<hostname>/oauth2/callback` |
 
+## Resources: the service declares them, the tuner adjusts them
+
+The sidecar's resources sit on the service itself (`SidecarSpec` in
+`opi/services/catalog/authorization_wall/__init__.py`): 32Mi request and 256Mi limit of
+memory, 50m request and 50m limit of CPU. That is the default a fresh sidecar renders
+with, and at the same time the floor: the auto-tuner measures this container separately
+and may raise or lower it, but never below the declared request. An adjusted value lives
+under `sidecar-resources` on the component in the project file, see
+`features/auto-resource-tuning.md`. With `auto-tune-resources: false` on the component the
+wall stays on the declared values as well.
+
 ## Sessie en cookies
 
 Er lopen drie klokken door elkaar heen, en ze horen op elkaar afgestemd te zijn.

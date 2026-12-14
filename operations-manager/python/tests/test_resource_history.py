@@ -339,6 +339,35 @@ class TestCompactResourceHistory:
         assert floor is not None
         assert floor.floor_mb == 512
 
+    def test_also_compacts_the_history_of_each_sidecar(self):
+        """A sidecar's history lives under ``sidecar-resources``, not ``resources``: the
+        compaction loop has to walk that map too, or a sidecar's noise never shrinks."""
+        auto = [
+            {
+                "timestamp": ts,
+                "limits": {"memory": "256Mi"},
+                "source": "auto-tune",
+                "deployment": "production",
+                "reason": "Limit kept equal at 256Mi",
+            }
+            for ts in ("2026-01-05T23:03:05", "2026-01-05T23:03:03", "2026-01-05T23:03:00")
+        ]
+        data = _make_project_data()
+        data["deployments"][0]["components"][0]["sidecar-resources"] = {
+            "waf": {
+                "requests": {"memory": "64Mi"},
+                "limits": {"memory": "128Mi"},
+                "history": list(auto),
+            }
+        }
+
+        handler = ProjectFileHandler()
+        changed = handler.compact_resource_history(data)
+
+        assert changed is True
+        sidecar_history = data["deployments"][0]["components"][0]["sidecar-resources"]["waf"]["history"]
+        assert len(sidecar_history) == 1, f"the sidecar's identical auto-tune runs were not folded: {sidecar_history}"
+
 
 # ---------------------------------------------------------------------------
 # get_project_data: deepcopy safety

@@ -767,6 +767,26 @@ class TestCreateHealthCheckCallback:
 
     @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
     @pytest.mark.asyncio
+    async def test_an_oom_naming_two_containers_raises_a_failure_for_each(self, mock_check):
+        """The application container and a sidecar OOM'd together: both must be reported,
+        each with its own container name, so the tune that follows raises both and
+        neither hides behind the other."""
+        mock_check.return_value = [
+            PodHealthResult("comp-a", oom_detected=True, oom_containers=[APPLICATION_CONTAINER_NAME, "waf"])
+        ]
+        callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=5)
+
+        await callback(0, _applied("comp-a"))
+        with pytest.raises(DeploymentHealthError) as exc_info:
+            await callback(10, _applied("comp-a", "comp-b"))
+
+        oom_failures = [f for f in exc_info.value.failures if f.failure_type == "oom"]
+        assert {f.container_name for f in oom_failures} == {APPLICATION_CONTAINER_NAME, "waf"}, (
+            f"not every OOM'd container got its own failure: {oom_failures}"
+        )
+
+    @patch("opi.services.oom_watcher.check_all_components_health", new_callable=AsyncMock)
+    @pytest.mark.asyncio
     async def test_raises_on_crash_loop_after_grace(self, mock_check):
         mock_check.return_value = [
             PodHealthResult("comp-a", crash_loop_detected=True, crash_loop_message="CrashLoopBackOff: back-off")
@@ -802,7 +822,7 @@ class TestCreateHealthCheckCallback:
         callback = create_health_check_callback("myproject", "production", "rig-prd-ns", ["comp-a"], grace_seconds=999)
 
         with pytest.raises(DeploymentHealthError) as exc_info:
-            await callback(10)
+            await callback(10, _applied("comp-a"))
 
         assert exc_info.value.failures[0].failure_type == "unplaceable_replica"
         assert "exceeded quota" in exc_info.value.failures[0].message

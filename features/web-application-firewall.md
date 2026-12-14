@@ -99,6 +99,17 @@ Out of the box weert CRS een paar dingen die wij nodig hebben. De sidecar zet di
 
 Het paranoia level blijft 1. Het is bewust niet instelbaar: `disabled-rules` dekt de gevallen die er in de praktijk zijn, en een hoger niveau levert vooral meer false positives.
 
+## Resources: de dienst declareert ze, de tuner stelt ze bij
+
+De resources van de sidecar staan bij de dienst zelf (`SidecarSpec` in
+`opi/services/catalog/web_application_firewall/__init__.py`): 64Mi request en 256Mi limit
+geheugen, 50m request en 500m limit CPU. Dat is de default waarmee een verse sidecar
+rendert, en meteen de ondergrens: de auto-tuner meet deze container apart en mag hem
+verhogen of verlagen, maar nooit onder de gedeclareerde request. Een bijgestelde waarde
+staat als `sidecar-resources` bij het component in het projectbestand, zie
+`features/auto-resource-tuning.md`. Zet je `auto-tune-resources: false` op het component,
+dan blijft ook de firewall op de gedeclareerde waarden staan.
+
 ## Rate limiting
 
 De sleutel is het **meest rechtse** adres in `X-Forwarded-For`, dus het adres dat de router er zelf bij zette. Het linkse kiest de client zelf en is dus geen identiteit. Een verzoek zonder die header krijgt een lege sleutel, en nginx telt een lege sleutel niet mee: verkeer van andere componenten en de probes van de kubelet blijven daarmee buiten de telling, want die komen niet via de router binnen.

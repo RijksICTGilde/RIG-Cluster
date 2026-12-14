@@ -18,6 +18,7 @@ from opi.manager.db_console_manager import (
     ANNOT_ACCESS,
     ANNOT_OPENED_BY,
     ANNOT_TOOL,
+    AUTH_WALL_SIDECAR,
     DbConsoleAccess,
     DbConsoleError,
     DbConsoleManager,
@@ -26,6 +27,7 @@ from opi.manager.db_console_manager import (
 )
 from opi.runtime.periodic.db_console_reaper import DbConsoleReaper
 from opi.services.secrets import DatabaseSecret
+from opi.services.sidecars import declared_sidecar_resources
 from opi.utils import naming
 
 # --------------------------------------------------------------------- naming
@@ -51,6 +53,7 @@ def test_sidecar_uses_email_file_when_configured():
         "sidecar-authorization-wall.yaml.jinja",
         {
             "section": "container",
+            "sidecar_resources": declared_sidecar_resources(AUTH_WALL_SIDECAR),
             "name": "dbconsole-x",
             "namespace": "rig-proj",
             "project": {"name": "proj"},
@@ -75,6 +78,7 @@ def test_sidecar_falls_back_to_email_domain_for_normal_deployments():
         "sidecar-authorization-wall.yaml.jinja",
         {
             "section": "container",
+            "sidecar_resources": declared_sidecar_resources(AUTH_WALL_SIDECAR),
             "name": "app",
             "namespace": "rig-proj",
             "project": {"name": "proj"},
@@ -120,6 +124,7 @@ def _render_pod(tool: str, port: int, args: list[str]) -> dict:
             "secret_name": "dbconsole-proj-dep-abcd1234",
             "hostname": "dbconsole-abcd1234.example.com",
             "authorization_wall": aw,
+            "sidecar_resources": declared_sidecar_resources(AUTH_WALL_SIDECAR),
         },
     )
     return yaml.safe_load(out)
@@ -200,6 +205,25 @@ async def _render_bundle(cluster: str) -> dict:
         await manager._apply_bundle(**_bundle_kwargs(cluster))
     manifests = apply_mock.call_args[0][2]
     return yaml.safe_load(manifests[-1])  # "route" is the last entry of `order`
+
+
+@pytest.mark.asyncio
+async def test_the_bundle_pod_gives_the_wall_sidecar_its_declared_resources() -> None:
+    """A console pod has no project file and is never tuned, so the wall sidecar has to
+    render on exactly what the service declares, not on an empty or missing block."""
+    with patch("opi.manager.db_console_manager.create_kubectl_connector", return_value=MagicMock()):
+        manager = DbConsoleManager()
+    with patch("opi.manager.db_console_manager.apply_bundle", new=AsyncMock(return_value=(True, ""))) as apply_mock:
+        await manager._apply_bundle(**_bundle_kwargs("sandboxed-local"))
+    manifests = apply_mock.call_args[0][2]
+    pod = yaml.safe_load(manifests[4])  # "pod" is the fifth entry of `order`
+
+    declared = declared_sidecar_resources(AUTH_WALL_SIDECAR)[AUTH_WALL_SIDECAR]
+    wall = next(c for c in pod["spec"]["containers"] if c["name"] == AUTH_WALL_SIDECAR)
+    assert wall["resources"] == {
+        "requests": {"memory": declared["requests_memory"], "cpu": declared["requests_cpu"]},
+        "limits": {"memory": declared["limits_memory"], "cpu": declared["limits_cpu"]},
+    }
 
 
 @pytest.mark.asyncio

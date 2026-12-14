@@ -280,6 +280,33 @@ class TestMigrationsCanBeFinished:
         with pytest.raises(ProjectSchemaError, match="run"):
             validate_project_schema(data, schema_version=parse_schema_version("2.15"))
 
+    def test_sidecar_resources_rejected_at_2_22_accepted_at_2_23(self) -> None:
+        """A field ADDED (RC-602): 2.22 does not know ``sidecar-resources`` and a
+        deployment component is closed."""
+        data = _project(
+            deployments=[
+                {
+                    "name": "pr-1",
+                    "cluster": "odcn-production",
+                    "namespace": "voorbeeld",
+                    "components": [
+                        {
+                            "reference": "frontend",
+                            "sidecar-resources": {
+                                "web-application-firewall": {
+                                    "requests": {"memory": "64Mi"},
+                                    "limits": {"memory": "128Mi"},
+                                }
+                            },
+                        }
+                    ],
+                }
+            ]
+        )
+        validate_project_schema(data, schema_version=parse_schema_version("2.23"))
+        with pytest.raises(ProjectSchemaError, match="sidecar-resources"):
+            validate_project_schema(data, schema_version=parse_schema_version("2.22"))
+
     def test_clone_from_backup_items_stays_rejected(self) -> None:
         """The shape the restore used to write. No version ever accepted it (RC-404)."""
         data = _project(

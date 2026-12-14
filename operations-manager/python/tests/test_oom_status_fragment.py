@@ -179,5 +179,69 @@ async def test_known_deployment_renders_the_fragment(monkeypatch: pytest.MonkeyP
     assert context["deployment"]["name"] == "preview"
 
 
+@pytest.mark.asyncio
+async def test_a_sidecars_oom_names_the_sidecar_not_the_component_alone() -> None:
+    """``oom_components`` renders ``OomObservation.label``, which has to carry the
+    container along for a sidecar, or the screen points at the wrong container when the
+    reader goes to look at it."""
+    from opi.services.resource_tuning_service import OomObservation
+
+    sidecar_observation = OomObservation(component="web", pod="preview-web-abc", container="web-application-firewall")
+
+    with (
+        patch("opi.web.router.get_current_user", MagicMock(return_value={"email": "u@example.com"})),
+        patch("opi.web.router.is_user_authorized_for_project", MagicMock(return_value=True)),
+        patch("opi.web.router.get_project_store", MagicMock(return_value=_store_with(_project(["web"])))),
+        patch("opi.web.router.render", MagicMock(return_value=HTMLResponse("ok"))) as render_mock,
+        patch(
+            "opi.services.resource_tuning_service.observe_recent_oom_kills",
+            MagicMock(return_value=_async([sidecar_observation])),
+        ),
+    ):
+        await oom_status_fragment(MagicMock(), "dd-mco", "preview")
+
+    assert render_mock.call_args.kwargs["context"]["oom_components"] == ["web (web-application-firewall)"]
+
+
+@pytest.mark.asyncio
+async def test_a_sidecars_tune_is_listed_under_its_own_name() -> None:
+    """A sidecar keeps its oom-watcher history under ``sidecar-resources``. Reading only the
+    component's own history left a solved sidecar OOM looking unanswered on the screen."""
+    project_data = _project(["web"])
+    project_data["deployments"][0]["components"][0]["sidecar-resources"] = {
+        "web-application-firewall": {
+            "limits": {"memory": "320Mi"},
+            "history": [
+                {
+                    "timestamp": "2026-12-01T03:11:00+00:00",
+                    "limits": {"memory": "320Mi"},
+                    "source": "oom-watcher",
+                }
+            ],
+        }
+    }
+
+    with (
+        patch("opi.web.router.get_current_user", MagicMock(return_value={"email": "u@example.com"})),
+        patch("opi.web.router.is_user_authorized_for_project", MagicMock(return_value=True)),
+        patch("opi.web.router.get_project_store", MagicMock(return_value=_store_with(project_data))),
+        patch("opi.web.router.render", MagicMock(return_value=HTMLResponse("ok"))) as render_mock,
+        patch(
+            "opi.services.resource_tuning_service.observe_recent_oom_kills",
+            MagicMock(return_value=_async([])),
+        ),
+    ):
+        await oom_status_fragment(MagicMock(), "dd-mco", "preview")
+
+    assert render_mock.call_args.kwargs["context"]["oom_tunes"] == [
+        {
+            "component": "web (web-application-firewall)",
+            "timestamp": "2026-12-01T03:11:00+00:00",
+            "limit": "320Mi",
+            "count": 1,
+        }
+    ]
+
+
 async def _async(value: Any) -> Any:
     return value

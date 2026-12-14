@@ -3,6 +3,9 @@
    db-console, dat dit sjabloon los rendert zonder die keten. #}
 {% set wall_upstream = (sidecar_upstreams | default({})).get('authorization-wall') or application_port %}
 {% if section == 'container' %}
+{# De resources komen uit sidecar_resources: de declaratie van de dienst, of de override
+   die de resource-tuner voor deze container heeft weggeschreven. #}
+{% set resources = sidecar_resources['authorization-wall'] %}
         - name: authorization-wall
           image: {{ image('oauth2-proxy') }}
           args:
@@ -89,11 +92,11 @@
 {% endif %}
           resources:
             requests:
-              memory: "32Mi"
-              cpu: "50m"
+              memory: {{ resources.requests_memory | tojson }}
+              cpu: {{ resources.requests_cpu | tojson }}
             limits:
-              memory: "256Mi"
-              cpu: "50m"
+              memory: {{ resources.limits_memory | tojson }}
+              cpu: {{ resources.limits_cpu | tojson }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true

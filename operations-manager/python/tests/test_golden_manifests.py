@@ -46,6 +46,7 @@ from pathlib import Path
 
 import pytest
 from opi.generation.manifests import render_template
+from opi.services.sidecars import declared_sidecar_resources
 from tests.platform_image_fixtures import TEST_IMAGES
 from tests.test_template_injection_sweep import BACKUP_CTX
 
@@ -86,6 +87,10 @@ def _deployment_vars(**overrides: object) -> dict[str, object]:
         "probe_scheme": "tcp",
         "probe_port": None,
         "path": "/",
+        # Per sidecar the resources it renders with; the real variables dict carries the
+        # declaration of each service with the tuner's override on top.
+        "sidecar_resources": declared_sidecar_resources("authorization-wall")
+        | declared_sidecar_resources("web-application-firewall"),
         "storage_configs": [],
         "env_vars": {},
         # Platform secret is always present and last of the "always" secrets.
@@ -530,6 +535,7 @@ SCENARIOS: list[tuple[str, str, dict[str, object]]] = [
             "tool_args": ["--bind=0.0.0.0", "--listen=8081", "--readonly"],
             "secret_name": "dbconsole-myproject-prod-abcd1234",
             "hostname": "dbconsole-abcd1234.example.com",
+            "sidecar_resources": declared_sidecar_resources("authorization-wall"),
             "authorization_wall": {
                 "issuer_url": "https://keycloak.example.com/realms/operations-manager",
                 "client_id": "dbconsole-abcd1234",
