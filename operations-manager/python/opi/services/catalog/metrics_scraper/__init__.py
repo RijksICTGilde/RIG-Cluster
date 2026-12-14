@@ -83,6 +83,15 @@ class MetricsScraperService(Service):
     # views of the same data drift apart (see project-tabs.html.j2). The two messages that
     # belong with the charts live in the fragment itself (opi/web/router.py).
 
+    def available_on_cluster(self, cluster: str) -> bool:
+        """Only when this OPI has a scrape token.
+
+        OPI manages one cluster, so a setting of this instance is a property of that
+        cluster: without the token there is no secret to put behind the pod's envFrom, and
+        a component that enabled scraping anyway would never start.
+        """
+        return bool(settings.PROMETHEUS_METRICS_AUTH_TOKEN)
+
     def contribute_manifest_context(self, ctx: ManifestContext) -> ManifestContribution:
         # Contribute the scrape port/path as a template var so the deployment's
         # prometheus.io annotations point at the app's real metrics endpoint. The
@@ -100,6 +109,8 @@ class MetricsScraperService(Service):
 
     def build_secret_files(self, ctx: ManifestContext) -> list[SecretFileSpec]:
         token = settings.PROMETHEUS_METRICS_AUTH_TOKEN
+        # Unreachable while available_on_cluster refuses a project without the token; kept
+        # as a net, with the envFrom guard behind it.
         if not token:
             logger.warning(
                 f"Deployment '{ctx.deployment_name}' uses metrics-scraper but "

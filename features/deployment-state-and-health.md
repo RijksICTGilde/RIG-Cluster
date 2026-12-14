@@ -158,6 +158,21 @@ het component toegepast is. Zonder die wacht werd de fout van de VORIGE uitrol g
 op productie (algor-odc, 16 november 2026) faalde een taak op een `ImagePullBackOff` van
 het oude image, terwijl de uitrol die hij zelf pushte een minuut later gezond draaide.
 
+## Een deployment die een secret mist
+
+Een component dat een `envFrom` naar een secret krijgt dat ZAD niet kon schrijven, bleef op
+`CreateContainerConfigError` staan tot de sync na 300 seconden opgaf, en de gebruiker zag
+alleen een mislukte uitrol. Sinds RC-606 weigert de verwerking dat voor de commit, met:
+
+> Component 'web' van deployment 'productie' gebruikt postgresql-database, maar ZAD heeft het
+> secret 'productie-database' niet kunnen schrijven. Verwerk het project opnieuw; blijft dit,
+> neem dan contact op met het platformteam.
+
+De taak wordt rood, er gaat niets naar de deployments-repo, en de versie die draaide blijft
+staan. De controle zelf staat in `opi/manager/project/manifests/env_from.py`. Een secret dat
+een eerdere ronde wel schreef, blijft in de repo staan en telt mee: een deployment die al
+draaide, wordt dus niet geweigerd omdat de gegevens eenmalig onleesbaar waren.
+
 ## Op de deploymentweergave
 
 `project-details/section-deployment-state.html.j2` toont per deployment de gemelde

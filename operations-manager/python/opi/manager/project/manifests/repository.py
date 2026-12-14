@@ -15,6 +15,7 @@ from opi.generation.manifests import MANIFEST_TEMPLATES_DIR
 from opi.manager.project.emitters import remove_namespace_network_policies
 from opi.manager.project.helm_deployment import deployment_uses_helm_charts, deployment_uses_helmfile
 from opi.manager.project.manifests.application import ApplicationManifests, ApplicationManifestsAccess
+from opi.manager.project.manifests.env_from import ensure_env_from_secrets_exist
 from opi.manager.project.manifests.pruning import (
     prune_obsolete_project_manifests,
     prune_obsolete_service_manifests,
@@ -369,6 +370,9 @@ class RepositoryManifests:
         # the resource. Symmetric with the component prune above and non-overlapping (those
         # files carry no component prefix).
         prune_obsolete_service_manifests(deployment, target_path, created_files)
+
+        # After the prunes, so the check sees exactly the manifests this commit will carry.
+        ensure_env_from_secrets_exist(target_path, deployment_name)
 
         # The registry rewrite for images that do not pass through the component loop, such
         # as a sidecar with a fixed value in its template. Idempotent on the rest.

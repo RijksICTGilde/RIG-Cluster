@@ -1227,6 +1227,16 @@ prune bookkeeping. A random value that must survive a deploy sets
 (auth-wall's cookie secret, see `features/sops-skip-unchanged-reencryption.md`). Keep that
 writer service-agnostic.
 
+**Een `envFrom` wijst altijd naar een secret dat in dezelfde render staat.** De envFrom en het
+secret zijn twee losse bijdragen van dezelfde service, dus een `build_secret_files` die `[]`
+teruggeeft laat de envFrom staan en de container blijft op `CreateContainerConfigError`
+hangen. `ensure_env_from_secrets_exist` (`opi/manager/project/manifests/env_from.py`) leest na
+de prune en voor de commit beide kanten uit de geschreven manifesten en laat de verwerking
+falen met een melding die het component, het secret en de service noemt. Hangt je service van
+een instelling van het cluster af, zeg dat dan via `available_on_cluster`: dan laat de wizard de
+kaart weg en weigert `validate_service_availability` een project dat hem toch kiest, in plaats
+van dat de guard het pas bij de uitrol ziet.
+
 Rendered output is byte-locked by `tests/test_golden_manifests.py`. An intentional change is
 regenerated with `UPDATE_GOLDEN=1`, and the diff is part of the review.
 
