@@ -4,10 +4,11 @@ Thin ``kubectl`` wrappers used to prove that a project's services were actually
 provisioned into the cluster (namespace secrets, PVCs, ingress, sidecars, ...),
 not just declared in the project YAML.
 
-kubectl talks to whatever context is active (the sandbox is a local Kind cluster,
-context ``kind-rig-sandbox``). When kubectl is not installed or cannot reach a
-cluster, ``kubectl_available()`` returns False so the caller can skip cleanly -
-these checks only make sense on the machine that runs the sandbox.
+kubectl talks to whatever context is active unless the caller names one with
+``context`` (the sandbox is a local Kind cluster, context ``kind-rig-sandbox``).
+When kubectl is not installed or cannot reach a cluster, ``kubectl_available()``
+returns False so the caller can skip cleanly - these checks only make sense on
+the machine that runs the sandbox.
 """
 
 from __future__ import annotations
@@ -43,15 +44,18 @@ class KubectlTimeout(subprocess.SubprocessError):
     """
 
 
-def _run(args: list[str], *, timeout: float = 30.0, invoer: str | None = None) -> subprocess.CompletedProcess[str]:
+def _run(
+    args: list[str], *, timeout: float = 30.0, invoer: str | None = None, context: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """kubectl met deze argumenten. ``invoer`` gaat over stdin naar het proces.
 
     Die stdin is er voor ``_run_psql_once``: het wachtwoord gaat daarlangs in plaats van via
-    de argv.
+    de argv. ``context`` noemt het cluster expliciet, in plaats van de huidige context te
+    nemen die een andere sessie ondertussen kan omzetten.
     """
     try:
         return subprocess.run(
-            ["kubectl", *args],
+            ["kubectl", *(["--context", context] if context else []), *args],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -66,11 +70,11 @@ def _run(args: list[str], *, timeout: float = 30.0, invoer: str | None = None) -
         raise KubectlTimeout(f"kubectl {' '.join(args[:4])} haalde {timeout:.0f}s niet") from None
 
 
-@lru_cache(maxsize=1)
-def kubectl_available() -> bool:
-    """True if kubectl is installed and can reach the current cluster."""
+@lru_cache(maxsize=4)
+def kubectl_available(context: str | None = None) -> bool:
+    """True if kubectl is installed and can reach this cluster (the current one by default)."""
     try:
-        return _run(["get", "namespaces"], timeout=15.0).returncode == 0
+        return _run(["get", "namespaces"], timeout=15.0, context=context).returncode == 0
     except FileNotFoundError:
         return False
     except subprocess.SubprocessError:
@@ -89,7 +93,7 @@ def get_json(kind: str, namespace: str) -> dict[str, Any]:
     return json.loads(result.stdout or '{"items": []}')
 
 
-def get_json_strict(*args: str, timeout: float = 60.0) -> dict[str, Any]:
+def get_json_strict(*args: str, timeout: float = 60.0, context: str | None = None) -> dict[str, Any]:
     """``kubectl get <args> -o json``, waarbij een mislukte lezing een FOUT is.
 
     ``get_json`` hierboven geeft bij een fout ``{"items": []}`` terug, en voor een toets die
@@ -97,7 +101,7 @@ def get_json_strict(*args: str, timeout: float = 60.0) -> dict[str, Any]:
     uit als een cluster waar het gezochte niet staat. Neemt een vrije argumentenlijst, zodat
     ook een enkel object (``get secret <naam> -n <ns>``) te lezen is.
     """
-    result = _run([*args, "-o", "json"], timeout=timeout)
+    result = _run([*args, "-o", "json"], timeout=timeout, context=context)
     if result.returncode != 0:
         raise RuntimeError(
             f"kubectl {' '.join(args)} mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}"
@@ -317,19 +321,30 @@ def force_cleanup_project(project_name: str) -> None:
 
 def _force_cleanup_project(project_name: str) -> None:
     argo_ns = "rig-system"
-    # ArgoCD apps for this project. Mark for deletion, then clear the
-    # resources-finalizer (to an empty list - a null merge-patch is ignored) so the
-    # delete completes instead of hanging on ArgoCD pruning a namespace we remove
-    # below.
+    # ArgoCD apps for this project: mark for deletion, then clear the finalizer so the
+    # delete completes instead of hanging on ArgoCD pruning a namespace we remove below.
     for app in resource_names_by_label("applications", argo_ns, f"project={project_name}"):
         _run(["delete", "application", app, "-n", argo_ns, "--ignore-not-found", "--wait=false"])
-        _run(["patch", "application", app, "-n", argo_ns, "--type", "merge", "-p", '{"metadata":{"finalizers":[]}}'])
+        clear_finalizers("application", app, argo_ns)
     # The per-project ArgoCD AppProject.
     _run(["delete", "appproject", project_name, "-n", argo_ns, "--ignore-not-found", "--wait=false"])
     # The project namespaces (main + any infra). --wait=false so a slow drain does
     # not stall teardown; the namespace finalizer completes asynchronously.
     for namespace in _project_namespaces(project_name):
         _run(["delete", "namespace", namespace, "--ignore-not-found", "--wait=false"])
+
+
+def clear_finalizers(kind: str, name: str, namespace: str, *, context: str | None = None) -> None:
+    """Empty the finalizers of this resource so a pending delete completes.
+
+    An empty list and not null: a null in a merge patch is ignored. Needed for an ArgoCD
+    Application, whose ``resources-finalizer`` otherwise hangs on pruning resources that are
+    already gone.
+    """
+    _run(
+        ["patch", kind, name, "-n", namespace, "--type", "merge", "-p", '{"metadata":{"finalizers":[]}}'],
+        context=context,
+    )
 
 
 def apply_manifest(manifest: str, *, timeout: float = 60.0) -> None:
@@ -349,9 +364,9 @@ def kubectl(*args: str, timeout: float = 60.0) -> str:
     return result.stdout
 
 
-def delete_resource(*args: str, timeout: float = 60.0) -> None:
+def delete_resource(*args: str, timeout: float = 60.0, context: str | None = None) -> None:
     """``kubectl delete <args>``, tolerant: cleaning up must never fail a measurement."""
-    _run(["delete", *args, "--ignore-not-found"], timeout=timeout)
+    _run(["delete", *args, "--ignore-not-found"], timeout=timeout, context=context)
 
 
 def wait_for(predicate, *, timeout: float, interval: float = 5.0) -> bool:

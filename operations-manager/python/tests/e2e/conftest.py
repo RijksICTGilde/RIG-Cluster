@@ -57,6 +57,10 @@ FORGEJO_VERIFY_SSL = os.environ.get("FORGEJO_VERIFY_SSL", "true").lower() not in
 # Playwright tracing / screenshots of events. Trace defaults on for sandbox runs.
 E2E_TRACE = os.environ.get("E2E_TRACE", "1").lower() not in ("0", "false", "no")
 
+#: Marker in project descriptions so the sweep recognizes test projects (the name shape is not unique).
+#: The wizard helper writes it; keep it when replacing a description.
+E2E_PROJECT_MARKER = "[zad-e2e]"
+
 TEST_USER = {
     "sub": "e2e-user",
     "email": "test@example.com",

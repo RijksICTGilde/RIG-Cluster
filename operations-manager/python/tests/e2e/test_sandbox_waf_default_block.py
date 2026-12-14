@@ -57,21 +57,28 @@ _FIELDS = f"_services-config{{{_WAF}}}/config/"
 def waf_project(sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient) -> Generator[CreatedProject]:
     """A project with the firewall on its only component and no mode in the file."""
     page = sandbox_context.new_page()
-    created = create_project_with_services(
-        page,
-        sandbox_url,
-        forgejo,
-        "rc564waf",
-        user_email=_USER_EMAIL,
-        services=["publish-on-web", _WAF],
-        component_name=_COMPONENT,
-        create_timeout=900.0,
-    )
+    created: CreatedProject | None = None
     try:
+        created = create_project_with_services(
+            page,
+            sandbox_url,
+            forgejo,
+            "rc564waf",
+            user_email=_USER_EMAIL,
+            services=["publish-on-web", _WAF],
+            component_name=_COMPONENT,
+            create_timeout=900.0,
+        )
         yield created
     finally:
         page.close()
-        cluster.force_cleanup_project(created.name)
+        if created is not None:
+            sandbox_api.delete_project_via_api(
+                sandbox_url,
+                created.name,
+                created.api_key,
+                verify_ssl=FORGEJO_VERIFY_SSL,
+            )
 
 
 def _namespace(project: str) -> str:

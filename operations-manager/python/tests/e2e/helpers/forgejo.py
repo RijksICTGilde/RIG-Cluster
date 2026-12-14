@@ -15,6 +15,7 @@ one write, for a test that has to measure what OPI does with a file a tenant edi
 from __future__ import annotations
 
 import base64
+import datetime
 import io
 import time
 from typing import TYPE_CHECKING
@@ -24,6 +25,19 @@ from ruamel.yaml import YAML
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+
+#: How many commits per page, and how many pages ``project_file_history`` reads at most.
+_HISTORY_PAGE_SIZE = 50
+_MAX_HISTORY_PAGES = 20
+
+
+def _commit_time(commit: dict) -> datetime.datetime | None:
+    """The commit moment as a timezone-aware datetime, or None when Forgejo gave none."""
+    moment = ((commit.get("commit") or {}).get("committer") or {}).get("date")
+    if not moment:
+        return None
+    return datetime.datetime.fromisoformat(moment)
 
 
 class ForgejoClient:
@@ -80,6 +94,32 @@ class ForgejoClient:
             for entry in entries
             if isinstance(entry, dict) and entry.get("name", "").endswith(".yaml")
         }
+
+    def project_file_history(self, project_name: str) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+        """The first and the last commit moment of this project file, or ``(None, None)``.
+
+        The first is when the project was created (what the sandbox sweep measures age on),
+        the last when it was changed (what the sweep reads "still in use" from). Forgejo
+        returns commits newest first, so the last page carries the oldest.
+        """
+        commits: list[dict] = []
+        for page in range(1, _MAX_HISTORY_PAGES + 1):
+            url = (
+                f"{self.base_url}/api/v1/repos/{self.repo}/commits"
+                f"?path={self._project_path(project_name)}&sha={self.branch}"
+                f"&stat=false&verification=false&files=false&limit={_HISTORY_PAGE_SIZE}&page={page}"
+            )
+            response = self._get_with_retry(url)
+            if response.status_code in (404, 409):
+                return None, None
+            response.raise_for_status()
+            batch = response.json()
+            commits.extend(batch)
+            if len(batch) < _HISTORY_PAGE_SIZE:
+                break
+        if not commits:
+            return None, None
+        return _commit_time(commits[-1]), _commit_time(commits[0])
 
     def get_project_file(self, project_name: str) -> str | None:
         """Return the raw YAML text of the project file, or None if it does not exist."""

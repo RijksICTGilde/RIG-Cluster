@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 from tests.e2e.conftest import FORGEJO_VERIFY_SSL, SANDBOX_TEST_USER
-from tests.e2e.helpers import cluster
+from tests.e2e.helpers import cluster, sandbox_api
 from tests.e2e.helpers.lifecycle import CreatedProject, create_project_with_services
 from tests.image_pins import declared_platform_image
 
@@ -49,40 +49,54 @@ def chain_project(
 ) -> Generator[CreatedProject]:
     """One project whose component carries both the authorization wall and the firewall."""
     page = sandbox_context.new_page()
-    created = create_project_with_services(
-        page,
-        sandbox_url,
-        forgejo,
-        "rc560wall",
-        user_email=_USER_EMAIL,
-        services=["publish-on-web", "keycloak", "authorization-wall", "web-application-firewall"],
-        create_timeout=900.0,
-    )
+    created: CreatedProject | None = None
     try:
+        created = create_project_with_services(
+            page,
+            sandbox_url,
+            forgejo,
+            "rc560wall",
+            user_email=_USER_EMAIL,
+            services=["publish-on-web", "keycloak", "authorization-wall", "web-application-firewall"],
+            create_timeout=900.0,
+        )
         yield created
     finally:
         page.close()
-        cluster.force_cleanup_project(created.name)
+        if created is not None:
+            sandbox_api.delete_project_via_api(
+                sandbox_url,
+                created.name,
+                created.api_key,
+                verify_ssl=FORGEJO_VERIFY_SSL,
+            )
 
 
 @pytest.fixture(scope="module")
 def waf_project(sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient) -> Generator[CreatedProject]:
     """One project whose single component carries the firewall, created via the wizard."""
     page = sandbox_context.new_page()
-    created = create_project_with_services(
-        page,
-        sandbox_url,
-        forgejo,
-        "rc560waf",
-        user_email=_USER_EMAIL,
-        services=["publish-on-web", "web-application-firewall"],
-        create_timeout=900.0,
-    )
+    created: CreatedProject | None = None
     try:
+        created = create_project_with_services(
+            page,
+            sandbox_url,
+            forgejo,
+            "rc560waf",
+            user_email=_USER_EMAIL,
+            services=["publish-on-web", "web-application-firewall"],
+            create_timeout=900.0,
+        )
         yield created
     finally:
         page.close()
-        cluster.force_cleanup_project(created.name)
+        if created is not None:
+            sandbox_api.delete_project_via_api(
+                sandbox_url,
+                created.name,
+                created.api_key,
+                verify_ssl=FORGEJO_VERIFY_SSL,
+            )
 
 
 def _namespace(project: str) -> str:

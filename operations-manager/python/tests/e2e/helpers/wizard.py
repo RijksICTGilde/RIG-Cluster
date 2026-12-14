@@ -16,6 +16,7 @@ import string
 import time
 from typing import TYPE_CHECKING
 
+from tests.e2e.conftest import E2E_PROJECT_MARKER
 from tests.e2e.helpers.htmx import wait_for_htmx_quiet
 
 if TYPE_CHECKING:
@@ -168,6 +169,13 @@ def kies_verplichte_keuzelijsten(page: Page) -> None:
             veld.select_option(index=1)
 
 
+def with_e2e_marker(description: str) -> str:
+    """The description carrying the e2e marker, so the sandbox sweep knows this is a test project."""
+    if E2E_PROJECT_MARKER in description:
+        return description
+    return f"{description} {E2E_PROJECT_MARKER}".strip()
+
+
 def unique_project_name(prefix: str = "e2e") -> str:
     """Generate a unique project name: e2e-{timestamp}-{random}."""
     ts = int(time.time()) % 100000
@@ -296,7 +304,7 @@ class WizardHelper:
 
         desc_input = self.field("description")
         desc_input.wait_for(state="visible", timeout=15000)
-        desc_input.fill(description)
+        desc_input.fill(with_e2e_marker(description))
 
         # Select cluster if provided and a select exists
         if cluster:

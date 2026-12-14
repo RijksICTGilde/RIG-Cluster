@@ -91,6 +91,9 @@ All in `tests/e2e/conftest.py` (fixtures) and `tests/e2e/helpers/` (page objects
 - `weesprojecten.py` - haalt een achtergebleven testproject weg zonder browser, over de
   webroute. Ook als `task sandbox:verwijder-weesproject NAAM=...`; zie "Een aanmaak die
   halverwege omvalt" hieronder.
+- `sweep.py` - ruimt de testprojecten op die ouder zijn dan de drempel (standaard 24 uur) en
+  de resten zonder projectbestand. Ook als `task sandbox:sweep-testprojecten`; zie "De sweep"
+  hieronder.
 - `cluster.py` - kubectl-wrappers om te meten wat er ECHT in het cluster staat
   (`secret_values`, `get_json_strict`, `resource_names`, `probe_in_pod`, ...) plus
   `run_psql` voor SQL tegen een databaseserver op het cluster, in een eigen pod. Het
@@ -167,9 +170,14 @@ grendelt dat: roept een e2e-module de losse stappen weer zelf aan, dan is het ga
 meetbank `scripts/doorloop_rc108.py` doet dat wel, en met opzet: die wil het oordeel over de
 uitkomst, maar laat een mislukt project juist STAAN om het te kunnen bekijken.
 
-Eén venster blijft over: valt de aanmaak om voordat de voortgangspagina de naam toont (de
-taak komt niet tot een eindstand binnen `create_timeout`), dan weet de helper niet wat hij
-moet opruimen. Daarvoor, en voor de wezen die er al stonden:
+Het venster daarvoor, waarin de voortgangspagina de naam nog niet toont, is sinds RC-611
+dicht: `lifecycle.cleanup_nameless_leftovers` onthoudt de listing van `zad-projects` voor de
+wizardgang en verwijdert bij een fout wat erbij kwam. Daar hoeft dus geen naam voor bekend te
+zijn. Dat dekt ook een Ctrl-C (de helper vangt `BaseException`, geen `Exception`). Vijf
+`enval-`-wezen op 13 december kwamen hier vandaan: de modules die hun eigen wizardgang lopen
+proberen het drie keer, en elke mislukte poging na de submit liet een project achter.
+
+Voor een wees die er toch staat, bijvoorbeeld omdat de run hard is afgebroken:
 
 ```bash
 task sandbox:verwijder-weesproject NAAM=test-ej1
@@ -188,6 +196,56 @@ Het gaat over de WEBroute `POST /projects/delete/{naam}`, en die is sinds RC-530
 enige: de API-weg `DELETE /api/projects/{naam}` is weg. Wat die webroute eist
 (sessiecookie, csrf-header uit de cookie, `Origin` op de host) staat in
 `weesprojecten.py`.
+
+### De sweep: alles ouder dan 24 uur
+
+Het vangnet onder dit alles. Een delete die het portaal weigerde, een run die is afgebroken
+en een ArgoCD-resource die nooit is opgeruimd blijven staan, en dat stapelt zich op: op 13
+december stonden er 24 testprojecten en 46 ArgoCD-applicaties op de sandbox, de oudste 58
+dagen, goed voor 5,6 GB van de 16 GB van de server.
+
+```bash
+task sandbox:sweep-testprojecten              # drempel 24 uur
+task sandbox:sweep-testprojecten DROOG=1      # zeg wat er zou gebeuren, verander niets
+task sandbox:sweep-testprojecten UREN=48      # andere drempel
+```
+
+`task test-e2e-sandbox` begint er zelf mee, want wat een vorige run achterliet vult de node
+en dan stranden de tests van deze run op `Insufficient cpu`. Faalt de sweep, dan gaat de
+suite toch door: hij is een vangnet en geen poort.
+
+Vier regels houden hem weg van alles wat ertoe doet:
+
+1. **Alleen een testproject.** Het projectbestand moet `E2E_PROJECT_MARKER` (`[zad-e2e]`) in
+   zijn `description` dragen. `WizardHelper.fill_identity` zet dat merk erin, dus elk project
+   van deze suite heeft het. De naamvorm `<voorvoegsel>-<3 tekens>` is géén kenmerk: die
+   heeft elk project op het platform. Vervangt een toets een beschrijving, dan neemt hij het
+   merk mee (`test_sandbox_reallife.py`).
+2. **Alleen oud en ongebruikt.** De leeftijd komt uit het EERSTE commit van het projectbestand
+   in `zad-projects` en moet boven de drempel liggen; is het bestand binnen die drempel nog
+   gewijzigd, dan is het in gebruik en blijft het staan. Een project van de run die nu loopt
+   gaat er dus nooit aan.
+3. **Nooit een platformonderdeel.** Op het cluster tellen alleen namespaces met het label
+   `created-by=operations-manager` en alleen ArgoCD-resources met een `project`-label mee, en
+   `is_platform_namespace()` sluit `rig-system`, `rig-ron` en `rig-backup-destination`
+   bovendien uit. Wat geen `project`-label draagt, zoals de `zad-*`-AppProjects, wordt nooit
+   aangeraakt.
+4. **Nooit een ander cluster.** De taak geeft `--kube-context kind-rig-sandbox` mee, zodat
+   kubectl niet leunt op de huidige context, die een parallelle sessie kan omzetten (op 3
+   december 2026 ging een apply daardoor naar de productie-API). Zonder die vlag, en ook bij
+   een lege projectlijst, raakt de sweep het cluster niet aan: elke tenant-namespace van een
+   ander cluster draagt hetzelfde label en zou dan een rest lijken.
+
+Verwijderen gaat dezelfde weg als `weesprojecten`: via het portaal, met het projectBESTAND
+als maat. Daarna ruimt de sweep de halve resten op, de namespaces en ArgoCD-resources waarvan
+het projectbestand weg is (op 13 december: namespace `rig-rl437-56m` zonder app of
+AppProject, en app `enval-33q-project` zonder namespace of AppProject). Elke run logt wat hij
+verwijderde en wat bleef staan, met de reden.
+
+De selectie zelf staat los van alle IO (`sweep.select_projects` en
+`sweep.select_cluster_leftovers`) en wordt in `tests/test_e2e_helpers.py` getoetst, in de
+gewone run: een sweep die op de sandbox het verkeerde kiest, verwijdert iets dat iemand nog
+nodig had.
 
 ## Do / Don't
 

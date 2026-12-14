@@ -4288,7 +4288,11 @@ tasks:
   test-e2e-sandbox:
     desc: "Run E2E browser tests against running sandbox cluster"
     dir: operations-manager/python
+    summary: |
+      Begint met `sandbox:sweep-testprojecten` (faalt zonder melding: vangnet, geen poort).
     cmds:
+      - task: sandbox:sweep-testprojecten
+        ignore_error: true
       - uv run playwright install chromium --with-deps
       - >-
         E2E_BASE_URL=${E2E_BASE_URL:-https://zad.sandbox.rijksapp.dev}
@@ -4347,6 +4351,32 @@ tasks:
         FORGEJO_USER=${FORGEJO_USER:-rig-admin}
         FORGEJO_PASSWORD=${FORGEJO_PASSWORD:-admin1234}
         uv run python -m tests.e2e.helpers.weesprojecten {{.NAAM}}
+    silent: true
+
+  sandbox:sweep-testprojecten:
+    desc: "Ruim de testprojecten op de sandbox op die ouder zijn dan de drempel, plus de resten zonder projectbestand"
+    dir: operations-manager/python
+    summary: |
+      Ruimt op wat per-test teardown niet haalde: deletes die weigerde, killed runs, resources
+      die ArgoCD nooit pruinde. Draait voor `task test-e2e-sandbox` en kan er los overheen.
+
+      De clusterhelft krijgt de sandbox-context expliciet mee en leunt dus niet op de
+      huidige context, die een andere sessie kan omzetten.
+
+        task sandbox:sweep-testprojecten UREN=48        # andere drempel dan 24h
+        task sandbox:sweep-testprojecten DROOG=1        # zeg wat er zou gebeuren
+    vars:
+      UREN: '{{.UREN}}'
+      DROOG: '{{.DROOG}}'
+    cmds:
+      - >-
+        E2E_BASE_URL=${E2E_BASE_URL:-https://zad.sandbox.rijksapp.dev}
+        E2E_SECRET_KEY=${E2E_SECRET_KEY:-sandbox-dev-secret-key-fixed-for-stable-sessions-32min}
+        FORGEJO_URL=${FORGEJO_URL:-https://forgejo.sandbox.rijksapp.dev}
+        FORGEJO_USER=${FORGEJO_USER:-rig-admin}
+        FORGEJO_PASSWORD=${FORGEJO_PASSWORD:-admin1234}
+        uv run python -m tests.e2e.helpers.sweep --kube-context {{.SANDBOX_CONTEXT}}
+        {{if .UREN}}--max-age-hours {{.UREN}}{{end}} {{if .DROOG}}--dry-run{{end}}
     silent: true
 
   test-e2e-sandbox-reallife:
