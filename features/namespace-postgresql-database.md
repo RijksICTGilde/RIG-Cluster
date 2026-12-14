@@ -76,6 +76,10 @@ plus de opgeslagen waarde als die er niet in staat. Die laatste moet erbij, want
 speelruimte loopt tot 20Gi en een volume mag niet krimpen: zonder de eigen waarde bood de
 select een project op 2Gi alleen kleinere maten aan.
 
+De WAL staat op hetzelfde volume als de data. OPI zet daarom `wal_keep_size` op 64MB en
+`max_wal_size` op een kwart van `storage` (tussen 128MB en 1GB); de standaardwaarden van
+CNPG (512MB en 1GB) vulden een volume van 1Gi al voor de helft zonder data.
+
 ### Resource Defaults
 
 ```yaml

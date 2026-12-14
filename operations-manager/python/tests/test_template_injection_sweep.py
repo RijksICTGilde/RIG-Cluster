@@ -559,6 +559,7 @@ def _sjabloon_fixtures(waarde: str) -> dict[str, dict[str, Any]]:
             },
             # Platform: de storageClass komt uit de clusterconfig.
             "storage_class": "standard",
+            "max_wal_size": waarde,
         },
         "generic-secret.yaml.to-sops.jinja": {
             "name": waarde,

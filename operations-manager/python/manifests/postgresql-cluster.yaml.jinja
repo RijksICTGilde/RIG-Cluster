@@ -35,6 +35,12 @@ spec:
     size: {{ database_config.storage | yaml_scalar }}
     storageClass: {{ storage_class }}
 
+  # wal_keep_size: the CNPG default of 512MB is for replicas; with one instance it only holds disk.
+  postgresql:
+    parameters:
+      wal_keep_size: "64MB"
+      max_wal_size: {{ max_wal_size | yaml_scalar }}
+
   # Resource limits
   resources:
     requests:
