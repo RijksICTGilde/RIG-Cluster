@@ -669,8 +669,9 @@ class GitProjectStore(ProjectStore):
         merged = _apply_our_change_to(base=base, ours=data, theirs=current)
         if merged is None:
             raise ConflictError(
-                f"Project '{name}' is gewijzigd sinds je begon met bewerken, en die wijziging raakt "
-                f"hetzelfde onderdeel als dat van jou. Haal de laatste versie op en voer je wijziging opnieuw uit."
+                f"Iemand anders heeft dit project gewijzigd terwijl jij aan het bewerken was: "
+                f"{_collision_phrase(base=base, ours=data, theirs=current)}. Je wijziging is niet opgeslagen. "
+                f"Herlaad de pagina, dan zie je de nieuwe stand en kun je je wijziging opnieuw doen."
             )
 
         # Fails closed: a merge is only accepted when the RESULT is valid, never on
@@ -956,6 +957,24 @@ class GitProjectStore(ProjectStore):
             return None
         migrated, _ = migrate_to_latest(data)
         return migrated
+
+    async def read_for_edit(self, name: str) -> tuple[dict[str, Any], str | None]:
+        """The project as one single version holds it, with that version's token.
+
+        For an entrance that seeds an edit session: the data it fills the form with and the
+        version it saves against have to be the same read, or the save re-applies the form on
+        a base the user never saw. Falls back to the cached read with no token when the
+        version or its blob cannot be read, so opening an edit never fails on this.
+        """
+        version = await self.version_of(self._relative_path(name))
+        if version is not None:
+            data = await self.read_version(version)
+            if data is not None:
+                return data, version
+
+        logger.warning("No readable version of project '%s' to seed an edit from; using the cache", name)
+        cached = self.get(name)
+        return (cached.data if cached and cached.data else {}), None
 
     async def read_path(self, relative_path: str, ref: str = "HEAD") -> dict[str, Any] | None:
         """Read a project file by its repo-relative path (``projects/<file>.yaml``).
@@ -1282,6 +1301,34 @@ def _apply_our_change_to(
         # as a conflict so the caller re-reads instead.
         logger.warning("Structural merge failed unexpectedly, treating as a conflict: %s", e)
         return None
+
+
+#: Top-level project keys in the words the portal uses for them, for a conflict message.
+#: Only the keys a portal edit can reach; anything else is named by its own key.
+_AREA_NAMES: dict[str, str] = {
+    "display-name": "de naam",
+    "description": "de omschrijving",
+    "users": "de teamleden",
+    "clusters": "de clusters",
+    "services": "de services",
+    "repositories": "de repositories",
+    "components": "de componenten",
+    "deployments": "de deployments",
+    "config": "de projectinstellingen",
+}
+
+
+def _collision_phrase(*, base: dict[str, Any], ours: dict[str, Any], theirs: dict[str, Any]) -> str:
+    """The top-level parts both sides changed since ``base``, named for the user.
+
+    Keys only, never values: this text reaches a browser and a log line.
+    """
+    ours_changed = {key for key in set(base) | set(ours) if base.get(key) != ours.get(key)}
+    theirs_changed = {key for key in set(base) | set(theirs) if base.get(key) != theirs.get(key)}
+    both = sorted(ours_changed & theirs_changed)
+    if not both:
+        return "hetzelfde onderdeel als dat van jou"
+    return ", ".join(_AREA_NAMES.get(key, key) for key in both)
 
 
 def _conflicting_added_keys(diff: DeepDiff, *, ours: dict[str, Any], theirs: dict[str, Any]) -> list[str]:

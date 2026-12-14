@@ -124,12 +124,17 @@ class _Environment:
     def __init__(self, project: ProjectSummary) -> None:
         store = MagicMock()
         store.get.return_value = project
+        # The modal seeds its session from one read of the store: data plus the version it
+        # came from (RC-614).
+        store.read_for_edit = AsyncMock(return_value=(project.data, "a" * 40))
+        store.read_version = AsyncMock(return_value=project.data)
         gebruikers = MagicMock()
         gebruikers.is_platform_admin.return_value = False
         self._patches = [
             patch("opi.http.auth.authz.get_project_store", return_value=store),
             patch("opi.http.auth.authz.get_user_service", return_value=gebruikers),
             patch.object(router_detail_edit, "get_project_store", return_value=store),
+            patch("opi.manager.project.update.get_project_store", return_value=store),
             patch.object(router_detail_edit, "_render_section_html", return_value=""),
             patch.object(router_detail_edit, "_render_modal_step", return_value=""),
             patch.object(router_detail_edit, "_render_modal_review", return_value=""),

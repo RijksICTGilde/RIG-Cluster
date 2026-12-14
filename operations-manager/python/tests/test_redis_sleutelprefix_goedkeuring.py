@@ -11,6 +11,7 @@ opt-outs door de migratie naar 2.10.
 from __future__ import annotations
 
 from copy import deepcopy
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -537,7 +538,7 @@ class TestDeSchrijfwegenVanHetFormulier:
                 wizard_token="token",
                 merged_data={},
                 active_sections=[],
-                state=MagicMock(),
+                state=SimpleNamespace(opened_version=None),
             )
         assert not isinstance(result, HTMLResponse)
         manager.save_and_commit_project.assert_awaited_once()

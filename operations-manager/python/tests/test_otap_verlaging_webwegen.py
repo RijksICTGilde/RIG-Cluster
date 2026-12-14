@@ -21,6 +21,10 @@ from opi.services.step_up import STEP_UP_SESSION_KEY
 
 OWNER_EMAIL = "eigenaar@example.org"
 
+#: The version the wizard or the modal was opened at: both entrances carry one, and the save
+#: is applied to it.
+OPENED_VERSION = "a" * 40
+
 #: The sections of the flow these saves run: their editables name the writable paths.
 EDIT_SECTIONS = list(get_flow("edit-project").sections)
 
@@ -43,7 +47,7 @@ def _patch_project_manager_voor_wizard(stored: dict[str, Any]):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             pass
 
-        async def get_contents(self) -> dict[str, Any]:
+        async def get_contents(self, *, record_base: bool = True) -> dict[str, Any]:
             return copy.deepcopy(stored)
 
         async def save_and_commit_project(self, project_data: dict[str, Any], _message: str, **_kwargs: Any) -> None:
@@ -53,6 +57,13 @@ def _patch_project_manager_voor_wizard(stored: dict[str, Any]):
             pass
 
     return patch("opi.manager.project_manager.ProjectManager", _FakeProjectManager)
+
+
+def _patch_opened_version(stored: dict[str, Any]):
+    """The store that hands ``update_project`` back the opened version."""
+    store = MagicMock()
+    store.read_version = AsyncMock(return_value=copy.deepcopy(stored))
+    return patch("opi.manager.project.update.get_project_store", return_value=store)
 
 
 def _request_for(email: str, project: str = "demo") -> Any:
@@ -113,13 +124,18 @@ async def test_wizard_edit_meldt_een_verlaging_met_de_echte_gebruiker(
         patch("opi.web.router_wizard.authorize"),
         patch("opi.http.auth.request_authority.authorize"),
         _patch_project_manager_voor_wizard(stored),
+        _patch_opened_version(stored),
         patch("opi.web.router_wizard.clear_wizard_state"),
         caplog.at_level("WARNING", logger="opi.services.project_environment"),
     ):
         verlaagd = copy.deepcopy(stored["deployments"])
         verlaagd[0]["environment"] = "test"
         await _save_existing_project(
-            _request_for(OWNER_EMAIL), stored["name"], {"deployments": verlaagd}, active_sections=EDIT_SECTIONS
+            _request_for(OWNER_EMAIL),
+            stored["name"],
+            {"deployments": verlaagd},
+            active_sections=EDIT_SECTIONS,
+            base_version=OPENED_VERSION,
         )
 
     meldingen = [record.getMessage() for record in caplog.records]
@@ -136,11 +152,16 @@ async def test_wizard_edit_meldt_niets_als_productie_blijft(caplog: pytest.LogCa
         patch("opi.web.router_wizard.authorize"),
         patch("opi.http.auth.request_authority.authorize"),
         _patch_project_manager_voor_wizard(stored),
+        _patch_opened_version(stored),
         patch("opi.web.router_wizard.clear_wizard_state"),
         caplog.at_level("WARNING", logger="opi.services.project_environment"),
     ):
         await _save_existing_project(
-            _request_for(OWNER_EMAIL), stored["name"], {"display-name": "Andere naam"}, active_sections=EDIT_SECTIONS
+            _request_for(OWNER_EMAIL),
+            stored["name"],
+            {"display-name": "Andere naam"},
+            active_sections=EDIT_SECTIONS,
+            base_version=OPENED_VERSION,
         )
 
     assert caplog.records == []
@@ -178,6 +199,7 @@ async def test_modal_edit_meldt_een_verlaging_met_de_echte_gebruiker(
         recht_gebruikers,
         patch("opi.web.router_detail_edit.apply_modal_edit", new=AsyncMock(return_value=na_wijziging)),
         patch("opi.web.router_detail_edit.extract_attachment_catalog", return_value={}),
+        _patch_opened_version(stored),
         caplog.at_level("WARNING", logger="opi.services.project_environment"),
     ):
         await _process_and_save_modal_edit(
@@ -188,7 +210,7 @@ async def test_modal_edit_meldt_een_verlaging_met_de_echte_gebruiker(
             wizard_token="token",
             merged_data={},
             active_sections=[],
-            state=MagicMock(),
+            state=SimpleNamespace(opened_version=OPENED_VERSION),
         )
 
     meldingen = [record.getMessage() for record in caplog.records]
@@ -206,6 +228,7 @@ async def test_modal_edit_meldt_niets_zonder_verlaging(caplog: pytest.LogCapture
     with (
         patch("opi.web.router_detail_edit.apply_modal_edit", new=AsyncMock(return_value=copy.deepcopy(stored))),
         patch("opi.web.router_detail_edit.extract_attachment_catalog", return_value={}),
+        _patch_opened_version(stored),
         caplog.at_level("WARNING", logger="opi.services.project_environment"),
     ):
         await _process_and_save_modal_edit(
@@ -216,7 +239,7 @@ async def test_modal_edit_meldt_niets_zonder_verlaging(caplog: pytest.LogCapture
             wizard_token="token",
             merged_data={},
             active_sections=[],
-            state=MagicMock(),
+            state=SimpleNamespace(opened_version=OPENED_VERSION),
         )
 
     assert caplog.records == []

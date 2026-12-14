@@ -103,7 +103,7 @@ async def _modal_edit(
             wizard_token=TOKEN,
             merged_data={},
             active_sections=[],
-            state=MagicMock(),
+            state=SimpleNamespace(opened_version=None),
         )
     return response
 

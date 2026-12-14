@@ -397,10 +397,21 @@ async def test_wizard_edit_page_leest_het_project_dat_de_poort_al_toeliet(
     request = _route_request(OWNER_EMAIL, wizard_edit_page)
     await enforce_route_action(request)
 
-    with patch("opi.web.router_wizard.render", lambda _r, template, context: context):
+    # Since RC-614 the page fills its session from ONE store read, data plus version, so the
+    # save compares against that version.
+    store = MagicMock()
+    store.read_for_edit = AsyncMock(return_value=(STORED_DATA, "a" * 40))
+
+    with (
+        patch("opi.web.router_wizard.get_project_store", return_value=store),
+        patch("opi.web.router_wizard.render", lambda _r, template, context: context),
+    ):
         pagina = await wizard_edit_page(request, "edit-project", PROJECT_NAME)
 
     assert pagina["project_name"] == PROJECT_NAME
+    # The read goes to the project the gate let through, and to no other: the gate weighs the
+    # path parameter, so the handler has to seed its session from that same name.
+    store.read_for_edit.assert_awaited_once_with(PROJECT_NAME)
 
 
 @pytest.mark.asyncio

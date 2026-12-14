@@ -148,6 +148,9 @@ def modal_environment() -> Iterator[None]:
     """The store, the user service and the rendering behind the modal routes, but not the gate."""
     store = MagicMock()
     store.get.return_value = _project()
+    # The modal seeds its session from one read of the store: data plus the version it came
+    # from (RC-614).
+    store.read_for_edit = AsyncMock(return_value=(_project().data, "a" * 40))
     users = MagicMock()
     users.is_platform_admin.return_value = False
     patches = [

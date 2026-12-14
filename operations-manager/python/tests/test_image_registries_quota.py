@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -401,7 +402,7 @@ class TestTheModalPathRecordsTheRequest:
                 wizard_token="token",
                 merged_data={},
                 active_sections=[],
-                state=MagicMock(),
+                state=SimpleNamespace(opened_version=None),
             )
         assert not isinstance(result, HTMLResponse)
         manager.save_and_commit_project.assert_awaited_once()

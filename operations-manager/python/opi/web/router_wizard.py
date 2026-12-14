@@ -57,7 +57,7 @@ from opi.services.help_text import is_markdown_help, render_service_help
 from opi.services.project_file_handler import merge_staged_attachments
 from opi.services.project_roles import CREATOR_ROLES
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError, validate_project_schema
-from opi.services.project_store import ConflictError
+from opi.services.project_store import ConflictError, get_project_store
 from opi.services.project_utils import add_project_api_account, apply_literal_scalars
 from opi.services.schema_migration import normalize_service_entries
 from opi.services.services import merge_config_advice
@@ -558,9 +558,11 @@ async def wizard_edit_page(request: Request, flow_id: str, project_name: str) ->
 
     # This flow shows users and config as editable, so a member who may not change the project
     # file does not belong in it. The gate on the route weighs that.
-    project = authorized_project(request)
+    authorized_project(request)
 
-    project_data = project.data
+    # Data and version from one read, so the save can be applied to the version this page was
+    # built from instead of to whatever git holds by then.
+    project_data, opened_version = await get_project_store().read_for_edit(project_name)
     if not project_data:
         raise HTTPException(status_code=500, detail="Project data niet beschikbaar")
 
@@ -593,6 +595,7 @@ async def wizard_edit_page(request: Request, flow_id: str, project_name: str) ->
         project_name=project_name,
     )
     state.populate_virt_mappings(flow.sections)
+    state.opened_version = opened_version
     state.step_data = step_data
     # Every section that has data counts as completed.
     for section_id in active_section_ids:
@@ -2336,7 +2339,11 @@ async def _do_submit(
 
         if state.project_name:
             return await _save_existing_project(
-                request, state.project_name, final_data, active_sections=active_sections
+                request,
+                state.project_name,
+                final_data,
+                active_sections=active_sections,
+                base_version=state.opened_version,
             )
         else:
             # Create mode: the staged uploads go into the project-level attachments catalog
@@ -2402,8 +2409,13 @@ async def _save_existing_project(
     data: dict[str, Any],
     *,
     active_sections: list[Any],
+    base_version: str | None = None,
 ) -> HTMLResponse:
-    """Save updated data to an existing project."""
+    """Save updated data to an existing project.
+
+    ``base_version`` is the version the wizard was opened at; the save is applied to it, so a
+    change that landed since is merged in instead of rolled back.
+    """
     from opi.manager.project_manager import ProjectManager
     from opi.web.project_edit_security import refuse_immutable_changes
 
@@ -2424,6 +2436,8 @@ async def _save_existing_project(
         project_name=project_name,
         apply=apply,
         commit_message=f"Update project {project_name} via wizard",
+        base_version=base_version,
+        from_snapshot=True,
     )
     # Closed explicitly, so its temp git clone is cleaned up.
     project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")

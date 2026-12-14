@@ -686,10 +686,13 @@ async def sequence_action(request: Request, project_name: str, section_id: str) 
 async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -> HTMLResponse:
     """Initialize modal wizard and return the first step HTML."""
     _check_flow_access(request, project_name, flow_id)
-    project = authorized_project(request)
+    authorized_project(request)
     user_email = str((get_current_user(request) or {}).get("email", "")).lower()
 
-    project_data = project.data or {}
+    # Data and version from one read: the save is applied to the version this modal was filled
+    # from, so a change that landed since is merged in instead of rolled back.
+    opened_data, opened_version = await get_project_store().read_for_edit(project_name)
+    project_data = opened_data
 
     # What the flow builder needs, declared by the flow family itself.
     flow_context: dict[str, Any] = dict(flow_context_from_base(flow_id, project_data))
@@ -791,6 +794,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
         owner_email=user_email,
     )
     state.step_data = step_data
+    state.opened_version = opened_version
     state.selection = selection
     state.locked_services = _extract_services(project_data)
     state.populate_virt_mappings(flow.sections)
@@ -824,7 +828,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
     # only the session knows the item did not exist yet.
     if flow_context.get("is_new"):
         state.base_data["is_new"] = True
-        existing_components = (project.data or {}).get("components", [])
+        existing_components = opened_data.get("components", [])
         state.base_data["existing_component_names"] = [
             c.get("name") for c in existing_components if isinstance(c, dict) and c.get("name")
         ]
@@ -833,7 +837,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
     if (indexed is not None and indexed[0].appends_new_item and indexed[0].list_key == "deployments") or (
         flow_id == "modal-restore"
     ):
-        existing_deployments = (project.data or {}).get("deployments", [])
+        existing_deployments = opened_data.get("deployments", [])
         existing_names = [d.get("name") for d in existing_deployments if isinstance(d, dict) and d.get("name")]
         state.base_data["existing_deployment_names"] = existing_names
         state.base_data["_original_deployment_names"] = existing_names
@@ -1418,8 +1422,8 @@ async def _modal_do_submit(
     if not project:
         raise HTTPException(status_code=404, detail=f"Project '{project_name}' niet gevonden")
 
-    # Read fresh from Git and not from the cache, so the form merges onto the current state
-    # and a lagging cache is never committed back over newer Git data.
+    # The manager owns the clone this save commits through; what the merge lands on is the
+    # version the modal was opened at (``state.opened_version``), not a fresh read.
     from opi.manager.project_manager import ProjectManager
 
     # Closed explicitly, so its temp git clone is cleaned up on every exit path.
@@ -1520,6 +1524,8 @@ async def _process_and_save_modal_edit(
         # apply_modal_edit restores the hidden members on the form view, before the
         # write-path merge, which is the only place that can tell them apart.
         guards=ALL_GUARDS - {EditGuard.HIDDEN_MEMBERS},
+        base_version=state.opened_version,
+        from_snapshot=True,
     )
     try:
         result = await update_project(change, RequestAuthority(request, project_name), project_manager)

@@ -11,17 +11,19 @@ from __future__ import annotations
 
 import copy
 import inspect
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opi.forms.wizard.members import restore_hidden_members
 from opi.manager.project.errors import StepUpRequiredError
-from opi.manager.project.weighing import required_actions
+from opi.manager.project.weighing import Weighed, required_actions
 from opi.services.approvals import ensure_approval_requests
 from opi.services.project_environment import environment_markings, log_production_downgrades
-from opi.services.project_store import get_project_store
+from opi.services.project_lists import entries_by_name
+from opi.services.project_store import ConflictError, get_project_store
 from opi.services.project_utils import deployments_touched
 from opi.services.services import ServiceAdapter
 from opi.services.step_up import log_step_up_refusal, save_requires_step_up
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
     from opi.core.actor import Actor
     from opi.manager.project.edit_authority import EditAuthority
     from opi.manager.project_manager import ProjectManager
+
+logger = logging.getLogger(__name__)
 
 #: An entrance's merge, run on the project as it stands in git at save time. Sync or async,
 #: so a merge that awaits its hooks and one that does not both fit.
@@ -66,6 +70,21 @@ class ProjectChange:
     apply: ApplyChange
     commit_message: CommitMessage
     guards: frozenset[EditGuard] = ALL_GUARDS
+    base_version: str | None = None
+    """The version the entrance opened the project at, if it kept one.
+
+    The merge then lands on that version instead of on a fresh read, so the store sees a
+    change that arrived in between as a concurrent write and merges it in rather than letting
+    this edit publish over it. None is the old behaviour: last read wins.
+    """
+    from_snapshot: bool = False
+    """Whether this change was built from a snapshot the entrance took when it opened.
+
+    Only such an entrance can roll back a change that landed since, so only there is a
+    missing ``base_version`` worth a warning. A member edit, a project edit and the release
+    route build their change inside ``apply`` and carry none. The approval route does carry
+    one, but keeps no version yet, so it stays silent until it does.
+    """
 
     def message(self) -> str:
         """The commit message, asked after the merge ran."""
@@ -94,11 +113,12 @@ class ProjectUpdateResult:
 async def update_project(
     change: ProjectChange, authority: EditAuthority, project_manager: ProjectManager
 ) -> ProjectUpdateResult:
-    """Merge ``change`` into the project as git holds it now, and save the result.
+    """Merge ``change`` into the project and save the result.
 
-    The read is fresh on purpose: the merge has to land on the current state, and that same
-    read is the compare-and-swap base of the save, so a change that arrived in between is
-    merged by the store instead of overwritten.
+    The merge lands on the version the entrance opened (``base_version``), or on a fresh read
+    when it kept none. Either way that same version is the compare-and-swap base of the save,
+    so a change that arrived in between is merged by the store instead of overwritten. What
+    the caller needs for it is weighed on the current state as well, see :func:`_weigh`.
 
     An approver's verdict goes through :func:`record_approval_decision` instead; this write
     may not set an approval status.
@@ -109,7 +129,10 @@ async def update_project(
         HTTPException: raised by ``authority`` when the caller's roles fall short.
     """
     before, after = await _merge_and_weigh(change, authority, project_manager)
-    await project_manager.save_and_commit_project(after, change.message())
+    # Explicitly, because ``before`` is no longer what the manager read: with a base version
+    # it is that version, and only passing it makes the save a compare-and-swap against it.
+    base = before if change.base_version is not None else None
+    await project_manager.save_and_commit_project(after, change.message(), base=base)
     return _finish(change, authority, before, after)
 
 
@@ -147,8 +170,8 @@ async def _merge_and_weigh(
     change: ProjectChange, authority: EditAuthority, project_manager: ProjectManager
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """The read, the entrance's merge, the guards and the weighing. Returns (before, after)."""
-    stored = await project_manager.get_contents()
-    before = copy.deepcopy(stored)
+    before = await _read_base(change, project_manager)
+    stored = copy.deepcopy(before)
 
     applied = change.apply(stored)
     after = await applied if inspect.isawaitable(applied) else applied
@@ -162,11 +185,49 @@ async def _merge_and_weigh(
     # request is the platform's own bookkeeping and asks nothing of the caller. Recording it
     # first made a subdomain on request read as "a service was selected" (``service.add``),
     # which refused a pipeline token its own deployment's web address.
-    _weigh(change, authority, before, after)
+    _weigh(change, authority, _EditStates(before, after, await _read_current(change, project_manager)))
 
     if EditGuard.APPROVAL_REQUESTS in change.guards:
         ensure_approval_requests(after)
     return before, after
+
+
+async def _read_base(change: ProjectChange, project_manager: ProjectManager) -> dict[str, Any]:
+    """The version this change is applied to, and saved against.
+
+    Raises:
+        ConflictError: when the entrance's version is no longer readable. Fails closed: a
+            fresh read instead would silently revert whatever landed since.
+    """
+    if change.base_version is None:
+        if change.from_snapshot:
+            logger.warning(
+                "Edit of project %s was built from a snapshot but carries no base version, so a change "
+                "made since it started would be overwritten; this session was opened before the version "
+                "travelled along",
+                change.project_name,
+            )
+        return await project_manager.get_contents()
+
+    base = await get_project_store().read_version(change.base_version)
+    if base is None:
+        raise ConflictError(
+            "De versie waarmee je begon te bewerken is niet meer te vinden. Je wijziging is niet "
+            "opgeslagen. Herlaad de pagina en doe je wijziging opnieuw."
+        )
+    return base
+
+
+async def _read_current(change: ProjectChange, project_manager: ProjectManager) -> dict[str, Any] | None:
+    """The project as it stands NOW, when that can differ from the base this change landed on.
+
+    None for a change applied to a fresh read: base and current are the same state then, and
+    weighing twice would weigh the same thing twice. Read without recording a base, because
+    the save compares against the entrance's version and not against this one.
+    """
+    if change.base_version is None:
+        return None
+    return await project_manager.get_contents(record_base=False)
 
 
 def _finish(
@@ -186,25 +247,60 @@ def _finish(
     )
 
 
-def _weigh(change: ProjectChange, authority: EditAuthority, before: dict[str, Any], after: dict[str, Any]) -> None:
+class _EditStates(NamedTuple):
+    """The states a weighing compares: the base the edit landed on, the result it produces,
+    and the file as it stands now (None when the base was itself a fresh read)."""
+
+    before: dict[str, Any]
+    after: dict[str, Any]
+    current: dict[str, Any] | None
+
+
+def _weighing_states(
+    weighed: Weighed, after: dict[str, Any], current: dict[str, Any] | None
+) -> tuple[dict[str, Any], ...]:
+    """The states this action is weighed on: its own result, plus ``current`` when that state
+    holds the target the action is narrowed to.
+
+    A target ``current`` does not have weighs as the strictest in the project there
+    (:func:`~opi.services.project_roles.build_resource`), so weighing an ADDED deployment on
+    it would refuse it over a marking it does not carry.
+    """
+    if current is None:
+        return (after,)
+    for key, name in (("deployments", weighed.deployment), ("components", weighed.component)):
+        if name and name not in entries_by_name(current.get(key)):
+            return (after,)
+    return (after, current)
+
+
+def _weigh(change: ProjectChange, authority: EditAuthority, states: _EditStates) -> None:
     """Weigh everything the change asks of the caller, before anything is written.
 
     What it asks comes from the difference, not from what the entrance says it is doing:
     :func:`~opi.manager.project.weighing.required_actions` names the action of every area
     that moved. A refusal here leaves nothing behind.
+
+    An edit built on an older version is weighed on its own result AND on ``current``
+    (see :func:`_weighing_states`), and the strictest outcome wins. Another writer can have
+    put the target on production since the session opened, and the three-way merge keeps that
+    marking, so the result would otherwise land in production without a single gate having
+    seen it as such.
     """
+    before, after, current = states
     if EditGuard.WEIGHING in change.guards:
         for weighed in required_actions(before, after):
-            authority.require(
-                weighed.action,
-                deployment=weighed.deployment,
-                component=weighed.component,
-                project_data=after,
-            )
+            for project_data in _weighing_states(weighed, after, current):
+                authority.require(
+                    weighed.action,
+                    deployment=weighed.deployment,
+                    component=weighed.component,
+                    project_data=project_data,
+                )
 
     if EditGuard.STEP_UP not in change.guards:
         return
-    demand = save_requires_step_up(before, after)
+    demand = save_requires_step_up(before, after, current=current)
     if demand is None or authority.step_up_is_fresh():
         return
     raise StepUpRequiredError(

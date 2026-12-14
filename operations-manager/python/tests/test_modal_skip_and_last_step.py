@@ -107,6 +107,10 @@ class _Environment:
         project = _project()
         store = MagicMock()
         store.get.return_value = project
+        # The modal seeds its session from one read of the store: data plus the version it
+        # came from, and the save lands on that version (RC-614).
+        store.read_for_edit = AsyncMock(return_value=(copy.deepcopy(STORED), "a" * 40))
+        store.read_version = AsyncMock(return_value=copy.deepcopy(STORED))
 
         manager = MagicMock()
         manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(STORED))
@@ -130,6 +134,7 @@ class _Environment:
             patch("opi.http.auth.authz.get_project_store", return_value=store),
             patch("opi.http.auth.authz.get_user_service", return_value=users),
             patch.object(router_detail_edit, "get_project_store", return_value=store),
+            patch("opi.manager.project.update.get_project_store", return_value=store),
             patch("opi.manager.project_manager.ProjectManager", return_value=manager),
             patch("opi.http.task_helpers.get_task_service", return_value=task_service),
             patch.object(router_detail_edit, "_render_section_html", return_value=""),

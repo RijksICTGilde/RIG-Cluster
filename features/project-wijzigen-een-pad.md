@@ -320,8 +320,3 @@ Twee ratchets houden vast wat er bereikt is, en kunnen alleen krimpen:
   zijn eigen persoonlijke token uitgeeft en intrekt zonder dat te zijn. De route houdt dus
   zijn eigen `@action` en zijn altijd-step-up, en de drie regels die het verschil niet kan
   uitdrukken staan in `api_token_service`. Rechten op paden zouden dit oplossen.
-- **Een gelijktijdige wijziging in een hele lijst gaat in de bewerkwizard nog verloren**:
-  de bewerkflow verklaart `deployments`, `components`, `services` en `users` als hele
-  lijsten, en de sessie draagt de lijst zoals hij was toen de wizard openging. Dichtmaken
-  vraagt dat de opslag vergelijkt met de versie waaruit de SESSIE gezaaid is in plaats van
-  met een verse read. Vastgelegd in `tests/test_wizard_edit_write_paths.py`.
