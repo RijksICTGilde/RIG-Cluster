@@ -161,6 +161,16 @@ terechtkomen, de kustomizations volgend die ze opnemen, plus de standaard van `B
 en de zeven sjablonen. Een `latest`-tag of een verwijzing zonder tag is rood. De
 uitzonderingen staan in `UITZONDERINGEN`, met de reden per regel.
 
+### Een placeholder draagt `pin-required`
+
+Staat er in een base of overlay een image dat een andere overlay of component hoort te
+overschrijven, dan draagt die verwijzing de tag `pin-required`. Die tag bestaat nergens, dus
+een pull valt meteen om (`ErrImagePull`, dan `ImagePullBackOff`). De render mag de
+placeholder nooit bevatten: de overlay of component heeft hem altijd overschreven.
+`tests/test_image_layer_guard.py` weigert elke `:latest` in een image-veld onder
+`bootstrap/rig-system`. Een render-test op de operations-manager-overlays eist dat het
+gerenderde image een digest draagt.
+
 ## Wat bewust niet is meegenomen
 
 - **De sandbox.** Die pusht naar de registry naast het cluster met de commit als tag

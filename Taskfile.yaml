@@ -5026,7 +5026,7 @@ tasks:
 
         # CMP sidecar in ArgoCD deployment: use local image + Never
         ARGO_DEPLOY="bootstrap/rig-system/kustomize/overlays/sandboxed-local/argocd-deployment.yaml"
-        sed -i.bak 's|image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:latest|image: rig-cmp-argo-kustomize-sops:latest|' "$ARGO_DEPLOY"
+        sed -i.bak 's|image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:pin-required|image: rig-cmp-argo-kustomize-sops:latest|' "$ARGO_DEPLOY"
         sed -i.bak 's|imagePullPolicy: Always|imagePullPolicy: Never|' "$ARGO_DEPLOY"
 
         # CMP sidecar kustomize patch: Always -> Never

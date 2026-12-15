@@ -63,10 +63,6 @@ BACKUP_SJABLONEN = (
 #: een regel hier niet te staan.
 UITZONDERINGEN = {
     (
-        "bootstrap/rig-system/kustomize/operations-manager/base/deployment.yaml",
-        "operations-manager:latest",
-    ): "de odcn-patch overschrijft dit image; de basis draagt de sandboxverwijzing",
-    (
         "bootstrap/rig-system/kustomize/overlays/odcn-production/argocd-deployment.yaml",
         "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/argocd-rig",
     ): "de ArgoCD-CR draagt de versie in spec.version en niet in de image-verwijzing",
@@ -558,10 +554,13 @@ ZWEVENDE_NAMEN_TOEGESTAAN: dict[str, str] = {
 # Op naam en tag, voor een verwijzing die geen volledige versie KAN dragen. Een image dat
 # alleen nog niet gepind is hoort hier niet: dat is een gat met een reden ervoor.
 ZWEVEND_TOEGESTAAN: dict[str, str] = {
-    # Eigen images en lokale namen: dat gaat over `latest` op een eigen pad, en dat is RC-348.
-    "operations-manager:latest": "eigen image, de overlay zet de tag (RC-348)",
-    "rig-cmp-argo-kustomize-sops:latest": "eigen image (RC-348)",
-    "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:latest": "eigen image (RC-348)",
+    "operations-manager:pin-required": "placeholder, the overlay overrides it; a pull failure means a missing pin",
+    "rig-cmp-argo-kustomize-sops:pin-required": (
+        "placeholder, the component overrides it; a pull failure means a missing pin"
+    ),
+    "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:pin-required": (
+        "placeholder, the component overrides it; a pull failure means a missing pin"
+    ),
     "ghcr.io/minbzk/base-images/minio:RELEASE.2025-07-23T15-54-02Z": (
         "eigen spiegel van de MinIO-release; RELEASE.<datum> is daar de volledige versie"
     ),
@@ -729,6 +728,23 @@ class TestManifestImages:
         zonder = [paar for paar, reden in UITZONDERINGEN.items() if not reden.strip()]
         assert zonder == []
 
+    def test_no_bootstrap_image_field_ends_in_latest(self) -> None:
+        """No `:latest` under `bootstrap/rig-system`; the CRDs under `bootstrap/crd` are upstream text."""
+        files = [
+            path
+            for path in _gevolgde_bestanden()
+            if path.suffix in (".yaml", ".yml") and path.is_relative_to(REPO_ROOT / "bootstrap/rig-system")
+        ]
+        assert files, "no tracked YAML under bootstrap/rig-system found"
+
+        offenders = [
+            (_pad(path), reference)
+            for path in files
+            for reference in YAML_VERWIJZING.findall(path.read_text())
+            if reference.endswith(":latest")
+        ]
+        assert offenders == []
+
     @pytest.mark.parametrize("sjabloon", BACKUP_SJABLONEN)
     def test_een_backupsjabloon_haalt_zijn_image_uit_de_setting(self, sjabloon: str) -> None:
         """Hard in het sjabloon kan geen cluster hem anders zetten, en de sandbox moet dat."""
@@ -817,6 +833,62 @@ class TestOdcnComponentImages:
 
         fout = [image for image in images if not image.startswith(RCR) or "@sha256:" not in image]
         assert fout == []
+
+
+#: The two OPI overlays: the base carries `pin-required` and each overlay patch must override it.
+OPERATIONS_MANAGER_OVERLAYS = (
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production",
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-staging",
+)
+
+KUSTOMIZE_ROOT = REPO_ROOT / "bootstrap/rig-system/kustomize"
+
+
+def _render_without_sops(overlay: str, tree: Path) -> str:
+    """Render an OPI overlay from a copy with its SOPS generator removed; CI has no key."""
+    kustomization = tree / Path(overlay).relative_to("bootstrap/rig-system/kustomize") / "kustomization.yaml"
+    document = yaml.safe_load(kustomization.read_text())
+    document.pop("generators", None)
+    kustomization.write_text(yaml.safe_dump(document))
+    proc = subprocess.run(
+        ["kustomize", "build", "--load-restrictor", "LoadRestrictionsNone", str(kustomization.parent)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+@pytest.fixture(scope="module")
+def rendered_operations_manager_overlays(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """The rendered output of each OPI overlay."""
+    if shutil.which("kustomize") is None:
+        pytest.skip("kustomize ontbreekt")
+    tree = tmp_path_factory.mktemp("om-render") / "kustomize"
+    shutil.copytree(KUSTOMIZE_ROOT, tree)
+    return {overlay: _render_without_sops(overlay, tree) for overlay in OPERATIONS_MANAGER_OVERLAYS}
+
+
+@pytest.mark.parametrize("overlay", OPERATIONS_MANAGER_OVERLAYS)
+class TestRenderedOperationsManagerImages:
+    """The OPI overlays override the base `pin-required`."""
+
+    def test_rendered_operations_manager_overlays_carry_no_placeholder(
+        self, overlay: str, rendered_operations_manager_overlays: dict[str, str]
+    ) -> None:
+        rendered = rendered_operations_manager_overlays[overlay]
+        assert "pin-required" not in rendered
+
+        images = [
+            container["image"]
+            for document in yaml.safe_load_all(rendered)
+            if document
+            for spec in _podspecs(document)
+            for container in (spec.get("containers") or []) + (spec.get("initContainers") or [])
+        ]
+        assert images, f"{overlay} rendered no workload image; does the test still follow the overlay?"
+        assert [image for image in images if "@sha256:" not in image] == []
 
 
 #: Where an image reference may appear in the application code: only in the images.yaml of
