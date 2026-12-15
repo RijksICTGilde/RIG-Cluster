@@ -104,10 +104,10 @@ def test_a_path_without_invite_is_unchanged() -> None:
     app = _build_app()
     client, exporter = _instrumented_client(app)
 
-    client.get("/plain/waarde")
+    client.get("/plain/value")
 
     span = _server_span(exporter, "/plain/{value}")
-    assert span.attributes["http.target"] == "/plain/waarde"
+    assert span.attributes["http.target"] == "/plain/value"
 
 
 class _FakeSpan:

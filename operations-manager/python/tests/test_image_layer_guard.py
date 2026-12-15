@@ -864,7 +864,7 @@ def _render_without_sops(overlay: str, tree: Path) -> str:
 def rendered_operations_manager_overlays(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     """The rendered output of each OPI overlay."""
     if shutil.which("kustomize") is None:
-        pytest.skip("kustomize ontbreekt")
+        pytest.skip("kustomize not installed")
     tree = tmp_path_factory.mktemp("om-render") / "kustomize"
     shutil.copytree(KUSTOMIZE_ROOT, tree)
     return {overlay: _render_without_sops(overlay, tree) for overlay in OPERATIONS_MANAGER_OVERLAYS}

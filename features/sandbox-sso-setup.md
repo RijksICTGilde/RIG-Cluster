@@ -75,19 +75,14 @@ If you choose `y`, you will be asked for the client secret. This is stored in `.
 
 ### Adding SSO After Setup
 
-If you skipped SSO during initial setup, you can add it later. The encrypted secret that
-setup created already contains `KEYCLOAK_MASTER_OIDC_CLIENT_SECRET`, with an empty value, and
-`task sandbox:generate-env-secrets` never changes an existing value. Adding SSO therefore
-means writing the secret from scratch, so remove the saved answer and the encrypted secret
-first:
+If you skipped SSO during initial setup, you can add it later. The encrypted secret that setup created already contains `KEYCLOAK_MASTER_OIDC_CLIENT_SECRET`, with an empty value, and `task sandbox:generate-env-secrets` never changes an existing value. Adding SSO therefore means writing the secret from scratch, so remove the saved answer and the encrypted secret first:
 
 ```bash
 rm -f .sandbox-sso
 rm bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/operations-manager-env-secrets.yaml
 ```
 
-1. Run the interactive SSO configuration. It stores the secret and regenerates the
-   encrypted Kubernetes Secret:
+1. Run the interactive SSO configuration. It stores the secret and regenerates the encrypted Kubernetes Secret:
    ```bash
    task sandbox:configure-sso
    ```
@@ -97,9 +92,7 @@ rm bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/op
    task sandbox:update-operations-manager
    ```
 
-`task sandbox:sync` does not do this: the OPI overlay hangs in no ArgoCD Application, and
-sync only pushes `infrastructure/`, so it would leave the new secret on disk and keep OPI on
-the old value.
+`task sandbox:sync` does not do this: the OPI overlay hangs in no ArgoCD Application, and sync only pushes `infrastructure/`, so it would leave the new secret on disk and keep OPI on the old value.
 
 ### Manual Configuration
 
