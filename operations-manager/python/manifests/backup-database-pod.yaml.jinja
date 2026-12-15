@@ -84,12 +84,29 @@ spec:
           # name afterwards out of project/deployment/generation is a reconstruction, and
           # it was measured wrong (RC-121): the generation in the project file lagged
           # behind the database the backup actually read. This tag is the dump itself.
-          echo "Starting database dump and backup..."
-          PGPASSWORD="${DB_PASSWORD}" pg_dump \
+
+          # The dump goes to a file first. In a pipe the pod would exit with kopia's
+          # status, so a failing pg_dump became a snapshot of nothing that reported success.
+          echo "Starting database dump..."
+          DUMP_PATH="/tmp/database-${REFERENCE_NAME}.dump"
+          if ! PGPASSWORD="${DB_PASSWORD}" pg_dump \
             -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" \
             --format=custom \
             --verbose \
-            | kopia snapshot create --stdin-file="database-${REFERENCE_NAME}.dump" - \
+            --file="${DUMP_PATH}"; then
+            echo "ERROR: pg_dump failed for ${DB_NAME}; no snapshot was created"
+            exit {{ dump_failed_exit_code | int }}
+          fi
+
+          if [ ! -s "${DUMP_PATH}" ]; then
+            echo "ERROR: pg_dump produced an empty dump for ${DB_NAME}; no snapshot was created"
+            exit {{ dump_failed_exit_code | int }}
+          fi
+
+          echo "Dump written: $(wc -c < "${DUMP_PATH}") bytes"
+
+          echo "Creating snapshot of the dump..."
+          kopia snapshot create --stdin-file="database-${REFERENCE_NAME}.dump" - \
               --description="PostgreSQL backup: ${REFERENCE_NAME}" \
               --tags="resource_type:database" \
               --tags="cluster:{{ cluster }}" \
@@ -104,7 +121,8 @@ spec:
               --tags="generation:{{ generation | default('0') }}" \
               --tags="timestamp:{{ timestamp }}" \
               --tags="backup_run:{{ backup_run_id }}" \
-              --tags="trigger:{{ trigger | default('scheduled') }}"
+              --tags="trigger:{{ trigger | default('scheduled') }}" \
+              < "${DUMP_PATH}"
 
           echo "Snapshot created successfully"
 
@@ -181,10 +199,21 @@ spec:
           value: "/tmp/kopia-cache"
         - name: KOPIA_LOG_DIR
           value: "/tmp/kopia-logs"
+      volumeMounts:
+        # /tmp holds the dump plus the Kopia cache: without a bounded volume a dump
+        # larger than the node's free space fills it and kubelet evicts the neighbours.
+        - name: staging
+          mountPath: /tmp
       resources:
         requests:
           memory: "256Mi"
           cpu: "100m"
+          ephemeral-storage: "1Gi"
         limits:
           memory: "2Gi"
           cpu: "1000m"
+          ephemeral-storage: {{ staging_size_limit | default('5Gi') | yaml_scalar }}
+  volumes:
+    - name: staging
+      emptyDir:
+        sizeLimit: {{ staging_size_limit | default('5Gi') | yaml_scalar }}

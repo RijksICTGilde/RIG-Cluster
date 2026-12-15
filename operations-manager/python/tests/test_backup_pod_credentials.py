@@ -19,6 +19,8 @@ import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 from opi.core.backup_constants import (
+    BACKUP_DUMP_FAILED_ERROR,
+    BACKUP_DUMP_FAILED_EXIT_CODE,
     BACKUP_REPOSITORY_UNUSABLE_ERROR,
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
@@ -84,6 +86,7 @@ _RENDER_CTX: dict[str, Any] = {
     "service_account_name": "wies-sa",
     "credentials_secret": "test-pod-credentials",
     "repository_unusable_exit_code": BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
+    "dump_failed_exit_code": BACKUP_DUMP_FAILED_EXIT_CODE,
     "target_unusable_exit_code": RESTORE_TARGET_UNUSABLE_EXIT_CODE,
     "timestamp": "20260520-073000",
     "backup_run_id": "20260520073000",
@@ -347,6 +350,16 @@ class TestDeExitcodeWordtEenTaakfout:
         error = await manager._backup_pod_failure_error("rig-amt", "pod", "pg_dump: connection refused")
 
         assert "pg_dump: connection refused" in error
+
+    @pytest.mark.asyncio
+    async def test_a_failed_dump_is_named_instead_of_the_log_tail(self) -> None:
+        manager = _manager(PVCBackupManager)
+        manager._pod_exit_code = AsyncMock(return_value=BACKUP_DUMP_FAILED_EXIT_CODE)  # type: ignore[method-assign]
+
+        error = await manager._backup_pod_failure_error("rig-amt", "pod", "pg_dump: could not read source")
+
+        assert error.startswith(BACKUP_DUMP_FAILED_ERROR)
+        assert "pg_dump: could not read source" in error
 
 
 class TestMcHostUrl:

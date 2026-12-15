@@ -49,8 +49,8 @@ The backup system provides:
 │                                                                     │
 │  DatabaseBackupManager (for PostgreSQL):                            │
 │    1. Derive encryption key from namespace's SOPS age key           │
-│    2. Spawn backup pod that runs pg_dump | kopia snapshot --stdin   │
-│    3. Database dump streamed directly to Kopia (encrypted)          │
+│    2. Spawn backup pod that runs pg_dump, then kopia snapshot       │
+│    3. Dump to file first; an empty or failed dump aborts the backup │
 │    4. Cleanup backup pod                                            │
 │                                                                     │
 │  BucketBackupManager (for MinIO buckets):                           │
@@ -882,7 +882,14 @@ with `resource_types` including `database` (the default), OPI:
 
 1. Looks up the deployment's database credentials from its Kubernetes secret.
 2. Spawns a backup pod in the project namespace.
-3. Pipes `pg_dump --format=custom` directly into `kopia snapshot create --stdin-file`.
+3. Runs `pg_dump --format=custom --file=/tmp/database-<reference>.dump`, checks its exit
+   status and that the file is not empty, and only then feeds it to
+   `kopia snapshot create --stdin-file`. A failed or empty dump exits with
+   `BACKUP_DUMP_FAILED_EXIT_CODE` (22) and creates no snapshot: in a pipe the pod took
+   kopia's exit status, so a failing `pg_dump` produced an unreadable snapshot that
+   reported success (RC-619). The dump lands on an emptyDir mounted at `/tmp` with a
+   `sizeLimit` of 5Gi (override `staging_size_limit`), so a dump that outgrows it fails
+   this one backup instead of filling the node's disk.
 4. Tags the snapshot with `resource_type:database`, `database:<reference>`,
    `project`, `deployment`, `generation`, `backup_run`, `trigger`, etc.
 5. Cleans up the pod.

@@ -309,6 +309,7 @@ BACKUP_CTX: dict = {
     "backup_prefix": "local/rig-wies",
     "credentials_secret": "wies-production-backup-credentials",
     "repository_unusable_exit_code": 21,
+    "dump_failed_exit_code": 22,
     "target_unusable_exit_code": 22,
     "kopia_hostname": "wies-production-pvc-data",
     "kopia_source": "opi-backup@wies-production-pvc-data",
