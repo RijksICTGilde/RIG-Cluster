@@ -800,8 +800,8 @@ def create_app() -> FastAPI:
     # scope["client"] with a value from X-Forwarded-For, after which the peer address can no
     # longer be read. See opi/utils/client_ip.py.
     app.add_middleware(PeerAddressMiddleware)
-    # Outside session, CSRF and authorization: an oversized attachment upload is refused
-    # before the multipart parser receives its body.
+    # Outside session, CSRF and authorization: an oversized body is refused before the
+    # form parser or the CSRF middleware reads it.
     app.add_middleware(BodyLimitMiddleware, image_push_endpoint=push_image)
 
     # Flow ID middleware - runs first (outermost) to tag all log lines for this request

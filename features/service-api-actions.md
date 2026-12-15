@@ -253,9 +253,10 @@ half request, and sends the 413 itself.
 How many uploads read at once is capped too, and the image push spills its tarball to disk
 rather than holding it: see `features/uploads-plafond-en-slot.md`.
 
-It is not app-wide: the bound is per route, and the image upload gets its own, much
-higher one (`IMAGE_UPLOAD_MAX_SIZE_MB`) because a tarball has no business being measured
-against an attachment.
+The upload bound is per route, and the image upload gets its own, much higher one
+(`IMAGE_UPLOAD_MAX_SIZE_MB`) because a tarball has no business being measured against an
+attachment. A form body on a path without its own upload bound does have an app-wide
+ceiling of 1 MB; see `features/uploads-plafond-en-slot.md`.
 
 ## Adding an action to another service
 
