@@ -236,6 +236,7 @@ class TestReadAndDelete:
 
     async def test_connection_works(self, connector: KeycloakConnector) -> None:
         assert await connector.connection_works() is True
+        assert await connector.assert_connection_works() is None
 
     async def test_delete_realm_removes_it(self, connector: KeycloakConnector, api: AdminApi, made_realm: str) -> None:
         assert await connector.delete_realm(made_realm) is True

@@ -82,18 +82,32 @@ def _run_alembic_migrations() -> None:
     command.upgrade(alembic_cfg, "head")
 
 
-#: What a Keycloak that is not up yet answers with. The ordinary "not ready" is NOT in it:
-#: ``connection_works`` swallows a KeycloakError into a False and the probe below then
-#: raises RuntimeError, which is therefore not retried. Measured and left as it was in
-#: tests/test_keycloak_retry_characterisation.py.
-_KEYCLOAK_UNAVAILABLE_ERRORS = (
-    httpx.ConnectError,
-    httpx.TimeoutException,
-    httpx.RemoteProtocolError,
-    httpx.HTTPStatusError,
-    KeycloakError,
-    OSError,
-)
+class KeycloakNotReadyError(RuntimeError):
+    """Keycloak did not answer yet: it may still be starting."""
+
+
+#: HTTP statuses under 500 that can clear up by themselves. Everything else, a 401 or 403
+#: above all, is permanent: wrong credentials do not get better by waiting.
+_KEYCLOAK_TEMPORARY_STATUS_CODES = frozenset({408, 429})
+
+
+def _keycloak_status_may_clear(status_code: int) -> bool:
+    """Whether an HTTP status can clear up by itself, so waiting may help."""
+    return status_code >= 500 or status_code in _KEYCLOAK_TEMPORARY_STATUS_CODES
+
+
+def _keycloak_may_still_start(error: BaseException) -> bool:
+    """Whether a Keycloak answering like this may still be starting up."""
+    if isinstance(error, KeycloakNotReadyError | httpx.ConnectError | httpx.TimeoutException):
+        return True
+    if isinstance(error, httpx.RemoteProtocolError | OSError):
+        return True
+    if isinstance(error, httpx.HTTPStatusError):
+        return _keycloak_status_may_clear(error.response.status_code)
+    if isinstance(error, KeycloakError):
+        return error.response_code is None or _keycloak_status_may_clear(error.response_code)
+    return False
+
 
 #: Six minutes, enough for a Keycloak that is still starting on a fresh cluster.
 _KEYCLOAK_WAIT_BUDGET_SECONDS = 360.0
@@ -104,30 +118,37 @@ async def _keycloak_answers() -> None:
     logger.info("Checking Keycloak availability...")
 
     # Prefer OPI's service account; on a fresh cluster that client does not exist yet (it
-    # is created later in setup_keycloak), so fall back to the admin password.
+    # is created later in setup_keycloak), so fall back to the admin password. A failure
+    # here is never final: the fallback below decides whether Keycloak is ready.
     keycloak = await create_keycloak_connector()
     if await keycloak.connection_works():
         logger.info("Keycloak is available and responding")
         return
 
     admin = await create_keycloak_connector(use_client_credentials=False)
-    if await admin.connection_works():
-        logger.info("Keycloak is available and responding (admin-password fallback)")
-        return
-
-    raise RuntimeError("Keycloak did not respond via client-credentials or admin password")
+    try:
+        await admin.assert_connection_works()
+    except KeycloakError as error:
+        # A status that cannot clear up (a refused 401 or 403 above all) is a real failure;
+        # the wait must not retry it. Anything else means Keycloak is not ready yet.
+        if error.response_code is not None and not _keycloak_status_may_clear(error.response_code):
+            raise
+        raise KeycloakNotReadyError("Keycloak is not answering yet") from error
+    logger.info("Keycloak is available and responding (admin-password fallback)")
 
 
 async def wait_for_keycloak_availability() -> bool:
     """Waits for a Keycloak that is not ready yet during application startup.
 
-    Raises when it is still not available after the budget is spent.
+    A Keycloak that is still starting, or that answers with a transport error or a 5xx, is
+    retried within the budget. Wrong credentials (401, 403) fail at once. Raises when it is
+    still not available after the budget is spent.
     """
     await retry_on_connect_error(
         _keycloak_answers,
         _KEYCLOAK_WAIT_BUDGET_SECONDS,
         "Keycloak availability",
-        retry_on=_KEYCLOAK_UNAVAILABLE_ERRORS,
+        retry_on=_keycloak_may_still_start,
     )
     return True
 
