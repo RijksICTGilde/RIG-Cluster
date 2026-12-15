@@ -91,7 +91,7 @@ def _run_backup_script(tmp_path: Path, pg_dump_body: str) -> tuple[int, str, Pat
         bin_dir,
         "kopia",
         f'echo "$@" >> {kopia_log}\n'
-        f'if [ "$1 $2" = "snapshot create" ]; then echo "stdin-bytes:$(wc -c)" >> {kopia_log}; fi\n'
+        f'if [ "$1 $2" = "snapshot create" ]; then echo "stdin-bytes:$(($(wc -c)))" >> {kopia_log}; fi\n'
         "exit 0",
     )
 
