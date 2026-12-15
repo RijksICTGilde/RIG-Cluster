@@ -5217,17 +5217,17 @@ tasks:
           exit 1
         fi
 
-        SECRET_FILE="{{.OUTPUT_DIR}}/{{.SECRET_NAME}}.yaml"
-        if [ -f "$SECRET_FILE" ]; then
-          echo "SOPS-encrypted env secrets already exist: $SECRET_FILE"
-          echo "To regenerate, delete the file first"
-          exit 0
-        fi
-
         echo "Generating SOPS-encrypted env secrets for sandbox..."
         mkdir -p "{{.OUTPUT_DIR}}"
 
-        cat > "$SECRET_FILE" << 'EOF'
+        SECRET_FILE="{{.OUTPUT_DIR}}/{{.SECRET_NAME}}.yaml"
+
+        # SOPS gives different ciphertext on every run, so an unchanged secret must not be rewritten.
+        WORK_DIR="$(mktemp -d)"
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        NEW_FILE="$WORK_DIR/secret.yaml"
+
+        cat > "$NEW_FILE" << 'EOF'
         apiVersion: v1
         kind: Secret
         metadata:
@@ -5251,7 +5251,7 @@ tasks:
           grep -v '^[[:space:]]*#' "{{.ENV_FILE}}" | grep -v '^[[:space:]]*$' | while IFS='=' read -r key value; do
             value=$(echo "$value" | sed 's/^["'\'']//' | sed 's/["'\'']$//')
             # Replace the empty value in the template with the actual value
-            sed "s|$key: \"\"|$key: \"$value\"|" "$SECRET_FILE" > "$SECRET_FILE.tmp" && mv "$SECRET_FILE.tmp" "$SECRET_FILE"
+            sed "s|$key: \"\"|$key: \"$value\"|" "$NEW_FILE" > "$NEW_FILE.tmp" && mv "$NEW_FILE.tmp" "$NEW_FILE"
             echo "  Set: $key"
           done
         else
@@ -5259,7 +5259,37 @@ tasks:
         fi
 
         AGE_PUBLIC_KEY="$(sed -n '2p' security/sandbox-key.txt | sed 's/# public key: //')"
-        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$SECRET_FILE"
+
+        if [ -f "$SECRET_FILE" ]; then
+          if ! SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" sops --decrypt "$SECRET_FILE" > "$WORK_DIR/old.yaml"; then
+            echo "Cannot decrypt $SECRET_FILE with security/sandbox-key.txt; leaving it unchanged."
+            exit 1
+          fi
+
+          # Compare key names only, never the values. comm needs the same byte ordering.
+          export LC_ALL=C
+          yq '(.stringData // {}) | keys | .[]' "$WORK_DIR/old.yaml" | sort > "$WORK_DIR/old.keys"
+          yq '(.stringData // {}) | keys | .[]' "$NEW_FILE" | sort > "$WORK_DIR/new.keys"
+          comm -13 "$WORK_DIR/old.keys" "$WORK_DIR/new.keys" > "$WORK_DIR/added.keys"
+
+          if [ ! -s "$WORK_DIR/added.keys" ]; then
+            echo "env-secret is up to date: $SECRET_FILE"
+            exit 0
+          fi
+
+          while IFS= read -r key; do
+            echo "Added: $key"
+          done < "$WORK_DIR/added.keys"
+
+          # Existing values win and keys the user added stay; the template only fills gaps.
+          yq 'del(.sops)' "$WORK_DIR/old.yaml" > "$WORK_DIR/old-without-sops.yaml"
+          yq eval-all 'select(fileIndex==0) * select(fileIndex==1)' "$NEW_FILE" "$WORK_DIR/old-without-sops.yaml" > "$WORK_DIR/merged.yaml"
+          mv "$WORK_DIR/merged.yaml" "$NEW_FILE"
+        fi
+
+        echo "Encrypting secret with SOPS..."
+        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$NEW_FILE"
+        mv "$NEW_FILE" "$SECRET_FILE"
         echo "SOPS-encrypted secret generated: $SECRET_FILE"
     silent: true
 

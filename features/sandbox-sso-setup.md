@@ -75,27 +75,31 @@ If you choose `y`, you will be asked for the client secret. This is stored in `.
 
 ### Adding SSO After Setup
 
-If you skipped SSO during initial setup, you can add it later:
+If you skipped SSO during initial setup, you can add it later. The encrypted secret that
+setup created already contains `KEYCLOAK_MASTER_OIDC_CLIENT_SECRET`, with an empty value, and
+`task sandbox:generate-env-secrets` never changes an existing value. Adding SSO therefore
+means writing the secret from scratch, so remove the saved answer and the encrypted secret
+first:
 
-1. Run the interactive SSO configuration:
+```bash
+rm -f .sandbox-sso
+rm bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/operations-manager-env-secrets.yaml
+```
+
+1. Run the interactive SSO configuration. It stores the secret and regenerates the
+   encrypted Kubernetes Secret:
    ```bash
    task sandbox:configure-sso
    ```
 
-2. Encrypt the secret and create the Kubernetes Secret:
+2. Apply the secret to the cluster and restart the Operations Manager:
    ```bash
-   task sandbox:generate-env-secrets
+   task sandbox:update-operations-manager
    ```
 
-3. Apply the updated secret to the cluster:
-   ```bash
-   task sandbox:sync
-   ```
-
-4. Restart the Operations Manager to pick up the new secret:
-   ```bash
-   kubectl rollout restart deployment/operations-manager -n rig-system
-   ```
+`task sandbox:sync` does not do this: the OPI overlay hangs in no ArgoCD Application, and
+sync only pushes `infrastructure/`, so it would leave the new secret on disk and keep OPI on
+the old value.
 
 ### Manual Configuration
 
@@ -108,7 +112,7 @@ KEYCLOAK_MASTER_OIDC_CLIENT_SECRET=<your-client-secret-here>
 EOF
 ```
 
-Then run `task sandbox:generate-env-secrets` to encrypt it.
+Then run `task sandbox:generate-env-secrets` to encrypt it, and `task sandbox:update-operations-manager` to apply it. On an existing sandbox the encrypted secret already holds `KEYCLOAK_MASTER_OIDC_CLIENT_SECRET` with an empty value, and an existing value is never overwritten, so remove `operations-manager-env-secrets.yaml` first (its path is in the Files table below) to have the secret written from scratch.
 
 ## How the Secret Flow Works
 
@@ -116,17 +120,17 @@ Then run `task sandbox:generate-env-secrets` to encrypt it.
 .env.sandboxed-local.secrets     (gitignored plaintext file)
   → task sandbox:generate-env-secrets
     → SOPS-encrypted K8s Secret   (operations-manager-env-secrets.yaml)
-      → Synced to in-cluster Forgejo
-        → ArgoCD deploys to cluster
+      → kustomize build, ksops decrypts it
+        → kubectl apply of the OPI overlay
+          (bootstrap-argo-system during setup, task sandbox:update-operations-manager later)
           → OPI reads KEYCLOAK_MASTER_OIDC_CLIENT_SECRET env var
 ```
 
 1. The plaintext secret lives in `operations-manager/python/.env.sandboxed-local.secrets` (gitignored)
-2. `task sandbox:generate-env-secrets` reads this file and creates a SOPS-encrypted Kubernetes Secret at `bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/operations-manager-env-secrets.yaml`
+2. `task sandbox:generate-env-secrets` reads this file and creates a SOPS-encrypted Kubernetes Secret at `bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/operations-manager-env-secrets.yaml`. If the secret already exists, the task adds only the keys that are missing and leaves every existing value untouched. When no key is missing the file is not rewritten at all, because SOPS gives different ciphertext on every run.
 3. The encryption uses the sandbox AGE key (`security/sandbox-key.txt`)
-4. This encrypted secret is synced to the in-cluster Forgejo and deployed by ArgoCD
-5. ArgoCD's CMP plugin decrypts the SOPS secret during deployment
-6. The Operations Manager reads the secret as an environment variable
+4. The encrypted secret is applied with `kubectl apply`: `bootstrap-argo-system` does it during setup and `task sandbox:update-operations-manager` afterwards. The `ksops` plugin decrypts it during the kustomize build. The OPI overlay hangs in no ArgoCD Application, so `task sandbox:sync`, which only pushes `infrastructure/`, does not deploy it.
+5. The Operations Manager reads the secret as an environment variable
 
 ## Configuration Reference
 
@@ -153,7 +157,7 @@ Then run `task sandbox:generate-env-secrets` to encrypt it.
 | Task | Description |
 |------|-------------|
 | `sandbox:configure-sso` | Interactive prompt to configure SSO client secret |
-| `sandbox:generate-env-secrets` | Encrypt `.env.sandboxed-local.secrets` into SOPS-encrypted K8s Secret |
+| `sandbox:generate-env-secrets` | Encrypt `.env.sandboxed-local.secrets` into a SOPS-encrypted K8s Secret; adds missing keys to an existing secret and never changes a value |
 
 ## Troubleshooting
 
@@ -163,7 +167,16 @@ Verify the sandbox Keycloak hostname is in the `development-clusters` client's r
 
 ### "Invalid client secret" errors
 
-The client secret may have been regenerated in the production Keycloak. Re-run `task sandbox:configure-sso` and `task sandbox:generate-env-secrets`.
+The client secret may have been regenerated in the production Keycloak. `task sandbox:generate-env-secrets` only adds missing keys and never changes an existing value, so a changed SSO secret does not reach an existing secret. Remove both the saved answer and the encrypted secret, then configure SSO again so the new secret is written from scratch:
+
+```bash
+rm -f .sandbox-sso
+rm bootstrap/rig-system/kustomize/operations-manager/overlays/sandboxed-local/operations-manager-env-secrets.yaml
+task sandbox:configure-sso
+task sandbox:update-operations-manager
+```
+
+The last step is needed because the OPI overlay hangs in no ArgoCD Application: `task sandbox:sync` only pushes `infrastructure/`, so it would leave the new secret on disk and keep OPI on the old value.
 
 ### SSO works but user attributes are missing
 
