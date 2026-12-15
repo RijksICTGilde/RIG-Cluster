@@ -4,22 +4,19 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from opi.core.cluster_config import DEFAULT_POSTGRES_VERSION
+from opi.core.platform_images import platform_image
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 from opi.utils.naming import CONTAINER_IMAGE_PATTERN
-
-#: The CNPG image per PostgreSQL major version. One template, so the version a project picks
-#: and the default of the ``image`` field below cannot name two different images.
-POSTGRES_IMAGE_TEMPLATE: Final = "ghcr.io/cloudnative-pg/postgresql:{version}"
 
 
 def postgres_image_for_version(version: str) -> str:
     """The CNPG image a dedicated cluster of this PostgreSQL major version runs."""
-    return POSTGRES_IMAGE_TEMPLATE.format(version=version)
+    return platform_image(f"postgres-{version}")
 
 
 def postgres_image_major(image: str) -> str | None:

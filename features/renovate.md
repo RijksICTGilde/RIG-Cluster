@@ -291,9 +291,6 @@ levert niets op.
   `images/zad-waker/` volgt Renovate wel, via `gomod` en `npm`.
 - **Lokale sandboxverwijzingen** (`localhost:5001/...`, `operations-manager:latest`): er
   is geen registry om een versie bij op te zoeken.
-- **De klant-major van postgresql** (`ghcr.io/cloudnative-pg/postgresql:17` in de
-  service-schema's van `postgresql_database` en `namespace_postgres`). Dat is een major die
-  de klant kiest en die met opzet binnen 17 meeloopt.
 - **De policy-fixtures in `.github/aanvalsproef/`** en de gevendorde fork
   `operations-manager/python/vendor/pyrage`.
 - **De Flux-HelmRelease `vault`** (`infrastructure/bootstrap/infrastructure/vault/controller`)
@@ -310,6 +307,12 @@ hebben nu een `# renovate:`-annotatie, die de generieke manager leest.
 RC-348 pinde `rig-cmp-argo-kustomize-sops` en `rig-backup`, RC-353 de images van derden.
 `TestVasteVersies` in `operations-manager/python/tests/test_image_layer_guard.py` houdt dit
 vast en noemt per uitzondering de reden.
+
+De kale major-tags van een eigen database (`postgres-17`, `postgres-18`) staan sinds RC-638
+in de `images.yaml` van het platform, zodat de scan ze ziet en Renovate ze leest. Renovate
+zet daar de update op uit (`matchCurrentValue` op een kale major, `enabled: false`): de
+major kiest de klant, en vastpinnen op een minor laat elke eigen database zonder eigen
+image herstarten. Dat is een apart besluit.
 
 ## Wat nog niet gedekt is
 

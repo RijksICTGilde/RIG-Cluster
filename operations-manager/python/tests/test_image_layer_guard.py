@@ -1040,6 +1040,26 @@ class TestPlatformImages:
             }
             assert found == expected, f"{path}: renovate-regex vs loader mismatch"
 
+    def test_the_bare_postgres_major_tags_get_no_renovate_update(self) -> None:
+        """A minor pin replaces every own database's pods without an explicit image, so the
+        bare-major entries are held until that is decided separately. Renovate is an external
+        tool, so the rule that switches updates off is read here instead of trusted."""
+        config = json.loads(RENOVATE_JSON.read_text(encoding="utf-8"))
+        rules = [
+            rule
+            for rule in config["packageRules"]
+            if "ghcr.io/cloudnative-pg/postgresql" in rule.get("matchPackageNames", [])
+            and rule.get("matchCurrentValue") == "/^\\d+$/"
+        ]
+        assert len(rules) == 1, f"expected exactly one bare-major CNPG rule, got {rules}"
+        assert rules[0].get("enabled") is False
+
+        bare_major = re.compile(rules[0]["matchCurrentValue"].strip("/"))
+        assert bare_major.fullmatch("17")
+        assert bare_major.fullmatch("18")
+        assert not bare_major.fullmatch("17.11")
+        assert not bare_major.fullmatch("18.6")
+
     def test_every_exception_still_exists(self) -> None:
         """Otherwise the list keeps reasons for lines that are gone."""
         found = set(_platform_image_literals())

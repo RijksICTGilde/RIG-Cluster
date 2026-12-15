@@ -8,3 +8,7 @@ rig-backup: ghcr.io/minbzk/base-images/rig-backup@sha256:83de51e121e4f022f26699e
 kopia: ghcr.io/minbzk/base-images/kopia:latest
 pgweb: sosedoff/pgweb:0.16.2
 dbgate: dbgate/dbgate:6.6.1
+# De CNPG-image per PostgreSQL-major voor een eigen database; de klant kiest de major.
+# Vastpinnen op een minor laat elke eigen database zonder eigen image herstarten en is een apart besluit, tot dan zet renovate.json de update uit.
+postgres-17: ghcr.io/cloudnative-pg/postgresql:17
+postgres-18: ghcr.io/cloudnative-pg/postgresql:18

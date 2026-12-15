@@ -18,6 +18,8 @@ TEST_IMAGES = {
     "rig-backup": f"ghcr.io/minbzk/base-images/rig-backup@sha256:{'1' * 64}",
     "pgweb": "sosedoff/pgweb:0.0.0-test",
     "dbgate": "dbgate/dbgate:0.0.0-test",
+    "postgres-17": "ghcr.io/cloudnative-pg/postgresql:17.0",
+    "postgres-18": "ghcr.io/cloudnative-pg/postgresql:18.0",
 }
 
 #: Which setting takes its default from which images.yaml entry (see opi/core/config.py).

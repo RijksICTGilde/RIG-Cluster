@@ -76,8 +76,10 @@ gelabelde podset, en de database weigert een rol die niet van het project zelf i
 ## Een eigen cluster (`scope: project`)
 
 Bij een eigen cluster bepaalt de versie het image van dat cluster:
-`ghcr.io/cloudnative-pg/postgresql:<versie>`. Een ontbrekende versie is ook daar 17, dus
-bestaande projecten blijven op hetzelfde image.
+`ghcr.io/cloudnative-pg/postgresql:<versie>`. De tag zelf staat sinds RC-638 in de
+platform-`images.yaml` (`postgres-17`, `postgres-18`), zodat de scan hem ziet; vastpinnen op
+een minor is een apart besluit. Een ontbrekende versie is ook daar 17, dus bestaande
+projecten blijven op dezelfde major, niet per se op dezelfde tag.
 
 De keuzelijst biedt er elke platformversie aan en niet alleen de versies uit
 `postgres_servers`: een eigen cluster heeft geen gedeelde server nodig en draait overal waar
@@ -111,18 +113,22 @@ vergelijken en blijft het image staan. Zie `features/postgresql-scope-and-schema
 
 1. Zet de CNPG-clusternaam in `SHARED_POSTGRES_CLUSTERS` in `opi/core/cluster_config.py`,
    en de versie erbij in de `PostgresVersion`-Literal ernaast.
-2. Zet de versie in `postgres_servers` van elk cluster dat haar krijgt. Clusters die
+2. Zet de CNPG-image voor die major als `postgres-<versie>` in
+   `opi/services/catalog/platform/images.yaml`, op dezelfde kale major-tag. Een eigen
+   cluster zonder eigen `image` leest zijn tag daar (`postgres_image_for_version`); zonder
+   de entry geeft die een `KeyError` en weigert `test_every_supported_version_has_an_entry`.
+3. Zet de versie in `postgres_servers` van elk cluster dat haar krijgt. Clusters die
    `postgres_servers_in()` gebruiken, krijgen haar daarmee meteen.
-3. Maak de infra-manifesten voor die CNPG-cluster, naar het voorbeeld van
+4. Maak de infra-manifesten voor die CNPG-cluster, naar het voorbeeld van
    `infrastructure/bootstrap/infrastructure/postgresql/database18/`, en hang ze in de
    `kustomization.yaml` van de clusters die haar krijgen.
-4. Voeg de OPI-egressregel toe in
+5. Voeg de OPI-egressregel toe in
    `bootstrap/rig-system/kustomize/operations-manager/overlays/<cluster>/network-policy.yaml`.
    Die laag rolt met `task deploy-operations-manager` uit, niet via ArgoCD.
-5. Noem de imagetag als uitzondering in `TestVasteVersies` (`tests/test_image_layer_guard.py`).
-6. Zet `postgresql-client-<versie>` in beide Dockerfiles als de nieuwe versie hoger is.
+6. Noem de imagetag als uitzondering in `TestVasteVersies` (`tests/test_image_layer_guard.py`).
+7. Zet `postgresql-client-<versie>` in beide Dockerfiles als de nieuwe versie hoger is.
    `pg_dump` weigert een server die nieuwer is, dus falen klonen en back-up zonder deze stap.
-7. Publiceer het backup-image met `task publish-backup-image` en zet de digest in
+8. Publiceer het backup-image met `task publish-backup-image` en zet de digest in
    `opi/services/catalog/platform/images.yaml` (`rig-backup`) en in
    `infrastructure/bootstrap/infrastructure/postgresql/database/base/platform-backup-cronjob.yaml`.
    De backup-pods gebruiken die digest; zonder deze stap faalt backup op de nieuwe server.

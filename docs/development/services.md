@@ -65,7 +65,8 @@ takes its default from it (`OPENBAO_IMAGE` and friends in `opi/core/config.py`).
 reference anywhere else is invisible to Renovate, and `TestPlatformImages` in
 `tests/test_image_layer_guard.py` refuses one. Images the platform deploys outside a
 service (the backup chain, the database console) sit in `catalog/platform/images.yaml`.
-See `features/renovate.md`.
+So do the CNPG images an own database cluster runs per major (`postgres-17`, `postgres-18`):
+`postgres_image_for_version` reads the tag from there. See `features/renovate.md`.
 
 Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the config shape of
 the two storage services, and `storage_service.py` for the hooks that carry their size rule:

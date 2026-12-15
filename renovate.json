@@ -148,6 +148,12 @@
       "groupName": "postgresql 18"
     },
     {
+      "description": "De kale major-tags (17, 18) in de images.yaml van het platform zijn de major die de klant kiest; de scan ziet ze. Een minor-pin herstart elke eigen database zonder eigen image en is een apart besluit, dus tot dan geen update-PR. De infra-pins (17.11, 18.6) hebben een minor in de tag en vallen hier niet onder",
+      "matchPackageNames": ["ghcr.io/cloudnative-pg/postgresql", "rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql"],
+      "matchCurrentValue": "/^\\d+$/",
+      "enabled": false
+    },
+    {
       "description": "Patch en minor per ecosysteem, zodat een rode update de andere niet blokkeert",
       "matchUpdateTypes": ["minor", "patch", "digest"],
       "matchManagers": ["pep621"],
