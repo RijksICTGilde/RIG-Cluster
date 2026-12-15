@@ -8,14 +8,41 @@ to a Jaeger instance.
 import logging
 from typing import TYPE_CHECKING
 
+from opentelemetry.semconv.attributes.url_attributes import URL_FULL, URL_PATH
+from opentelemetry.semconv.trace import SpanAttributes
+
 from opi.core.config import VERSION, settings
+from opi.core.logging_redact import redact_invite_key_in_path
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
+    from opentelemetry.trace import Span
 
 logger = logging.getLogger(__name__)
 
 _tracer_provider = None
+
+#: Span attributes that carry the request path or its full URL. The invite key sits in the
+#: path, so each of these is redacted before the span leaves the process.
+_PATH_SPAN_ATTRIBUTES = (
+    SpanAttributes.HTTP_TARGET,
+    SpanAttributes.HTTP_URL,
+    URL_PATH,
+    URL_FULL,
+)
+
+
+def _redact_invite_key_on_span(span: Span, _scope: dict[str, object]) -> None:
+    """Replace the invite key in a server span's path and URL attributes with its fingerprint."""
+    attributes = span.attributes
+    if not attributes:
+        return
+    for attribute in _PATH_SPAN_ATTRIBUTES:
+        value = attributes.get(attribute)
+        if isinstance(value, str):
+            redacted = redact_invite_key_in_path(value)
+            if redacted != value:
+                span.set_attribute(attribute, redacted)
 
 
 def setup_tracing(app: FastAPI) -> None:
@@ -56,7 +83,11 @@ def setup_tracing(app: FastAPI) -> None:
     trace.set_tracer_provider(_tracer_provider)
 
     # Instrument FastAPI (exclude health/metrics endpoints)
-    FastAPIInstrumentor.instrument_app(app, excluded_urls="health,healthz,readyz,metrics")
+    FastAPIInstrumentor.instrument_app(
+        app,
+        excluded_urls="health,healthz,readyz,metrics",
+        server_request_hook=_redact_invite_key_on_span,
+    )
 
     HTTPXClientInstrumentor().instrument()
     AioHttpClientInstrumentor().instrument()
