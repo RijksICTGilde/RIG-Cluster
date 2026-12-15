@@ -22,8 +22,8 @@ backslash, een dubbele quote, een regeleinde, een `---` en een astraal teken. Na
 `| tojson` schrijft een astraal teken als surrogaatpaar, waar SOPS op afbreekt. Daarom gaat
 ook de SSH-variant, die `tojson` gebruikte, nu door `yaml_scalar`.
 
-De sync-wave-annotatie blijft een string (`"0"`, `"1"`): kubernetes leest annotaties als
-strings.
+De sync-wave-annotatie blijft een string (`"-1"`, `"0"`, `"1"`): kubernetes leest annotaties
+als strings.
 
 Een repository zonder wachtwoord levert nu `password: ""` in plaats van een leeg veld dat
 YAML als `None` teruggeeft. `scripts/argo_rotation.py` rekende al op die vorm, en brengt zo'n

@@ -31,6 +31,9 @@ ArgoCD in een eigen namespace, dus de AppProjects van odcn-production, odcn-stag
 sandboxed-local staan naast elkaar en delen niets. Het vierde soort genereert OPI per
 project uit `operations-manager/python/manifests/argocd-appproject.yaml.jinja`.
 
+Het AppProject van een project staat op wave -1, vóór de projectapp op wave 0, zodat de
+controller het kent als de eerste sync van de projectapp loopt.
+
 ## Hoe je ermee werkt
 
 **Een nieuwe handgeschreven Application** krijgt een `spec.project` dat niet `default` is. Zet
