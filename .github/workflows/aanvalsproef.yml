@@ -89,7 +89,7 @@ env:
   #        ClusterRole hoort er dan uit. tests/test_aanvalsproef.py laat deze regel verlopen.
   # vervalt: 2027-04-01
   # renovate: datasource=github-releases depName=kyverno/kyverno extractVersion=^v(?<version>.+)$
-  KYVERNO_VERSION: 1.19.2
+  KYVERNO_VERSION: 1.20.0
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
