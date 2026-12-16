@@ -334,6 +334,9 @@ CLUSTER_CONFIG = {
         # forgotten here shows up as a block with too little in it, so the page states the
         # number of namespaces itself.
         "service_namespaces": ["rig-prd-operations", "rig-prd-backup", "rig-prd-ron"],
+        # ODCN bills this namespace (its collectors for all our tenants) on usage only, on top
+        # of the tenants. Only here: the usage page on production shows the whole invoice.
+        "billing_system_namespace": "rig-system",
         "mail_relay_port": 587,
         "mail_from_address": "noreply-rijksapp@rijksoverheid.nl",
         # Namespace of the CloudNativePG operator. ODCN installs it outside the CNPG
@@ -672,6 +675,14 @@ def get_service_namespaces(cluster_name: str) -> list[str]:
     return list(cluster_config.get("service_namespaces", []))
 
 
+def get_billing_system_namespace(cluster_name: str) -> str | None:
+    """The system tenant namespace the provider bills on usage, or None when there is none.
+
+    Raises ``ValueError`` when the cluster is not in the configuration.
+    """
+    return get_cluster_config(cluster_name).get("billing_system_namespace")
+
+
 def get_external_clone_allowed_private_networks(cluster_name: str) -> list[str]:
     """The private ranges an external clone of this cluster may connect to after all.
 
@@ -707,6 +718,7 @@ _PLATFORM_NAMESPACE_KEYS = (
     "backup_namespace",
     "mail_relay_namespace",
     "database_operator_namespace",
+    "billing_system_namespace",
 )
 
 
