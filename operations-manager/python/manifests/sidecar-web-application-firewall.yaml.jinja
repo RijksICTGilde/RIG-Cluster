@@ -30,9 +30,13 @@
             {# Grootte blokkeert niet: ProcessPartial in plaats van Reject. #}
             - name: MODSEC_REQ_BODY_LIMIT_ACTION
               value: "ProcessPartial"
-            {# Dezelfde limiet als body: 12,5 MB. #}
-            - name: MODSEC_REQ_BODY_NOFILES_LIMIT
-              value: "13107200"
+            {# The inspected part of a body: memory is about ten times this per concurrent
+               request. A form, JSON or XML body over the CRS default of 128 KB gets a 400. #}
+            - name: MODSEC_REQ_BODY_LIMIT
+              value: "1048576"
+            {# CRS default plus application/octet-stream. #}
+            - name: ALLOWED_REQUEST_CONTENT_TYPE
+              value: "|application/x-www-form-urlencoded| |multipart/form-data| |text/xml| |application/xml| |application/soap+xml| |application/json| |application/octet-stream|"
             {# Groter limiet voor formulieren en JSON. #}
             - name: MODSEC_ARGUMENTS_LIMIT
               value: "10000"
@@ -57,6 +61,10 @@
             - name: waf-conf
               mountPath: /etc/nginx/conf.d/zad-rate-limit.conf
               subPath: rate-limit.conf
+              readOnly: true
+            - name: waf-conf
+              mountPath: /etc/nginx/includes/zad-front-limits.conf
+              subPath: front-limits.conf
               readOnly: true
             - name: waf-conf
               mountPath: /opt/owasp-crs/plugins/zad-disabled-rules-after.conf
@@ -135,11 +143,22 @@ data:
         ~^\s*(?<only>[^,\s]+)\s*$      $only;
     }
     limit_req_zone $zad_client_ip zone=zad_per_ip:10m rate={{ web_application_firewall.rate_limit | int }}r/s;
+    limit_conn_zone $zad_client_ip zone=zad_conn_per_ip:10m;
+{% else %}
+    # Rate limiting staat uit (rate-limit 0).
+{% endif %}
+  front-limits.conf: |
+{% if web_application_firewall.rate_limit %}
+    # Only in the server in front of ModSecurity, which includes this file.
     limit_req zone=zad_per_ip burst={{ web_application_firewall.rate_limit_burst | int }} nodelay;
     limit_req_status 429;
+    # Requests in progress per client IP: as many as the rate limit per second.
+    limit_conn zad_conn_per_ip {{ web_application_firewall.rate_limit | int }};
+    limit_conn_status 429;
 {% if not web_application_firewall.blocking %}
     # detect: de overschrijding wordt alleen gelogd, het verzoek gaat door.
     limit_req_dry_run on;
+    limit_conn_dry_run on;
 {% endif %}
 {% else %}
     # Rate limiting staat uit (rate-limit 0).

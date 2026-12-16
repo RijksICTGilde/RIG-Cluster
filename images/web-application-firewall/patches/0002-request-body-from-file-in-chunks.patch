@@ -1,0 +1,56 @@
+--- a/src/transaction.cc
++++ b/src/transaction.cc
+@@ -897,33 +897,33 @@
+  *
+  */
+ int Transaction::requestBodyFromFile(const char *path) {
+-    std::ifstream request_body(path);
+-    std::string str;
++    std::ifstream request_body(path, std::ios::binary);
+ 
+     if (request_body.is_open() == false) {
+         ms_dbg(3, "Failed to open request body at: " + std::string(path));
+-        return false;
+-    }
+-
+-    request_body.seekg(0, std::ios::end);
+-    try {
+-        str.reserve(request_body.tellg());
+-    } catch (...) {
+-        ms_dbg(3, "Failed to allocate memory to load request body.");
+         return false;
+     }
+-    request_body.seekg(0, std::ios::beg);
+-    str.assign((std::istreambuf_iterator<char>(request_body)),
+-            std::istreambuf_iterator<char>());
+ 
+-    const char *buf = str.c_str();
+-    int len = request_body.tellg();
+-
+-    ms_dbg(9, "Adding request body: " + std::to_string(len) + " bytes. " \
+-        "Limit set to: "
+-        + std::to_string(this->m_rules->m_requestBodyLimit.m_value));
++    /* Read in chunks and stop at SecRequestBodyLimit: appendRequestBody keeps no more than
++     * that, so loading the whole file first only costs memory. */
++    const unsigned long limit = this->m_rules->m_requestBodyLimit.m_value;
++    unsigned long total = 0;
++    char chunk[65536];
++    int ret = true;
++    while (ret) {
++        request_body.read(chunk, sizeof(chunk));
++        std::streamsize len = request_body.gcount();
++        if (len <= 0) {
++            break;
++        }
++        total += len;
++        ret = appendRequestBody(reinterpret_cast<const unsigned char*>(chunk), len);
++        if (limit > 0 && total > limit) {
++            break;
++        }
++    }
+ 
+-    return appendRequestBody(reinterpret_cast<const unsigned char*>(buf), len);
++    return ret;
+ }
+ 
+ int Transaction::appendRequestBody(const unsigned char *buf, size_t len) {
