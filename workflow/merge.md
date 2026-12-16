@@ -30,15 +30,18 @@ task code-conventions
 
 All clean. These take minutes at most and they are exactly what catches this class: a duplicate definition or an unused import does not survive a linter, however green the tests are.
 
-**No test suite on the merge.** The task ran its tests in the test phase (`test.md`), and running the fast layer again for every merge made each merge take a quarter of an hour, strictly one after another. The fast layer runs on `main` instead, after the merges (see "After the merge" below). If the merge introduces risk the static gates cannot see (a changed lifecycle path, a project-file write), run the relevant tests or sandbox test as `review.md` describes and say so on the PR.
+**No test suite on the merge.** The task ran its own selection in the test phase (`test.md`), and running the fast layer again for every merge made each merge take a quarter of an hour, strictly one after another. The fast layer and the broad layer run on `main` instead, after the merges (see "After the merge" below). If the merge introduces risk the static gates cannot see (a changed lifecycle path, a project-file write), run the relevant tests or sandbox test as `review.md` describes and say so on the PR.
 
-## After the merge: the fast layer on `main`
+## After the merge: the fast and the broad layer on `main`
 
-The orchestrator runs this on `main` after merges land, bundled over several merges when they come together:
+The orchestrator runs these on `main` after merges land, bundled over several merges when they come together:
 
 ```
 task test
+task test-wide
 ```
+
+The broad layer needs a Postgres in Docker for its database half. The session starts its own on 127.0.0.1, so there is no hand work, but the docker guard refuses a container whenever the host has less than 3072 MB free, whatever the container asks for, and that refusal shows up as some 380 errors out of the same database fixture. Report it with `orch basis rood -m ...` and say in the message that it is the check that failed and not `main`. **That pauses the project's merge queue all the same**: `orch basis` has no separate state for a red of the check, so until someone lifts it with `orch basis vrij -m "<reason>"` nothing merges. Do not leave it standing.
 
 Red on `main` pauses the merge queue until `main` is green again, and the report names the merges since the last green run. Nobody reverts automatically: finding which merge broke it and fixing it is a task of its own.
 

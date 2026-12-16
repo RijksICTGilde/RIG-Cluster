@@ -6,9 +6,10 @@
     python3 scripts/check-code-conventions.py --initial           # write it once, when there is none
     python3 scripts/check-code-conventions.py --report            # every counting line, no verdict
 
-Three counts per file, described in ``code_conventions.py``: Dutch identifiers, Dutch comments
-and docstrings, and functions with more comment than code. Exit code 0 when no count is above its
-baseline, 1 when one is, so the pre-commit hook and CI can both hang off it.
+Four counts per file, described in ``code_conventions.py``: Dutch identifiers, Dutch comments
+and docstrings, functions with more comment than code, and comments that hold history. Exit code
+0 when no count is above its baseline, 1 when one is, so the pre-commit hook and CI can both hang
+off it.
 
 ``scripts/code-conventions-baseline.json`` holds, per file, the counts as they were. A count may
 drop and a file may disappear; a count may never rise, and a file that is not in the baseline has

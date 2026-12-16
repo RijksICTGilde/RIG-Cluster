@@ -32,13 +32,15 @@ gesplitst, met de marker `wide`.
 | Laag | Wat erin zit | Hoe je hem draait | Wanneer |
 |---|---|---|---|
 | **snel** | eigen logica, statische toetsen, renderen, HTTP-client zonder echte afhankelijkheid: 15.800 toetsen, **3 minuten 23** (gemeten 7 november 2026) | `task test` | op `main` na de merges, gebundeld over meerdere merges (`workflow/merge.md`); test- en reviewfase draaien `task test-changed` |
-| **breed** (`wide`) | toetsen met echte database, en bestanden >2 seconden: 2978 toetsen in 10 minuten 28, plus de databasehelft die een Postgres in Docker vraagt | `task test-wide` | in CI op elke PR, en eenmaal vóór de merge |
+| **breed** (`wide`) | toetsen met echte database, en bestanden >2 seconden: 2978 toetsen in 10 minuten 28, plus de databasehelft die een Postgres in Docker vraagt | `task test-wide` | in CI op elke PR, en op `main` na de merges, gebundeld over meerdere merges (`workflow/merge.md`) |
 | **live groepen** | het contract met de echte afhankelijkheid | `task test-live-groepen` | op hun padfilters in CI, en als handstap vóór de merge |
 | **e2e** | het portaal in een browser, en de sandbox | `task test-e2e`, `task test-e2e-sandbox` | vóór een release, en waar een taak het portaal raakt |
 
 `task test-all` draait de snelle en de brede laag achter elkaar. In CI draaien ze samen, in
 vier shards (`.github/workflows/ci.yml`): het padfilter en de coverage-drempels gelden over
 beide lagen, dus een toets die naar de brede laag verhuist verdwijnt niet uit de dekking.
+Beide lagen draaien gebundeld na de merges en niet eenmaal per taak: de brede laag kost tien
+minuten per taak, en op een dag met tien merges is dat tien keer dezelfde run.
 
 Een uitzondering staat naast de snelle laag in plaats van erin:
 `tests/e2e/test_gedragsoppervlak.py`, de poort op het gedragsoppervlak. Die draait als

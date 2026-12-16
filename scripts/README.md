@@ -221,8 +221,8 @@ staan hier als script; de derde, het layers-contract van import-linter, is confi
 |---|---|
 | `lint_baseline.py` | regenereert `operations-manager/python/ruff-baseline.toml`: per bestand de ruff-regels die het nog overtreedt. Een default run haalt alleen weg; `--check` meldt verouderde regels; `--initial` schrijft een nieuwe baseline en weigert zodra er een staat |
 | `check-code-conventions.py` | de ingang van de conventiecheck: de gate, `--update-baseline`, `--initial` en `--report` |
-| `code_conventions.py` | de meting en de ratchet: Nederlandse identifiers, Nederlands commentaar en docstrings, en functies met meer commentaar dan code |
-| `code-conventions-baseline.json` | per bestand de drie aantallen zoals ze waren |
+| `code_conventions.py` | de meting en de ratchet: Nederlandse identifiers, Nederlands commentaar en docstrings, functies met meer commentaar dan code, en commentaar dat geschiedenis draagt |
+| `code-conventions-baseline.json` | per bestand de vier aantallen zoals ze waren |
 
 ```bash
 task lint-baseline                  # een regel die een bestand niet meer overtreedt verdwijnt
@@ -244,6 +244,11 @@ alleen woorden die niet als Engels te lezen zijn, en een woord dat beide kan (`m
 `pad`, `basis`) staat er niet in. Dat maakt de telling een ondertelling, en dat is voor een
 ratchet de goede kant op. Andere strings dan commentaar en docstrings worden niet gemeten: de
 tekst die een gebruiker ziet mag Nederlands zijn.
+
+Geschiedenis in commentaar werkt net zo: een vormenlijst met "used to", "previously",
+"formerly", "anymore", "was changed", een taakverwijzing `RC-<getal>` en een issueverwijzing
+`#<2 tot 4 cijfers>`. "The old" en "no longer" staan er niet in; die zijn hier vaker domein dan
+geschiedenis.
 
 Een regel TOEVOEGEN kan alleen met de hand, en dat staat dan in de diff. `pyproject.toml` haalt
 de baseline binnen met `extend`, dus de handgeschreven uitzonderingen staan daar in
