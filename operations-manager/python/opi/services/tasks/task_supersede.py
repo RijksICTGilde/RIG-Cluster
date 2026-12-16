@@ -118,6 +118,31 @@ def scope_of(task_type: str, deployment_name: str | None, payload: dict | None) 
     return None
 
 
+def stored_scope(value: list[str] | None) -> Scope:
+    """The scope column as a Scope. NULL is project-wide; never re-derived."""
+    return None if value is None else frozenset(value)
+
+
+def supersede_message(what: str, *, task_id: str, task_type: str, project_name: str) -> str:
+    """The sentence a handed-over task reports, for both supersede routes."""
+    return (
+        f"Superseded while {what}: task {task_id} ({task_type}) for project '{project_name}' covers this task's scope"
+    )
+
+
+def superseded_result(message: str, *, task_id: str, task_type: str, project_name: str) -> dict:
+    """The result dict for both supersede routes. One shape for clients."""
+    return {
+        "status": "superseded",
+        "message": message,
+        "superseded_by": {
+            "task_id": task_id,
+            "task_type": task_type,
+            "project_name": project_name,
+        },
+    }
+
+
 def covers(newer_scope: Scope, current_scope: Scope) -> bool:
     """Whether a task with newer_scope re-syncs everything current_scope waits on.
 
@@ -177,12 +202,7 @@ async def find_superseding_task() -> dict | None:
         return None
 
     for candidate in candidates:
-        # Out of the column, not derived again: ``scope_of()`` only ever runs at one moment in
-        # the life of a task, when it is created. NULL is project-wide, which is exactly what a
-        # task from before the migration should get.
-        stored = candidate.get("affects_deployments")
-        candidate_scope = None if stored is None else frozenset(stored)
-        if covers(candidate_scope, current.scope):
+        if covers(stored_scope(candidate.get("affects_deployments")), current.scope):
             return candidate
     return None
 
@@ -199,10 +219,11 @@ async def raise_if_superseded(what: str) -> None:
     newer_task_id = str(newer.get("task_id", "?"))
     newer_task_type = str(newer.get("task_type", "?"))
     newer_project_name = str(newer.get("project_name", "?"))
-    message = (
-        f"Superseded while {what}: task {newer_task_id} "
-        f"({newer_task_type}) for project '{newer_project_name}' "
-        f"covers this task's scope"
+    message = supersede_message(
+        what,
+        task_id=newer_task_id,
+        task_type=newer_task_type,
+        project_name=newer_project_name,
     )
     logger.info("Task %s giving way: %s", current.task_id if current else "?", message)
     raise TaskSuperseded(

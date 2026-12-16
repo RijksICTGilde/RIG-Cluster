@@ -243,6 +243,11 @@ COMMIT;
 
 `SKIP LOCKED` ensures no deadlocks or contention between multiple OPI replicas sharing the same database.
 
+Voordat de gekozen taak op `claimed` gaat, wordt hij weggestreept als er een nieuwere
+wachtende `rollout_project` achter staat die zijn scope dekt: dan is manifests genereren en
+committen werk voor niets. Dat gebeurt in dezelfde transactie, waarna dezelfde aanroep opnieuw
+kiest en de nieuwere meteen claimbaar is. Zie `features/task-supersede.md`.
+
 ### Stale Task Recovery (every 60s)
 
 ```sql
@@ -271,6 +276,11 @@ The stale recovery above stays for the hard stop: an OOMKill, a node that disapp
 ### Deduplication
 
 When creating a task, check if one already exists for the same `(project_name, deployment_name, task_type)` with status in `('pending', 'claimed', 'running')`. If so, return the existing task ID instead of creating a duplicate.
+
+Voor een `rollout_project` telt alleen `pending` mee. Een lopende rollout kan het
+projectbestand al gelezen hebben, dus zijn id teruggeven zou de uitkomst melden van een taak
+die deze wijziging niet bevat; die krijgt een eigen taak achter de lopende. Samenvoegen met een
+wachtende rollout met dezelfde payload blijft wel: die heeft nog niets gelezen.
 
 ---
 

@@ -524,7 +524,8 @@ class TaskResponse[TResult: BaseModel](BaseModel):
             "A task whose work failed reports 'failed' here, also when it failed part-way. "
             "'completed' means the task reached its end state without failing - usually that "
             "the whole task succeeded, but a task can also be 'completed' while its result "
-            "carries status 'superseded': it gave way to a newer task that redoes its work. "
+            "carries status 'superseded': it gave way to a newer task that redoes its work, "
+            "either part-way through or before it ever started. "
             "In that case 'superseded_by' names that task, and this task's result carries no "
             "outcome of its own."
         ),

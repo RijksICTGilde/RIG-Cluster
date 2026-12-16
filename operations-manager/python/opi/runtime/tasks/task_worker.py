@@ -30,6 +30,7 @@ from opi.services.tasks.task_supersede import (
     TaskSuperseded,
     reset_current_task,
     set_current_task,
+    superseded_result,
 )
 from opi.services.user_otp_service import UserOtpService
 
@@ -357,15 +358,12 @@ class TaskWorker:
                 await progress.close()
                 await self._task_service.complete_task(
                     task_id,
-                    {
-                        "status": "superseded",
-                        "message": str(superseded),
-                        "superseded_by": {
-                            "task_id": superseded.task_id,
-                            "task_type": superseded.task_type,
-                            "project_name": superseded.project_name,
-                        },
-                    },
+                    superseded_result(
+                        str(superseded),
+                        task_id=superseded.task_id,
+                        task_type=superseded.task_type,
+                        project_name=superseded.project_name,
+                    ),
                 )
                 logger.info("Task %s superseded after %.1fs: %s", task_id, time.monotonic() - started, superseded)
 

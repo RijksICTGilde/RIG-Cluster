@@ -125,6 +125,10 @@ ze elkaar wederzijds blokkeren. Een deadlock kan niet ontstaan: een taak wordt a
 **oudere** geblokkeerd, en de oudste wachtende taak van een project heeft per definitie niemand
 vóór zich.
 
+Een taak die bij de claim wordt weggestreept telt voor die clausule niet meer mee: hij staat op
+`completed` voordat dezelfde aanroep opnieuw kiest, dus de nieuwere taak die hem overnam is
+meteen claimbaar (`features/task-supersede.md`).
+
 **Backup en restore doen niet mee aan die volgorde** (`_UNORDERED_TASK_TYPES`). Ze zijn wereldwijd
 afgeknepen op `BACKUP_MAX_CONCURRENT`, en de nachtelijke sweep zet er tientallen tegelijk in de
 wachtrij; zou een wachtende backup als blokkeerder meetellen, dan legt een limiet die niets met

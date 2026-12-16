@@ -12,6 +12,7 @@ from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.persistence.project_reconciliation import ProjectReconciliation
 from opi.services.project_reconciliation_service import record_reconciliation
 from opi.services.tasks.async_task_service import HANDOVER_MESSAGE, MAX_ERROR_MESSAGE_CHARS, AsyncTaskService
+from opi.services.tasks.task_supersede import supersede_message, superseded_result
 from sqlalchemy import func, select, text, update
 
 
@@ -1054,6 +1055,174 @@ async def test_find_tasks_since_sees_a_recreate_that_already_finished(orm_db):
     since = await svc.find_tasks_since("p1", datetime.fromisoformat(failed["created_at"]))
 
     assert [task["task_id"] for task in since] == [recreate["task_id"]]
+
+
+# ---------------------------------------------------------------------------
+# A waiting rollout gives way to a newer one that covers it, before it ever started
+# (RC-645): generating manifests and committing for work a newer round redoes is a
+# whole round for nothing.
+# ---------------------------------------------------------------------------
+
+
+async def _rollout(svc, *, project="p1", deployment_names=None, rollout=True, cluster="c1"):
+    return await _create(
+        svc,
+        project=project,
+        deployment=None,
+        task_type="rollout_project",
+        payload={"project_name": project, "deployment_names": deployment_names, "rollout": rollout},
+        cluster=cluster,
+    )
+
+
+async def test_claim_strikes_waiting_rollout_covered_by_newer_one(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=["d1", "d2"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == newer["task_id"]
+
+    struck = await svc.get_task(older["task_id"])
+    assert struck["status"] == "completed"
+    assert struck["result"] == superseded_result(
+        supersede_message("queued", task_id=newer["task_id"], task_type="rollout_project", project_name="p1"),
+        task_id=newer["task_id"],
+        task_type="rollout_project",
+        project_name="p1",
+    )
+    assert struck["claimed_by"] is None
+    assert struck["claimed_at"] is None
+    assert struck["started_at"] is None
+
+
+async def test_claim_strikes_a_chain_and_claims_the_newest(orm_db):
+    svc = _svc()
+    first = await _rollout(svc, deployment_names=["d1"])
+    second = await _rollout(svc, deployment_names=["d1", "d2"])
+    third = await _rollout(svc, deployment_names=["d1", "d2", "d3"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == third["task_id"]
+
+    for struck_id in (first["task_id"], second["task_id"]):
+        struck = await svc.get_task(struck_id)
+        assert struck["status"] == "completed"
+        assert struck["result"]["superseded_by"]["task_id"] == third["task_id"]
+
+
+async def test_claim_strikes_a_waiting_rollout_for_a_project_wide_newer_one(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == newer["task_id"]
+    assert (await svc.get_task(older["task_id"]))["status"] == "completed"
+
+
+async def test_claim_keeps_waiting_rollout_when_newer_is_narrower(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1", "d2"])
+    await _rollout(svc, deployment_names=["d1"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+    assert claimed["result"] is None
+
+
+async def test_claim_keeps_a_deferred_waiting_rollout(orm_db):
+    """A deferred round is cheap: it writes nothing to the cluster to begin with."""
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"], rollout=False)
+    await _rollout(svc, deployment_names=["d1", "d2"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_for_a_deferred_newer_rollout(orm_db):
+    """A newer round that deliberately does not deploy rolls nothing out, so it covers nothing."""
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    await _rollout(svc, deployment_names=["d1", "d2"], rollout=False)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_for_a_newer_task_of_another_type(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    await _create(svc, project="p1", deployment=None, task_type="refresh_project", payload={})
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_a_candidate_of_another_type(orm_db):
+    svc = _svc()
+    older = await _create(
+        svc, project="p1", deployment=None, task_type="add_component", payload={"deployment_names": ["d1"]}
+    )
+    await _rollout(svc, deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_across_projects(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, project="p1", deployment_names=["d1"])
+    await _rollout(svc, project="p2", deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_concurrent_claims_strike_once_and_claim_once(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=["d1", "d2"])
+
+    first, second = await asyncio.gather(svc.claim_next_task(cluster="c1"), svc.claim_next_task(cluster="c1"))
+
+    claimed_ids = {task["task_id"] for task in (first, second) if task is not None}
+    assert claimed_ids == {newer["task_id"]}
+    struck = await svc.get_task(older["task_id"])
+    assert struck["status"] == "completed"
+    assert struck["result"]["superseded_by"]["task_id"] == newer["task_id"]
+
+
+async def test_a_struck_off_rollout_does_not_count_as_waiting_to_be_rolled_out(orm_db):
+    """The newer round covers its deployments by definition, so there is no drift to report."""
+    svc = _svc()
+    await _rollout(svc, deployment_names=["d1"])
+    await _rollout(svc, deployment_names=["d1", "d2"])
+    await svc.claim_next_task(cluster="c1")
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_create_task_does_not_hand_out_a_running_rollout(orm_db):
+    """A running rollout may already have read the project file, so a change needs its own task."""
+    svc = _svc()
+    running = await _rollout(svc, deployment_names=["d1"])
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(running["task_id"])
+
+    again = await _rollout(svc, deployment_names=["d1"])
+    assert again["task_id"] != running["task_id"]
+    assert again["status"] == "pending"
+
+
+async def test_create_task_dedups_a_rollout_that_is_still_waiting(orm_db):
+    """A waiting rollout has read nothing yet, so the same change joins it."""
+    svc = _svc()
+    first = await _rollout(svc, deployment_names=["d1"])
+    again = await _rollout(svc, deployment_names=["d1"])
+
+    assert again["task_id"] == first["task_id"]
 
 
 async def test_release_task_only_touches_own_active_row(orm_db):

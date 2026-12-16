@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from opi.services.members import MemberKind
 from opi.services.project_members import hash_of
 from opi.services.project_service import ProjectSummary, ProjectToken, ProjectUser
+from opi.services.tasks.task_supersede import supersede_message, superseded_result
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -252,6 +253,54 @@ class TestGetTask:
         assert data["progress_percent"] == 100
         assert data["result"]["deployment_name"] == "my-app"
         assert data["completed_at"] == "2026-03-01T10:05:00+00:00"
+
+    def test_a_task_struck_off_in_the_queue_returns_200_and_names_who_took_over(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        """A rollout that gave way before it ever started is terminal, like one that gave way mid-run."""
+        identity = {
+            "task_id": "44444444-4444-4444-4444-444444444444",
+            "task_type": "rollout_project",
+            "project_name": SAMPLE_PROJECT,
+        }
+        mock_task_service.get_task.return_value = _make_task(
+            task_type="rollout_project",
+            status="completed",
+            progress_percent=100,
+            current_step="Done",
+            started_at=None,
+            completed_at="2026-03-01T10:05:00+00:00",
+            result=superseded_result(supersede_message("queued", **identity), **identity),
+        )
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.get(f"/api/tasks/{SAMPLE_TASK_ID}", headers=AUTH_HEADERS)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "completed"
+        assert data["result"]["status"] == "superseded"
+        assert data["superseded_by"] == identity
+        assert data["started_at"] is None
+
+    def test_the_task_that_took_over_returns_202_while_it_runs(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        mock_task_service.get_task.return_value = _make_task(
+            task_id="44444444-4444-4444-4444-444444444444", task_type="rollout_project", status="running"
+        )
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.get(
+                "/api/tasks/44444444-4444-4444-4444-444444444444", headers=AUTH_HEADERS
+            )
+
+        assert response.status_code == 202
+        assert response.json()["superseded_by"] is None
 
     def test_een_afgeronde_taak_zegt_hoeveel_er_nog_wacht(
         self,
