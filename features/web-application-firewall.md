@@ -147,7 +147,7 @@ Verkeer van veel IP-adressen tegelijk vraagt een limiet aan de rand van het clus
 
 `ghcr.io/minbzk/base-images/web-application-firewall`, een spiegel van `owasp/modsecurity-crs:nginx-alpine` in ons eigen register, net als `images/mc`. De spiegel is niet alleen een kopie: hij bouwt libmodsecurity met een patch en herschrijft de `logdata` van de CRS-regels, zodat geen waarde uit een verzoek in een log komt (zie `images/web-application-firewall/README.md`, en de sectie over de auditlog hierboven). De Dockerfile in `images/web-application-firewall/` pint de upstream-tag plus digest en de versie van libmodsecurity, `task publish-web-application-firewall` publiceert hem multi-arch, en het image staat in de containerscan van `.github/workflows/security.yml`. Op ODCN herschrijft de admission `ghcr.io` naar `rcr.rijksapps.nl/ghcr-rig`.
 
-Het sjabloon pint tag en digest: `4.31.0-nginx-alpine-202611300311-zad-2026.12.09.2331-9c366167@sha256:47fc0fcc...`.
+Het sjabloon pint tag en digest: `4.31.0-nginx-alpine-202611300311-zad-2026.12.16.1037-450f6566@sha256:87e89b43...`.
 
 Drie uitzonderingen in `.trivyignore.yaml` horen bij dit image: CVE-2026-107494 en CVE-2026-124709 (openssl) en CVE-2026-140044 (busybox), alle in de alpine-laag van upstream. Ze staan er omdat de pin al op de nieuwste upstream-build staat en een apk-bump dus niet in dit repo zit, en omdat geen van de drie bereikbaar is in deze opstelling: de sidecar luistert alleen plain HTTP en de pod start geen busybox-httpd en geen `ssl_client`. Ze vervallen op 15 januari 2027; publiceert upstream voor die tijd een nieuwe build, dan is de spiegel opnieuw publiceren de echte oplossing.
 
