@@ -14,6 +14,7 @@ at the source, by ``bruteForceProtected`` on the Keycloak realms.
 
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import TYPE_CHECKING
 
 from starlette.requests import Request
@@ -31,15 +32,18 @@ from opi.middleware.authorization import SKIP_AUTH_EXACT, SKIP_AUTH_PREFIXES
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
 
-#: The part of the app a refusal is counted under. Two values, so a dashboard can tell a
-#: flood on the machine API from one on the portal.
-AREA_API = "api"
-AREA_PORTAL = "portal"
+
+class RateLimitArea(StrEnum):
+    """The part of the app a refusal is counted under, so a dashboard can tell a flood on
+    the machine API from one on the portal."""
+
+    API = "api"
+    PORTAL = "portal"
 
 
-def _area(path: str) -> str:
+def _area(path: str) -> RateLimitArea:
     """Which part of the app this path belongs to."""
-    return AREA_API if path.startswith("/api/") else AREA_PORTAL
+    return RateLimitArea.API if path.startswith("/api/") else RateLimitArea.PORTAL
 
 
 class RateLimitMiddleware:

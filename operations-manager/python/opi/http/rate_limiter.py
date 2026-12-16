@@ -70,7 +70,9 @@ class IPRateLimiter:
         self.rate = requests_per_minute / 60.0  # requests per second
         self.burst = burst
         self._tokens: dict[str, float] = defaultdict(lambda: float(burst))
-        self._last_update: dict[str, float] = defaultdict(time.monotonic)
+        # A plain dict, not a defaultdict on the clock: a default read later than ``now``
+        # makes ``elapsed`` negative and starts a fresh bucket just under its burst.
+        self._last_update: dict[str, float] = {}
         self._cleanup_interval = cleanup_interval
         self._last_cleanup = time.monotonic()
         # 0.0 is "long ago": the first emergency cleanup may run at once.
@@ -83,7 +85,7 @@ class IPRateLimiter:
         self._per_ip_rate = (per_ip_requests_per_minute or (requests_per_minute * 3)) / 60.0
         self._per_ip_burst = burst * 3
         self._ip_tokens: dict[str, float] = defaultdict(lambda: float(self._per_ip_burst))
-        self._ip_last_update: dict[str, float] = defaultdict(time.monotonic)
+        self._ip_last_update: dict[str, float] = {}
 
         # A bucket may not be cleaned up before it would have refilled itself anyway,
         # otherwise a per-hour limit does not hold for an hour.
@@ -110,7 +112,7 @@ class IPRateLimiter:
 
     @classmethod
     def get_client_identifier(cls, request: Request) -> str:
-        """Client id: IP | fingerprint | session id.
+        """Client id: IP | fingerprint.
 
         The IP comes from ``client_ip``, the one place that determines it: a caller who
         invents their ``X-Forwarded-For`` may not be able to pick their own bucket.
@@ -118,17 +120,7 @@ class IPRateLimiter:
         ip = client_ip(request)
         fingerprint = cls.get_client_fingerprint(request)
 
-        session_id = ""
-        # AssertionError: that is how request.session fails outside SessionMiddleware.
-        try:
-            session = request.session
-        except AssertionError, AttributeError:
-            session = None
-        if session:
-            session_id = session.get("_session_id", "")[:32]
-
-        # Combined into ip|fingerprint|session, the session empty without authentication.
-        return f"{ip}|{fingerprint}|{session_id}"
+        return f"{ip}|{fingerprint}"
 
     def _check_new_client_rate_unlocked(self) -> bool:
         """Whether too many new client ids were created, under the lock."""
@@ -147,10 +139,9 @@ class IPRateLimiter:
 
         return True
 
-    def _check_per_ip_limit_unlocked(self, ip: str) -> bool:
+    def _check_per_ip_limit_unlocked(self, ip: str, now: float) -> bool:
         """The second bucket, per IP, under the lock."""
-        now = time.monotonic()
-        elapsed = now - self._ip_last_update[ip]
+        elapsed = now - self._ip_last_update.get(ip, now)
         self._ip_last_update[ip] = now
 
         # Add tokens for the time elapsed.
@@ -183,7 +174,7 @@ class IPRateLimiter:
                 self._new_client_timestamps.append(now)
                 self._evict_overflow_unlocked()
 
-            elapsed = now - self._last_update[client_id]
+            elapsed = now - self._last_update.get(client_id, now)
             self._last_update[client_id] = now
 
             # Add tokens for the time elapsed.
@@ -211,7 +202,7 @@ class IPRateLimiter:
                 return False
 
             # Second check: the bucket per IP, which a fingerprint swap cannot get around.
-            if not self._check_per_ip_limit_unlocked(ip):
+            if not self._check_per_ip_limit_unlocked(ip, now):
                 logger.debug(f"Per-IP rate limit exceeded for {ip}")
                 return False
 

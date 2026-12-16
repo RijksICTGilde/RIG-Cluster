@@ -36,7 +36,7 @@ from opi.http.rate_limiter import (
     IPRateLimiter,
     retry_after_seconds,
 )
-from opi.middleware.rate_limit import AREA_API, AREA_PORTAL, RateLimitMiddleware
+from opi.middleware.rate_limit import RateLimitArea, RateLimitMiddleware
 from prometheus_client import REGISTRY
 from starlette.requests import Request
 from starlette.testclient import TestClient
@@ -334,14 +334,14 @@ class TestDeGroveGrens:
     def test_the_counter_counts_per_area_and_carries_no_other_label(self):
         limiter = IPRateLimiter(requests_per_minute=60, burst=2, max_new_clients_per_minute=None)
         headers = {"user-agent": "toets"}
-        before = {area: _refusals(area) for area in (AREA_API, AREA_PORTAL)}
+        before = {area: _refusals(area) for area in (RateLimitArea.API, RateLimitArea.PORTAL)}
 
         for path in ("/api/ping", "/portaal/ping"):
             client = self._app(limiter, _adres())
             assert [client.get(path, headers=headers).status_code for _ in range(3)] == [200, 200, 429]
 
-        assert _refusals(AREA_API) == before[AREA_API] + 1
-        assert _refusals(AREA_PORTAL) == before[AREA_PORTAL] + 1
+        assert _refusals(RateLimitArea.API) == before[RateLimitArea.API] + 1
+        assert _refusals(RateLimitArea.PORTAL) == before[RateLimitArea.PORTAL] + 1
         assert {frozenset(sample.labels) for sample in _refusal_samples()} == {frozenset({"area"})}
 
 

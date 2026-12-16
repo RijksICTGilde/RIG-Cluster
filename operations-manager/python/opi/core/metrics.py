@@ -96,7 +96,7 @@ umbrella_refresh_lost_total = Counter(
 
 rate_limit_refusals_total = Counter(
     "opi_rate_limit_refusals_total",
-    "Verzoeken die de grove grens weigerde, per deel van de app",
+    "Requests refused by the coarse limit, per part of the app",
     ["area"],
 )
 

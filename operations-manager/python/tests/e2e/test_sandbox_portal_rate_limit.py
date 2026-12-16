@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 import pytest
 from opi.core.config import settings
-from opi.middleware.rate_limit import AREA_PORTAL
+from opi.middleware.rate_limit import RateLimitArea
 from tests.e2e.helpers import cluster
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ _ROUNDS = 10
 
 
 def _refusals_on_the_portal() -> float:
-    return cluster.opi_metric(REFUSALS_METRIC, {"area": AREA_PORTAL}) or 0.0
+    return cluster.opi_metric(REFUSALS_METRIC, {"area": RateLimitArea.PORTAL}) or 0.0
 
 
 def test_a_flood_on_a_portal_route_is_refused_and_recovers(sandbox_url: str) -> None:

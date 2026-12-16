@@ -41,7 +41,7 @@ en dan weigert hij een onschuldige client die zijn header-vingerafdruk met een r
 | teller | emmer | grens | weigert |
 |---|---|---|---|
 | `AUTH_FAILURE_PER_KEY` | de vingerafdruk van de aangeboden sleutel | `AUTH_FAILURE_LIMIT_PER_MINUTE` (10/min) per sleutel | vóór `compare_digest` en vóór het lezen van het projectbestand |
-| `AUTH_FAILURE_PER_CLIENT` | `ip \| vingerafdruk \| sessie` | dezelfde grens, en de tweede emmer van de limiter per IP op driemaal die grens | pas ná een mislukte vergelijking |
+| `AUTH_FAILURE_PER_CLIENT` | `ip \| vingerafdruk` | dezelfde grens, en de tweede emmer van de limiter per IP op driemaal die grens | pas ná een mislukte vergelijking |
 
 Dat verschil in moment is de kern van het ontwerp. De emmer per SLEUTEL mag vóór de
 vergelijking weigeren, want wie de sleutel niet heeft kan hem niet leeg krijgen: alleen
@@ -174,11 +174,9 @@ Alle grenzen staan in `opi/core/config.py` en zijn per omgeving te zetten:
   geeft iedereen een volle emmer: elke pod blijft beschermd, alleen het getal per client
   schuift.
 - **Achter een gedeeld adres delen gebruikers een emmer.** Het client-id is
-  `ip|vingerafdruk|sessie`, de vingerafdruk is een hash van `User-Agent`,
-  `Accept-Language` en `Accept-Encoding`, en het sessiedeel is altijd leeg
-  (`get_client_identifier` leest `session["_session_id"]`, en die sleutel wordt nergens
-  gezet). Collega's achter dezelfde uitgaande NAT met dezelfde browserbuild en
-  taalinstelling krijgen dus hetzelfde client-id, en delen de 600 per minuut. Niet de 1800 van de emmer per IP: dat is de ruimere van de twee. Zolang de grens
+  `ip|vingerafdruk`, en de vingerafdruk is een hash van `User-Agent`,
+  `Accept-Language` en `Accept-Encoding`. Collega's achter dezelfde uitgaande NAT met
+  dezelfde browserbuild en taalinstelling krijgen dus hetzelfde client-id, en delen de 600 per minuut. Niet de 1800 van de emmer per IP: dat is de ruimere van de twee. Zolang de grens
   alleen op `/api/` en `/auth/` gold, raakte dat een browser nauwelijks; nu telt elk
   portaalverzoek mee. Daarom staat de teller erin: stijgt
   `opi_rate_limit_refusals_total{area="portal"}` na de uitrol zonder storing, dan is dit de
