@@ -222,7 +222,6 @@ class TestFederationService:
         ts = AsyncMock()
         ts.create_task = AsyncMock(return_value={"task_id": "local-task-id", "status": "pending"})
         ts.get_task = AsyncMock(return_value=None)
-        ts.update_task_status = AsyncMock()
         return ts
 
     @pytest.mark.asyncio
@@ -328,6 +327,28 @@ class TestFederationService:
 
         result = await service.get_task_status("unknown-id")
         assert result is None
+
+    @pytest.mark.asyncio
+    async def test_cancel_cancels_a_local_pending_task(self):
+        registry = self._make_registry(local_cluster="local")
+        task_service = self._make_task_service()
+        task_service.get_task = AsyncMock(return_value={"task_id": "local-123", "status": "pending"})
+        task_service.cancel_pending_task = AsyncMock(return_value=True)
+        service = FederationService(registry, task_service)
+
+        assert await service.cancel_task("local-123") == {"status": "cancelled", "task_id": "local-123"}
+        task_service.cancel_pending_task.assert_awaited_once_with("local-123")
+
+    @pytest.mark.asyncio
+    async def test_cancel_returns_none_when_the_local_task_is_no_longer_pending(self):
+        """The status sits in the UPDATE: a task claimed in the meantime is not cancelled."""
+        registry = self._make_registry(local_cluster="local")
+        task_service = self._make_task_service()
+        task_service.get_task = AsyncMock(return_value={"task_id": "local-123", "status": "pending"})
+        task_service.cancel_pending_task = AsyncMock(return_value=False)
+        service = FederationService(registry, task_service)
+
+        assert await service.cancel_task("local-123") is None
 
 
 # ---------------------------------------------------------------------------

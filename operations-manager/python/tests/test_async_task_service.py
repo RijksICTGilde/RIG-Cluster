@@ -353,22 +353,6 @@ async def test_get_task_not_found(orm_db):
     assert await _svc().get_task(str(uuid.uuid4())) is None
 
 
-async def test_update_task_status_stamps_completed(orm_db):
-    svc = _svc()
-    created = await _create(svc)
-    await svc.update_task_status(created["task_id"], status="cancelled")
-    task = await svc.get_task(created["task_id"])
-    assert task["status"] == "cancelled"
-    assert task["completed_at"]
-
-
-async def test_update_task_status_non_terminal_no_completed(orm_db):
-    svc = _svc()
-    created = await _create(svc)
-    await svc.update_task_status(created["task_id"], status="running")
-    assert (await svc.get_task(created["task_id"]))["completed_at"] is None
-
-
 async def test_list_tasks_filters_and_total(orm_db):
     svc = _svc()
     await _create(svc, project="p1", payload={"n": 1})
@@ -1277,3 +1261,91 @@ async def test_released_task_is_claimable_again(orm_db):
     assert again is not None
     assert again["task_id"] == created["task_id"]
     assert again["attempt_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# A cancelled rollout leaves the same drift behind as a failed one, and it takes
+# the rollouts it struck off with it.
+# ---------------------------------------------------------------------------
+
+
+async def _cancelled_rollout(svc, *, project="p1", deployment_names=None):
+    row = await _rollout(svc, project=project, deployment_names=deployment_names)
+    assert await svc.cancel_pending_task(row["task_id"]) is True
+    return row
+
+
+async def test_a_cancelled_rollout_counts_as_not_rolled_out(orm_db):
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=["d1"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["task_types"] == ["rollout_project"]
+    assert pending["since"] is not None
+    # "failed" stays what went wrong; a cancelled round was asked to stop.
+    assert pending["failed"] == 0
+
+
+async def test_a_cancelled_rollout_with_empty_scope_does_not_count(orm_db):
+    """A write the cluster had nothing to do for cannot be running behind."""
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=[])
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_cancelled_rollout_stops_counting_once_its_deployment_was_processed(orm_db):
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=["d1"])
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_rollout_struck_off_for_a_cancelled_one_stays_reported(orm_db):
+    """The taker-over covered the struck-off scope, so cancelling it reports both."""
+    svc = _svc()
+    blocking = await _rollout(svc, deployment_names=["d2"])
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(blocking["task_id"])
+
+    struck = await _rollout(svc, deployment_names=["d1"])
+    taker = await _rollout(svc, deployment_names=None)
+
+    # The claim strikes the narrow one off; the project-wide one stays blocked by d2.
+    assert await svc.claim_next_task(cluster="c1") is None
+    assert (await svc.get_task(struck["task_id"]))["result"]["superseded_by"]["task_id"] == taker["task_id"]
+
+    assert await svc.cancel_pending_task(taker["task_id"]) is True
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["rollout_in_progress"] is False
+
+    # The taker is project-wide, so d1 is in its scope and a run over the project clears it.
+    await record_reconciliation("p1", [], project_wide=True, read_seconds_ago=0)
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_cleanup_keeps_a_cancelled_rollout_until_reconciled(orm_db):
+    svc = _svc()
+    row = await _cancelled_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 0
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 1
+
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 1
+
+
+async def test_cancel_pending_task_leaves_a_claimed_task_alone(orm_db):
+    """The status sits in the UPDATE, so a cancel never overwrites a task already on its way."""
+    svc = _svc()
+    row = await _rollout(svc, deployment_names=["d1"])
+    await svc.claim_next_task(cluster="c1")
+
+    assert await svc.cancel_pending_task(row["task_id"]) is False
+    assert (await svc.get_task(row["task_id"]))["status"] == "claimed"
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0

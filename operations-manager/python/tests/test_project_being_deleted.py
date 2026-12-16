@@ -9,6 +9,7 @@ list once the project is really gone.
 
 from __future__ import annotations
 
+import uuid
 from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -16,9 +17,12 @@ from typing import TYPE_CHECKING, Any
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
+from opi.core.db import session_scope
 from opi.http.render.lotc_switch import build_deployment_status_column, deployment_status_tags
+from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.project_service import ProjectSummary, ProjectUser
 from opi.web.deleted_project import ProjectDeletedRedirect, redirect_a_deleted_project
+from sqlalchemy import update
 from sqlalchemy.exc import OperationalError
 from starlette.requests import Request
 
@@ -437,6 +441,12 @@ async def test_an_existing_project_without_access_stays_403(monkeypatch: pytest.
 # ------------------------------------------------------ the query against a real database
 
 
+async def _set_status(task_id: str, status: str) -> None:
+    """Put a task in the status under test; nothing in production writes a status this way."""
+    async with session_scope() as session:
+        await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(status=status))
+
+
 @pytest.mark.parametrize("status", ["pending", "claimed", "running"])
 async def test_an_open_delete_project_gives_its_id(orm_db, status: str) -> None:
     from opi.services.tasks.async_task_service import AsyncTaskService
@@ -449,7 +459,7 @@ async def test_an_open_delete_project_gives_its_id(orm_db, status: str) -> None:
         cluster="c1",
         payload={"project_name": "demo"},
     )
-    await service.update_task_status(row["task_id"], status)
+    await _set_status(row["task_id"], status)
 
     assert await service.find_open_delete_project("demo") == row["task_id"]
     assert await service.find_open_delete_project("other-project") is None
@@ -467,7 +477,7 @@ async def test_a_finished_delete_project_no_longer_counts(orm_db, status: str) -
         cluster="c1",
         payload={"project_name": "demo"},
     )
-    await service.update_task_status(row["task_id"], status)
+    await _set_status(row["task_id"], status)
 
     assert await service.find_open_delete_project("demo") is None
 

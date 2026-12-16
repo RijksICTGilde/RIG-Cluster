@@ -89,6 +89,24 @@ dan is hij zichtbaar via `count` en `failed`. Een nieuwe poging begint niet meer
 een kwartier bezig is: een ronde kan zelf een connector-timeout duren, en de worker kapt een
 taak af na `TASK_WORKER_MAX_DURATION` (30 minuten).
 
+### Een geannuleerde uitrol ook
+
+Een `rollout_project`-taak die wordt geannuleerd heeft net zo goed opgeslagen en niet
+uitgerold, dus hij telt op dezelfde manier mee in `count`. Hij telt niet in `failed`: er
+ging niets mis, er is om de stop gevraagd. Hetzelfde predicaat dekt beide statussen.
+
+Een geannuleerde uitrol neemt de wachtende uitrollen mee die hij bij het claimen
+wegstreepte (`features/task-supersede.md`). Dat kan omdat wegstrepen `covers()` eist: zijn
+scope omvat die van elke weggestreepte taak, en de weggestreepte rij blijft dus gewoon
+`completed` met zijn `superseded_by`. Wat `count` daardoor te laag leest: zo'n reeks telt
+als één wachtende wijziging, en `since` is het moment van annuleren en niet dat van de
+oudste weggestreepte wijziging. Hetzelfde soort onderrapportage als bij
+`rollout_in_progress` hieronder: liever te weinig gemeld dan een getal dat niet klopt.
+
+Annuleren schrijft `cancelled` alleen op een rij die nog `pending` is, met de status in de
+`UPDATE` zelf. Zonder die voorwaarde kon een annulering een taak overschrijven die net
+geclaimd was, en dan meldde de teller drift voor een wijziging die al onderweg was.
+
 ### Hoe de drift gemeten wordt
 
 **Wat er geschreven is** komt uit de taken: een afgeronde taak waarvan de payload

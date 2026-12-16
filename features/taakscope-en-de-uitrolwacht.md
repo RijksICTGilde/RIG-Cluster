@@ -112,6 +112,11 @@ Dat lijkt inconsistent maar is het niet: twee verschillende vragen op dezelfde k
 `{pr-244}` en `{pr-250}` overlappen niet, dus die lopen nog steeds naast elkaar. Dat is geen
 bijvangst maar een eis, en er ligt een test op.
 
+Diezelfde superset maakt de scope van een geannuleerde rollout breder dan alleen zijn eigen
+wijziging: omdat hij bij het wegstrepen alles dekte wat hij overnam, neemt hij die taken mee in
+`pending_rollout` (zie `features/opslaan-zonder-verwerken.md`). Er is dus geen join op
+`result.superseded_by` nodig om ze terug te vinden.
+
 ### Eerst binnen, eerst gedraaid - per project
 
 Alleen "niet claimen zolang er iets overlappends loopt" is niet genoeg. Claimen gaat op

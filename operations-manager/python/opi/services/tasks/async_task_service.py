@@ -80,8 +80,12 @@ def _is_deferred(payload: dict | None) -> bool:
     return str((payload or {}).get(ROLLOUT_PAYLOAD_KEY)).lower() == "false"
 
 
-def _failed_rollout(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
-    """Rows of a rollout that gave up for good, so its saved change never reached the cluster.
+def _unrolled_rollout(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
+    """Rows of a rollout that ended without its saved change reaching the cluster.
+
+    A cancelled rollout counts as much as a failed one: it took the waiting rollouts it
+    struck off with it, and their scope falls under its own because a strike-off needs
+    ``covers``.
 
     Columns only, no payload: the cleanup empties the payload after
     ``TASK_WORKER_CLEANUP_RETENTION_HOURS``, and this has to keep holding after that. An empty
@@ -90,7 +94,7 @@ def _failed_rollout(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
     """
     return (
         (task.task_type == TaskType.ROLLOUT_PROJECT.value)
-        & (task.status == "failed")
+        & task.status.in_(("failed", "cancelled"))
         & (task.affects_deployments.is_(None) | (func.cardinality(task.affects_deployments) > 0))
     )
 
@@ -604,17 +608,26 @@ class AsyncTaskService:
             row = await session.get(AsyncTask, key)
             return row.to_dict() if row else None
 
-    async def update_task_status(self, task_id: str, status: str) -> None:
-        """Update just the status of a task (used for simple transitions like cancel).
+    async def cancel_pending_task(self, task_id: str) -> bool:
+        """Cancel a task that is still pending. False when no row changed, so it was not pending.
 
-        ``completed_at`` is stamped when transitioning to a terminal status.
+        The status sits in the ``UPDATE`` rather than in a read before it: a cancelled rollout
+        counts as not rolled out, so overwriting a task that was claimed in the meantime would
+        report drift for a change that is on its way. Postgres rechecks the ``WHERE`` after the
+        row lock, so a claim and a cancel each win at most once.
         """
-        values: dict[str, Any] = {"status": status}
-        if status in _TERMINAL_STATES:
-            values["completed_at"] = func.now()
         async with session_scope() as session:
-            await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**values))
-        logger.info("Updated task %s status to %s", task_id, status)
+            result = await session.execute(
+                update(AsyncTask)
+                .where(AsyncTask.id == uuid.UUID(task_id), AsyncTask.status == "pending")
+                .values(status="cancelled", completed_at=func.now())
+            )
+        cancelled = result.rowcount > 0
+        if cancelled:
+            logger.info("Cancelled task %s", task_id)
+        else:
+            logger.info("Refused to cancel task %s: it is no longer pending", task_id)
+        return cancelled
 
     async def list_tasks(
         self,
@@ -968,20 +981,20 @@ class AsyncTaskService:
             return row.to_dict() if row else None
 
     async def get_deferred_rollouts(self, project_name: str) -> dict[str, Any]:
-        """Saved changes the cluster never got: deliberately deferred, or a rollout that failed.
+        """Saved changes the cluster never got: deferred, or a rollout that did not roll out.
 
         A completed task whose payload said ``rollout: false`` wrote to the project file and
-        deliberately did not process. A ``rollout_project`` task that ended in ``failed``
-        wrote too and then did not get its change out at all (RC-585). Both stay waiting
-        until a processing run has read the project file after them, for the deployments they
-        touched; see ``_not_yet_reconciled``.
+        deliberately did not process. A ``rollout_project`` task that ended in ``failed`` or
+        ``cancelled`` wrote too and then did not get its change out at all. All of them stay
+        waiting until a processing run has read the project file after them, for the
+        deployments they touched; see ``_not_yet_reconciled``.
 
         Returns ``{"count": int, "failed": int, "since": str | None, "task_types": list[str],
         "rollout_in_progress": bool}``. ``failed`` is how many of ``count`` are a failed
-        rollout rather than a deferred one, so a reader can tell "went wrong" from "not asked
-        for". ``since`` is the ISO timestamp of the oldest change still waiting, so the UI can
-        say how long the project has been running ahead of the cluster rather than only that
-        it is.
+        rollout rather than a deferred or a cancelled one, so a reader can tell "went wrong"
+        from "not asked for". ``since`` is the ISO timestamp of the oldest change still
+        waiting, so the UI can say how long the project has been running ahead of the cluster
+        rather than only that it is.
 
         ``rollout_in_progress``: an open processing task covers the scope of everything
         waiting. A queued or running run has recorded nothing yet, so the count cannot say
@@ -994,7 +1007,7 @@ class AsyncTaskService:
                         select(AsyncTask)
                         .where(
                             AsyncTask.project_name == project_name,
-                            or_(and_(AsyncTask.status == "completed", _deferred()), _failed_rollout()),
+                            or_(and_(AsyncTask.status == "completed", _deferred()), _unrolled_rollout()),
                             _not_yet_reconciled(),
                         )
                         .order_by(AsyncTask.completed_at.asc())
@@ -1052,16 +1065,16 @@ class AsyncTaskService:
         put free text in it. ``details_purged_at`` records that this happened, so the loop
         does not rewrite the same rows every hour.
 
-        A deferred rollout that has not been rolled out yet, and a rollout that failed
-        without its change reaching the cluster, are kept whole regardless of age: they are
-        the only record that the project file runs ahead of the cluster, and drift that
-        disappears after a week is exactly the silent drift this is meant to surface. The
-        working data stays as well, because what makes such a task deferred is in its
-        ``payload``: emptying it would make it disappear just as well as deleting it.
+        A deferred rollout that has not been rolled out yet, and a rollout that failed or
+        was cancelled without its change reaching the cluster, are kept whole regardless of
+        age: they are the only record that the project file runs ahead of the cluster, and
+        drift that disappears after a week is exactly the silent drift this is meant to
+        surface. The working data stays as well, because what makes such a task deferred is
+        in its ``payload``: emptying it would make it disappear just as well as deleting it.
 
         Returns the number of tasks deleted.
         """
-        keep_deferred = ~((_deferred() | _failed_rollout()) & _not_yet_reconciled())
+        keep_deferred = ~((_deferred() | _unrolled_rollout()) & _not_yet_reconciled())
         async with session_scope() as session:
             # make_interval positional args: (years, months, weeks, days, hours, ...).
             purged = await session.execute(

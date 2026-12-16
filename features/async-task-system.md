@@ -492,6 +492,8 @@ POST /api/tasks/{task_id}/:cancel  -- Cancel pending task
 
 Clients use the HTTP status code to decide whether to keep polling: `202` means retry, `200` means done (check `status` for success vs failure).
 
+`POST /api/tasks/{task_id}/:cancel` puts the status in the `UPDATE`: only a row that is still `pending` becomes `cancelled`, and no changed row is a `409`. Reading the status first left room for a cancel to overwrite a task claimed in the meantime, which would mask in-progress work as unsaved.
+
 ### Who may poll a task
 
 `GET /api/tasks/{task_id}` and `POST /api/tasks/{task_id}/:cancel` accept two credentials:

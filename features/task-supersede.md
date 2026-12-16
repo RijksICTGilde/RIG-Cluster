@@ -128,6 +128,12 @@ Wat niet wijkt: andere taaktypen, aan beide kanten. Een `rollout: false` aan een
 kanten, want een uitgestelde nieuwere rolt niets uit en een uitgestelde oudere is goedkoop.
 En een smallere nieuwere, net als bij de wacht.
 
+Wordt de overnemer daarna zelf geannuleerd, dan telt hij in `pending_rollout` als niet
+uitgerold, net als een gefaalde (zie `features/taakscope-en-de-uitrolwacht.md`). Hij dekte de
+scope van elke taak die hij wegstreepte, dus hun wijziging valt onder zijn scope en de
+weggestreepte rij blijft zoals hij is. Een client die `superseded_by` volgt, komt dus uit op
+een `cancelled` taak die zelf meldt dat er werk blijft liggen.
+
 Hieraan vast zit de dedup: een `rollout_project` wordt alleen samengevoegd met een
 **wachtende** gelijke taak, niet met een lopende. Een lopende kan het projectbestand al
 gelezen hebben, en dan zou de API voor een tweede wijziging de uitkomst melden van een taak

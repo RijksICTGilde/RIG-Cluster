@@ -328,7 +328,9 @@ class StatusDeviation(BaseModel):
 
 
 class PendingRolloutResponse(BaseModel):
-    """Changes that were saved and are not on the cluster: deferred, or a rollout that failed."""
+    """Changes that were saved and are not on the cluster: deferred, or a rollout that did not
+    roll out because it failed or was cancelled.
+    """
 
     project: str = Field(..., description="Technical name of the project.")
     count: int = Field(..., description="Number of saved changes that have not been rolled out yet. 0 means in sync.")
@@ -336,9 +338,10 @@ class PendingRolloutResponse(BaseModel):
         default=0,
         description=(
             "How many of 'count' are a rollout that FAILED rather than one that was "
-            "deliberately deferred with rollout=false. A failed rollout saved the change and "
-            "then did not get it to the cluster, so it needs a new attempt; 'Nu verwerken' or "
-            "POST /:refresh is that attempt. Defaults to 0, so an older caller reads it as before."
+            "deliberately deferred with rollout=false or cancelled. A failed rollout saved the "
+            "change and then did not get it to the cluster, so it needs a new attempt; 'Nu "
+            "verwerken' or POST /:refresh is that attempt. A cancelled rollout counts in "
+            "'count' but not here. Defaults to 0, so an older caller reads it as before."
         ),
     )
     since: str | None = Field(
