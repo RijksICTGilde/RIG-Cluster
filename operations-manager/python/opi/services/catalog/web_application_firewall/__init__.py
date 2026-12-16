@@ -70,7 +70,7 @@ class WebApplicationFirewallService(Service):
                 "requests_memory": "64Mi",
                 "requests_cpu": "50m",
                 "limits_memory": "256Mi",
-                "limits_cpu": "500m",
+                "limits_cpu": "1",
             },
         ),
     )

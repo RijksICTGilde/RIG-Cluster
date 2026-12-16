@@ -103,7 +103,7 @@ Het paranoia level blijft 1. Het is bewust niet instelbaar: `disabled-rules` dek
 
 De resources van de sidecar staan bij de dienst zelf (`SidecarSpec` in
 `opi/services/catalog/web_application_firewall/__init__.py`): 64Mi request en 256Mi limit
-geheugen, 50m request en 500m limit CPU. Dat is de default waarmee een verse sidecar
+geheugen, 50m request en 1 core limit CPU, want de sidecar draait één worker en die gebruikt nooit meer dan één core. Dat is de default waarmee een verse sidecar
 rendert, en meteen de ondergrens: de auto-tuner meet deze container apart en mag hem
 verhogen of verlagen, maar nooit onder de gedeclareerde request. Een bijgestelde waarde
 staat als `sidecar-resources` bij het component in het projectbestand, zie
