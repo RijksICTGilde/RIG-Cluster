@@ -200,8 +200,8 @@ class Settings(BaseSettings):
     # refuses BEFORE the key comparison and why the other one sits after it.
     AUTH_FAILURE_LIMIT_PER_MINUTE: int = 10
 
-    # The coarse upper bound on /api and /auth per client. Generous: it should flatten the
-    # peak, not touch ordinary use.
+    # The coarse upper bound per client on every path except probes, the metrics scrape and
+    # static files. Generous: it should flatten the peak, not touch ordinary use.
     API_RATE_LIMIT_PER_MINUTE: int = 600
     API_RATE_LIMIT_BURST: int = 120
 

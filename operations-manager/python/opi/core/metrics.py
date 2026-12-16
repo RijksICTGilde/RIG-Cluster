@@ -94,6 +94,12 @@ umbrella_refresh_lost_total = Counter(
     "Refreshes van user-applications die onze commit niet zagen: gecachte HEAD of een reconcile van voor onze commit",
 )
 
+rate_limit_refusals_total = Counter(
+    "opi_rate_limit_refusals_total",
+    "Verzoeken die de grove grens weigerde, per deel van de app",
+    ["area"],
+)
+
 #: The task type the phases of the current task are labeled with. Set by the task worker;
 #: paths that run outside a task (schedulers, CLI) observe under "unknown".
 _current_task_type: ContextVar[str] = ContextVar("rollout_task_type", default="unknown")
