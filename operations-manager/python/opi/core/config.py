@@ -523,6 +523,9 @@ class Settings(BaseSettings):
     TASK_WORKER_CLEANUP_RETENTION_HOURS: int = 1  # The working data (payload, logs, ...)
     TASK_WORKER_HEADER_RETENTION_DAYS: int = 90  # The row itself (who, what, where, ...)
     TASK_WORKER_MAX_DURATION: int = 1800  # 30 minutes
+    # How long a shutdown waits for running tasks before it cancels them and hands them
+    # back to the queue. The pod has 30s between SIGTERM and SIGKILL, 5s of which is preStop.
+    TASK_WORKER_HANDOVER_SECONDS: int = 15
 
     # MinIO configuration
     MINIO_HOST: str = "minio.kind:9000"

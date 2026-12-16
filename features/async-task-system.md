@@ -262,6 +262,12 @@ WHERE status IN ('claimed', 'running')
   AND attempt_count >= max_attempts;
 ```
 
+### Handover on shutdown
+
+A pod that gets SIGTERM does not wait for the stale recovery. `TaskWorker.stop()` waits at most `TASK_WORKER_HANDOVER_SECONDS` (15s) for its running tasks, cancels whatever is left, and each cancelled task hands its own row back with `release_task`: `status = 'pending'`, `claimed_by = NULL`, `claimed_at = NULL`. The attempt count stays as it is, because a restart is not a failed attempt. The `UPDATE` only matches a row that is still `claimed`/`running` AND still `claimed_by` this instance, so a row another pod already recovered is left alone; a rolling update runs both pods at once, which is why the old pod hands back its own rows instead of a new pod cleaning up what is not its own.
+
+The stale recovery above stays for the hard stop: an OOMKill, a node that disappears, a SIGKILL after the grace period. There is nothing to hand back then, and the heartbeat is the only signal left.
+
 ### Deduplication
 
 When creating a task, check if one already exists for the same `(project_name, deployment_name, task_type)` with status in `('pending', 'claimed', 'running')`. If so, return the existing task ID instead of creating a duplicate.
@@ -342,6 +348,8 @@ Each handler receives:
 - A `PersistentTaskProgressManager` instance (writes progress to DB)
 
 Each handler calls the appropriate `ProjectManager` methods, exactly as the current inline code does, but through the persistent progress manager. Handlers have **no dependency on FastAPI or the Request object** -- they only use `ProjectManager`, connectors, and the progress manager.
+
+A handler must be repeatable: it can be cancelled on a shutdown and run again from the start on another pod, so a step that finds its work already done counts that as done rather than as an error.
 
 #### How a handler reports failure
 

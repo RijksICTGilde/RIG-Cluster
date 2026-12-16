@@ -107,6 +107,9 @@ _ACTIVE_STATES = ("claimed", "running")
 _OPEN_STATES = ("pending", "claimed", "running")
 _TERMINAL_STATES = ("completed", "failed", "cancelled")
 
+# What release_task writes as the reason, so an operator can tell a hand-over from a crash.
+HANDOVER_MESSAGE = "Handed back on shutdown"
+
 # Task types that do not take part in the ordering within a project, because they are
 # throttled globally (BACKUP_MAX_CONCURRENT) and can therefore stand around for a long time
 # for a reason that has nothing to do with this project. They do block while they run.
@@ -624,6 +627,34 @@ class AsyncTaskService:
                 stale_threshold_seconds,
             )
         return requeued_count
+
+    async def release_task(self, task_id: str) -> bool:
+        """Hand a claimed or running task of this instance back to the queue.
+
+        Called when a shutdown cancels a task. The attempt count stays as it is: a restart is
+        not a failed attempt. A row that another instance already recovered, or that is
+        finished, stays untouched and the answer is ``False``.
+        """
+        async with session_scope() as session:
+            released = await session.execute(
+                update(AsyncTask)
+                .where(
+                    AsyncTask.id == uuid.UUID(task_id),
+                    AsyncTask.claimed_by == self._instance_id,
+                    AsyncTask.status.in_(_ACTIVE_STATES),
+                )
+                .values(
+                    status="pending",
+                    claimed_by=None,
+                    claimed_at=None,
+                    error_message=HANDOVER_MESSAGE,
+                )
+            )
+        if not released.rowcount:
+            logger.warning("Task %s could not be handed back: it is no longer claimed by this instance", task_id)
+            return False
+        logger.info("Task %s handed back to the queue", task_id)
+        return True
 
     async def find_conflicting_task(
         self,

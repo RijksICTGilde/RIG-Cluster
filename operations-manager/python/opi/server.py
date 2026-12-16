@@ -375,6 +375,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     begin_drain()
 
+    # The task worker goes first, before the other schedulers: its handover time has to come
+    # out of the 30s between SIGTERM and SIGKILL.
+    if _worker_instance is not None:
+        await _worker_instance.stop()
+    # Cancel the worker asyncio task to clean up helper loops (stale recovery, cleanup)
+    if _worker_asyncio_task is not None:
+        _worker_asyncio_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _worker_asyncio_task
+        logger.info("Task worker stopped")
+
     # The probe server goes down LAST, further below: the kubelet has to keep getting an
     # answer for as long as we are shutting down.
 
@@ -452,16 +463,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     # Stop the metrics connector: its recovery task and its HTTP client
     await close_metrics_connector()
-
-    # Stop task worker: stop claiming new tasks, then wait for active tasks to finish
-    if _worker_instance is not None:
-        await _worker_instance.stop()
-    # Cancel the worker asyncio task to clean up helper loops (stale recovery, cleanup)
-    if _worker_asyncio_task is not None:
-        _worker_asyncio_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await _worker_asyncio_task
-        logger.info("Task worker stopped")
 
     # Stop peak memory tracking
     from opi.core.metrics import stop_peak_memory_tracking

@@ -155,20 +155,35 @@ class TaskWorker:
         )
 
     async def stop(self) -> None:
-        """Signal the worker to stop and wait for active tasks to complete.
+        """Signal the worker to stop and wait for active tasks, at most for the handover time.
 
-        Sets _running to False so the main loop stops claiming new tasks,
-        then waits for any in-flight tasks to finish. The caller should
-        cancel the asyncio task returned by run() afterwards to clean up
-        the helper loops (stale recovery, cleanup).
+        Sets _running to False so the main loop stops claiming new tasks, then waits up to
+        TASK_WORKER_HANDOVER_SECONDS. Whatever is still running is cancelled, and each
+        cancelled task hands itself back to the queue (see _execute_task). The caller should
+        cancel the asyncio task returned by run() afterwards to clean up the helper loops
+        (stale recovery, cleanup).
         """
         logger.info("Task worker stopping...")
         self._running = False
 
-        if self._active_tasks:
-            logger.info("Waiting for %d active task(s) to complete before shutdown...", len(self._active_tasks))
-            await asyncio.gather(*self._active_tasks, return_exceptions=True)
+        if not self._active_tasks:
+            return
+
+        pending = set(self._active_tasks)
+        logger.info(
+            "Waiting up to %ds for %d active task(s) to complete before shutdown...",
+            settings.TASK_WORKER_HANDOVER_SECONDS,
+            len(pending),
+        )
+        _, pending = await asyncio.wait(pending, timeout=settings.TASK_WORKER_HANDOVER_SECONDS)
+        if not pending:
             logger.info("All active tasks completed")
+            return
+
+        logger.info("Cancelling %d task(s) that outlived the handover time", len(pending))
+        for asyncio_task in pending:
+            asyncio_task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
 
     async def _main_loop(self) -> None:
         """Poll for and execute tasks concurrently up to TASK_WORKER_CONCURRENCY."""
@@ -378,6 +393,20 @@ class TaskWorker:
                 logger.warning(
                     "Task %s rejected the request after %.1fs: %s", task_id, time.monotonic() - started, error_msg
                 )
+
+            except asyncio.CancelledError:
+                # The shutdown cancelled this task. Close progress first, so a late flush of
+                # this pod cannot overwrite the progress of the run that takes over, then
+                # hand the row back to the queue.
+                await progress.close()
+                await self._task_service.release_task(task_id)
+                logger.info(
+                    "Task %s (type=%s) handed back after %.1fs on shutdown",
+                    task_id,
+                    task_type,
+                    time.monotonic() - started,
+                )
+                raise
 
             except TimeoutError as exc:
                 error_msg = f"Task exceeded maximum duration of {settings.TASK_WORKER_MAX_DURATION}s"

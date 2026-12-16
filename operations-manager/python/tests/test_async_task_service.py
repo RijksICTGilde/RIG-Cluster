@@ -11,7 +11,7 @@ from opi.core.db import session_scope
 from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.persistence.project_reconciliation import ProjectReconciliation
 from opi.services.project_reconciliation_service import record_reconciliation
-from opi.services.tasks.async_task_service import MAX_ERROR_MESSAGE_CHARS, AsyncTaskService
+from opi.services.tasks.async_task_service import HANDOVER_MESSAGE, MAX_ERROR_MESSAGE_CHARS, AsyncTaskService
 from sqlalchemy import func, select, text, update
 
 
@@ -1054,3 +1054,57 @@ async def test_find_tasks_since_sees_a_recreate_that_already_finished(orm_db):
     since = await svc.find_tasks_since("p1", datetime.fromisoformat(failed["created_at"]))
 
     assert [task["task_id"] for task in since] == [recreate["task_id"]]
+
+
+async def test_release_task_only_touches_own_active_row(orm_db):
+    """The hand-over on shutdown writes one row: this instance's, still in flight.
+
+    The attempt count stays as it is, because a restart is not a failed attempt. A row
+    another instance already recovered, a pending row and a finished row stay untouched.
+    """
+    svc = _svc()
+    mine = await _create(svc, deployment="d-mine")
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(mine["task_id"])
+
+    assert await svc.release_task(mine["task_id"]) is True
+    released = await svc.get_task(mine["task_id"])
+    assert released["status"] == "pending"
+    assert released["claimed_by"] is None
+    assert released["claimed_at"] is None
+    assert released["attempt_count"] == 0
+    assert released["error_message"] == HANDOVER_MESSAGE
+
+    # Claimed by another pod: the stale recovery there already recovered the row.
+    other = await _create(svc, deployment="d-other")
+    async with session_scope() as session:
+        await session.execute(
+            update(AsyncTask)
+            .where(AsyncTask.id == uuid.UUID(other["task_id"]))
+            .values(status="running", claimed_by="another-pod")
+        )
+    assert await svc.release_task(other["task_id"]) is False
+    assert (await svc.get_task(other["task_id"]))["status"] == "running"
+
+    queued = await _create(svc, deployment="d-queued")
+    assert await svc.release_task(queued["task_id"]) is False
+    assert (await svc.get_task(queued["task_id"]))["status"] == "pending"
+
+    done = await _create(svc, deployment="d-done")
+    await svc.complete_task(done["task_id"], {"status": "success"})
+    assert await svc.release_task(done["task_id"]) is False
+    assert (await svc.get_task(done["task_id"]))["status"] == "completed"
+
+
+async def test_released_task_is_claimable_again(orm_db):
+    """After the hand-over the next worker picks the same task up."""
+    svc = _svc()
+    created = await _create(svc)
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(created["task_id"])
+    await svc.release_task(created["task_id"])
+
+    again = await svc.claim_next_task(cluster="c1")
+    assert again is not None
+    assert again["task_id"] == created["task_id"]
+    assert again["attempt_count"] == 0
