@@ -19,18 +19,24 @@ POORT = REPO_ROOT / ".github" / "actions" / "image-gate" / "action.yml"
 MAX_GELDIGHEID = timedelta(days=90)
 
 
-def _bezwaren(uitzondering: dict[str, Any], vandaag: date) -> list[str]:
-    """Wat er mis is met een uitzondering, leeg als hij in orde is."""
-    bezwaren = []
-    if not str(uitzondering.get("statement") or "").strip():
-        bezwaren.append("geen statement, dus geen vastgelegde reden")
-    vervalt = uitzondering.get("expired_at")
-    if not isinstance(vervalt, date):
-        bezwaren.append(f"geen expired_at als datum, gevonden: {vervalt!r}")
-    elif vervalt - vandaag > MAX_GELDIGHEID:
-        bezwaren.append(f"expired_at {vervalt} ligt verder dan {MAX_GELDIGHEID.days} dagen vooruit")
-    bezwaren += _bezwaren_purls(uitzondering)
-    return bezwaren
+def _is_permanent_secret(kind: str, exception: dict[str, Any]) -> bool:
+    """A secret rule scoped to fixed paths may go without expiry; a vulnerability never may."""
+    return kind == "secrets" and bool(exception.get("paths")) and "expired_at" not in exception
+
+
+def _objections(exception: dict[str, Any], today: date, kind: str = "vulnerabilities") -> list[str]:
+    """What is wrong with an exception, empty when it is fine."""
+    objections = []
+    if not str(exception.get("statement") or "").strip():
+        objections.append("no statement, so no recorded reason")
+    expires = exception.get("expired_at")
+    if not _is_permanent_secret(kind, exception):
+        if not isinstance(expires, date):
+            objections.append(f"no expired_at as a date, found: {expires!r}")
+        elif expires - today > MAX_GELDIGHEID:
+            objections.append(f"expired_at {expires} is more than {MAX_GELDIGHEID.days} days ahead")
+    objections += _bezwaren_purls(exception)
+    return objections
 
 
 def _bezwaren_purls(uitzondering: dict[str, Any]) -> list[str]:
@@ -43,10 +49,10 @@ def _bezwaren_purls(uitzondering: dict[str, Any]) -> list[str]:
     return [f"purl {purl!r} noemt een versie, scope op naamniveau zonder @" for purl in purls if "@" in str(purl)]
 
 
-def _uitzonderingen() -> list[dict[str, Any]]:
-    """Alle uitzonderingen uit het bestand, ongeacht onder welke soort ze staan."""
-    inhoud = yaml.safe_load(UITZONDERINGEN.read_text()) or {}
-    return [regel for soort in inhoud.values() for regel in (soort or [])]
+def _exceptions() -> list[tuple[str, dict[str, Any]]]:
+    """Every exception in the file, each with the kind it is listed under."""
+    content = yaml.safe_load(UITZONDERINGEN.read_text()) or {}
+    return [(kind, rule) for kind, rules in content.items() for rule in (rules or [])]
 
 
 def test_de_gate_verwijst_naar_de_uitzonderingslijst() -> None:
@@ -86,14 +92,14 @@ def test_de_poort_geeft_de_uitzonderingslijst_mee() -> None:
     assert not zonder, f"trivy-stappen in de poort zonder {UITZONDERINGEN.name}: {zonder}"
 
 
-def test_elke_uitzondering_heeft_een_reden_en_verloopt() -> None:
-    vandaag = datetime.now(tz=UTC).date()
-    fouten = [
-        f"{regel.get('id', '<zonder id>')}: {bezwaar}"
-        for regel in _uitzonderingen()
-        for bezwaar in _bezwaren(regel, vandaag)
+def test_every_exception_has_a_reason_and_expires() -> None:
+    today = datetime.now(tz=UTC).date()
+    errors = [
+        f"{rule.get('id', '<no id>')}: {objection}"
+        for kind, rule in _exceptions()
+        for objection in _objections(rule, today, kind)
     ]
-    assert not fouten, "uitzonderingen zonder reden of met een te ruime vervaldatum:\n" + "\n".join(fouten)
+    assert not errors, "exceptions without a reason or with too distant an expiry:\n" + "\n".join(errors)
 
 
 @pytest.mark.parametrize(
@@ -105,7 +111,7 @@ def test_elke_uitzondering_heeft_een_reden_en_verloopt() -> None:
         ({"id": "CVE-2026-0001", "statement": "  ", "expired_at": date(2026, 11, 16)}, "statement"),
         (
             {"id": "CVE-2026-0001", "statement": "niet bereikbaar", "expired_at": date(2027, 6, 1)},
-            "verder dan 90 dagen",
+            "more than 90 days",
         ),
         (
             {
@@ -123,5 +129,22 @@ def test_elke_uitzondering_heeft_een_reden_en_verloopt() -> None:
     ],
 )
 def test_een_onvolledige_uitzondering_valt_om(uitzondering: dict[str, Any], verwacht: str) -> None:
-    bezwaren = _bezwaren(uitzondering, date(2026, 10, 17))
+    bezwaren = _objections(uitzondering, date(2026, 10, 17))
     assert any(verwacht in bezwaar for bezwaar in bezwaren), f"geen bezwaar over {verwacht!r}, wel: {bezwaren}"
+
+
+def test_a_path_scoped_secret_may_be_permanent() -> None:
+    secret = {"id": "private-key", "paths": ["/etc/ssl/private/x.key"], "statement": "placeholder"}
+    assert _objections(secret, date(2026, 10, 17), "secrets") == []
+
+
+@pytest.mark.parametrize(
+    ("kind", "exception"),
+    [
+        ("secrets", {"id": "private-key", "statement": "placeholder"}),
+        ("vulnerabilities", {"id": "CVE-2026-0001", "paths": ["/x"], "statement": "not reachable"}),
+    ],
+    ids=["secret-without-paths", "vulnerability-with-paths"],
+)
+def test_only_a_path_scoped_secret_skips_the_expiry(kind: str, exception: dict[str, Any]) -> None:
+    assert any("expired_at" in objection for objection in _objections(exception, date(2026, 10, 17), kind))
