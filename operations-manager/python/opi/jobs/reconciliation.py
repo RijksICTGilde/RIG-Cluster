@@ -172,7 +172,8 @@ async def _purge_marks(
             logger.exception(error_msg)
             results["errors"].append(error_msg)
 
-    # MinIO resources (policies first, then users, then buckets)
+    # MinIO resources: users before policies, because MinIO refuses to remove a policy that
+    # is still attached to a user. Then buckets.
     if minio_policy_marks or minio_user_marks or bucket_marks:
         try:
             minio_conn = create_minio_connector()
@@ -192,10 +193,10 @@ async def _purge_marks(
                 secure=settings.MINIO_USE_TLS,
             )
 
-            for mark in minio_policy_marks:
-                await _purge_minio_policy(minio_conn, alias, mark, service, results, dry_run)
             for mark in minio_user_marks:
                 await _purge_minio_user(minio_conn, alias, mark, service, results, dry_run)
+            for mark in minio_policy_marks:
+                await _purge_minio_policy(minio_conn, alias, mark, service, results, dry_run)
             for mark in bucket_marks:
                 await _purge_minio_bucket(minio_conn, alias, mark, service, results, dry_run)
         except Exception as e:
@@ -203,7 +204,7 @@ async def _purge_marks(
             logger.exception(error_msg)
             results["errors"].append(error_msg)
 
-    # SeaweedFS resources, in the same order as MinIO: policy, identity, bucket. Only on a
+    # SeaweedFS resources, in the order policy, identity, bucket. Only on a
     # cluster that provides the service; elsewhere there are no marks either.
     seaweedfs_marks = [m for m in marks if m["resource_type"] in _SEAWEEDFS_RESOURCE_TYPES]
     if seaweedfs_marks and SeaweedfsConnector.is_configured():
