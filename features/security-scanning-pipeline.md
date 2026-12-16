@@ -146,7 +146,8 @@ De gate draait met de Trivy-default `vuln,secret`, dus een sleutel die per ongel
 image belandt zet hem ook rood. Eén bestand is daarop uitgezonderd: de snakeoil-testsleutel
 die het Debian-pakket `ssl-cert` in de postgresql-base achterlaat. Die uitzondering staat in
 de `secrets`-sectie van `.trivyignore.yaml` en is op pad gescoped, niet op id, zodat elk
-ander bestand en de zes andere images gewoon meetellen.
+ander bestand en de zes andere images gewoon meetellen. Hij verloopt niet: de sleutel zit in de
+base-laag, en een `rm` in onze eigen laag helpt niet, omdat Trivy per laag scant.
 
 De matrix dekt twee soorten rijen. Een rij met een `dockerfile` bouwt de image lokaal en
 scant die: dat bewaakt wat de volgende publicatie oplevert. Een rij met een `pin` bouwt
@@ -252,7 +253,8 @@ vulnerabilities:
   niet bijgehouden te worden; wordt argocd-rig op een nieuwere Ubuntu herbouwd, dan valt de
   bevinding terug in de gate en is dat een nieuwe afweging.
 - `tests/test_trivyignore.py` weigert een regel zonder reden of vervaldatum, een
-  vervaldatum die verder dan 90 dagen vooruit ligt, en een purl met een versie erin.
+  vervaldatum die verder dan 90 dagen vooruit ligt, en een purl met een versie erin. Alleen
+  een regel onder `secrets` met een `paths`-scope mag zonder vervaldatum.
 
 De IDs haal je uit de table-uitvoer van de gate-stap in de falende run. Los eerst op wat met
 een patch- of minor-update opgelost kan worden; een uitzondering is voor wat daarna
