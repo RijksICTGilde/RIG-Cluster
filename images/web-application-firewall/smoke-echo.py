@@ -10,6 +10,9 @@ class Echo(http.server.BaseHTTPRequestHandler):
         return "smoke-echo"
 
     def _answer(self) -> None:
+        remaining = int(self.headers.get("Content-Length") or 0)
+        while remaining > 0:
+            remaining -= len(self.rfile.read(min(remaining, 1 << 20)))
         received = {key.lower(): value for key, value in self.headers.items() if key.lower() != "connection"}
         body = json.dumps({"path": self.path, "headers": received}, sort_keys=True).encode()
         self.send_response(403 if self.path.startswith("/deny") else 200)

@@ -288,6 +288,7 @@ def test_the_firewall_brings_no_init_container_of_its_own() -> None:
     sidecar = next(c for c in pod["containers"] if c["name"] == "web-application-firewall")
     assert [(m["mountPath"], m.get("subPath")) for m in sidecar["volumeMounts"]] == [
         ("/etc/nginx/conf.d/zad-rate-limit.conf", "rate-limit.conf"),
+        ("/etc/nginx/includes/zad-front-limits.conf", "front-limits.conf"),
         ("/opt/owasp-crs/plugins/zad-disabled-rules-after.conf", "disabled-rules.conf"),
         ("/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf", "log-only-blocked.conf"),
         ("/var/cache/nginx", None),
@@ -326,6 +327,23 @@ def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
     the log."""
     env = _waf_env()
     assert env["MODSEC_AUDIT_LOG_PARTS"] == "AHZ"
+
+
+def test_the_body_limits_keep_memory_bounded() -> None:
+    """SecRequestBodyLimit sets the memory per concurrent upload; without files the CRS
+    default of 128 KB applies."""
+    env = _waf_env()
+    assert env["MODSEC_REQ_BODY_LIMIT"] == "1048576"
+    assert env["MODSEC_REQ_BODY_LIMIT_ACTION"] == "ProcessPartial"
+    assert "MODSEC_REQ_BODY_NOFILES_LIMIT" not in env
+
+
+def test_octet_stream_is_an_allowed_content_type() -> None:
+    env = _waf_env()
+    allowed = env["ALLOWED_REQUEST_CONTENT_TYPE"].split()
+    assert "|application/octet-stream|" in allowed
+    assert "|multipart/form-data|" in allowed
+    assert "|application/json|" in allowed
 
 
 def test_the_access_log_of_the_image_is_off() -> None:
@@ -428,30 +446,43 @@ def test_without_disabled_rules_nothing_is_removed() -> None:
 
 
 def test_detect_only_logs_an_exceeded_rate_limit() -> None:
-    data = _waf_configmap({"mode": "detect"})["data"]["rate-limit.conf"]
-    assert "limit_req_dry_run on;" in data
-    assert "rate=20r/s" in data
+    data = _waf_configmap({"mode": "detect"})["data"]
+    assert "rate=20r/s" in data["rate-limit.conf"]
+    assert "limit_req_dry_run on;" in data["front-limits.conf"]
+    assert "limit_conn_dry_run on;" in data["front-limits.conf"]
 
 
 def test_block_enforces_the_rate_limit() -> None:
-    data = _waf_configmap({"mode": "block"})["data"]["rate-limit.conf"]
-    assert "limit_req_dry_run" not in data
+    data = _waf_configmap({"mode": "block"})["data"]["front-limits.conf"]
+    assert "dry_run" not in data
     assert "limit_req_status 429;" in data
+    assert "limit_conn zad_conn_per_ip 20;" in data
+    assert "limit_conn_status 429;" in data
+
+
+def test_the_limits_apply_only_in_front_of_modsecurity() -> None:
+    """At http level the limits would also apply in the ModSecurity server behind the front
+    server, and count every request twice."""
+    data = _waf_configmap({"mode": "block"})["data"]["rate-limit.conf"]
+    assert "limit_req " not in data
+    assert "limit_conn " not in data
 
 
 def test_rate_limit_zero_renders_no_zone() -> None:
-    data = _waf_configmap({"rate-limit": 0})["data"]["rate-limit.conf"]
-    assert "limit_req_zone" not in data
+    data = _waf_configmap({"rate-limit": 0})["data"]
+    assert "limit_req_zone" not in data["rate-limit.conf"]
+    assert "limit_conn_zone" not in data["rate-limit.conf"]
+    assert "limit_" not in data["front-limits.conf"]
 
 
 @pytest.mark.parametrize("mode", ["block", "detect"])
 @pytest.mark.parametrize("rate_limit", [0, 20])
 def test_only_a_rate_limited_request_reaches_the_access_log(mode: str, rate_limit: int) -> None:
-    """Without a rate limit $limit_req_status is empty, so the map yields 0 and nothing is
+    """Without a rate limit both statuses are empty, so the map yields 0 and nothing is
     logged; with one, only a REJECTED (in detect REJECTED_DRY_RUN) gives a line."""
     data = _waf_configmap({"mode": mode, "rate-limit": rate_limit})["data"]["rate-limit.conf"]
-    assert "map $limit_req_status $zad_rate_limited {" in data
-    assert "~^REJECTED  1;" in data
+    assert 'map "$limit_req_status $limit_conn_status" $zad_rate_limited {' in data
+    assert "~REJECTED  1;" in data
     assert "access_log /dev/stdout main if=$zad_rate_limited;" in data
 
 

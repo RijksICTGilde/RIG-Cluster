@@ -69,7 +69,7 @@ class WebApplicationFirewallService(Service):
             resources={
                 "requests_memory": "64Mi",
                 "requests_cpu": "50m",
-                "limits_memory": "256Mi",
+                "limits_memory": "512Mi",
                 "limits_cpu": "1",
             },
         ),
