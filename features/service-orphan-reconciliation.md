@@ -103,6 +103,13 @@ en het platformrealm altijd, ook als er een mark op staat. Is de realm zelf al w
 draaien de andere twee stappen alsnog: een realm die eerder halverwege verdween liet zijn
 admin en platform-client achter, en geen rapport toont die twee.
 
+De sectie `postgresql_roles` noemt de read-only rollen (`<gebruikersnaam>_ro`) per server.
+Zo'n rol wordt alleen `orphan_candidate` als niets hem claimt: zijn eigenaar bestaat niet
+meer, hij staat zelf niet in de expected set (een deployment `x-ro` heeft de gewone
+gebruiker `<project>_x_ro`), hij bezit geen database en hij heeft geen open verbinding. Een
+rol met een verbinding, of een rol waarvan die telling niet lukte, is `in_use_anomaly` en
+dus niet bevestigbaar. Het entry draagt `readonly_of`, de naam van zijn eigenaar.
+
 Het rapport bevat ook `stale_marks`: marks waarvan de resource al weg is of
 juist weer in de verwachte set zit.
 
@@ -114,6 +121,7 @@ curl -X POST "https://<opi>/api/v2/admin/orphans/confirm" \
   -H "Content-Type: application/json" \
   -d '{"items": [{"type": "postgresql_database", "name": "regel_k4c_pr104"},
                  {"type": "keycloak_client", "name": "regel-k4c-pr250-public", "realm": "regel-k4c-odcn-production"},
+                 {"type": "postgresql_user", "name": "regel_k4c_pr104_ro"},
                  {"type": "keycloak_realm", "name": "bouwm-75c-odcn-production"}]}'
 ```
 
@@ -147,6 +155,10 @@ De nachtelijke reconciliation (03:00) doet dat ook vanzelf: op sandbox, staging 
 productie staat `RECONCILIATION_DRY_RUN=false` in de configmap van de operations-manager.
 Zonder die regel is de standaard dry-run, en logt de nachtelijke run alleen wat hij zou
 verwijderen.
+
+Een bevestigde read-only rol krijgt `readonly_of` uit het rapport in zijn metadata. De purge
+zet hem daarmee achter zijn eigenaar en weigert hem bij actieve verbindingen
+(`features/yaml-diff-driven-deletion.md`).
 
 Kloonrestanten van een gemarkeerde gebruiker hoeven hier niet meer langs: de nachtrun
 markeert ze zelf en ruimt ze in de volgende ronde op

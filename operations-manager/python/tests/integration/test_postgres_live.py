@@ -381,6 +381,20 @@ async def test_count_active_connections_counts_an_open_connection(
         await conn.close()
 
 
+async def test_count_role_connections_counts_an_open_connection_on_the_role(
+    live_connector: PostgresConnector, schoon: None
+) -> None:
+    await live_connector.create_user(OWNER, PASSWORD, connection_limit=5)
+    await live_connector.create_database(DATABASE, OWNER)
+    assert await live_connector.count_role_connections(OWNER) == 0
+
+    conn = await connection_as(OWNER, PASSWORD, DATABASE)
+    try:
+        assert await live_connector.count_role_connections(OWNER) == 1
+    finally:
+        await conn.close()
+
+
 async def test_deleting_schema_database_and_user_leaves_nothing_behind(
     live_connector: PostgresConnector, schoon: None
 ) -> None:

@@ -358,9 +358,10 @@ AUTH_FAILURE_PER_KEY = IPRateLimiter(
     burst=settings.AUTH_FAILURE_LIMIT_PER_MINUTE,
 )
 
-#: The coarse upper limit on the API as a whole, against a flood of requests that are well
-#: formed. Generous: meant for the peak, not for normal use. Without the new-client limit,
-#: which would refuse every new visitor here as soon as someone swaps their user-agent.
+#: The coarse upper limit on OPI as a whole, API and portal alike, against a flood of
+#: requests that are well formed. Generous: meant for the peak, not for normal use. Without
+#: the new-client limit, which would refuse every new visitor here as soon as someone swaps
+#: their user-agent.
 #: Instead the limiter keeps the cost flat itself: a refused request creates no bucket,
 #: ``MAX_TRACKED_CLIENTS`` is a hard upper bound with eviction, and the cleanup scan is not
 #: in the hot path.

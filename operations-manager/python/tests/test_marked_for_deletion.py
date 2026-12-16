@@ -51,9 +51,9 @@ class TestBuildExpectedResources:
             }
         ]
         result = build_expected_resources(yamls)
-        # Should have a postgresql_database and postgresql_user entry
+        # A database, its user and the read-only companion role of that user
         assert len(result["postgresql_database"]) == 1
-        assert len(result["postgresql_user"]) == 1
+        assert result["postgresql_user"] == {("myproject_staging", "local"), ("myproject_staging_ro", "local")}
         # Each entry is a (name, cluster) tuple
         db_entry = next(iter(result["postgresql_database"]))
         assert db_entry[1] == "local"

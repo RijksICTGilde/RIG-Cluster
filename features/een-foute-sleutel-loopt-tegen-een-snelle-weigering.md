@@ -13,16 +13,19 @@ Er zitten nu twee lagen in, die elkaar niet vervangen:
 | laag | wat hij tegenhoudt | waar |
 |---|---|---|
 | faalteller | het raden van een sleutel | `opi/http/rate_limiter.py`, aangeroepen uit `opi/http/auth/endpoint_util.py` en uit `opi/middleware/body_limit.py` |
-| grove API-grens | een stortvloed van goed gevormde verzoeken | `opi/middleware/rate_limit.py` |
+| grove grens | een stortvloed van goed gevormde verzoeken | `opi/middleware/rate_limit.py` |
 
 Beide weigeren meteen met een **429 en een `Retry-After`**, nooit met een vertraging. Een
 mislukte poging laten wachten is voor een service de verkeerde reflex: een opengehouden
 verzoek kost een slot in de event-loop, dus een stortvloed van foute sleutels die elk een
 paar seconden slapen is precies hoe OPI zelf onderuitgaat.
 
-Dit is de BINNENSTE laag. Een ingress kan daarvoor een grove, volumetrische grens per IP
-leggen, goedkoop en voordat het verzoek Python bereikt, maar hij kent onze authenticatie
-niet en kan dus geen grens per sleutel of project leggen.
+Dit is de BINNENSTE laag, en voorlopig de enige. Een ingress kan daarvoor een grove,
+volumetrische grens per IP leggen, goedkoop en voordat het verzoek Python bereikt, maar hij
+kent onze authenticatie niet en kan dus geen grens per sleutel of project leggen. Die laag
+ligt er niet: geen van de drie randen (de OpenShift-router op productie en staging,
+ingress-nginx of Envoy Gateway op de sandbox) heeft een limiet ingesteld, en de router op
+productie is van ODC-Noord.
 
 ## De faalteller
 
@@ -98,11 +101,24 @@ Staat er op de verwachte plek geen geldig IP, of komt het verzoek met minder hop
 dan ingesteld, dan valt het terug op het peer-adres. Een poort achter het adres
 (`1.2.3.4:56789`, `[::1]:443`) valt eraf.
 
-## De grove API-grens
+## De grove grens
 
-`RateLimitMiddleware` legt een token-bucket per client op alles onder `/api/` en `/auth/`.
+`RateLimitMiddleware` legt een token-bucket per client op elk HTTP-pad, met drie soorten
+uitzondering: de probes en `/version`, de scrape-route `/metrics` en alles onder `/static/`.
+Dat is dezelfde lijst (`SKIP_AUTH_EXACT` en `SKIP_AUTH_PREFIXES`) die de autorisatie- en de
+sessiemiddleware al overslaan, zodat een paginalading met zijn assets en een kubelet niets
+van de emmer kosten. Websockets gaan ook ongeteld door. Het portaal en de API delen per
+client een emmer en dezelfde grens: een aparte portaalgrens komt pas als een meting erom
+vraagt.
+
 Hij draait binnen de veiligheidsheaders (ook een 429 draagt ze) en vóór sessie,
-onderhoud en autorisatie, dus een geweigerd verzoek kost geen van die stappen.
+onderhoud en autorisatie, dus een geweigerd verzoek kost geen van die stappen. Een browser
+krijgt dezelfde JSON-body als de API. Normaal gebruik raakt de grens niet, dus een eigen
+foutpagina is niet nodig.
+
+Elke weigering hoogt `opi_rate_limit_refusals_total` op, met één label `area` (`api` of
+`portal`, afgeleid van het pad). Zonder die teller ziet niemand of een gewone gebruiker ooit
+een 429 krijgt. Het label bevat alleen het gebied: geen IP, pad of client-id.
 
 De grens staat ruim: hij hoort de piek af te vlakken, niet normaal gebruik te raken. Hij
 draait zonder de nieuwe-clientgrens van `IPRateLimiter` (`MAX_NEW_CLIENTS_PER_MINUTE`, 100
@@ -144,7 +160,7 @@ Alle grenzen staan in `opi/core/config.py` en zijn per omgeving te zetten:
 | instelling | default | wat het is |
 |---|---|---|
 | `AUTH_FAILURE_LIMIT_PER_MINUTE` | 10 | mislukte authenticatiepogingen per minuut, apart geteld per client en per aangeboden sleutel |
-| `API_RATE_LIMIT_PER_MINUTE` | 600 | de grove grens op `/api` en `/auth` |
+| `API_RATE_LIMIT_PER_MINUTE` | 600 | de grove grens per client, op elk pad behalve de probes, `/metrics` en `/static/` |
 | `API_RATE_LIMIT_BURST` | 120 | hoeveel verzoeken daarvan tegelijk mogen |
 | `RATE_LIMIT_RETRY_AFTER_MAX_SECONDS` | 60 | plafond op de `Retry-After` die meegaat |
 | `TRUSTED_PROXY_HOPS` | 0 (odcn en sandbox: 1) | aantal vertrouwde proxy-hops in `X-Forwarded-For`, geteld van rechts |
@@ -152,8 +168,21 @@ Alle grenzen staan in `opi/core/config.py` en zijn per omgeving te zetten:
 ## Grenzen van deze oplossing
 
 - **De tellers staan in het geheugen van dit proces.** Dat klopt zolang OPI een proces per
-  cluster is. Gaat OPI schalen, dan hoort er een teller achter Redis (`REDIS_HOST` is al
-  geconfigureerd) die een restart en meerdere replica's overleeft.
+  cluster is (`replicas: 1`). Gaat OPI schalen, dan hoort er een teller achter Redis
+  (`REDIS_HOST` is al geconfigureerd) die een restart en meerdere replica's overleeft. Bij N
+  replica's zonder sticky sessions krijgt een client tot N keer de grens, en een herstart
+  geeft iedereen een volle emmer: elke pod blijft beschermd, alleen het getal per client
+  schuift.
+- **Achter een gedeeld adres delen gebruikers een emmer.** Het client-id is
+  `ip|vingerafdruk|sessie`, de vingerafdruk is een hash van `User-Agent`,
+  `Accept-Language` en `Accept-Encoding`, en het sessiedeel is altijd leeg
+  (`get_client_identifier` leest `session["_session_id"]`, en die sleutel wordt nergens
+  gezet). Collega's achter dezelfde uitgaande NAT met dezelfde browserbuild en
+  taalinstelling krijgen dus hetzelfde client-id, en delen de 600 per minuut. Niet de 1800 van de emmer per IP: dat is de ruimere van de twee. Zolang de grens
+  alleen op `/api/` en `/auth/` gold, raakte dat een browser nauwelijks; nu telt elk
+  portaalverzoek mee. Daarom staat de teller erin: stijgt
+  `opi_rate_limit_refusals_total{area="portal"}` na de uitrol zonder storing, dan is dit de
+  eerste plek om te kijken.
 - **Met een vertrouwde hop telt de rem op wat de ROUTER toevoegt, niet op wat de client
   stuurt.** Een gespoofte `X-Forwarded-For` levert geen verse emmer meer op; dat is gemeten
   in `tests/test_client_ip.py` (500 pogingen met een wisselend verzonnen adres vanaf

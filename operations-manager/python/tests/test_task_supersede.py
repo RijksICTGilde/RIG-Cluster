@@ -27,6 +27,8 @@ from opi.services.tasks.task_supersede import (
     reset_current_task,
     scope_of,
     set_current_task,
+    supersede_message,
+    superseded_result,
 )
 
 if TYPE_CHECKING:
@@ -396,3 +398,48 @@ async def test_identity_survives_from_the_lookup_into_the_api_envelope() -> None
     }
     # And the model that documents it accepts exactly this shape.
     assert SupersededByResponse(**response["superseded_by"]).task_type == "refresh_project"
+
+
+# ---------------------------------------------------------------------------
+# The second route: a task that never started gives way in the queue (RC-645)
+# ---------------------------------------------------------------------------
+
+
+async def test_both_supersede_routes_write_the_same_result_shape() -> None:
+    """A client reads one shape, whether the task gave way mid-run or while queued."""
+    task = _worker_task()
+    service = _worker_service(task, [_COVERING_CANDIDATE])
+
+    async def handler(payload: dict, progress: Any) -> None:
+        await raise_if_superseded("waiting for ArgoCD application 'demo-productie' to sync")
+
+    from_the_wait = await _run_until_completed(service, handler)
+    identity = {
+        "task_id": _COVERING_CANDIDATE["task_id"],
+        "task_type": _COVERING_CANDIDATE["task_type"],
+        "project_name": _COVERING_CANDIDATE["project_name"],
+    }
+    from_the_queue = superseded_result(supersede_message("queued", **identity), **identity)
+
+    assert set(from_the_queue) == set(from_the_wait)
+    assert from_the_queue["status"] == from_the_wait["status"]
+    assert from_the_queue["superseded_by"] == from_the_wait["superseded_by"]
+
+
+def test_api_lifts_superseded_by_of_a_task_struck_off_in_the_queue() -> None:
+    identity = {
+        "task_id": "44444444-4444-4444-4444-444444444444",
+        "task_type": "rollout_project",
+        "project_name": "demo",
+    }
+    response = task_response_from_dict(
+        {
+            "task_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "task_type": "rollout_project",
+            "status": "completed",
+            "result": superseded_result(supersede_message("queued", **identity), **identity),
+        }
+    )
+
+    assert response["status"] == "completed"
+    assert response["superseded_by"] == identity

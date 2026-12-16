@@ -209,6 +209,20 @@ def wait_for_task(
         return _wait_for_task(client, base, task_id, headers, timeout=timeout)
 
 
+#: A task may hand its work to a newer one, and that one to a newer one again. Following the
+#: chain ends at the task that did the work; the bound is only there so a bug cannot hang a test.
+MAX_HANDOVER_HOPS = 10
+
+
+def _handover_target(task: dict) -> str | None:
+    """The id of the task that took this one over, or None when it did its own work."""
+    superseded_by = task.get("superseded_by")
+    if not isinstance(superseded_by, dict):
+        return None
+    task_id = superseded_by.get("task_id")
+    return str(task_id) if task_id else None
+
+
 def finished_task(
     base_url: str,
     task_id: str,
@@ -222,17 +236,27 @@ def finished_task(
     Nothing is asserted about the outcome, unlike wait_for_task(): a round that leaves a
     component unhealthy is a completed task whose result says why
     (``result.processing.component_failures``), and that result is what a client reads.
+    A task that handed its work to a newer one is followed to that newer one, so the record
+    returned is the one that carries the outcome of the work.
+
     None when the task did not finish before the timeout.
     """
     base = base_url.rstrip("/")
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
     deadline = time.monotonic() + timeout
     lasting_error: str | None = None
+    hops = 0
     with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
         while time.monotonic() < deadline:
             response = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
             if response.status_code == 200:
-                return response.json()
+                terminal = response.json()
+                handover = _handover_target(terminal)
+                hops += 1
+                if handover is None or hops >= MAX_HANDOVER_HOPS:
+                    return terminal
+                task_id = handover
+                continue
             if response.status_code != 202:
                 # A 5xx while polling is a platform hiccup (a database connection that
                 # dropped), not an outcome of the task: keep polling, and report it only if
@@ -532,20 +556,28 @@ def _wait_for_task(
     """
     deadline = time.monotonic() + timeout
     last: dict = {}
-    while time.monotonic() < deadline:
-        resp = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
-        # 202 = still running, 200 = terminal (completed/failed/cancelled)
-        if resp.status_code == 200:
+    for _ in range(MAX_HANDOVER_HOPS):
+        terminal: dict | None = None
+        while time.monotonic() < deadline:
+            resp = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
+            # 202 = still running, 200 = terminal (completed/failed/cancelled)
+            if resp.status_code == 200:
+                terminal = last = resp.json()
+                status = last.get("status")
+                assert status == "completed", f"Task {task_id} ended with status '{status}': {last}"
+                _assert_no_subtask_failure(task_id, last)
+                break
+            if resp.status_code not in (200, 202):
+                raise AssertionError(f"Unexpected task poll status {resp.status_code}: {resp.text}")
             last = resp.json()
-            status = last.get("status")
-            assert status == "completed", f"Task {task_id} ended with status '{status}': {last}"
-            _assert_no_subtask_failure(task_id, last)
-            return last
-        if resp.status_code not in (200, 202):
-            raise AssertionError(f"Unexpected task poll status {resp.status_code}: {resp.text}")
-        last = resp.json()
-        time.sleep(interval)
-    raise AssertionError(f"Task {task_id} did not complete within {timeout}s (last: {last})")
+            time.sleep(interval)
+        if terminal is None:
+            raise AssertionError(f"Task {task_id} did not complete within {timeout}s (last: {last})")
+        handover = _handover_target(terminal)
+        if handover is None:
+            return terminal
+        task_id = handover
+    raise AssertionError(f"Task handover chain longer than {MAX_HANDOVER_HOPS} hops (last: {last})")
 
 
 def _assert_no_subtask_failure(task_id: str, task: dict) -> None:

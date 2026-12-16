@@ -260,6 +260,81 @@ class TestWorkerStop:
         with contextlib.suppress(asyncio.CancelledError):
             await run_task
 
+    @patch("opi.runtime.tasks.persistent_task_progress.PersistentTaskProgressManager")
+    async def test_stop_hands_back_task_that_outlives_handover(
+        self,
+        mock_progress_cls: MagicMock,
+        worker: TaskWorker,
+        mock_task_service: AsyncMock,
+        mock_worker_settings: Any,
+    ) -> None:
+        """A handler that outlives the handover time is cancelled and its row goes back."""
+        mock_worker_settings.TASK_WORKER_HANDOVER_SECONDS = 0.1
+        mock_progress_instance = AsyncMock()
+        mock_progress_instance.begin_phase = MagicMock()
+        mock_progress_cls.return_value = mock_progress_instance
+
+        started = asyncio.Event()
+
+        async def slow_handler(payload: dict, progress: Any) -> dict:
+            started.set()
+            await asyncio.sleep(30)
+            return {"status": "success"}
+
+        worker.register_handler("upsert_deployment", slow_handler)
+        mock_task_service.claim_next_task.side_effect = [_make_task(), None, None, None, None]
+
+        run_task = asyncio.create_task(worker.run())
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+        async with asyncio.timeout(5):
+            await worker.stop()
+
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+        mock_progress_instance.close.assert_awaited_once()
+        mock_task_service.release_task.assert_awaited_once_with("test-id")
+        mock_task_service.complete_task.assert_not_called()
+        mock_task_service.fail_task.assert_not_called()
+
+    @patch("opi.runtime.tasks.persistent_task_progress.PersistentTaskProgressManager")
+    async def test_stop_waits_for_task_within_handover(
+        self,
+        mock_progress_cls: MagicMock,
+        worker: TaskWorker,
+        mock_task_service: AsyncMock,
+        mock_worker_settings: Any,
+    ) -> None:
+        """A handler that finishes inside the handover time completes and is not handed back."""
+        mock_worker_settings.TASK_WORKER_HANDOVER_SECONDS = 5
+        mock_progress_instance = AsyncMock()
+        mock_progress_instance.begin_phase = MagicMock()
+        mock_progress_cls.return_value = mock_progress_instance
+
+        started = asyncio.Event()
+
+        async def short_handler(payload: dict, progress: Any) -> dict:
+            started.set()
+            await asyncio.sleep(0.1)
+            return {"status": "success"}
+
+        worker.register_handler("upsert_deployment", short_handler)
+        mock_task_service.claim_next_task.side_effect = [_make_task(), None, None, None, None]
+
+        run_task = asyncio.create_task(worker.run())
+        await asyncio.wait_for(started.wait(), timeout=2)
+
+        await worker.stop()
+
+        run_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await run_task
+
+        mock_task_service.complete_task.assert_awaited_once()
+        mock_task_service.release_task.assert_not_called()
+
 
 class TestWorkerHeartbeat:
     """Tests for heartbeat during task execution."""
