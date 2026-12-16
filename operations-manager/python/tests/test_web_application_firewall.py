@@ -330,9 +330,8 @@ def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
 
 
 def test_the_body_limits_keep_memory_bounded() -> None:
-    """ModSecurity holds the inspected part of a body in memory, about ten times over, so
-    SecRequestBodyLimit sets the memory per concurrent upload. The limit for a body without
-    files stays the CRS default of 128 KB."""
+    """SecRequestBodyLimit sets the memory per concurrent upload; without files the CRS
+    default of 128 KB applies."""
     env = _waf_env()
     assert env["MODSEC_REQ_BODY_LIMIT"] == "1048576"
     assert env["MODSEC_REQ_BODY_LIMIT_ACTION"] == "ProcessPartial"

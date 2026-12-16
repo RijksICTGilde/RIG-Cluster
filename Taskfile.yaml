@@ -1852,10 +1852,7 @@ tasks:
         done
       - |
         set -eu
-        # Bodies and rate limits with the settings of the sidecar, under its memory and CPU limit,
-        # with the rate limit of 20 its template renders by default. ModSecurity keeps
-        # SecRequestBodyLimit of a body in memory, and the front server refuses what is over the
-        # limits before ModSecurity reads a body or runs a rule.
+        # Bodies and limits with the settings and resources of the sidecar, rate limit 20.
         dir=images/web-application-firewall
         docker rm -f {{.CONTAINER}} {{.ECHO}} {{.CONTAINER}}-upload >/dev/null 2>&1 || true
         docker create --name {{.ECHO}} {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
@@ -1902,9 +1899,8 @@ tasks:
         want=400 what="JSON boven de 128 KB van CRS" expect_code -H 'Content-Type: application/json' --data-binary @/tmp/large.json
         want=200 what="application/octet-stream" expect_code -H 'Expect:' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/small
         want=200 what="multipart van 64 MB, boven de inspectielimiet" expect_code -H 'Expect:' -F file=@/tmp/body
-        # Bodies of 12 MB, well over the inspection limit: 20 at once stay within the memory
-        # limit even when the temp files are not written back, which on a busy Docker VM they
-        # are not, so the check measures what ModSecurity keeps and not the disk.
+        # 12 MB is over the inspection limit, and 20 fit in 512Mi even when a busy Docker VM
+        # does not write the temp files back.
         codes="$(docker exec {{.CONTAINER}}-upload sh -c 'for i in $(seq 1 30); do
             curl -s -o /dev/null -w "%{http_code} " -H "Host: app.example.nl" -H "X-Forwarded-For: 192.0.2.1" \
               -H "Expect:" -F file=@/tmp/burst http://127.0.0.1:8080/upload &
@@ -1916,8 +1912,7 @@ tasks:
           exit 1
         fi
         echo "upload: van dertig uploads van 12 MB tegelijk van een IP gaan er 20 door en 10 krijgen een 429, binnen 512Mi"
-        # A flood of attacks from one IP: the front server refuses what is over the burst, so
-        # CRS sees no more than the burst.
+        # Of a flood from one IP, CRS sees no more than the burst.
         before="$(docker logs {{.CONTAINER}} 2>&1 | grep -c '"ruleId":"949110"' || true)"
         codes="$(docker exec {{.CONTAINER}}-upload sh -c 'for i in $(seq 1 100); do
             curl -s -o /dev/null -w "%{http_code} " -H "Host: app.example.nl" -H "X-Forwarded-For: 192.0.2.2" \

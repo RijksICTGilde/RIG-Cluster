@@ -4,9 +4,8 @@
 # port, and passes every request and response header unchanged. The directories the
 # entrypoint and ModSecurity write are group 0 writable, so the image runs under any uid in
 # group 0, as OpenShift starts it. And a body costs memory up to SecRequestBodyLimit, not its
-# size: patches/0002-request-body-from-file-in-chunks.patch, and the rate limits of the
-# sidecar run in a server in front of ModSecurity (front-server.conf). The sidecar of the
-# web-application-firewall service sets all other configuration through env.
+# size (patches/0002), with the rate limits before ModSecurity (front-server.conf). The
+# sidecar of the web-application-firewall service sets all other configuration through env.
 #
 # Three places wrote request values, and each has its own fix below:
 # - libmodsecurity puts the matched value in every match message, and the URI with its query

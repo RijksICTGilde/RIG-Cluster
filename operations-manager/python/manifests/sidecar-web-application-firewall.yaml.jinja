@@ -30,8 +30,8 @@
             {# Grootte blokkeert niet: ProcessPartial in plaats van Reject. #}
             - name: MODSEC_REQ_BODY_LIMIT_ACTION
               value: "ProcessPartial"
-            {# The inspected part of a body: memory is about ten times this per concurrent
-               request. A form, JSON or XML body over the CRS default of 128 KB gets a 400. #}
+            {# Sets the memory per request. Without files the CRS default of 128 KB applies,
+               above it a 400. #}
             - name: MODSEC_REQ_BODY_LIMIT
               value: "1048576"
             {# CRS default plus application/octet-stream. #}
@@ -149,10 +149,8 @@ data:
 {% endif %}
   front-limits.conf: |
 {% if web_application_firewall.rate_limit %}
-    # Only in the server in front of ModSecurity, which includes this file.
     limit_req zone=zad_per_ip burst={{ web_application_firewall.rate_limit_burst | int }} nodelay;
     limit_req_status 429;
-    # Requests in progress per client IP: as many as the rate limit per second.
     limit_conn zad_conn_per_ip {{ web_application_firewall.rate_limit | int }};
     limit_conn_status 429;
 {% if not web_application_firewall.blocking %}
@@ -161,7 +159,7 @@ data:
     limit_conn_dry_run on;
 {% endif %}
 {% else %}
-    # Rate limiting staat uit (rate-limit 0).
+    # Rate limiting is off (rate-limit 0).
 {% endif %}
   disabled-rules.conf: |
 {% if web_application_firewall.disabled_rules %}
