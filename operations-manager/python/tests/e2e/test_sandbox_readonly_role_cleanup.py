@@ -139,20 +139,21 @@ async def main():
     elif action == "confirm":
         # What POST /orphans/confirm does once the classification holds: mark the role with
         # the owner it reported, so the purge can order it after that owner.
-        from opi.api.admin_router import _confirm_metadata
+        from opi.api.admin_router import _confirm_mark_fields
         from opi.jobs.service_orphan_sweep import CONFIRMABLE
 
         yamls = [p.data for p in get_project_store().get_all() if p.data]
         report = await sweep(yamls, cluster=CLUSTER)
         entry = next(e for e in report["postgresql_roles"] if e["name"] == STRAY)
         assert entry["classification"] == CONFIRMABLE, entry
+        _, metadata = _confirm_mark_fields("postgresql_user", {}, entry)
         await service.mark_resource(
             resource_type="postgresql_user",
             resource_name=STRAY,
             project_name=PROJECT,
             deployment_name="weg",
             cluster=CLUSTER,
-            metadata=_confirm_metadata(entry, ""),
+            metadata=metadata,
         )
     elif action == "teardown":
         for mark in await service.get_marks_for_project(PROJECT):

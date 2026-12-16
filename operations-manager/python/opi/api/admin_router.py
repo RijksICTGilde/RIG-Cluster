@@ -222,18 +222,40 @@ async def orphan_sweep_report(request: Request) -> JSONResponse:
     return JSONResponse(content=report, status_code=200)
 
 
+def _index_sweep_report(report: dict[str, Any]) -> dict[tuple, dict[str, Any]]:
+    """The sweep report keyed by (type, name[, realm]), the key a confirmed item is looked up with."""
+    candidates: dict[tuple, dict[str, Any]] = {}
+    for entry in report["databases"]:
+        candidates[("postgresql_database", entry["name"])] = entry
+        candidates[("postgresql_user", entry["name"])] = entry
+    for entry in report["postgresql_roles"]:
+        candidates[("postgresql_user", entry["name"])] = entry
+    for entry in report["minio_buckets"]:
+        candidates[("minio_bucket", entry["name"])] = entry
+    for entry in report["keycloak_clients"]:
+        candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
+    for entry in report["keycloak_realms"]:
+        candidates[("keycloak_realm", entry["name"])] = entry
+    for entry in report["argocd_applications"]:
+        candidates[("argocd_application", entry["name"])] = entry
+    return candidates
+
+
 def _confirm_mark_fields(itype: str, item: dict[str, Any], entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """The project name and the metadata one confirmed orphan is marked with.
 
     The realm purge derives the admin and platform-client names from project and cluster, and
     the Application purge needs the project whose argo folder holds the file, so for those
-    two the project name the sweep read travels with the mark.
+    two the project name the sweep read travels with the mark. ``readonly_of`` travels along
+    because the purge orders a read-only role after its owner.
     """
     metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
     if itype == "keycloak_client":
         metadata["realm"] = item.get("realm", "")
     if itype == "argocd_application":
         metadata["path"] = entry["path"]
+    if entry.get("readonly_of"):
+        metadata["readonly_of"] = entry["readonly_of"]
     if itype in ("keycloak_realm", "argocd_application"):
         return entry.get("project", ""), metadata
     return item.get("project_name", ""), metadata
@@ -276,19 +298,7 @@ async def confirm_orphans(request: Request) -> JSONResponse:
 
     report = await sweep(project_yamls, cluster=cluster)
 
-    # Index the fresh report by (type, name[, realm]) -> classification
-    candidates: dict[tuple, dict[str, Any]] = {}
-    for entry in report["databases"]:
-        candidates[("postgresql_database", entry["name"])] = entry
-        candidates[("postgresql_user", entry["name"])] = entry
-    for entry in report["minio_buckets"]:
-        candidates[("minio_bucket", entry["name"])] = entry
-    for entry in report["keycloak_clients"]:
-        candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
-    for entry in report["keycloak_realms"]:
-        candidates[("keycloak_realm", entry["name"])] = entry
-    for entry in report["argocd_applications"]:
-        candidates[("argocd_application", entry["name"])] = entry
+    candidates = _index_sweep_report(report)
 
     service = _get_marked_for_deletion_service()
     accepted: list[dict[str, Any]] = []
