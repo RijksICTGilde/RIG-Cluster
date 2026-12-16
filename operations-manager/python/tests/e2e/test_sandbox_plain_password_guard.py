@@ -1,4 +1,4 @@
-"""RC-648 on a live sandbox: the sandbox may hold ``plain:`` passwords, no other cluster may.
+"""On a live sandbox: the sandbox may hold ``plain:`` passwords, no other cluster may.
 
 The sandbox runs with four ``plain:`` values in its overlay configmap, so the normal
 course here is a pod that comes up and a log without a refusal. The refusal is measured on the
