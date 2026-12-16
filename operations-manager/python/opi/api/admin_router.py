@@ -263,6 +263,8 @@ async def confirm_orphans(request: Request) -> JSONResponse:
     for entry in report["databases"]:
         candidates[("postgresql_database", entry["name"])] = entry
         candidates[("postgresql_user", entry["name"])] = entry
+    for entry in report["postgresql_roles"]:
+        candidates[("postgresql_user", entry["name"])] = entry
     for entry in report["minio_buckets"]:
         candidates[("minio_bucket", entry["name"])] = entry
     for entry in report["keycloak_clients"]:
@@ -290,9 +292,6 @@ async def confirm_orphans(request: Request) -> JSONResponse:
             )
             continue
 
-        metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
-        if itype == "keycloak_client":
-            metadata["realm"] = realm
         # The realm purge derives the admin and platform-client names from project and
         # cluster, so the project name the sweep read out of the realm name has to travel
         # with the mark.
@@ -303,7 +302,7 @@ async def confirm_orphans(request: Request) -> JSONResponse:
             project_name=project_name,
             deployment_name=item.get("deployment_name", ""),
             cluster=cluster,
-            metadata=metadata,
+            metadata=_confirm_metadata(entry, realm if itype == "keycloak_client" else ""),
         )
         accepted.append(item)
 
@@ -316,6 +315,19 @@ async def confirm_orphans(request: Request) -> JSONResponse:
         },
         status_code=200,
     )
+
+
+def _confirm_metadata(entry: dict[str, Any], realm: str) -> dict[str, Any]:
+    """Metadata for a mark made from a confirmed sweep entry.
+
+    ``readonly_of`` travels along because the purge orders a read-only role after its owner.
+    """
+    metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
+    if realm:
+        metadata["realm"] = realm
+    if entry.get("readonly_of"):
+        metadata["readonly_of"] = entry["readonly_of"]
+    return metadata
 
 
 @admin_router.post("/projects/:reconcile")

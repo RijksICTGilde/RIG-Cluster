@@ -29,7 +29,7 @@ from opi.connectors.keycloak import create_keycloak_connector
 from opi.connectors.mail import MailRelayNotConfiguredError, create_mail_connector
 from opi.connectors.minio_mc import create_minio_connector
 from opi.core.config import settings
-from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.jobs.shared_postgres import SharedPostgresServer, SharedPostgresServers, shared_postgres_servers
 from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.utils.naming import (
@@ -70,6 +70,9 @@ SYSTEM_REALMS = {"operations-manager"}
 # untouchable by design.
 CONFIRMABLE = "orphan_candidate"
 
+#: What readonly_role_name appends; the sweep walks role names backwards to the owner.
+READONLY_ROLE_SUFFIX = "_ro"
+
 
 def _live_deployments(project_yamls: list[dict[str, Any]], cluster: str) -> dict[str, list[str]]:
     """Map project name -> deployment names on the given cluster."""
@@ -104,6 +107,27 @@ def _classify_database(
                 f"matches project '{project_name}' naming but no live deployment claims it",
             )
     return "unknown", "does not match any project naming convention"
+
+
+def _classify_readonly_role(
+    role_name: str,
+    cluster: str,
+    expected: dict[str, set[tuple[str, str]]],
+    server: SharedPostgresServer,
+) -> tuple[str, str]:
+    """Classify a ``_ro`` role against its owner. Returns (classification, reason).
+
+    The suffix alone proves nothing: a deployment named ``x-ro`` has the ordinary user
+    ``<project>_x_ro``, which is why the expected set is consulted first.
+    """
+    if (role_name, cluster) in expected["postgresql_user"]:
+        return "expected", "belongs to a live deployment"
+    owner = role_name.removesuffix(READONLY_ROLE_SUFFIX)
+    if owner in (server.roles or set()):
+        return "expected", f"read-only companion of existing role '{owner}'"
+    if any(db_owner == role_name for db_owner in (server.database_owners or {}).values()):
+        return "unknown", "owns a database, so not a read-only companion role"
+    return CONFIRMABLE, f"read-only companion role whose owner '{owner}' no longer exists"
 
 
 def _classify_project_realm_client(
@@ -202,6 +226,7 @@ async def sweep(
         "cluster": cluster,
         "generated_at": datetime.now(tz=UTC).isoformat(),
         "databases": [],
+        "postgresql_roles": [],
         "keycloak_realms": [],
         "keycloak_clients": [],
         "minio_buckets": [],
@@ -212,6 +237,7 @@ async def sweep(
     }
 
     actual_databases: set[str] = set()
+    actual_roles: set[str] = set()
 
     # PostgreSQL databases, on every shared server: a project on PostgreSQL 18 has its
     # database on the other cluster, and reading only the default one would report every
@@ -254,6 +280,35 @@ async def sweep(
                     entry["reason"] = f"{reason}; HAS {active} ACTIVE CONNECTION(S) - investigate, do not delete"
                 entry["active_connections"] = active
             report["databases"].append(entry)
+
+    # The read-only companion roles. A role is only a candidate when nothing claims it: not
+    # the expected set, not an existing owner, not a database it owns, and no open session.
+    for server in servers.servers:
+        actual_roles.update(server.roles or ())
+        for role_name in sorted(role for role in (server.roles or ()) if role.endswith(READONLY_ROLE_SUFFIX)):
+            classification, reason = _classify_readonly_role(role_name, cluster, expected, server)
+            role_entry: dict[str, Any] = {
+                "name": role_name,
+                "classification": classification,
+                "reason": reason,
+                "readonly_of": role_name.removesuffix(READONLY_ROLE_SUFFIX),
+                "postgres_version": server.version,
+            }
+            if classification == CONFIRMABLE:
+                try:
+                    active = await server.connector.count_role_connections(role_name)
+                except Exception as e:
+                    logger.exception(f"Orphan sweep: connection count failed for role '{role_name}'")
+                    report["errors"].append(f"connection count for role '{role_name}' failed: {e}")
+                    role_entry["classification"] = "in_use_anomaly"
+                    role_entry["reason"] = f"{reason}; LIVENESS UNKNOWN ({e}) - investigate, do not delete"
+                    report["postgresql_roles"].append(role_entry)
+                    continue
+                if active > 0:
+                    role_entry["classification"] = "in_use_anomaly"
+                    role_entry["reason"] = f"{reason}; HAS {active} ACTIVE CONNECTION(S) - investigate, do not delete"
+                role_entry["active_connections"] = active
+            report["postgresql_roles"].append(role_entry)
 
     # Keycloak realms and clients
     try:
@@ -468,10 +523,8 @@ async def sweep(
                         "reason": "resource is in the expected set - mark is wrong, should be unmarked",
                     }
                 )
-            elif (
-                rtype in ("postgresql_database", "postgresql_user")
-                and actual_databases
-                and rname not in actual_databases
+            elif (rtype == "postgresql_database" and actual_databases and rname not in actual_databases) or (
+                rtype == "postgresql_user" and actual_roles and rname not in actual_roles
             ):
                 report["stale_marks"].append(
                     {
@@ -492,7 +545,14 @@ async def sweep(
 def _summarize(report: dict[str, Any]) -> dict[str, int]:
     """Count classifications across all sections."""
     counts: dict[str, int] = {}
-    for section in ("databases", "keycloak_realms", "keycloak_clients", "minio_buckets", "mail_accounts"):
+    for section in (
+        "databases",
+        "postgresql_roles",
+        "keycloak_realms",
+        "keycloak_clients",
+        "minio_buckets",
+        "mail_accounts",
+    ):
         for entry in report[section]:
             key = entry["classification"]
             counts[key] = counts.get(key, 0) + 1

@@ -22,6 +22,7 @@ from opi.utils.naming import (
     generate_minio_username,
     generate_project_realm_name,
     get_backup_bucket_name,
+    readonly_role_name,
 )
 
 if TYPE_CHECKING:
@@ -153,7 +154,9 @@ def build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, s
                     )
                 db_name = generate_database_name(project_name, deployment_name, generation)
                 expected["postgresql_database"].add((db_name, cluster))
-                expected["postgresql_user"].add((generate_database_name(project_name, deployment_name), cluster))
+                db_user = generate_database_name(project_name, deployment_name)
+                expected["postgresql_user"].add((db_user, cluster))
+                expected["postgresql_user"].add((readonly_role_name(db_user), cluster))
 
             if _deployment_uses(handler, project, deployment, minio_group):
                 expected["minio_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))

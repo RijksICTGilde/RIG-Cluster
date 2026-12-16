@@ -140,6 +140,8 @@ async def _purge_marks(
     # Group by type for ordered deletion
     db_marks = [m for m in marks if m["resource_type"] == "postgresql_database"]
     db_user_marks = [m for m in marks if m["resource_type"] == "postgresql_user"]
+    readonly_marks = [m for m in db_user_marks if (m.get("metadata") or {}).get("readonly_of")]
+    owner_marks = [m for m in db_user_marks if m not in readonly_marks]
     bucket_marks = [m for m in marks if m["resource_type"] == "minio_bucket"]
     minio_user_marks = [m for m in marks if m["resource_type"] == "minio_user"]
     minio_policy_marks = [m for m in marks if m["resource_type"] == "minio_policy"]
@@ -161,12 +163,16 @@ async def _purge_marks(
                 if db_user_marks
                 else set()
             )
-            for mark in db_user_marks:
+            for mark in owner_marks:
                 if await _defer_user_owning_databases(
                     servers, mark, service, results, dry_run, expected, existing_marks
                 ):
                     continue
                 await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
+            # After the owners: the role's SELECT grants live in the owner's databases, so
+            # DROP ROLE only succeeds once those are gone.
+            for mark in readonly_marks:
+                await _purge_readonly_role(servers, mark, service, results, dry_run)
         except Exception as e:
             error_msg = f"Failed to initialize PostgreSQL connector for purge: {e}"
             logger.exception(error_msg)
@@ -456,6 +462,57 @@ async def _purge_postgres_user(
         logger.exception(error_msg)
         results["errors"].append(error_msg)
         await record_mark_outcome(mark, "refused", cause="error")
+
+
+async def _purge_readonly_role(
+    servers: SharedPostgresServers,
+    mark: dict,
+    service: MarkedForDeletionService,
+    results: dict[str, Any],
+    dry_run: bool,
+) -> None:
+    """Purge the read-only companion role of a database user, once its owner is gone.
+
+    The role holds SELECT in the owner's databases, so it waits for the owner; an open
+    connection on the role means our administration is out of sync and the mark is kept.
+    """
+    role_name = mark["resource_name"]
+    owner = (mark.get("metadata") or {}).get("readonly_of", "")
+    holder = servers.holder(role_name, of_roles=True)
+    if holder is None:
+        logger.warning(
+            "Skipping purge of read-only role '%s': a shared PostgreSQL did not answer, so its server is unknown",
+            role_name,
+        )
+        return
+
+    purged_users = {p["name"] for p in results["purged"] if p["type"] == "postgresql_user"}
+    if owner in (holder.roles or set()) and owner not in purged_users:
+        logger.warning("Keeping read-only role '%s': its owner has not been purged yet", role_name)
+        results.setdefault("waiting", []).append(
+            {"type": "postgresql_user", "name": role_name, "cluster": mark["cluster"], "waiting_for": "owner"}
+        )
+        return
+
+    try:
+        active = await holder.connector.count_role_connections(role_name)
+    except Exception as e:
+        error_msg = f"Failed to count connections of read-only role '{role_name}': {e}"
+        logger.exception(error_msg)
+        results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
+        return
+    if active > 0:
+        msg = (
+            f"Refusing to purge read-only role '{role_name}': "
+            f"{active} active connection(s) - marked but in use, investigate before deleting"
+        )
+        logger.warning(msg)
+        results.setdefault("refused", []).append({"type": "postgresql_user", "name": role_name, "reason": msg})
+        await record_mark_outcome(mark, "refused", cause="active-connections")
+        return
+
+    await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
 
 
 async def _purge_seaweedfs_resource(
