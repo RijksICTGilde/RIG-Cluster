@@ -4,6 +4,10 @@
 
 from opi.services.persistence.api_step_ups import ApiStepUp  # noqa: F401  # registers the model
 from opi.services.persistence.async_tasks import AsyncTask  # noqa: F401  # registers the model
+from opi.services.persistence.mail_delivery_failures import (  # noqa: F401  # registers the models
+    MailDeliveryFailure,
+    MailDeliveryFailureDay,
+)
 from opi.services.persistence.marked_for_deletion import MarkedForDeletion  # noqa: F401  # registers the model
 from opi.services.persistence.notification_deliveries import NotificationDelivery  # noqa: F401  # registers the model
 from opi.services.persistence.notification_events import NotificationEvent  # noqa: F401  # registers the model

@@ -25,6 +25,7 @@ from opi.http.rate_limiter import (
 from opi.middleware.audit import queue_audit_rows
 from opi.services.catalog.attachments.catalog_model import MAX_ATTACHMENT_BYTES
 from opi.services.incoming_events.declaration import MAX_MESSAGE_BYTES
+from opi.services.incoming_events.sources import find_source
 from opi.utils.csrf import SAFE_METHODS
 from opi.utils.uploads import SLOT_HELD_IN_SCOPE, upload_slot
 
@@ -71,6 +72,16 @@ def image_push_project(path: str) -> str | None:
     return path[: -len(IMAGE_PUSH_PATH_SEGMENT)].rsplit("/", 1)[-1] or None
 
 
+def incoming_event_body_limit(path: str) -> int:
+    """The limit of the event source in ``path``: its own when it declares one.
+
+    A sender that bundles events into one POST needs more than the one-notification
+    ceiling, and the source is the only thing that knows it does.
+    """
+    source = find_source(path[len(INCOMING_EVENT_PATH_SEGMENT) :].split("/")[0])
+    return source.body_limit if source is not None else MAX_MESSAGE_BYTES
+
+
 def body_limit_for(path: str) -> int | None:
     """The limit that applies to ``path``, or ``None`` when this middleware does nothing there."""
     if ATTACHMENT_PATH_SEGMENT in path:
@@ -78,7 +89,7 @@ def body_limit_for(path: str) -> int | None:
     if path.endswith(IMAGE_PUSH_PATH_SEGMENT):
         return image_push_body_limit()
     if path.startswith(INCOMING_EVENT_PATH_SEGMENT):
-        return MAX_MESSAGE_BYTES
+        return incoming_event_body_limit(path)
     return None
 
 

@@ -28,7 +28,7 @@ patches:
       metadata:
         name: rig-ron
   # De component wijst naar de sink in rig-ron; hier heet de namespace rig-staging-ron.
-  # De database draait in rig-staging-operations, de basis noemt rig-prd-operations.
+  # De database en OPI draaien in rig-staging-operations, de basis noemt rig-prd-operations.
   - target:
       kind: Deployment
       name: rig-mail-relay
@@ -47,6 +47,8 @@ patches:
                     value: rig-mail-sink.rig-staging-ron.svc.cluster.local
                   - name: MAIL_DB_HOST
                     value: rig-db-rw.rig-staging-operations.svc.cluster.local
+                  - name: MAIL_RELAY_EVENTS_URL
+                    value: http://operations-manager.rig-staging-operations.svc.cluster.local:8000/api/internal/events/send-email
   # OpenShift kent de UID/GID zelf toe uit het toegestane bereik, voor de relay en de sink.
   - target:
       kind: Deployment

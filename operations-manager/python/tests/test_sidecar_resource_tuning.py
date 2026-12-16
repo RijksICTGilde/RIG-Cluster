@@ -59,6 +59,8 @@ _COMPONENT = "web"
 #: What the application container is declared at, so a change to it is recognisable.
 _APP_LIMIT = "512Mi"
 _APP_REQUEST = "128Mi"
+#: The limit the firewall sidecar is declared at (its SidecarSpec in the WAF service).
+_WAF_LIMIT = "512Mi"
 
 
 def _project(
@@ -205,7 +207,7 @@ async def test_an_oom_of_the_firewall_raises_the_firewall_and_not_the_applicatio
     assert _app_resources(project)["limits"]["memory"] == _APP_LIMIT, (
         "the application container was raised for an OOM of the sidecar next to it"
     )
-    assert _sidecar_resources(project)[WAF]["limits"]["memory"] != "256Mi", (
+    assert _sidecar_resources(project)[WAF]["limits"]["memory"] != _WAF_LIMIT, (
         "the firewall kept the limit it was already OOM-killed at"
     )
 
@@ -471,7 +473,7 @@ async def test_the_repair_of_a_sidecar_leaves_the_oom_disable_of_the_component_a
 
     assert component["disabled"] is True
     assert component["disabled-reason"] == "OOMKilled: 3 restarts"
-    assert _sidecar_resources(project)[WAF]["limits"]["memory"] == "256Mi", "the repair itself must still happen"
+    assert _sidecar_resources(project)[WAF]["limits"]["memory"] == _WAF_LIMIT, "the repair itself must still happen"
 
 
 # ---------------------------------------------------------------------------

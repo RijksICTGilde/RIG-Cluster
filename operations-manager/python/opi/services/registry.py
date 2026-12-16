@@ -200,6 +200,11 @@ def project_manifest_services() -> list[Service]:
     return sorted(overriding, key=lambda s: s.manifest_order)
 
 
+def retention_services() -> list[Service]:
+    """Services with a retention term of their own, in registry order."""
+    return [s for s in SERVICES.values() if type(s).retention is not Service.retention]
+
+
 def project_validating_services() -> list[Service]:
     """Services that override ``validate_project``, in registry order."""
     return [s for s in SERVICES.values() if type(s).validate_project is not Service.validate_project]

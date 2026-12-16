@@ -1,0 +1,38 @@
+{# The content of the block, lazily loaded by section-deployment.html.j2 (web.py). #}
+<nldd-container layout="column" gap="12">
+    {% if total == 0 %}
+        <nldd-rich-text>
+            <p>Geen geweigerde of niet-afgeleverde mail in de afgelopen {{ retention_days }} dagen.</p>
+        </nldd-rich-text>
+    {% else %}
+        <nldd-rich-text>
+            <p>
+                <strong>{{ total }}</strong>
+                {{ 'bericht is' if total == 1 else 'berichten zijn' }} in de afgelopen
+                {{ retention_days }} dagen geweigerd door de ontvangende mailserver.
+                {% if total > shown %}Hieronder staan de laatste {{ shown }}.{% endif %}
+            </p>
+            <p>
+                Bij het versturen kreeg je applicatie wel <strong>250 OK</strong> van de mailrelay: het
+                bericht is aangenomen en pas daarna geweigerd. De reden hieronder komt van de
+                ontvangende kant.
+            </p>
+        </nldd-rich-text>
+        <nldd-table columns="1fr 2fr 3fr" accessible-label="Geweigerde mail">
+            <nldd-table-row slot="header">
+                <nldd-text-cell text="**Wanneer**"></nldd-text-cell>
+                <nldd-text-cell text="**Ontvanger**"></nldd-text-cell>
+                <nldd-text-cell text="**Reden**"></nldd-text-cell>
+            </nldd-table-row>
+            {% for failure in failures %}
+                <nldd-table-row>
+                    <nldd-text-cell text="{{ failure.occurred_at | dutch_date(short_month=True) }}"></nldd-text-cell>
+                    {# Recipient and reason come from the mail server: in the slot, so they
+                       stay plain text instead of the markdown that text= renders. #}
+                    <nldd-text-cell>{{ failure.recipient }}</nldd-text-cell>
+                    <nldd-text-cell>{{ failure.reason }}</nldd-text-cell>
+                </nldd-table-row>
+            {% endfor %}
+        </nldd-table>
+    {% endif %}
+</nldd-container>

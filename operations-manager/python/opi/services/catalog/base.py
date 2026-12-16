@@ -1448,6 +1448,15 @@ class Service(ABC):
         """
         return []
 
+    async def retention(self) -> dict[str, int]:
+        """Drop what this service keeps past its own retention term (default nothing).
+
+        The nightly audit retention run calls this after its own two passes, so a term of
+        its own needs no scheduler of its own. The keys name what was dropped, the values
+        say how many rows; the caller logs nothing else.
+        """
+        return {}
+
     def config_component_layout(self) -> list[LayoutChild]:
         """Layout node(s) this service HOOKS INTO the per-component form (default none).
 

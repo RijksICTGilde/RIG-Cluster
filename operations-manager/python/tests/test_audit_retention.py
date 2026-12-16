@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from opi.core.actor import ActorKind, scheduler_actor
 from opi.core.db import session_scope
@@ -125,9 +125,28 @@ async def test_een_tweede_ronde_raakt_een_al_gepseudonimiseerde_rij_niet_meer(or
 
 
 async def test_de_scheduler_draait_een_ronde(orm_db: None) -> None:
+    """One round does the audit passes and then every service with a term of its own."""
     await _leg_neer(91, "oud")
 
-    assert await AuditRetentionScheduler().run_once() == {"pseudonymized": 1, "deleted": 0}
+    assert await AuditRetentionScheduler().run_once() == {
+        "pseudonymized": 1,
+        "deleted": 0,
+        "send-email:failures": 0,
+        "send-email:days": 0,
+    }
+
+
+async def test_the_scheduler_runs_the_hook_of_every_service_that_has_one(orm_db: None) -> None:
+    """The scheduler names no service: it collects the hook and logs the counts."""
+    service = MagicMock()
+    service.service_type.value = "demo"
+    service.retention = AsyncMock(return_value={"rows": 3})
+
+    with patch("opi.runtime.periodic.audit_retention_scheduler.retention_services", return_value=[service]):
+        outcome = await AuditRetentionScheduler().run_once()
+
+    service.retention.assert_awaited_once_with()
+    assert outcome["demo:rows"] == 3
 
 
 async def test_een_step_up_rij_zonder_project_wordt_net_zo_gezweept(orm_db: None) -> None:

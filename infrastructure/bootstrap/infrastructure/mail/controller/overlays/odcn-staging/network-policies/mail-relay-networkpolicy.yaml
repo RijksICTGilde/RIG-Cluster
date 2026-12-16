@@ -62,6 +62,17 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    # OPI: the webhook for refused mail, see features/send-email.md.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rig-staging-operations
+          podSelector:
+            matchLabels:
+              app: operations-manager
+      ports:
+        - protocol: TCP
+          port: 8000
     # De upstream is hier de SMTP-sink in deze namespace, en verder niets. Hier stond
     # eerst 0.0.0.0/0 omdat "welke testupstream een ontwikkelaar gebruikt niet vastligt";
     # nu er een sink meekomt ligt het wel vast, en dan hoort de relay ook in een

@@ -152,7 +152,11 @@ class TestParticipationIsDerived:
         # what the hook was kept for: the instance count is per deployment, so there is
         # nothing to show at project level. See opi/services/catalog/shared/backups.py and
         # tests/test_metrics_niet_dubbel.py.
-        assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_SECTIONS)} == {ServiceType.HIGH_AVAILABILITY}
+        assert {s.service_type for s in listeners(UIEvent.DEPLOYMENT_SECTIONS)} == {
+            ServiceType.HIGH_AVAILABILITY,
+            # The refused-mail block, only for a deployment that sends any.
+            ServiceType.SEND_EMAIL,
+        }
 
     def test_a_collected_deployment_section_carries_its_owner_help(self) -> None:
         """Both collectors fill the help template, or the help button a section renders

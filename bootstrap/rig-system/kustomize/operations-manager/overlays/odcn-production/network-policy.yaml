@@ -46,6 +46,17 @@ spec:
       ports:
         - protocol: TCP
           port: 8000
+    # The mail relay: the webhook for refused mail, see features/send-email.md.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rig-prd-ron
+          podSelector:
+            matchLabels:
+              app: rig-mail-relay
+      ports:
+        - protocol: TCP
+          port: 8000
     # De event-socket, alleen voor het audit device van OpenBao. Er zit geen token op de
     # socket, dus deze regel IS de authenticatie.
     - from:

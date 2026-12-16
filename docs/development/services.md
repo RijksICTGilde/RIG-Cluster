@@ -1004,7 +1004,8 @@ Every hook a service may implement, so a new service knows what it can own:
 | `contribute_deployment_manifests(ctx)` | deployment-wide manifests (once per deployment, e.g. a NetworkPolicy) |
 | `pod_shape(ctx)` | how many pods one component runs and how they are replaced: a minimum count, or a single pod with its reason. Called for EVERY project, like `validate_project`. See "The shape of a component's pods" below |
 | `contribute_project_manifests(ctx)` | project-wide manifests, written once per project into `<cluster>/<project>/_project/` in the deployments repo (e.g. a registry pull-secret, a ServiceAccount). The filename MUST start with the service name, so the symmetric prune removes it again when the service goes away. See `features/image-registries.md` |
-| `event_sources()` | the sources through which another system may report a change, with the handler that translates one message into restarts. See "Connecting an event source" below |
+| `event_sources()` | the sources through which another system may report a change, with the handler that turns one message into restarts (`translate`) or into rows of its own (`record`). See "Connecting an event source" below |
+| `retention()` | what this service drops past a retention term of its own, as counts per table. The nightly audit retention run (`opi/runtime/periodic/audit_retention_scheduler.py`) calls it after its own two passes, so a second term needs no scheduler of its own; the caller logs the counts and names no service |
 
 ### Events: the one way to hook into a moment
 
@@ -1085,15 +1086,19 @@ class VaultService(Service):
         return [EventSource(name="vault", translate=translate_audit_line, socket_port=..., socket_sender=...)]
 ```
 
-Three rules:
+Four rules:
 
 - **A source owns the translation, the generic layer owns the execution.** The handler
   returns `RestartRequest` objects and nothing else; generic code names no source.
 - **A cause is plain language, never a value out of the message.** It lands in the audit
   row, so "key gewijzigd in de vault" is the whole of what a restart may say about itself.
 - **Declare the guard with the way in.** `service_accounts` is what the TokenReview on the
-  HTTP way in weighs; `socket_sender` is the sender the NetworkPolicy must admit, and a
-  socket source without one does not open its port.
+  HTTP way in weighs; `signature_key` is the shared key of the HMAC guard, for a sender
+  without a token of its own; `socket_sender` is the sender the NetworkPolicy must admit,
+  and a socket source without one does not open its port.
+- **One outcome per source.** `translate` leads to a restart, `record` to rows the service
+  writes itself (`send_email` does, for refused mail); a source that declares both or
+  neither is refused.
 
 ### Clearing state when new content is rolled out
 

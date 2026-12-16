@@ -100,6 +100,12 @@ rate_limit_refusals_total = Counter(
     ["area"],
 )
 
+mail_delivery_failures_total = Counter(
+    "opi_mail_delivery_failures_total",
+    "Mail the upstream refused for good, per owner of the sender account",
+    ["owner"],
+)
+
 #: The task type the phases of the current task are labeled with. Set by the task worker;
 #: paths that run outside a task (schedulers, CLI) observe under "unknown".
 _current_task_type: ContextVar[str] = ContextVar("rollout_task_type", default="unknown")
