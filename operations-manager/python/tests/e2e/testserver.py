@@ -635,6 +635,12 @@ def _load_fixture_projects() -> list[dict]:
     return projects
 
 
+async def _fake_store_read_for_edit(self, name: str) -> tuple[dict, str]:
+    """In-memory stand-in for GitProjectStore.read_for_edit: the cached project and the fixed version token."""
+    project = self.get(name)
+    return copy.deepcopy(project.data if project and project.data else {}), "0" * 40
+
+
 def _seed_projects(projects: list[dict]) -> None:
     """Register fixture projects into ProjectService and UserService."""
     from opi.services.project_service import get_project_service, initialize_project_service
@@ -705,6 +711,8 @@ def create_test_app():
             patch("opi.core.config.settings.SOPS_AGE_PUBLIC_KEY", test_age_keypair()[1]),
             # HTTP 500 zonder deze; wizards hangen op domains. Vorm telt (plain: + waarde).
             patch("opi.core.config.settings.PROJECT_REPO_PASSWORD", PROJECT_REPO_PASSWORD),
+            # The metrics-scraper card only shows when this OPI has a scrape token.
+            patch("opi.core.config.settings.PROMETHEUS_METRICS_AUTH_TOKEN", "e2e-scrape-token"),
             patch(
                 "opi.connectors.prometheus.get_metrics_connector",
                 return_value=SimpleNamespace(is_connected=False),
@@ -715,6 +723,7 @@ def create_test_app():
             ),
             patch("opi.services.project_store.GitProjectStore.save", _fake_store_save),
             patch("opi.services.project_store.GitProjectStore.mutate", _fake_store_mutate),
+            patch("opi.services.project_store.GitProjectStore.read_for_edit", _fake_store_read_for_edit),
             # version_of() clones the real repo, hier niet beschikbaar. Stand-in: een vaste
             # geldige blob-SHA (40 hex per _BLOB_SHA_RE); de nagemaakte save negeert hem.
             patch(
