@@ -52,6 +52,7 @@ from opi.services.project_store import get_project_store
 from opi.services.schema_migration import SCHEMA_VERSIONS
 from opi.services.session_revocation_service import load_revocations
 from opi.services.user_service import get_user_service
+from opi.utils.age import PLAIN_PREFIX
 from opi.utils.git_signing import load_git_signing_identity
 
 logger = logging.getLogger(__name__)
@@ -151,6 +152,44 @@ async def wait_for_keycloak_availability() -> bool:
         retry_on=_keycloak_may_still_start,
     )
     return True
+
+
+#: The fixed part of the refusal, so a log check can look for it without repeating the sentence.
+PLAIN_REFUSAL_FRAGMENT = f"the '{PLAIN_PREFIX}' prefix works on local and the sandbox only"
+
+#: Settings whose value may carry the ``plain:`` prefix. Local and the sandbox only; see
+#: :func:`refuse_plain_passwords_outside_development`.
+PLAIN_GUARDED_SETTINGS = (
+    "GIT_PROJECTS_SERVER_PASSWORD",
+    "GIT_ARGO_APPLICATIONS_PASSWORD",
+    "PROJECT_REPO_PASSWORD",
+    "REGISTRY_PASSWORD",
+    "MAIL_RELAY_ADMIN_PASSWORD",
+)
+
+
+def refuse_plain_passwords_outside_development() -> None:
+    """Refuse to start when a password setting carries the ``plain:`` prefix.
+
+    The prefix is a sandbox convention; a ``plain:`` outside local and the sandbox is a leftover.
+
+    Raises:
+        RuntimeError: naming the settings, never their values.
+    """
+    if settings.is_development_environment:
+        return
+
+    carrying = [
+        name
+        for name in PLAIN_GUARDED_SETTINGS
+        if isinstance(value := getattr(settings, name, None), str) and value.strip().startswith(PLAIN_PREFIX)
+    ]
+    if carrying:
+        raise RuntimeError(
+            f"{', '.join(carrying)} {'carry' if len(carrying) > 1 else 'carries'} the '{PLAIN_PREFIX}' prefix"
+            f" on environment {settings.ENVIRONMENT!r}: {PLAIN_REFUSAL_FRAGMENT}. Elsewhere the secret stands"
+            f" bare in the SOPS-encrypted env secret (.env.<cluster>.secrets)."
+        )
 
 
 def print_boot_banner() -> None:

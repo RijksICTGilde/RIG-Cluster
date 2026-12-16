@@ -33,6 +33,9 @@ startup:
   - step: print_boot_banner
     where: lifespan
     dependencies: {}
+  - step: refuse_plain_passwords_outside_development
+    where: lifespan
+    dependencies: {}
   - step: reset_drain
     where: lifespan
     dependencies: {}

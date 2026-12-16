@@ -84,9 +84,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # Print distinctive boot banner
-    from opi.runtime.startup.startup import print_boot_banner
+    from opi.runtime.startup.startup import print_boot_banner, refuse_plain_passwords_outside_development
 
     print_boot_banner()
+
+    # Before the probe server, so a pod with a sandbox password never becomes Ready.
+    refuse_plain_passwords_outside_development()
 
     # A second lifespan in one process (the live test groups) has to accept tasks again.
     from opi.core.shutdown import reset_drain

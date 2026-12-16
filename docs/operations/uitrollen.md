@@ -37,6 +37,8 @@ Bouwt `linux/amd64` en `linux/arm64`, pusht de CalVer-tag (plus `latest`) naar G
 
 Is de inhoud gelijk aan het bestaande secret, dan blijft dat bestand ongemoeid (`env-secret ongewijzigd`) en blijft de secrets-repo schoon. Verschilt hij, dan noemt de taak de sleutelnamen die erbij komen, verdwijnen of veranderen, nooit de waarden, en versleutelt hij opnieuw.
 
+Draagt een van `GIT_PROJECTS_SERVER_PASSWORD`, `GIT_ARGO_APPLICATIONS_PASSWORD`, `PROJECT_REPO_PASSWORD`, `REGISTRY_PASSWORD` en `MAIL_RELAY_ADMIN_PASSWORD` het `plain:`-voorvoegsel buiten local en de sandbox, dan weigert de nieuwe pod te starten en noemt de log de variabele. De uitrol gaat met `maxUnavailable: 0`, dus de oude pod blijft draaien.
+
 Is het secret buiten het `.env`-bestand om gewijzigd, bijvoorbeeld met `sops set`, dan stopt de taak met de betrokken sleutelnamen. Zet die waarde dan in het `.env`-bestand. Wil je de handmatige wijziging juist weggooien, draai dan opnieuw met `FORCE_ENV_SECRET=true`: het secret krijgt dan de waarde uit het `.env`-bestand.
 
 ### 3. De pin committen en deployen

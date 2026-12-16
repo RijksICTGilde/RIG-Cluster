@@ -4359,7 +4359,7 @@ tasks:
       # Zonder PROJECT_REPO_PASSWORD weigert generate_self_service_project_yaml en leveren
       # de wizardtests geen projectbestand. Alleen de VORM telt, dus geen secret.
       - >-
-        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-plain:repo-secret}
+        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-repo-secret}
         uv run pytest tests/e2e/ -m "e2e and not sandbox" -v
     silent: false
 
@@ -4380,7 +4380,7 @@ tasks:
       # `Using --randomly-seed=<n>`. Without it the shuffle cannot be replayed.
       # PROJECT_REPO_PASSWORD: zie test-e2e.
       - >-
-        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-plain:repo-secret}
+        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-repo-secret}
         uv run pytest tests/e2e/ -m "e2e and not sandbox" -p randomly {{if .SEED}}--randomly-seed={{.SEED}}{{end}} --timeout=300
     silent: false
 

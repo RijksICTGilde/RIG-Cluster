@@ -144,7 +144,7 @@ jobs:
         env:
           OIDC_DISABLED: "false"
           TEST_SERVER_PORT: "8111"
-          PROJECT_REPO_PASSWORD: plain:repo-secret
+          PROJECT_REPO_PASSWORD: repo-secret
         run: |
           nohup uv run python -m tests.e2e.testserver > /tmp/doelwit.log 2>&1 &
           timeout 300 bash -c 'until curl -sf -o /dev/null http://127.0.0.1:8111/healthz; do sleep 3; done' \

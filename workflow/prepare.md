@@ -32,8 +32,9 @@ zolang `PROJECT_REPO_PASSWORD` niet gezet is. De e2e-testserver zet die instelli
 uv run pytest tests/e2e/ -m "e2e and not sandbox"
 ```
 
-Staat de variabele wel in de omgeving, dan gaat die voor. Alleen de VORM telt (het
-`plain:`-voorvoegsel plus een waarde), dus dit is geen secret. De echte waarde hoort in de
+Staat de variabele wel in de omgeving, dan gaat die voor. Alleen de VORM telt, en de waarde
+staat kaal: de startup-guard weigert het `plain:`-voorvoegsel buiten local en de sandbox, en
+standalone draait de testserver op `ENVIRONMENT=production`. De echte waarde hoort in de
 uitrolconfiguratie van een cluster.
 
 ## Verify Setup

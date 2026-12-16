@@ -111,6 +111,13 @@ kubectl create configmap operations-manager-config \
 - `GIT_PROJECTS_SERVER_PASSWORD`: Password for Git projects server authentication (can be SOPS encrypted)
 - `GIT_PROJECTS_SERVER_BRANCH`: Default branch to use
 
+### Password Settings
+
+`GIT_PROJECTS_SERVER_PASSWORD`, `GIT_ARGO_APPLICATIONS_PASSWORD`, `PROJECT_REPO_PASSWORD`,
+`REGISTRY_PASSWORD` and `MAIL_RELAY_ADMIN_PASSWORD` accept the `plain:` prefix on local and the
+sandbox only. Elsewhere OPI refuses to start and names the setting: there the secret stands bare in the
+SOPS-encrypted env secret (`.env.<cluster>.secrets`).
+
 ### OIDC Settings
 - `OIDC_CLIENT_ID`: OpenID Connect client ID
 - `OIDC_CLIENT_SECRET`: OpenID Connect client secret

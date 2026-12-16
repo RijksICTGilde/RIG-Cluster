@@ -430,7 +430,8 @@ def encrypted_repository_password() -> str:
     Encrypted with the PLATFORM key, because that is the key that reads it back
     (``ArgoManager`` and the git connectors decrypt with ``SOPS_AGE_PRIVATE_KEY``). A value
     the environment already supplies as ``base64+age:`` is handed through unchanged. The
-    setting itself may be ``plain:``: the env secret is a SOPS file, the project file is not.
+    setting itself may be ``plain:`` on local and the sandbox only; elsewhere OPI refuses to
+    start with it.
 
     Raises:
         HTTPException: 500 when the setting is missing; without it no project file can be
