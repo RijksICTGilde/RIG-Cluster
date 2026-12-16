@@ -442,7 +442,7 @@ def page_data(slug: str) -> dict[str, Any]:
         # belongs on the page as well: the same state a real instance without a billing
         # datasource passes.
         months = [
-            {"month": number, "name": name, "year": 2026, "gib": gib, "cost": round(gib * 27.0, 2)}
+            {"month": number, "name": name, "year": 2026, "gib": gib, "total_gib": gib, "cost": round(gib * 27.0, 2)}
             for number, (name, gib) in enumerate([("January", 12.5), ("February", 13.0), ("March", 14.25)], start=1)
         ]
         return {

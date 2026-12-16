@@ -86,27 +86,42 @@
       Daardoor zijn de maanden optelbaar: de Totaalrij is de SOM van de maanden, geen
       gemiddelde van gemiddelden, en total_gib maal de prijs is het jaarbedrag.
 
-      DE LOPENDE MAAND IS NOG NIET VOL en wordt daarom aangemerkt. Hij toont wat er tot nu
-      toe is opgebouwd, dezelfde rekensom als bij een afgesloten maand, en dat getal groeit
-      door tot het einde van de maand. Zonder die markering leest een maand die halverwege
-      is als een daling.
+      The running month is a forecast: usage so far divided by the hours elapsed, so the
+      expected month value if the rest of the month goes the same way.
+
+      With a system namespace (ODCN) the table splits the tenants from the system tenant,
+      which the provider bills on usage only. Costs are over the sum of both.
     #}
     {% call panel("Geheugengebruik en kosten " ~ year, "euro-sign") %}
-        <c-table columns="2fr 1fr 1fr">
+        <c-table columns="{% if system_namespace %}2fr 1fr 1fr 1fr 1fr{% else %}2fr 1fr 1fr{% endif %}">
             <c-table-head>
                 <c-th>Maand</c-th>
-                <c-th>Gebruik (GiB)</c-th>
+                {% if system_namespace %}
+                    <c-th>Projecten en platform (GiB)</c-th>
+                    <c-th>System {{ system_namespace }} (GiB)</c-th>
+                    <c-th>Totaal (GiB)</c-th>
+                {% else %}
+                    <c-th>Gebruik (GiB)</c-th>
+                {% endif %}
                 <c-th>Kosten (€)</c-th>
             </c-table-head>
             {% for month in month_data %}
                 <c-table-row>
-                    <c-td>{{ month.name }} {{ month.year }}{% if month.loopt_nog %} (loopt nog){% endif %}</c-td>
-                    <c-td>{{ month.gib }}</c-td>
+                    <c-td>{{ month.name }} {{ month.year }}{% if month.loopt_nog %} (prognose){% endif %}</c-td>
+                    {% if system_namespace %}
+                        <c-td>{{ month.gib }}</c-td>
+                        <c-td>{{ month.system_gib }}</c-td>
+                    {% endif %}
+                    <c-td>{{ month.total_gib }}</c-td>
                     <c-td>€ {{ month.cost }}</c-td>
                 </c-table-row>
             {% endfor %}
             <c-table-row>
                 <c-td><c-b>Totaal {{ year }}</c-b></c-td>
+                {% if system_namespace %}
+                    <c-td><c-b>{{ tenant_gib }}</c-b></c-td>
+                    <c-td><c-b>{{ system_gib }}</c-b></c-td>
+                {% endif %}
                 <c-td><c-b>{{ total_gib }}</c-b></c-td>
                 <c-td><c-b>€ {{ total_cost }}</c-b></c-td>
             </c-table-row>
@@ -114,8 +129,13 @@
         <c-paragraph size="sm">
             Per maand het aantal GiB dat er die maand gehouden is; dat is waarop
             gefactureerd wordt, want de prijs geldt per GiB per maand. De totaalrij telt de
-            maanden op. Een maand die nog loopt is nog niet vol en telt door tot het einde
-            van de maand.
+            maanden op. Voor de lopende maand staat er een prognose: het gebruik tot nu toe,
+            doorgetrokken naar de hele maand.
+            {% if system_namespace %}
+                De system tenant {{ system_namespace }} bevat de collectors van de
+                leverancier voor al onze tenants en wordt alleen op werkelijk gebruik
+                gefactureerd.
+            {% endif %}
         </c-paragraph>
     {% endcall %}
 {% endblock %}
