@@ -16,6 +16,7 @@ from opi.core.actor import scheduler_actor, set_actor
 from opi.core.config import settings
 from opi.runtime.periodic.reconciliation_scheduler import _TZ, _seconds_until_next_run
 from opi.services.audit import run_retention
+from opi.services.notifications import run_retention as run_notification_retention
 
 logger = logging.getLogger(__name__)
 
@@ -66,5 +67,12 @@ class AuditRetentionScheduler:
             "Audit retention: %d rijen gepseudonimiseerd, %d rijen verwijderd",
             result["pseudonymized"],
             result["deleted"],
+        )
+        retained = await run_notification_retention()
+        logger.info(
+            "Notification retention: %d rows pseudonymized, %d read deliveries deleted, %d rows deleted",
+            retained["pseudonymized"],
+            retained["read_deleted"],
+            retained["deleted"],
         )
         return result

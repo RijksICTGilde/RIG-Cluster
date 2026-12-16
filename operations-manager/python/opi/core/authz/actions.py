@@ -99,6 +99,14 @@ class Action(StrEnum):
     ATTACHMENT_MANAGE = "attachment.manage"
     AUDIT_READ = "audit.read"
 
+    # The postvak and the notifications of a project. The first two are personal routes
+    # (a bearer's own inbox); the other two weigh against a project, so a pipeline can read
+    # its notifications back and marking them stays a human action.
+    NOTIFICATION_READ = "notification.read"
+    NOTIFICATION_MARK_READ = "notification.mark-read"
+    PROJECT_NOTIFICATION_READ = "project.notification-read"
+    PROJECT_NOTIFICATION_MARK_READ = "project.notification-mark-read"
+
     # What every signed-in user can do, apart from a project: the portal pages, the create
     # wizard, their own second factor and the step-up dialog.
     PORTAL_READ = "portal.read"

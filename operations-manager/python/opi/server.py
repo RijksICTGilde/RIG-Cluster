@@ -30,6 +30,7 @@ from opi.api.step_up_router import step_up_api_router
 from opi.api.task_router import task_router
 from opi.api.token_router import token_router
 from opi.api.v2.models import ProblemDetail, category_for_status
+from opi.api.v2.notifications_router import notifications_router
 from opi.api.v2.router import v2_router
 from opi.connectors.prometheus import close_metrics_connector
 from opi.core.authz.actions import Action, action
@@ -834,6 +835,7 @@ def create_app() -> FastAPI:
     app.include_router(resource_router, include_in_schema=True)  # Resource tuning & sanitization
     app.include_router(sleep_mode_router, include_in_schema=True)  # Sleep-mode wake/status (waker pod + project key)
     app.include_router(v2_router, include_in_schema=True)  # V2 async API endpoints
+    app.include_router(notifications_router, include_in_schema=True)  # Postvak and project notifications
     app.include_router(task_router, include_in_schema=True)  # Async task status API
     app.include_router(token_router, include_in_schema=True)  # API tokens and service accounts
     app.include_router(federation_router, include_in_schema=True)  # Federation peers/health

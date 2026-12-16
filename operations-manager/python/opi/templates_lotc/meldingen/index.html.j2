@@ -1,0 +1,57 @@
+{#
+  A member's postvak: the notifications from the projects the reader is a member of.
+  The bell in the header loads only the count; this page lists the notifications.
+
+  Opening a notification marks it read and goes to its destination, in a POST because a
+  GET must not change anything.
+#}
+{% extends "base_lotc.html.j2" %}
+
+{% block page_title %}Meldingen - Self Service Portal{% endblock %}
+
+{% block content %}
+    <nldd-title size="1"><h1>Meldingen</h1></nldd-title>
+    <nldd-text color="secondary">Een aanvraag die is besloten, een uitrol of een back-up die mislukte. Alleen van projecten waar je lid van bent.</nldd-text>
+
+    {% if unread %}
+        <form method="post" action="/meldingen/alles-gelezen">
+            <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}" />
+            <nldd-button type="submit" appearance="secondary" text="Alles gelezen" start-icon="check-mark"></nldd-button>
+        </form>
+    {% endif %}
+
+    {% if rows %}
+        <nldd-table columns="1.2fr 4fr 1.5fr 0.8fr" accessible-label="Jouw meldingen">
+            <nldd-table-row slot="header">
+                <nldd-text-cell text="**Tijd**"></nldd-text-cell>
+                <nldd-text-cell text="**Melding**"></nldd-text-cell>
+                <nldd-text-cell text="**Project**"></nldd-text-cell>
+                <nldd-text-cell></nldd-text-cell>
+            </nldd-table-row>
+            {% for row in rows %}
+                <nldd-table-row>
+                    <nldd-text-cell text="{{ row.time | dutch_date }}"></nldd-text-cell>
+                    <nldd-cell>
+                        {% if not row.read %}<nldd-tag color="accent" text="Nieuw"></nldd-tag>{% endif %}
+                        <nldd-text>{{ row.summary }}</nldd-text>
+                    </nldd-cell>
+                    <nldd-text-cell text="{% if row.project %}{{ row.project }}{% else %}Portaal{% endif %}"></nldd-text-cell>
+                    <nldd-cell>
+                        <form method="post" action="/meldingen/{{ row.id }}/gelezen">
+                            <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}" />
+                            <input type="hidden" name="next" value="{{ row.destination }}" />
+                            <nldd-button type="submit" appearance="secondary" size="sm" text="Openen"></nldd-button>
+                        </form>
+                    </nldd-cell>
+                </nldd-table-row>
+            {% endfor %}
+        </nldd-table>
+
+        {% if older_url %}
+            <nldd-button appearance="secondary" text="Oudere meldingen" end-icon="chevron-right" href="{{ older_url }}"></nldd-button>
+        {% endif %}
+    {% else %}
+        <nldd-banner variant="info" text="Geen meldingen"
+                     supporting-text="Er is nog niets gebeurd in je projecten dat een melding verdient."></nldd-banner>
+    {% endif %}
+{% endblock %}

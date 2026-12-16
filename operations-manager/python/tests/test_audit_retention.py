@@ -179,3 +179,51 @@ async def test_de_lus_raakt_alleen_de_auditsoorten(orm_db: None) -> None:
     assert rijen["audit-oud"].actor is None
     assert rijen["andere-soort"].actor == "ops@rijksoverheid.nl", "een andere soort houdt zijn actor"
     assert uitkomst == {"pseudonymized": 1, "deleted": 1}
+
+
+async def _insert_notification(name: str, days_old: int = 0, *, read_days_ago: int | None = None) -> None:
+    """Insert a notification event with one delivery for ``ops@rijksoverheid.nl``."""
+    from opi.services import notifications
+    from opi.services.persistence.notification_deliveries import NotificationDelivery
+
+    async with session_scope() as db:
+        event = NotificationEvent(
+            source=notifications.event_source(),
+            type=notifications.ROLLOUT_FAILED,
+            subject="demo",
+            time=datetime.now(UTC) - timedelta(days=days_old),
+            category=notifications.CATEGORY_ROLLOUT,
+            severity=notifications.SEVERITY_OUTAGE,
+            cluster="local",
+            project="demo",
+            actor="ops@rijksoverheid.nl",
+            actor_kind=ActorKind.USER.value,
+            summary=f"demo: {name}",
+            dedup_key=f"task:{name}",
+            data={"task_type": "rollout_project"},
+        )
+        db.add(event)
+        await db.flush()
+        db.add(
+            NotificationDelivery(
+                event_id=event.id,
+                recipient="ops@rijksoverheid.nl",
+                reason=notifications.REASON_PROJECT_MEMBER,
+                read_at=None if read_days_ago is None else datetime.now(UTC) - timedelta(days=read_days_ago),
+            )
+        )
+
+
+async def test_the_nightly_run_also_sweeps_notifications(orm_db: None) -> None:
+    """After the audit the scheduler also runs notification retention."""
+    from opi.services.persistence.notification_deliveries import NotificationDelivery
+
+    await _insert_notification("read-gone", read_days_ago=91)
+    await _insert_notification("unread-stays")
+
+    await AuditRetentionScheduler().run_once()
+
+    async with session_scope() as db:
+        remaining = list((await db.execute(select(NotificationDelivery))).scalars())
+    assert [row.recipient for row in remaining] == ["ops@rijksoverheid.nl"], "the unread delivery stays"
+    assert remaining[0].read_at is None

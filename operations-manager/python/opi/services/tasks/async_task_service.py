@@ -20,6 +20,7 @@ from opi.core.audit_trail import record_task
 from opi.core.config import settings
 from opi.core.db import session_scope
 from opi.core.logging_redact import redact_structure, redact_text
+from opi.services.notifications import FailedTask, note_write_failure, record_task_failures
 from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.persistence.project_reconciliation import ProjectReconciliation
 from opi.services.tasks.task_rollout import PAYLOAD_KEY as ROLLOUT_PAYLOAD_KEY
@@ -35,6 +36,7 @@ from opi.services.tasks.task_supersede import (
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Sequence
 
     from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
@@ -584,17 +586,51 @@ class AsyncTaskService:
                     update(AsyncTask)
                     .where(AsyncTask.id == uuid.UUID(task_id), AsyncTask.status != "failed")
                     .values(**values)
+                    .returning(
+                        AsyncTask.id,
+                        AsyncTask.task_type,
+                        AsyncTask.project_name,
+                        AsyncTask.deployment_name,
+                        AsyncTask.created_by,
+                    )
                 )
-                if transition.rowcount:
+                # ``.returning()`` makes this result a row result: the updated rows are the
+                # count, and ``rowcount`` is no longer available on it.
+                failed_rows = transition.all()
+                if failed_rows:
                     logger.info(
                         "Task %s permanently failed after %d attempt(s): %s",
                         task_id,
                         attempt_count,
                         error_message,
                     )
+                    await self._notify_failed(session, failed_rows)
                 else:
                     # Second write: preserve result field.
                     await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**values))
+
+    async def _notify_failed(self, session: Any, rows: Sequence[Any]) -> None:  # noqa: ANN401
+        """Write the notifications of tasks that just failed, in a savepoint of their own.
+
+        A failure here may not roll back the status change: the task is failed either way,
+        and only the notification is lost.
+        """
+        failed = [
+            FailedTask(
+                id=row.id,
+                task_type=row.task_type,
+                project_name=row.project_name,
+                deployment_name=row.deployment_name,
+                created_by=row.created_by,
+            )
+            for row in rows
+        ]
+        try:
+            async with session.begin_nested():
+                await record_task_failures(session, failed)
+        except Exception:
+            note_write_failure()
+            logger.exception("Notification write failed for failed task(s)")
 
     async def get_task(self, task_id: str) -> dict | None:
         """Retrieve a single task by ID, or None when there is none (also for an id that is no UUID)."""
@@ -706,8 +742,19 @@ class AsyncTaskService:
                     error_message="Failed: stale task exceeded max attempts",
                     completed_at=func.now(),
                 )
+                .returning(
+                    AsyncTask.id,
+                    AsyncTask.task_type,
+                    AsyncTask.project_name,
+                    AsyncTask.deployment_name,
+                    AsyncTask.created_by,
+                )
             )
-            failed_count = failed.rowcount
+            failed_rows = failed.all()
+            failed_count = len(failed_rows)
+
+            if failed_rows:
+                await self._notify_failed(session, failed_rows)
 
         if requeued_count > 0 or failed_count > 0:
             logger.info(

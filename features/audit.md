@@ -12,8 +12,9 @@ nergens vastgelegd.
 
 De rijen staan in de gebeurtenissentabel `notification_events`, waar de audit de eerste
 schrijver van is. Het datamodel komt uit
-`features/futures/gebeurtenissen-vastleggen-en-melden.md` punt 7; de rest van dat plan
-(postvak, ontvangers, push-kanalen, export) is nog niet gebouwd.
+`features/futures/gebeurtenissen-vastleggen-en-melden.md` punt 7. Het postvak dat daarop
+voortbouwt staat in [meldingen.md](meldingen.md); push-kanalen en export zijn nog niet
+gebouwd.
 
 ## Wat er wordt vastgelegd
 
@@ -260,7 +261,8 @@ in de database.
 
 ## Hoe je het gebruikt
 
-`opi/services/audit.py` is de enige schrijver en de enige lezer:
+Voor de auditsoorten is `opi/services/audit.py` de enige schrijver en de enige lezer
+(de meldingssoorten hebben hun eigen module, zie [meldingen.md](meldingen.md)):
 
 ```python
 await record_action(
@@ -305,10 +307,10 @@ Twee klokken op dezelfde rij, uit punt 6 van het gebeurtenissendocument:
 | 90 dagen | `actor` en `origin` gaan op `NULL` |
 | een jaar | de rij gaat weg |
 
-De lus raakt alleen de auditsoorten (`ACTION_TYPES`). De audit is vandaag de enige
-schrijver van de tabel, maar het gebeurtenissenontwerp geeft een latere soort zijn eigen
-termijn (een beveiligingsgebeurtenis houdt de actor langer), en zonder die grens zou zo'n
-soort stil met de termijn van de audit worden gewist.
+De lus raakt alleen de auditsoorten (`ACTION_TYPES`). Sinds de meldingen zijn er meer
+soorten in de tabel (`opi/services/notifications.py`, met een eigen lus), en elk soort
+houdt zijn eigen termijn. Zonder die grens zou een andere soort stil met de termijn van de
+audit worden gewist.
 
 Negentig dagen voor het persoonsgegeven, dezelfde termijn als de Keycloak-auditevents.
 Wat er daarna overblijft is "wat is er met dit project gebeurd", en dat is een

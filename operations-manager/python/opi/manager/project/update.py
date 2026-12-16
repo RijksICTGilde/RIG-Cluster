@@ -21,6 +21,7 @@ from opi.forms.wizard.members import restore_hidden_members
 from opi.manager.project.errors import StepUpRequiredError
 from opi.manager.project.weighing import Weighed, required_actions
 from opi.services.approvals import ensure_approval_requests
+from opi.services.notifications import record_approval_notifications
 from opi.services.project_environment import environment_markings, log_production_downgrades
 from opi.services.project_lists import entries_by_name
 from opi.services.project_store import ConflictError, get_project_store
@@ -163,6 +164,9 @@ async def record_approval_decision(
     """
     before, after = await _merge_and_weigh(change, authority, project_manager)
     await project_manager.save_and_commit_project(after, change.message(), approval_decision=True)
+    # After the commit, not in its transaction: the verdict lives in git. A missed
+    # notification is less bad than one about a decision that was never saved.
+    await record_approval_notifications(change.project_name, before, after)
     return _finish(change, authority, before, after)
 
 

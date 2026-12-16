@@ -105,6 +105,7 @@ from .router_attachments import attachments_router
 from .router_detail_edit import detail_edit_router
 from .router_env_vars import env_vars_web_router
 from .router_jobs import jobs_router
+from .router_notifications import notifications_web_router
 from .router_otp import otp_router
 from .router_platform_admin import platform_admin_router
 from .router_rolmatrix import rolmatrix_router
@@ -158,6 +159,7 @@ web_router.include_router(step_up_router)
 web_router.include_router(token_web_router)
 web_router.include_router(env_vars_web_router)
 web_router.include_router(jobs_router)
+web_router.include_router(notifications_web_router)
 
 # The routers the services themselves deliver: a service that owns a page block owns the
 # endpoints that fill it, instead of leaving half the block behind in this router.

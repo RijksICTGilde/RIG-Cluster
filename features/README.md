@@ -152,6 +152,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 - [Job uitvoeren op een deployment](jobs.md)
 - [Knopmaten en knopvarianten](knopmaten.md)
 - [LOTC-bouwlijn: OPI op Lord of the Components](lotc-bouwlijn.md)
+- [Meldingen: de bel in de kopbalk en het postvak per lid](meldingen.md)
 - [Metingen: lege toestand, eenheden en zichzelf verversen](metingen-lege-toestand-en-verversen.md)
 - [Metrics Explorer](application-metrics-explorer.md)
 - [NLDD app-shell](nldd-app-shell.md)

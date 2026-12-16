@@ -276,3 +276,18 @@ form.is-bezig {
 nldd-page {
     position: relative;
 }
+
+/* The bell with the unread count in the header: the badge sits on the top-right corner of
+   the button instead of beside it, so the bar does not widen when there is a notification. */
+.meldingen-bel {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
+
+.meldingen-bel nldd-badge {
+    position: absolute;
+    top: -0.35rem;
+    right: -0.5rem;
+    pointer-events: none;
+}
