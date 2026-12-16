@@ -436,16 +436,6 @@ class DeleteProjectManager:
         deletion_results["operations"].append(cascade_wait)
         return StuckApplicationOutcome(application_gone=gone, finalizer_removed=False)
 
-    @staticmethod
-    def _argocd_names(project_name: str, deployments: Collection[dict[str, Any]]) -> tuple[list[str], list[str]]:
-        """The ArgoCD Application and AppProject names a project occupies on one cluster."""
-        applications = [generate_argocd_application_name(project_name, str(dep.get("name"))) for dep in deployments]
-        applications.append(generate_argocd_project_application_name(project_name))
-        appprojects = [
-            generate_argocd_appproject_prefix(project_name, dep.get("namespace") or project_name) for dep in deployments
-        ]
-        return applications, appprojects
-
     async def _measure_remaining(
         self,
         cluster: str,
@@ -681,11 +671,7 @@ class DeleteProjectManager:
         return True
 
     async def _delete_project_argocd_folder(
-        self,
-        project_name: str,
-        cluster: str,
-        deletion_results: dict[str, Any],
-        deployments: Collection[dict[str, Any]] = (),
+        self, project_name: str, cluster: str, deletion_results: dict[str, Any], expect_folder: bool = False
     ) -> bool:
         """
         Delete the project's ArgoCD folder from the GitOps repository.
@@ -700,21 +686,18 @@ class DeleteProjectManager:
             project_name: Name of the project
             cluster: Cluster name (e.g., "local", "odcn-production")
             deletion_results: Results dictionary to append operations/errors to
-            deployments: The project's deployments on THIS cluster. With deployments the
-                directory OUGHT to be there, and a missing one is an error unless the
-                Applications and AppProjects of these deployments are measurably gone.
+            expect_folder: True when the project had deployments on THIS cluster. The
+                directory then OUGHT to be there and a missing one is an error.
 
         Returns True when the directory really left git in this round. Only then does the
         re-measurement wait for the AppProject to disappear from the cluster.
 
-        A missing directory is three different things. For a project without deployments on
+        A missing directory is two very different things. For a project without deployments on
         this cluster there never was one and "not found" is correct. For a project WITH
-        deployments it ought to be there, so "not found" means it could not be found, not that
-        it is absent; without that distinction the deletion notes ``not_found``, carries on and
+        deployments it ought to be there, and "not found" means it could not be found, not that
+        it is absent. Without that distinction the deletion notes ``not_found``, carries on and
         throws the project file away, leaving an orphaned directory the root application keeps
-        re-applying forever. Unless an earlier round already removed it: when the Applications
-        and AppProjects of these deployments are measurably gone, there is nothing left to
-        orphan and the step is done.
+        re-applying forever.
         """
         project_argocd_folder_rel = os.path.join(cluster, project_name)
         logger.info(f"Deleting project ArgoCD folder: {project_argocd_folder_rel}")
@@ -754,25 +737,7 @@ class DeleteProjectManager:
                 argo_connector = create_argo_connector()
                 await argo_connector.refresh_application("user-applications", hard_refresh=True)
                 return True
-            elif deployments:
-                applications, appprojects = self._argocd_names(project_name, deployments)
-                remaining = await self._measure_remaining(cluster, applications=applications, appprojects=appprojects)
-                if remaining.decides and not remaining.present:
-                    # An earlier round already took the directory out of git and the cluster
-                    # confirms nothing points at it any more, so there is nothing to orphan.
-                    deletion_results["operations"].append(
-                        {
-                            "type": "project_argocd_folder_deletion",
-                            "target": project_argocd_folder_rel,
-                            "status": "already_gone",
-                        }
-                    )
-                    logger.info(
-                        f"ArgoCD folder '{project_argocd_folder_rel}' was already gone and no ArgoCD resources "
-                        f"of project '{project_name}' remain"
-                    )
-                    return False
-
+            elif expect_folder:
                 # It was supposed to be there. Carrying on would throw the project file away
                 # and leave the directory standing, which is the orphan nobody finds again.
                 message = (
@@ -1325,7 +1290,9 @@ class DeleteProjectManager:
         """
         step = self._begin_step(steps.DELETE_VERIFY)
         errors_before = len(deletion_results["errors"])
-        applications, appprojects = self._argocd_names(project_name, deployments)
+        appprojects = [
+            generate_argocd_appproject_prefix(project_name, dep.get("namespace") or project_name) for dep in deployments
+        ]
         if appprojects_left_git:
             # ArgoCD prunes the AppProject asynchronously once its manifest is out of git;
             # without this wait the re-measurement reads the intermediate state and fails a
@@ -1336,7 +1303,8 @@ class DeleteProjectManager:
                 await kubectl.wait_for_resource_absence("appproject", appproject_name, argo_namespace)
         remaining = await self._measure_remaining(
             cluster,
-            applications=applications,
+            applications=[generate_argocd_application_name(project_name, str(dep.get("name"))) for dep in deployments]
+            + [generate_argocd_project_application_name(project_name)],
             appprojects=appprojects,
             namespaces=[get_prefixed_namespace(cluster, dep.get("namespace") or project_name) for dep in deployments],
         )
@@ -1583,7 +1551,7 @@ class DeleteProjectManager:
                         project_name,
                         current_cluster,
                         deletion_results,
-                        deployments=current_cluster_deployments,
+                        expect_folder=len(current_cluster_deployments) > 0,
                     )
             self._end_step(argo_step, self._new_errors(deletion_results, errors_before_argo))
 

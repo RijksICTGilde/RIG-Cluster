@@ -140,8 +140,6 @@ async def _purge_marks(
     # Group by type for ordered deletion
     db_marks = [m for m in marks if m["resource_type"] == "postgresql_database"]
     db_user_marks = [m for m in marks if m["resource_type"] == "postgresql_user"]
-    readonly_marks = [m for m in db_user_marks if (m.get("metadata") or {}).get("readonly_of")]
-    owner_marks = [m for m in db_user_marks if m not in readonly_marks]
     bucket_marks = [m for m in marks if m["resource_type"] == "minio_bucket"]
     minio_user_marks = [m for m in marks if m["resource_type"] == "minio_user"]
     minio_policy_marks = [m for m in marks if m["resource_type"] == "minio_policy"]
@@ -163,16 +161,12 @@ async def _purge_marks(
                 if db_user_marks
                 else set()
             )
-            for mark in owner_marks:
+            for mark in db_user_marks:
                 if await _defer_user_owning_databases(
                     servers, mark, service, results, dry_run, expected, existing_marks
                 ):
                     continue
                 await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
-            # After the owners: the role's SELECT grants live in the owner's databases, so
-            # DROP ROLE only succeeds once those are gone.
-            for mark in readonly_marks:
-                await _purge_readonly_role(servers, mark, service, results, dry_run)
         except Exception as e:
             error_msg = f"Failed to initialize PostgreSQL connector for purge: {e}"
             logger.exception(error_msg)
@@ -241,6 +235,11 @@ async def _purge_marks(
     manifest_marks = [m for m in marks if m["resource_type"] == "deployment_manifests"]
     for mark in manifest_marks:
         await _purge_deployment_manifests(mark, service, results, dry_run)
+
+    # ArgoCD Applications (confirmed orphans from the sweep), before the namespaces: the
+    # Application deploys INTO a namespace, so it goes first.
+    for mark in (m for m in marks if m["resource_type"] == "argocd_application"):
+        await _purge_argocd_application(mark, service, results, dry_run)
 
     # Namespaces (only when all conditions met)
     for mark in namespace_marks:
@@ -462,57 +461,6 @@ async def _purge_postgres_user(
         logger.exception(error_msg)
         results["errors"].append(error_msg)
         await record_mark_outcome(mark, "refused", cause="error")
-
-
-async def _purge_readonly_role(
-    servers: SharedPostgresServers,
-    mark: dict,
-    service: MarkedForDeletionService,
-    results: dict[str, Any],
-    dry_run: bool,
-) -> None:
-    """Purge the read-only companion role of a database user, once its owner is gone.
-
-    The role holds SELECT in the owner's databases, so it waits for the owner; an open
-    connection on the role means our administration is out of sync and the mark is kept.
-    """
-    role_name = mark["resource_name"]
-    owner = (mark.get("metadata") or {}).get("readonly_of", "")
-    holder = servers.holder(role_name, of_roles=True)
-    if holder is None:
-        logger.warning(
-            "Skipping purge of read-only role '%s': a shared PostgreSQL did not answer, so its server is unknown",
-            role_name,
-        )
-        return
-
-    purged_users = {p["name"] for p in results["purged"] if p["type"] == "postgresql_user"}
-    if owner in (holder.roles or set()) and owner not in purged_users:
-        logger.warning("Keeping read-only role '%s': its owner has not been purged yet", role_name)
-        results.setdefault("waiting", []).append(
-            {"type": "postgresql_user", "name": role_name, "cluster": mark["cluster"], "waiting_for": "owner"}
-        )
-        return
-
-    try:
-        active = await holder.connector.count_role_connections(role_name)
-    except Exception as e:
-        error_msg = f"Failed to count connections of read-only role '{role_name}': {e}"
-        logger.exception(error_msg)
-        results["errors"].append(error_msg)
-        await record_mark_outcome(mark, "refused", cause="error")
-        return
-    if active > 0:
-        msg = (
-            f"Refusing to purge read-only role '{role_name}': "
-            f"{active} active connection(s) - marked but in use, investigate before deleting"
-        )
-        logger.warning(msg)
-        results.setdefault("refused", []).append({"type": "postgresql_user", "name": role_name, "reason": msg})
-        await record_mark_outcome(mark, "refused", cause="active-connections")
-        return
-
-    await _purge_on_holder(servers, mark, _purge_postgres_user, service, results, dry_run, of_roles=True)
 
 
 async def _purge_seaweedfs_resource(
@@ -1102,6 +1050,81 @@ async def _purge_deployment_manifests(
 
     except Exception as e:
         error_msg = f"Failed to purge deployment manifests '{resource_name}': {e}"
+        logger.exception(error_msg)
+        results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
+
+
+async def _purge_argocd_application(
+    mark: dict,
+    service: MarkedForDeletionService,
+    results: dict[str, list],
+    dry_run: bool,
+) -> None:
+    """Purge a confirmed orphan Application by taking its file out of the GitOps repo.
+
+    Only the git file, exactly as the deployment removal does it: ArgoCD prunes the
+    Application itself once the app-of-apps re-resolves HEAD. Its AppProject follows in the
+    same commit when no Application in the folder names it any more.
+    """
+    resource_name = mark["resource_name"]
+    project_name = mark["project_name"]
+    cluster = mark["cluster"]
+
+    if dry_run:
+        logger.info("[DRY RUN] Would purge ArgoCD application '%s' of project '%s'", resource_name, project_name)
+        results["purged"].append({"type": "argocd_application", "name": resource_name})
+        return
+
+    project = get_project_store().get(project_name)
+    if not project:
+        error_msg = f"Project '{project_name}' not found - cannot purge ArgoCD application '{resource_name}'"
+        logger.warning(error_msg)
+        results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
+        return
+
+    try:
+        from opi.connectors import create_argo_connector
+        from opi.core.cluster_config import get_argo_namespace
+        from opi.manager.project.argocd_files import application_files, remove_appproject_file_by_name
+        from opi.manager.project_manager import ProjectManager
+
+        async with ProjectManager(project_file_relative_path=f"projects/{project.filename}") as pm:
+            workspace = await pm.get_argo_workspace()
+            project_dir = os.path.join(await workspace.get_working_dir(), cluster, project_name)
+
+            async def _remove_application() -> bool:
+                applications, _unreadable = application_files(project_dir)
+                ours = [(path, appproject) for path, name, appproject in applications if name == resource_name]
+                if not ours:
+                    logger.info("ArgoCD application '%s' is already out of git - cleaning up mark", resource_name)
+                    return False
+                for path, _appproject in ours:
+                    os.remove(path)
+                    logger.info("Deleted ArgoCD application file: %s", os.path.basename(path))
+                for appproject in {appproject for _path, appproject in ours if appproject}:
+                    remove_appproject_file_by_name(project_dir, appproject)
+                pm._manifest_generator.create_kustomization_files(
+                    output_dir=project_dir, namespace=get_argo_namespace(cluster)
+                )
+                return True
+
+            removed = await workspace.mutate_and_push(
+                f"Purge orphaned ArgoCD application '{resource_name}' of project '{project_name}'",
+                _remove_application,
+            )
+            if removed:
+                # Hard: this follows our own commit, so HEAD has to be resolved again instead
+                # of read from the revision cache of the repo-server.
+                await create_argo_connector().refresh_application("user-applications", hard_refresh=True)
+
+        await service.delete_mark(mark["id"])
+        await record_mark_outcome(mark, "purged")
+        results["purged"].append({"type": "argocd_application", "name": resource_name})
+
+    except Exception as e:
+        error_msg = f"Failed to purge ArgoCD application '{resource_name}': {e}"
         logger.exception(error_msg)
         results["errors"].append(error_msg)
         await record_mark_outcome(mark, "refused", cause="error")

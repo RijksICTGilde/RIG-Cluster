@@ -107,32 +107,6 @@ op overlap, en projectbreed overlapt met alles. Twee zulke taken lopen dus niet 
 supersede blijft doen waar het voor is - een wacht laten wijken voor een taak die het werk
 overdoet.
 
-## Wijken in de wachtrij
-
-Een lopende taak wijkt in zijn ArgoCD-wacht. Een taak die nog helemaal niet gestart is kan
-beter meteen wijken: manifests genereren en een git-commit voor niets kost een hele ronde.
-`claim_next_task` streept daarom de gekozen kandidaat weg als er een nieuwere wachtende
-`rollout_project` achter staat die zijn scope dekt, met diezelfde `covers()` op diezelfde
-kolom. Dat gebeurt in dezelfde transactie als de claim, dus er is geen tweede
-vergrendelingsweg nodig: de kandidaat staat al onder `FOR UPDATE SKIP LOCKED`. Daarna kiest
-dezelfde aanroep opnieuw, en omdat de weggestreepte rij geen wachtende meer is, is de
-nieuwere taak meteen claimbaar.
-
-De weggestreepte taak krijgt hetzelfde resultaat als een lopende die wijkt: status
-`completed`, `result.status` `superseded` en `superseded_by` met de nieuwste dekkende taak.
-Beide routes schrijven die dict via `superseded_result()` en `supersede_message()` in
-`task_supersede.py`, zodat een client één vorm leest. `claimed_by`, `claimed_at` en
-`started_at` blijven leeg: deze taak is nooit gestart.
-
-Wat niet wijkt: andere taaktypen, aan beide kanten. Een `rollout: false` aan een van beide
-kanten, want een uitgestelde nieuwere rolt niets uit en een uitgestelde oudere is goedkoop.
-En een smallere nieuwere, net als bij de wacht.
-
-Hieraan vast zit de dedup: een `rollout_project` wordt alleen samengevoegd met een
-**wachtende** gelijke taak, niet met een lopende. Een lopende kan het projectbestand al
-gelezen hebben, en dan zou de API voor een tweede wijziging de uitkomst melden van een taak
-die haar niet bevatte.
-
 ## Wat bewust niet wijkt
 
 De **deletion-wait** van de delete-flows wordt **niet** afgebroken. Dat geldt voor

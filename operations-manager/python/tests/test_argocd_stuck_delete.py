@@ -1401,11 +1401,15 @@ def _deployment_harness(
         "repository": "main-repo",
         "components": [{"reference": "web"}],
     }
+    # A sibling on the same cluster, so the project level stays behind: these tests are
+    # about the deployment Application's own operation-clear, wait and cascade behavior,
+    # not the doubled waiting the last deployment on a cluster also does for #600.
+    sibling = {"name": "pr-999", "cluster": "local", "namespace": "mpfm-w3h-other"}
     project_data = {
         "name": "mpfm-w3h",
         "services": [],
         "components": [{"name": "web"}],
-        "deployments": [deployment],
+        "deployments": [deployment, sibling],
         "repositories": [{"name": "main-repo", "path": ""}],
     }
     return pm, argo, project_data, deployment

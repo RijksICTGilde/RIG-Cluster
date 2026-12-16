@@ -1,12 +1,9 @@
-"""A coarse upper bound on the number of requests per client, on every HTTP path.
+"""A coarse upper bound on the number of requests per client, on the API and the auth routes.
 
 Flattens the peak: a flood of well-formed requests is refused before session, authorization
 and the route itself have work to do. The limit is wide, so normal use does not touch it,
 and the refusal is immediate (429 with ``Retry-After``), never a delay: a request held open
 is exactly what takes OPI down.
-
-Probes, the metrics scrape and static files are not counted, so a page load with its assets
-and a kubelet cost the bucket nothing. Websockets are not counted either.
 
 The login paths get no extra brake of their own here. Password guessing is already throttled
 at the source, by ``bruteForceProtected`` on the Keycloak realms.
@@ -19,27 +16,19 @@ from typing import TYPE_CHECKING
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from opi.core.metrics import rate_limit_refusals_total
 from opi.http.rate_limiter import (
     API_FLOOD_LIMITER,
     FLOOD_COUNTED_IN_SCOPE,
     IPRateLimiter,
     retry_after_header,
 )
-from opi.middleware.authorization import SKIP_AUTH_EXACT, SKIP_AUTH_PREFIXES
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
 
-#: The part of the app a refusal is counted under. Two values, so a dashboard can tell a
-#: flood on the machine API from one on the portal.
-AREA_API = "api"
-AREA_PORTAL = "portal"
-
-
-def _area(path: str) -> str:
-    """Which part of the app this path belongs to."""
-    return AREA_API if path.startswith("/api/") else AREA_PORTAL
+#: Where the limit applies. The machine API and the auth routes come from outside; the rest
+#: of the portal sits behind a session and is covered by the ingress.
+LIMITED_PREFIXES = ("/api/", "/auth/")
 
 
 class RateLimitMiddleware:
@@ -50,8 +39,7 @@ class RateLimitMiddleware:
         self.limiter = limiter
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path: str = scope.get("path", "")
-        if scope["type"] != "http" or path in SKIP_AUTH_EXACT or path.startswith(SKIP_AUTH_PREFIXES):
+        if scope["type"] != "http" or not scope.get("path", "").startswith(LIMITED_PREFIXES):
             await self.app(scope, receive, send)
             return
 
@@ -66,7 +54,6 @@ class RateLimitMiddleware:
             await self.app(scope, receive, send)
             return
 
-        rate_limit_refusals_total.labels(_area(path)).inc()
         response = JSONResponse(
             {"detail": "Too many requests"},
             status_code=429,

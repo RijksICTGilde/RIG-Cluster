@@ -25,8 +25,6 @@
 # het Debian-pakket ssl-cert in de postgresql-base achterlaat. Die is op pad gescoped en niet
 # op id alleen, zodat de secret-scanner in de gate blijft meetellen voor elk ander bestand en
 # voor de vijf andere images. Gemeten: dit is de enige secret-bevinding in de zes images.
-# Afwijking van de vervaldatum: een secret-regel met een pad-scope mag zonder expired_at
-# (permanent). Een vulnerability verloopt altijd; de test dwingt beide af.
 #
 # Deze lijst is herbeoordeeld op 30 oktober 2026 met Trivy 0.76.0, de versie die de gate zelf
 # pint (TRIVY_SCANNER_VERSION in security.yml), op de zes gescande images: vier als gebouwde
@@ -1358,5 +1356,5 @@ secrets:
       ssl-cert legt dit bestand bij installatie neer als placeholder; het hoort bij geen
       certificaat dat wij gebruiken en is niet weg te nemen met een bump in dit repo. Het pad
       houdt de uitzondering bij dit ene bestand, zodat een sleutel die per ongeluk in een van
-      onze eigen lagen belandt de gate wel rood zet. Permanent: een rm in onze laag helpt niet,
-      want Trivy scant per laag en de sleutel blijft in de base-laag staan.
+      onze eigen lagen belandt de gate wel rood zet.
+    expired_at: 2026-12-15

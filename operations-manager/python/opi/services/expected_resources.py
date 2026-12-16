@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from opi.core.cluster_config import get_prefixed_namespace
 from opi.utils.naming import (
+    generate_argocd_application_name,
+    generate_argocd_project_application_name,
     generate_backup_prefix,
     generate_bucket_name,
     generate_database_name,
@@ -22,7 +24,6 @@ from opi.utils.naming import (
     generate_minio_username,
     generate_project_realm_name,
     get_backup_bucket_name,
-    readonly_role_name,
 )
 
 if TYPE_CHECKING:
@@ -129,6 +130,7 @@ def build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, s
         "namespace": set(),
         "deployment_manifests": set(),
         "keycloak_realm": set(),
+        "argocd_application": set(),
     }
 
     for project in project_yamls:
@@ -154,9 +156,7 @@ def build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, s
                     )
                 db_name = generate_database_name(project_name, deployment_name, generation)
                 expected["postgresql_database"].add((db_name, cluster))
-                db_user = generate_database_name(project_name, deployment_name)
-                expected["postgresql_user"].add((db_user, cluster))
-                expected["postgresql_user"].add((readonly_role_name(db_user), cluster))
+                expected["postgresql_user"].add((generate_database_name(project_name, deployment_name), cluster))
 
             if _deployment_uses(handler, project, deployment, minio_group):
                 expected["minio_bucket"].add((generate_bucket_name(project_name, deployment_name), cluster))
@@ -173,6 +173,12 @@ def build_expected_resources(project_yamls: list[dict[str, Any]]) -> dict[str, s
                     (generate_deployment_manifests_resource_name(cluster, project_name, deployment_name), cluster)
                 )
                 expected["keycloak_realm"].add((generate_project_realm_name(project_name, cluster), cluster))
+                # Both Applications of this deployment's cluster: the one of the deployment
+                # itself, and the project level that only leaves with the last deployment.
+                expected["argocd_application"].add(
+                    (generate_argocd_application_name(project_name, deployment_name), cluster)
+                )
+                expected["argocd_application"].add((generate_argocd_project_application_name(project_name), cluster))
 
             # Must match the resource name the marking side writes. Both marks are made
             # only for a deployment that declares a namespace, so the same guard holds here.

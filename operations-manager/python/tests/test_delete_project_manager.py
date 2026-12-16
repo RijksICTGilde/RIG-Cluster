@@ -398,16 +398,12 @@ class TestDeleteProjectArgocdFolder:
         verwijderd wordt, en juist dat mag niet gebeuren zolang de map er nog staat.
         """
         mock_pm = _make_project_manager_mock()
-        # The deployment's Application still stands, so the re-measurement proves something
-        # really does hang off the folder.
-        mock_pm._kubectl_connector.argocd_application_exists = AsyncMock(return_value=True)
-        mock_pm._kubectl_connector.resource_exists = AsyncMock(return_value=True)
         manager = DeleteProjectManager(mock_pm)
         deletion_results: dict = {"operations": [], "errors": [], "success": True}
 
         with patch("os.path.exists", return_value=False):
             verwijderd = await manager._delete_project_argocd_folder(
-                "test-project", "local", deletion_results, deployments=[{"name": "dep1", "namespace": "test-project"}]
+                "test-project", "local", deletion_results, expect_folder=True
             )
 
         assert verwijderd is False
@@ -419,49 +415,6 @@ class TestDeleteProjectArgocdFolder:
             "success moet False worden, anders wordt het projectbestand alsnog weggegooid "
             "en blijft de map als wees achter"
         )
-
-    @pytest.mark.asyncio
-    async def test_missing_folder_counts_as_done_when_argocd_resources_are_gone(self):
-        """A second round of a deletion that already removed the folder carries on.
-
-        The first round took the folder out of git and then stopped halfway. Without this the
-        next round refuses on the missing folder forever, so the deletion can never finish.
-        """
-        mock_pm = _make_project_manager_mock()
-        mock_pm._kubectl_connector.argocd_application_exists = AsyncMock(return_value=False)
-        mock_pm._kubectl_connector.resource_exists = AsyncMock(return_value=False)
-        manager = DeleteProjectManager(mock_pm)
-        deletion_results: dict = {"operations": [], "errors": [], "success": True}
-
-        with patch("os.path.exists", return_value=False):
-            verwijderd = await manager._delete_project_argocd_folder(
-                "test-project", "local", deletion_results, deployments=[{"name": "dep1", "namespace": "test-project"}]
-            )
-
-        assert verwijderd is False, "the folder did not leave git in THIS round, so there is nothing to wait for"
-        folder_ops = [op for op in deletion_results["operations"] if op["type"] == "project_argocd_folder_deletion"]
-        assert len(folder_ops) == 1
-        assert folder_ops[0]["status"] == "already_gone"
-        assert deletion_results["errors"] == []
-        assert deletion_results["success"] is True
-
-    @pytest.mark.asyncio
-    async def test_missing_folder_stays_an_error_when_the_measurement_fails(self):
-        """An unreadable measurement is no proof, so the step refuses as it did before."""
-        mock_pm = _make_project_manager_mock()
-        mock_pm._kubectl_connector.argocd_application_exists = AsyncMock(return_value=None)
-        mock_pm._kubectl_connector.resource_exists = AsyncMock(return_value=None)
-        manager = DeleteProjectManager(mock_pm)
-        deletion_results: dict = {"operations": [], "errors": [], "success": True}
-
-        with patch("os.path.exists", return_value=False):
-            await manager._delete_project_argocd_folder(
-                "test-project", "local", deletion_results, deployments=[{"name": "dep1", "namespace": "test-project"}]
-            )
-
-        folder_ops = [op for op in deletion_results["operations"] if op["type"] == "project_argocd_folder_deletion"]
-        assert folder_ops[0]["status"] == "missing"
-        assert deletion_results["success"] is False
 
     @pytest.mark.asyncio
     async def test_de_beslissing_valt_binnen_de_gelockte_mutatie(self):
@@ -1035,63 +988,3 @@ class TestSendEmailOpruimenBijVerwijderen:
             await DeleteProjectManager(mock_pm).delete_deployment("test-project", "pr-42")
 
         mock_pm._mail_manager.delete_resources_for_deployment.assert_not_awaited()
-
-
-class TestDeleteProjectRerun:
-    """A deletion that stopped halfway has to be able to run again."""
-
-    @pytest.mark.asyncio
-    async def test_delete_project_rerun_after_completed_argocd_step_succeeds(self, tmp_path: Path) -> None:
-        """Two rounds in a row on a cluster where the first round left nothing behind.
-
-        The first round takes the ArgoCD folder out of git. Before the fix the second round
-        refused on exactly that missing folder, so a deletion interrupted after this step
-        could never finish.
-        """
-        deployment = _make_deployment()
-        mock_pm = _make_project_manager_mock()
-        mock_pm.get_contents = AsyncMock(return_value=_make_project_data(deployments=[deployment]))
-        mock_pm.get_deployments = AsyncMock(return_value=[deployment])
-        mock_pm._kubectl_connector.argocd_application_exists = AsyncMock(return_value=False)
-        mock_pm._kubectl_connector.resource_exists = AsyncMock(return_value=False)
-        mock_pm._kubectl_connector.namespace_absent = AsyncMock(return_value=True)
-
-        gitops = await mock_pm.get_argo_workspace()
-        gitops.get_working_dir = AsyncMock(return_value=str(tmp_path))
-        project_folder = tmp_path / "local" / "test-project"
-        project_folder.mkdir(parents=True)
-        (project_folder / "kustomization.yaml").write_text("resources: []\n")
-
-        store = MagicMock()
-        store.get = MagicMock(return_value=MagicMock(filename="test-project.yaml"))
-        store.remove_project = MagicMock(return_value=True)
-
-        manager = DeleteProjectManager(mock_pm)
-
-        async def _run() -> dict:
-            with (
-                patch.object(manager, "delete_deployment", new_callable=AsyncMock) as mock_delete_dep,
-                patch.object(manager, "_release_project_applications", new_callable=AsyncMock, return_value=True),
-                patch.object(manager, "_delete_project_level_folder", new_callable=AsyncMock),
-                patch.object(manager, "_cleanup_project_infrastructure", new_callable=AsyncMock),
-                patch.object(manager, "_cleanup_project_keycloak_realm", new_callable=AsyncMock),
-                patch.object(manager, "_delete_project_file", new_callable=AsyncMock) as mock_delete_file,
-                patch("opi.manager.delete_project_manager.get_project_store", return_value=store),
-                patch("opi.manager.delete_project_manager.create_argo_connector", return_value=AsyncMock()),
-                patch("opi.manager.delete_project_manager.settings") as mock_settings,
-                patch("opi.manager.delete_project_manager.SubdomainConnector") as mock_subdomain_cls,
-            ):
-                mock_settings.CLUSTER_MANAGER = "local"
-                mock_delete_dep.return_value = {"success": True, "operations": [], "errors": []}
-                mock_delete_file.return_value = {"success": True, "operations": [], "errors": []}
-                mock_subdomain_cls.return_value.delete_by_project = AsyncMock(return_value=0)
-                return await manager.delete_project("test-project")
-
-        first = await _run()
-        assert first["success"] is True, first["errors"]
-        assert not project_folder.exists(), "the first round must take the folder out of the working tree"
-
-        second = await _run()
-        assert second["success"] is True, second["errors"]
-        folder_ops = [op for op in second["operations"] if op["type"] == "project_argocd_folder_deletion"]
-        assert [op["status"] for op in folder_ops] == ["already_gone"]

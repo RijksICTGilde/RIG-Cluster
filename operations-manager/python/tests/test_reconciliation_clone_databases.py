@@ -291,9 +291,8 @@ class TestServiceRemovalMarksGenerations:
             ("postgresql_database", "myproject_staging_v1"),
             ("postgresql_database", "myproject_staging_v2"),
             ("postgresql_user", "myproject_staging"),
-            ("postgresql_user", "myproject_staging_ro"),
         }
-        assert len([op for op in result["operations"] if op["type"] == "mark_for_deletion"]) == 4
+        assert len([op for op in result["operations"] if op["type"] == "mark_for_deletion"]) == 3
 
     @pytest.mark.asyncio
     async def test_a_database_of_another_deployment_is_not_marked(self) -> None:
@@ -303,7 +302,7 @@ class TestServiceRemovalMarksGenerations:
         await self._remove(manager, service)
 
         marked = {call.kwargs["resource_name"] for call in service.mark_resource.await_args_list}
-        assert marked == {"myproject_staging", "myproject_staging_ro"}
+        assert marked == {"myproject_staging"}
 
     @pytest.mark.asyncio
     async def test_an_unlistable_server_marks_the_base_name_and_the_user(self) -> None:
@@ -319,7 +318,6 @@ class TestServiceRemovalMarksGenerations:
         assert marked == {
             ("postgresql_database", "myproject_staging"),
             ("postgresql_user", "myproject_staging"),
-            ("postgresql_user", "myproject_staging_ro"),
         }
         assert result["success"] is True
 

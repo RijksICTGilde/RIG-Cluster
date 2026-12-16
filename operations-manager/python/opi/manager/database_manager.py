@@ -40,7 +40,7 @@ from opi.services.project import Project
 from opi.services.secrets import DatabaseSecret
 from opi.services.tasks import progress_steps as steps
 from opi.utils.egress_guard import UNREACHABLE_SOURCE_REASON, clone_source_refusal
-from opi.utils.naming import generate_database_name, generate_extra_database_schema, readonly_role_name
+from opi.utils.naming import generate_database_name, generate_extra_database_schema
 from opi.utils.passwords import generate_secure_password
 
 logger = logging.getLogger(__name__)
@@ -446,7 +446,7 @@ class DatabaseManager:
         Returns:
             Tuple of (ro_username, ro_password).
         """
-        ro_username = readonly_role_name(main_username)
+        ro_username = f"{main_username}_ro"
 
         # Reuse the stored read-only password to avoid churning the secret (and
         # any consumer of it) on every reprocess; generate one only if absent.
@@ -1283,7 +1283,7 @@ class DatabaseManager:
                 logger.exception(f"Error deleting database user {db_username}: {e}")
 
             # Delete the read-only companion role (created alongside the main user).
-            ro_username = readonly_role_name(db_username)
+            ro_username = f"{db_username}_ro"
             try:
                 ro_result = await self.postgres_connector.delete_user(username=ro_username)
                 if ro_result["status"] in ["success", "deleted"]:
@@ -1399,30 +1399,9 @@ class DatabaseManager:
                 cluster=cluster,
                 metadata={"server": self._db_host},
             )
-            # Always marked, like the user itself: purging a role that was never created
-            # reports not_found and is idempotent.
-            ro_name = readonly_role_name(db_name)
-            await marked_for_deletion_service.mark_resource(
-                resource_type="postgresql_user",
-                resource_name=ro_name,
-                project_name=project_name,
-                deployment_name=deployment_name,
-                cluster=cluster,
-                metadata={"server": self._db_host, "readonly_of": db_name},
-            )
-            result["operations"].append(
-                {
-                    "type": "mark_for_deletion",
-                    "resource_type": "postgresql_user",
-                    "resource_name": ro_name,
-                    "status": "marked",
-                }
-            )
             logger.info(
-                "Marked database resources for deferred deletion: user %s, read-only role %s, databases %s "
-                "(project=%s, deployment=%s)",
+                "Marked database resources for deferred deletion: user %s, databases %s (project=%s, deployment=%s)",
                 db_name,
-                ro_name,
                 databases_to_mark,
                 project_name,
                 deployment_name,

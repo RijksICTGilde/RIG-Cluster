@@ -521,8 +521,8 @@ def opi_port() -> int:
     raise AssertionError(f"no container port on deployment/{OPI_DEPLOYMENT}")
 
 
-def opi_metric(name: str, labels: dict[str, str] | None = None) -> float | None:
-    """One metric from OPI's own /metrics, or None when the series is absent.
+def opi_metric(name: str) -> float | None:
+    """One unlabelled metric from OPI's own /metrics, or None when the series is absent.
 
     /metrics demands the scrape token Prometheus also sends, and it is in the cluster. The
     port-forward goes past the ingress and the authorization sidecar.
@@ -537,10 +537,7 @@ def opi_metric(name: str, labels: dict[str, str] | None = None) -> float | None:
         headers={"Authorization": f"Bearer {token}"},
     )
     assert status == 200, f"/metrics answered {status}"
-    selector = ""
-    if labels:
-        selector = "{" + ",".join(f'{key}="{value}"' for key, value in sorted(labels.items())) + "}"
-    found = re.search(rf"^{re.escape(name + selector)}\s+([0-9.e+-]+)$", body, re.MULTILINE)
+    found = re.search(rf"^{name}\s+([0-9.e+-]+)$", body, re.MULTILINE)
     return float(found.group(1)) if found else None
 
 

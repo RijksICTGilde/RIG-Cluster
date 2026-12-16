@@ -200,8 +200,8 @@ class Settings(BaseSettings):
     # refuses BEFORE the key comparison and why the other one sits after it.
     AUTH_FAILURE_LIMIT_PER_MINUTE: int = 10
 
-    # The coarse upper bound per client on every path except probes, the metrics scrape and
-    # static files. Generous: it should flatten the peak, not touch ordinary use.
+    # The coarse upper bound on /api and /auth per client. Generous: it should flatten the
+    # peak, not touch ordinary use.
     API_RATE_LIMIT_PER_MINUTE: int = 600
     API_RATE_LIMIT_BURST: int = 120
 
@@ -523,9 +523,6 @@ class Settings(BaseSettings):
     TASK_WORKER_CLEANUP_RETENTION_HOURS: int = 1  # The working data (payload, logs, ...)
     TASK_WORKER_HEADER_RETENTION_DAYS: int = 90  # The row itself (who, what, where, ...)
     TASK_WORKER_MAX_DURATION: int = 1800  # 30 minutes
-    # How long a shutdown waits for running tasks before it cancels them and hands them
-    # back to the queue. The pod has 30s between SIGTERM and SIGKILL, 5s of which is preStop.
-    TASK_WORKER_HANDOVER_SECONDS: int = 15
 
     # MinIO configuration
     MINIO_HOST: str = "minio.kind:9000"

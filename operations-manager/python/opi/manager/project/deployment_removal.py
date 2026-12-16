@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from opi.connectors import create_argo_connector
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
-from opi.manager.project.argocd_files import namespace_used_by_others, remove_appproject_file
+from opi.manager.project.argocd_files import namespace_used_by_others, project_level_stays, remove_appproject_file
 from opi.services import ServiceType
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.project import Project
@@ -29,6 +29,7 @@ from opi.services.tasks import progress_steps as steps
 from opi.utils.naming import (
     generate_argocd_application_name,
     generate_argocd_appproject_prefix,
+    generate_argocd_project_application_name,
     generate_backup_prefix,
     generate_deployment_manifest_path,
     generate_deployment_manifests_resource_name,
@@ -267,7 +268,12 @@ class _Run:
     base_namespace: str | None
     namespace_used_by_others: bool
     repository_name: str | None
+    #: Whether the project level goes with this removal: no deployment of this project stays
+    #: behind on this cluster.
+    project_level_leaving: bool = False
     appproject_left_git: bool = False
+    #: Whether every Application this removal took out of git is confirmed gone. Gates the
+    #: namespace, the manifests and the entry in the project file.
     argocd_app_deleted: bool = False
     #: Only a namespace this run tried to delete may be re-measured; a marked one stands on
     #: purpose until the purge takes it.
@@ -284,6 +290,17 @@ class _Run:
     def namespace(self) -> str:
         """The prefixed namespace of this deployment."""
         return get_prefixed_namespace(self.cluster, self._namespace_name)
+
+    @property
+    def project_app_name(self) -> str:
+        """The Application of the project level, written once per project per cluster."""
+        return generate_argocd_project_application_name(self.request.project_name)
+
+    @property
+    def awaited_applications(self) -> str:
+        """The Applications this removal waits out, for a message that names them."""
+        names = [self.app_name, *([self.project_app_name] if self.project_level_leaving else [])]
+        return ", ".join(f"'{name}'" for name in names)
 
     @property
     def appproject_name(self) -> str:
@@ -350,6 +367,7 @@ async def _resolve(request: DeploymentRemoval, deletes: DeleteProjectManager, re
         namespace_used_by_others=namespace_used_by_others(
             project_data.get("deployments", []), deployment, request.leaving
         ),
+        project_level_leaving=not project_level_stays(project_data.get("deployments", []), deployment, request.leaving),
         repository_name=deployment.get("repository"),
         # The project-file path has nothing to write back: the user removed the entry, so
         # the file is the input of this removal and already settled.
@@ -365,7 +383,12 @@ async def _detach_application(run: _Run) -> None:
     step = run.begin(steps.ARGOCD_APP_DELETE)
     try:
         if await _remove_argocd_files(run):
-            await _await_application_gone(run)
+            gone = await _await_application_gone(run, run.app_name)
+            if run.project_level_leaving:
+                # The project application deploys into the same namespace, so a stuck one has
+                # to hold the namespace back just as hard: that is #600 the other way around.
+                gone = await _await_application_gone(run, run.project_app_name) and gone
+            run.argocd_app_deleted = gone
     except Exception as e:
         run.deletes._end_step(step[0], str(e))
         raise
@@ -412,8 +435,29 @@ def _remove_repository_files(project_dir: str, unique_repo_name: str) -> None:
             logger.info("Deleted repository file: %s", os.path.basename(file_path))
 
 
+def _remove_project_application_file(run: _Run, project_dir: str) -> None:
+    """Drop the Application of the project level, named as its writer named it."""
+    filename = get_output_filename_from_template("argocd-application.yaml.jinja", run.project_app_name)
+    path = os.path.join(project_dir, filename)
+    found = os.path.exists(path)
+    if found:
+        os.remove(path)
+        logger.info("Deleted ArgoCD project application file: %s", filename)
+    run.record(
+        type="argocd_project_application_file_deletion",
+        target=os.path.join(run.cluster, run.request.project_name, filename),
+        cluster=run.cluster,
+        deployment=run.request.deployment_name,
+        status="success" if found else "not_found",
+    )
+
+
 async def _remove_argocd_files(run: _Run) -> bool:
     """Take the Application, its AppProject and its repository secrets out of the GitOps repo.
+
+    The project application goes along with the last deployment of this project on this
+    cluster: it names the AppProject, so leaving it behind keeps that AppProject in the
+    directory while the namespace it deploys into disappears (#600).
 
     They go in ONE mutation: removing them after the commit left their removal uncommitted
     in the working tree, while the kustomization rebuilt just before it still named them.
@@ -455,6 +499,9 @@ async def _remove_argocd_files(run: _Run) -> bool:
                 deployment=deployment_name,
                 status="not_found",
             )
+
+        if run.project_level_leaving:
+            _remove_project_application_file(run, project_dir)
 
         if run.base_namespace:
             run.appproject_left_git = remove_appproject_file(
@@ -525,7 +572,7 @@ async def _refresh_user_applications(run: _Run, argo_connector: ArgoConnector) -
             logger.warning("Failed to refresh user-applications - continuing anyway")
 
 
-async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector) -> None:
+async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector, app_name: str) -> None:
     """Hard-refresh the parent, then poll until our Application has a deletionTimestamp.
 
     The cascade starts with the auto-sync that follows the parent's reconcile, not with the
@@ -538,81 +585,86 @@ async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector) -> None
     for attempt in range(1, CASCADE_START_REFRESHES + 1):
         await _refresh_user_applications(run, argo_connector)
         for _ in range(CASCADE_START_POLLS_PER_REFRESH):
-            if await kubectl.argocd_application_deletion_underway(run.app_name) is not False:
+            if await kubectl.argocd_application_deletion_underway(app_name) is not False:
                 return
             await asyncio.sleep(CASCADE_START_POLL_INTERVAL)
         logger.info(
             "ArgoCD application %s has no deletionTimestamp yet after %d hard refresh(es) of user-applications",
-            run.app_name,
+            app_name,
             attempt,
         )
     run.record(
         type="argocd_app_cascade_start",
-        target=run.app_name,
+        target=app_name,
         cluster=run.cluster,
         deployment=run.request.deployment_name,
         status="timeout",
     )
     logger.warning(
         "ArgoCD application %s still has no deletionTimestamp after %d hard refreshes of user-applications",
-        run.app_name,
+        app_name,
         CASCADE_START_REFRESHES,
     )
 
 
-async def _await_application_gone(run: _Run) -> None:
-    """Wait until ArgoCD has really removed the Application, and sweep it away when stuck."""
+async def _await_application_gone(run: _Run, app_name: str) -> bool:
+    """Wait until ArgoCD has really removed this Application, and sweep it away when stuck.
+
+    Returns whether it is confirmed gone. The project application walks the same wait: it
+    deletes nothing of its own, so a second loop would only differ in where it could drift.
+    """
     argo_connector = create_argo_connector()
-    await _await_cascade_start(run, argo_connector)
+    await _await_cascade_start(run, argo_connector, app_name)
 
     try:
-        if await argo_connector.application_exists(run.app_name):
-            await _wait_or_sweep(run, argo_connector)
-        else:
-            run.record(
-                type="argocd_app_gitops_deletion",
-                target=run.app_name,
-                cluster=run.cluster,
-                deployment=run.request.deployment_name,
-                status="not_found",
-            )
-            logger.info("ArgoCD application %s was not found (already deleted or never existed)", run.app_name)
-            run.argocd_app_deleted = True
+        if await argo_connector.application_exists(app_name):
+            return await _wait_or_sweep(run, argo_connector, app_name)
+        run.record(
+            type="argocd_app_gitops_deletion",
+            target=app_name,
+            cluster=run.cluster,
+            deployment=run.request.deployment_name,
+            status="not_found",
+        )
+        logger.info("ArgoCD application %s was not found (already deleted or never existed)", app_name)
+        return True
     except PermissionError:
         # Permission denied means the AppProject was deleted before the Application, so the
         # Application is gone or will be garbage collected.
         run.record(
             type="argocd_app_gitops_deletion",
-            target=run.app_name,
+            target=app_name,
             cluster=run.cluster,
             deployment=run.request.deployment_name,
             status="success",
             note="Permission denied (AppProject deleted), treating as deleted",
         )
-        logger.info("ArgoCD application %s - permission denied (AppProject deleted), treating as deleted", run.app_name)
-        run.argocd_app_deleted = True
+        logger.info("ArgoCD application %s - permission denied (AppProject deleted), treating as deleted", app_name)
+        return True
     except Exception as e:
         run.record(
             type="argocd_app_gitops_deletion",
-            target=run.app_name,
+            target=app_name,
             cluster=run.cluster,
             deployment=run.request.deployment_name,
             status="error",
             error=str(e),
         )
         logger.exception("Error monitoring ArgoCD application deletion")
-        if run.request.force:
-            run.argocd_app_deleted = True
+        return run.request.force
 
 
-async def _wait_or_sweep(run: _Run, argo_connector: ArgoConnector) -> None:
-    """Wait out the GitOps deletion of the Application; under force, sweep a stuck one away."""
+async def _wait_or_sweep(run: _Run, argo_connector: ArgoConnector, app_name: str) -> bool:
+    """Wait out the GitOps deletion of the Application; under force, sweep a stuck one away.
+
+    Returns whether it is confirmed gone.
+    """
     from opi.manager.delete_project_manager import deletion_progress_window
 
-    logger.info("Waiting for ArgoCD application %s to be deleted via GitOps", run.app_name)
-    await run.deletes._terminate_application_operation(run.app_name, run.results)
+    logger.info("Waiting for ArgoCD application %s to be deleted via GitOps", app_name)
+    await run.deletes._terminate_application_operation(app_name, run.results)
     deletion_complete = await argo_connector.wait_for_application_deletion(
-        run.app_name,
+        app_name,
         max_retries=40,
         retry_delay=5,
         kubectl_connector=run.deletes.project_manager._kubectl_connector,
@@ -622,41 +674,42 @@ async def _wait_or_sweep(run: _Run, argo_connector: ArgoConnector) -> None:
     if deletion_complete:
         run.record(
             type="argocd_app_gitops_deletion",
-            target=run.app_name,
+            target=app_name,
             cluster=run.cluster,
             deployment=run.request.deployment_name,
             status="success",
         )
-        logger.info("ArgoCD application %s successfully deleted via GitOps", run.app_name)
-        run.argocd_app_deleted = True
-        return
+        logger.info("ArgoCD application %s successfully deleted via GitOps", app_name)
+        return True
 
+    gone = False
     finalizer_removed = False
     if run.request.force:
         logger.warning(
             "ArgoCD application %s deletion timed out - force mode: deleting its resources, then removing finalizers",
-            run.app_name,
+            app_name,
         )
         outcome = await run.deletes._force_delete_or_await_cascade(
-            run.app_name,
+            app_name,
             run.results,
             argo_connector,
             await run.deletes._deployments_repo_dir(run.project_data, run.repository_name),
         )
-        run.argocd_app_deleted = outcome.application_gone
+        gone = outcome.application_gone
         finalizer_removed = outcome.finalizer_removed
     else:
-        logger.warning("ArgoCD application %s deletion timed out - continuing anyway", run.app_name)
+        logger.warning("ArgoCD application %s deletion timed out - continuing anyway", app_name)
 
     run.record(
         type="argocd_app_gitops_deletion",
-        target=run.app_name,
+        target=app_name,
         cluster=run.cluster,
         deployment=run.request.deployment_name,
         status="timeout",
         error="Application deletion via GitOps timed out",
         finalizer_removed=finalizer_removed,
     )
+    return gone
 
 
 def _uses(run: _Run, service_types: Collection[str]) -> bool:
@@ -838,7 +891,8 @@ async def _settle_namespace(run: _Run) -> None:
             reason="ArgoCD application not confirmed deleted - skipping to prevent orphaned app",
         )
         run.fail(
-            f"Namespace '{namespace}' not deleted: ArgoCD application '{run.app_name}' was not confirmed deleted. "
+            f"Namespace '{namespace}' not deleted: ArgoCD application {run.awaited_applications} was not "
+            "confirmed deleted. "
             "Use force=true to override."
         )
         logger.warning("Skipping namespace deletion - ArgoCD app %s not confirmed deleted", run.app_name)
@@ -900,6 +954,12 @@ async def _settle_manifests(run: _Run) -> None:
         await _mark_manifests_for_retry(run)
     elif run.repository_name and run.cluster:
         await _remove_manifest_folder(run)
+        if run.project_level_leaving:
+            # The leaving deployment is the only one left on this cluster, so it is the owner
+            # the writer picked for the project level.
+            await run.deletes._delete_project_level_folder(
+                run.request.project_name, run.cluster, run.project_data, [run.deployment], run.results
+            )
 
     if step is not None:
         run.end(step)

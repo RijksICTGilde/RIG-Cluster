@@ -1000,16 +1000,6 @@ class PostgresConnector:
         )
         return int(count or 0)
 
-    async def count_role_connections(self, username: str) -> int:
-        """How many backends a role has open, this connection excluded."""
-        validated_username = self._validate_identifier(username, "username")
-        conn = await self._get_or_create_connection("postgres")
-        count = await conn.fetchval(
-            "SELECT count(*) FROM pg_stat_activity WHERE usename = $1 AND pid <> pg_backend_pid()",
-            validated_username,
-        )
-        return int(count or 0)
-
     async def list_databases(self) -> list[dict[str, Any]]:
         """Every database on this server, with its owner, that owner's superuser bit and
         whether the database allows connections.

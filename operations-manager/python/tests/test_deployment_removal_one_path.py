@@ -8,7 +8,7 @@ decision of the plan.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,8 +16,11 @@ from fastapi import HTTPException
 from opi.http.task_helpers import require_removable_deployment
 from opi.manager.delete_project_manager import DeleteProjectManager, StuckApplicationOutcome
 from opi.manager.project.deployment_removal import DeploymentRemoval, RemovalTrigger, remove_deployment
-from tests.deployment_removal_helper import remove_from_project_file_edit
+from tests.deployment_removal_helper import remove_from_project_file_edit, write_argo_project_folder
 from tests.test_delete_project_manager import _make_deployment, _make_project_data, _make_project_manager_mock
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
 def _argo(application_exists: bool = False, deleted: bool = True) -> AsyncMock:
@@ -106,7 +109,9 @@ class TestD4ForceOnBothPaths:
                 manager, "test-project", _make_deployment(), _make_project_data(deployments=[])
             )
 
-        manager._force_delete_or_await_cascade.assert_awaited_once()
+        # The project level leaves with this last deployment, so its application is swept too.
+        swept = {call.args[0] for call in manager._force_delete_or_await_cascade.await_args_list}
+        assert "test-project-pr-42" in swept, swept
 
     @pytest.mark.asyncio
     async def test_the_outcome_comes_from_a_remeasurement(self) -> None:
@@ -261,3 +266,135 @@ class TestBothTriggersRunTheSameSteps:
             await remove_deployment(request, DeleteProjectManager(mock_pm))
 
         assert order == ["services", "namespace"], order
+
+
+class TestTheProjectLevelFollowsTheLastDeployment:
+    """#600: the project application and its AppProject stayed behind while the namespace
+    went, so the Application stood on a ComparisonError forever."""
+
+    @staticmethod
+    def _harness(tmp_path: Path, deployments: list[dict[str, Any]]) -> tuple[MagicMock, Path]:
+        """A removal whose argo workspace is a real folder with these deployments in it."""
+        mock_pm = _make_project_manager_mock()
+        working_dir = tmp_path / "argo-applications"
+        project_dir = write_argo_project_folder(
+            working_dir, "local", "test-project", "test-project", [d["name"] for d in deployments]
+        )
+        mock_pm.get_argo_workspace.return_value.get_working_dir = AsyncMock(return_value=str(working_dir))
+        return mock_pm, project_dir
+
+    @staticmethod
+    async def _remove(
+        mock_pm: MagicMock,
+        deployment: dict[str, Any],
+        project_data: dict[str, Any],
+        leaving: tuple[str, ...] = (),
+        argo: AsyncMock | None = None,
+    ) -> dict[str, Any]:
+        request = DeploymentRemoval(
+            project_name="test-project",
+            deployment_name=deployment["name"],
+            trigger=RemovalTrigger.PROJECT_FILE_EDIT,
+            deployment=deployment,
+            project_data=project_data,
+            force=True,
+            leaving=leaving,
+        )
+        with (
+            patch("opi.manager.project.deployment_removal.create_argo_connector", return_value=argo or _argo()),
+            patch("opi.manager.project.deployment_removal.marking_service", AsyncMock(return_value=None)),
+        ):
+            return (await remove_deployment(request, DeleteProjectManager(mock_pm))).details
+
+    @pytest.mark.asyncio
+    async def test_the_last_deployment_takes_both_out_in_one_commit(self, tmp_path: Path) -> None:
+        deployment = _make_deployment()
+        mock_pm, project_dir = self._harness(tmp_path, [deployment])
+
+        await self._remove(mock_pm, deployment, _make_project_data(deployments=[deployment]))
+
+        assert sorted(p.name for p in project_dir.glob("*.yaml")) == []
+        assert mock_pm.get_argo_workspace.return_value.mutate_and_push.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_both_applications_are_waited_out_before_the_namespace(self, tmp_path: Path) -> None:
+        deployment = _make_deployment()
+        mock_pm, _project_dir = self._harness(tmp_path, [deployment])
+        order: list[str] = []
+        argo = _argo()
+        argo.application_exists = AsyncMock(side_effect=lambda name: bool(order.append(f"wait {name}")))
+        mock_pm._kubectl_connector.delete_namespace = AsyncMock(
+            side_effect=lambda *_a, **_k: order.append("namespace") or True
+        )
+
+        await self._remove(mock_pm, deployment, _make_project_data(deployments=[deployment]), argo=argo)
+
+        assert order == ["wait test-project-pr-42", "wait test-project-project", "namespace"], order
+
+    @pytest.mark.asyncio
+    async def test_a_sibling_that_stays_keeps_the_project_level(self, tmp_path: Path) -> None:
+        leaving = _make_deployment()
+        staying = _make_deployment(name="pr-43", namespace="pr-43")
+        mock_pm, project_dir = self._harness(tmp_path, [leaving, staying])
+
+        await self._remove(mock_pm, leaving, _make_project_data(deployments=[leaving, staying]))
+
+        assert "test-project-project-argocd-application.yaml" in {p.name for p in project_dir.glob("*.yaml")}
+
+    @pytest.mark.asyncio
+    async def test_a_sibling_leaving_in_the_same_round_does_not(self, tmp_path: Path) -> None:
+        deployment = _make_deployment()
+        sibling = _make_deployment(name="pr-43", namespace="pr-43")
+        mock_pm, project_dir = self._harness(tmp_path, [deployment, sibling])
+
+        await self._remove(
+            mock_pm, deployment, _make_project_data(deployments=[deployment, sibling]), leaving=("pr-43",)
+        )
+
+        assert "test-project-project-argocd-application.yaml" not in {p.name for p in project_dir.glob("*.yaml")}
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_on_another_cluster_does_not(self, tmp_path: Path) -> None:
+        deployment = _make_deployment()
+        elsewhere = _make_deployment(name="pr-43", cluster="een-ander-cluster")
+        mock_pm, project_dir = self._harness(tmp_path, [deployment])
+
+        await self._remove(mock_pm, deployment, _make_project_data(deployments=[deployment, elsewhere]))
+
+        assert "test-project-project-argocd-application.yaml" not in {p.name for p in project_dir.glob("*.yaml")}
+
+    @pytest.mark.asyncio
+    async def test_a_stuck_project_application_holds_the_namespace(self, tmp_path: Path) -> None:
+        """#600 the other way around: the project application deploys into the same
+        namespace, so deleting that namespace while it stands makes the same orphan."""
+        deployment = _make_deployment()
+        mock_pm, _project_dir = self._harness(tmp_path, [deployment])
+        argo = _argo()
+        argo.application_exists = AsyncMock(side_effect=lambda name: name == "test-project-project")
+        argo.wait_for_application_deletion = AsyncMock(return_value=False)
+
+        request = DeploymentRemoval(
+            project_name="test-project",
+            deployment_name="pr-42",
+            trigger=RemovalTrigger.EXPLICIT,
+            deployment=deployment,
+            project_data=_make_project_data(deployments=[deployment]),
+        )
+        with (
+            patch("opi.manager.project.deployment_removal.create_argo_connector", return_value=argo),
+            patch("opi.manager.project.deployment_removal.marking_service", AsyncMock(return_value=None)),
+        ):
+            result = (await remove_deployment(request, DeleteProjectManager(mock_pm))).details
+
+        mock_pm._kubectl_connector.delete_namespace.assert_not_awaited()
+        assert any("test-project-project" in error for error in result["errors"]), result["errors"]
+
+    @pytest.mark.asyncio
+    async def test_the_project_level_folder_goes_along(self, tmp_path: Path) -> None:
+        deployment = _make_deployment()
+        mock_pm, _project_dir = self._harness(tmp_path, [deployment])
+
+        result = await self._remove(mock_pm, deployment, _make_project_data(deployments=[deployment]))
+
+        folders = [op for op in result["operations"] if op["type"] == "project_level_folder_deletion"]
+        assert [op["status"] for op in folders] == ["success"], result["operations"]

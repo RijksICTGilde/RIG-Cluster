@@ -6,16 +6,14 @@ Wat hier gemeten wordt:
    Dezelfde foute sleutel opnieuw aanbieden weigert vóór de vergelijking, zodat de
    projectlezing niet meer draait. Een geldige sleutel slaagt gewoon, ook vanaf het IP
    waarop net geraden is: de emmer per client weigert pas na een mislukte vergelijking.
-2. De grove grens op elk pad behalve de probes, ``/metrics`` en ``/static/`` weigert een
-   burst en laat normaal verkeer door, een stortvloed van verzonnen client-ids sluit een
-   nieuwe bezoeker niet buiten, en elke weigering telt mee in de teller per gebied.
+2. De grove grens op ``/api/`` en ``/auth/`` weigert een burst en laat normaal verkeer
+   door, en een stortvloed van verzonnen client-ids sluit een nieuwe bezoeker niet buiten.
 3. De grenzen komen uit de settings, en de ``Retry-After`` is afgekapt.
 4. Het verwisselen van alleen de header-vingerafdruk loopt op hetzelfde IP vast op de
    tweede emmer, en het verwisselen van de ``X-Forwarded-For`` levert geen verse emmer op:
    het IP komt van ``client_ip`` (tests/test_client_ip.py).
 """
 
-import asyncio
 import itertools
 import math
 import time
@@ -36,8 +34,7 @@ from opi.http.rate_limiter import (
     IPRateLimiter,
     retry_after_seconds,
 )
-from opi.middleware.rate_limit import AREA_API, AREA_PORTAL, RateLimitMiddleware
-from prometheus_client import REGISTRY
+from opi.middleware.rate_limit import RateLimitMiddleware
 from starlette.requests import Request
 from starlette.testclient import TestClient
 
@@ -54,26 +51,6 @@ _adressen = itertools.count(1)
 
 def _adres() -> str:
     return f"10.1.0.{next(_adressen)}"
-
-
-async def _no_receive() -> dict[str, Any]:
-    raise AssertionError("this test reads no message")
-
-
-async def _no_send(message: dict[str, Any]) -> None:
-    raise AssertionError("this test sends no response")
-
-
-def _refusal_samples() -> list[Any]:
-    """The samples of the refusal counter, with their labels."""
-    for metric in REGISTRY.collect():
-        if metric.name == "opi_rate_limit_refusals":
-            return list(metric.samples)
-    return []
-
-
-def _refusals(area: str) -> float:
-    return REGISTRY.get_sample_value("opi_rate_limit_refusals_total", {"area": area}) or 0.0
 
 
 _FAALTELLERS = ("AUTH_FAILURE_PER_CLIENT", "AUTH_FAILURE_PER_KEY")
@@ -239,18 +216,6 @@ class TestDeGroveGrens:
         async def portaal_ping() -> dict[str, bool]:
             return {"ok": True}
 
-        @app.get("/healthz")
-        async def healthz() -> dict[str, bool]:
-            return {"ok": True}
-
-        @app.get("/metrics")
-        async def metrics() -> dict[str, bool]:
-            return {"ok": True}
-
-        @app.get("/static/app.css")
-        async def static_file() -> dict[str, bool]:
-            return {"ok": True}
-
         app.add_middleware(RateLimitMiddleware, limiter=limiter)
         return TestClient(app, client=(ip, 1234))
 
@@ -264,7 +229,7 @@ class TestDeGroveGrens:
 
         geweigerd = client.get("/api/ping", headers=kop)
         assert int(geweigerd.headers["Retry-After"]) >= 1
-        assert client.get("/portaal/ping", headers=kop).status_code == 429, "het portaal deelt de emmer"
+        assert client.get("/portaal/ping", headers=kop).status_code == 200, "buiten /api/ en /auth/ geldt de grens niet"
 
         with patch("time.monotonic", return_value=time.monotonic() + 600):
             assert client.get("/api/ping", headers=kop).status_code == 200
@@ -297,53 +262,6 @@ class TestDeGroveGrens:
         nieuwe_bezoeker = self._app(API_FLOOD_LIMITER, _adres())
         assert nieuwe_bezoeker.get("/api/ping", headers={"user-agent": "ua-nieuw"}).status_code == 200
 
-    def test_a_portal_path_over_the_burst_is_refused_with_retry_after(self):
-        limiter = IPRateLimiter(requests_per_minute=60, burst=3, max_new_clients_per_minute=None)
-        client = self._app(limiter, _adres())
-        headers = {"user-agent": "toets"}
-
-        codes = [client.get("/portaal/ping", headers=headers).status_code for _ in range(5)]
-        assert codes == [200, 200, 200, 429, 429]
-        assert int(client.get("/portaal/ping", headers=headers).headers["Retry-After"]) >= 1
-
-    def test_probes_metrics_and_static_files_stay_open_for_a_refused_client(self):
-        limiter = IPRateLimiter(requests_per_minute=60, burst=2, max_new_clients_per_minute=None)
-        client = self._app(limiter, _adres())
-        headers = {"user-agent": "toets"}
-
-        assert [client.get("/portaal/ping", headers=headers).status_code for _ in range(3)] == [200, 200, 429]
-
-        for path in ("/healthz", "/metrics", "/static/app.css"):
-            assert client.get(path, headers=headers).status_code == 200, path
-
-    def test_a_websocket_is_not_counted(self):
-        """A scope that is not http passes uncounted: the middleware leaves the bucket alone."""
-        limiter = IPRateLimiter(requests_per_minute=60, burst=3, max_new_clients_per_minute=None)
-        passed_through: list[str] = []
-
-        async def app(scope: Any, receive: Any, send: Any) -> None:
-            passed_through.append(scope["type"])
-
-        middleware = RateLimitMiddleware(app, limiter=limiter)
-        for _ in range(10):
-            asyncio.run(middleware({"type": "websocket", "path": "/ws/taken"}, _no_receive, _no_send))
-
-        assert passed_through == ["websocket"] * 10
-        assert not limiter._tokens
-
-    def test_the_counter_counts_per_area_and_carries_no_other_label(self):
-        limiter = IPRateLimiter(requests_per_minute=60, burst=2, max_new_clients_per_minute=None)
-        headers = {"user-agent": "toets"}
-        before = {area: _refusals(area) for area in (AREA_API, AREA_PORTAL)}
-
-        for path in ("/api/ping", "/portaal/ping"):
-            client = self._app(limiter, _adres())
-            assert [client.get(path, headers=headers).status_code for _ in range(3)] == [200, 200, 429]
-
-        assert _refusals(AREA_API) == before[AREA_API] + 1
-        assert _refusals(AREA_PORTAL) == before[AREA_PORTAL] + 1
-        assert {frozenset(sample.labels) for sample in _refusal_samples()} == {frozenset({"area"})}
-
 
 class TestDeGroveGrensInDeEchteApp:
     """De middlewarevolgorde uit ``server.py`` (commit 75eec255e).
@@ -367,25 +285,6 @@ class TestDeGroveGrensInDeEchteApp:
         assert geweigerd.status_code == 429
         assert geweigerd.headers.get("X-Content-Type-Options") == "nosniff"
         assert "Content-Security-Policy" in geweigerd.headers
-
-    def test_a_429_on_a_portal_path_carries_the_security_headers(self, test_client: TestClient) -> None:
-        first = test_client.get("/")
-        assert first.status_code != 429, "this attempt still has to pass the coarse limit"
-
-        # Far below zero instead of at zero: the bucket fills with ten tokens a second, so a
-        # bucket at zero holds enough again by the next request.
-        buckets = list(API_FLOOD_LIMITER._tokens)
-        for bucket in buckets:
-            API_FLOOD_LIMITER._tokens[bucket] = -1000.0
-        try:
-            refused = test_client.get("/")
-
-            assert refused.status_code == 429
-            assert refused.headers.get("X-Content-Type-Options") == "nosniff"
-            assert "Content-Security-Policy" in refused.headers
-        finally:
-            for bucket in buckets:
-                API_FLOOD_LIMITER._tokens[bucket] = float(API_FLOOD_LIMITER.burst)
 
 
 class TestDeGrenzenKomenUitDeSettings:

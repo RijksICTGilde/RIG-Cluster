@@ -137,7 +137,6 @@ A unique index on `(resource_type, resource_name, cluster)` prevents duplicate m
 | `postgresql_database` | `myproject_staging` | `{"server": "postgresql.kind"}` |
 | `postgresql_database` (kloongeneratie) | `myproject_staging_v1` | `{"server": "postgresql.kind"}` |
 | `postgresql_user` | `myproject_staging` | `{"server": "postgresql.kind"}` |
-| `postgresql_user` (read-only rol) | `myproject_staging_ro` | `{"server": "postgresql.kind", "readonly_of": "myproject_staging"}` |
 | `minio_bucket` | `myproject-staging` | `{"server_alias": "minio"}` |
 | `minio_user` | `myproject_staging` | `{"server_alias": "minio"}` |
 | `minio_policy` | `myproject_staging-myproject-staging-policy` | `{"server_alias": "minio"}` |
@@ -159,14 +158,6 @@ de database staat niet in de expected set en heeft nog geen mark. Zo'n mark krij
 grace period en is dus terug te halen. De gebruiker blijft die run staan, zonder fout, onder
 `waiting` in de samenvatting. Een database die niet aan de eisen voldoet wordt nooit
 aangeraakt: de gebruiker blijft dan met een waarschuwing wachten tot een mens kijkt.
-
-Naast de gebruiker heeft elke deployment een read-only rol, `<gebruikersnaam>_ro`. Het
-markeerpad markeert die altijd mee, als `postgresql_user` met `readonly_of` in de metadata.
-Zijn SELECT-rechten staan in de databases van de eigenaar, dus de purge zet hem achter de
-eigenaar: bestaat die rol nog en is hij deze run niet gepurged, dan blijft de read-only rol
-staan onder `waiting` met `waiting_for: owner`, zonder fout. Heeft de rol nog actieve
-verbindingen, dan weigert de purge hem net als bij een database: de mark blijft staan, de
-rol komt onder `refused` en een mens kijkt ernaar.
 
 ## Accident Recovery
 

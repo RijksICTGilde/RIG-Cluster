@@ -30,12 +30,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import yaml
-from opi.utils.naming import (
-    generate_argocd_appproject_prefix,
-    generate_argocd_project_application_name,
-    generate_gitops_argocd_application_path,
-    get_output_filename_from_template,
-)
+from tests.deployment_removal_helper import write_argo_project_folder
 from tests.test_zombie_deployment import _delete, _delete_manager
 
 if TYPE_CHECKING:
@@ -50,27 +45,7 @@ if TYPE_CHECKING:
 
 def _schrijf_projectmap(werkmap: Path, project: str, namespace: str, deployment: str) -> Path:
     """De argo-projectmap zoals het aanmaken hem achterlaat, met beide applicaties erin."""
-    project_dir = werkmap / "local" / project
-    project_dir.mkdir(parents=True)
-
-    (werkmap / generate_gitops_argocd_application_path("local", project, deployment)).write_text("kind: Application\n")
-
-    appproject_name = generate_argocd_appproject_prefix(project, namespace)
-    (project_dir / get_output_filename_from_template("argocd-appproject.yaml.jinja", appproject_name)).write_text(
-        yaml.safe_dump({"kind": "AppProject", "metadata": {"name": appproject_name}})
-    )
-
-    project_app_name = generate_argocd_project_application_name(project)
-    (project_dir / get_output_filename_from_template("argocd-application.yaml.jinja", project_app_name)).write_text(
-        yaml.safe_dump(
-            {
-                "kind": "Application",
-                "metadata": {"name": project_app_name},
-                "spec": {"project": appproject_name},
-            }
-        )
-    )
-    return project_dir
+    return write_argo_project_folder(werkmap, "local", project, namespace, [deployment])
 
 
 def _appprojects_en_verwijzingen(project_dir: Path) -> tuple[set[str], dict[str, str]]:
@@ -106,6 +81,31 @@ async def test_de_projectapplicatie_houdt_het_appproject_in_de_map(tmp_path: Pat
         f"deze Application(s) wijzen naar een AppProject dat deze map niet meer definieert: {hangend}; "
         f"de map definieert {gedefinieerd or 'geen enkel AppProject'}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Case #600: the project application and its AppProject stay behind
+# ---------------------------------------------------------------------------
+
+
+async def test_the_last_deployment_takes_the_project_application_along(tmp_path: Path) -> None:
+    """kalis-orb on staging: after removing its only deployment, the project application
+    and its AppProject still stood while the namespace did go. The Application keeps
+    ``CreateNamespace=false``, so it stayed on a ComparisonError forever.
+    """
+    manager: DeleteProjectManager
+    manager, gitops, manifests = _delete_manager()
+
+    working_dir = tmp_path / "argo-applications"
+    project_dir = _schrijf_projectmap(working_dir, "test-project", "test-project", "pr-42")
+    gitops.get_working_dir = AsyncMock(return_value=str(working_dir))
+    manifests.get_working_dir = AsyncMock(return_value=str(tmp_path / "deploy-repo"))
+
+    await _delete(manager, exists=os.path.exists)
+
+    defined, pointers = _appprojects_en_verwijzingen(project_dir)
+    assert not pointers, f"these Application(s) stayed in the folder: {sorted(pointers)}"
+    assert not defined, f"this AppProject stayed in the folder: {sorted(defined)}"
 
 
 # ---------------------------------------------------------------------------

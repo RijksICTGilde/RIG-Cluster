@@ -23,7 +23,6 @@ from typing import Any
 from opi.connectors.postgres import PostgresExecutionError, PostgresValidationError, create_postgres_connector
 from opi.core.cluster_config import get_database_server
 from opi.core.config import settings
-from opi.utils.naming import readonly_role_name
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +100,7 @@ async def restrict_tenant_databases() -> None:
             name = database["name"]
             if not _is_tenant_database(database):
                 continue
-            readonly_role = readonly_role_name(database["owner"])
+            readonly_role = f"{database['owner']}_ro"
             roles = [readonly_role] if readonly_role in login_roles else []
             try:
                 result = await connector.restrict_database_to_roles(name, roles)

@@ -222,6 +222,23 @@ async def orphan_sweep_report(request: Request) -> JSONResponse:
     return JSONResponse(content=report, status_code=200)
 
 
+def _confirm_mark_fields(itype: str, item: dict[str, Any], entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The project name and the metadata one confirmed orphan is marked with.
+
+    The realm purge derives the admin and platform-client names from project and cluster, and
+    the Application purge needs the project whose argo folder holds the file, so for those
+    two the project name the sweep read travels with the mark.
+    """
+    metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
+    if itype == "keycloak_client":
+        metadata["realm"] = item.get("realm", "")
+    if itype == "argocd_application":
+        metadata["path"] = entry["path"]
+    if itype in ("keycloak_realm", "argocd_application"):
+        return entry.get("project", ""), metadata
+    return item.get("project_name", ""), metadata
+
+
 @admin_router.post("/orphans/confirm")
 @action(Action.PLATFORM_CLEANUP)
 @validate_platform_admin_token
@@ -231,7 +248,8 @@ async def confirm_orphans(request: Request) -> JSONResponse:
 
     Body: {"items": [{"type": "...", "name": "...", "realm": "..."}]}
     with type one of postgresql_database, postgresql_user, minio_bucket,
-    keycloak_client (keycloak_client requires "realm") or keycloak_realm.
+    keycloak_client (keycloak_client requires "realm"), keycloak_realm or
+    argocd_application.
 
     Safety: the sweep is re-run server-side and each submitted item must
     still be classified ``orphan_candidate`` in the fresh report. Items
@@ -263,14 +281,14 @@ async def confirm_orphans(request: Request) -> JSONResponse:
     for entry in report["databases"]:
         candidates[("postgresql_database", entry["name"])] = entry
         candidates[("postgresql_user", entry["name"])] = entry
-    for entry in report["postgresql_roles"]:
-        candidates[("postgresql_user", entry["name"])] = entry
     for entry in report["minio_buckets"]:
         candidates[("minio_bucket", entry["name"])] = entry
     for entry in report["keycloak_clients"]:
         candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
     for entry in report["keycloak_realms"]:
         candidates[("keycloak_realm", entry["name"])] = entry
+    for entry in report["argocd_applications"]:
+        candidates[("argocd_application", entry["name"])] = entry
 
     service = _get_marked_for_deletion_service()
     accepted: list[dict[str, Any]] = []
@@ -292,17 +310,14 @@ async def confirm_orphans(request: Request) -> JSONResponse:
             )
             continue
 
-        # The realm purge derives the admin and platform-client names from project and
-        # cluster, so the project name the sweep read out of the realm name has to travel
-        # with the mark.
-        project_name = entry.get("project", "") if itype == "keycloak_realm" else item.get("project_name", "")
+        project_name, metadata = _confirm_mark_fields(itype, item, entry)
         await service.mark_resource(
             resource_type=itype,
             resource_name=name,
             project_name=project_name,
             deployment_name=item.get("deployment_name", ""),
             cluster=cluster,
-            metadata=_confirm_metadata(entry, realm if itype == "keycloak_client" else ""),
+            metadata=metadata,
         )
         accepted.append(item)
 
@@ -315,19 +330,6 @@ async def confirm_orphans(request: Request) -> JSONResponse:
         },
         status_code=200,
     )
-
-
-def _confirm_metadata(entry: dict[str, Any], realm: str) -> dict[str, Any]:
-    """Metadata for a mark made from a confirmed sweep entry.
-
-    ``readonly_of`` travels along because the purge orders a read-only role after its owner.
-    """
-    metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
-    if realm:
-        metadata["realm"] = realm
-    if entry.get("readonly_of"):
-        metadata["readonly_of"] = entry["readonly_of"]
-    return metadata
 
 
 @admin_router.post("/projects/:reconcile")
