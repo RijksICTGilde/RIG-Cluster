@@ -4199,7 +4199,7 @@
     "tests/test_service_orphan_sweep.py": {
       "dutch-identifiers": 9,
       "dutch-comments": 6,
-      "history-comments": 8
+      "history-comments": 9
     },
     "tests/test_service_package_is_self_contained.py": {
       "history-comments": 1
