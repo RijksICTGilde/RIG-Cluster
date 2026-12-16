@@ -20,7 +20,12 @@ from typing import TYPE_CHECKING, Any
 from opi.connectors import create_argo_connector
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
-from opi.manager.project.argocd_files import namespace_used_by_others, project_level_stays, remove_appproject_file
+from opi.manager.project.argocd_files import (
+    namespace_used_by_others,
+    project_level_stays,
+    remove_appproject_file,
+    repository_used_by_others,
+)
 from opi.services import ServiceType
 from opi.services.persistence.subdomain_registry import SubdomainConnector
 from opi.services.project import Project
@@ -30,12 +35,14 @@ from opi.utils.naming import (
     generate_argocd_application_name,
     generate_argocd_appproject_prefix,
     generate_argocd_project_application_name,
+    generate_argocd_repository_secret_name,
     generate_backup_prefix,
     generate_deployment_manifest_path,
     generate_deployment_manifests_resource_name,
     generate_gitops_argocd_application_path,
     get_output_filename_from_template,
 )
+from opi.utils.sops import sops_filenames
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Collection
@@ -426,13 +433,20 @@ async def _recorded(run: _Run, message: str, as_error: bool = True, **operation:
         logger.exception(message)
 
 
-def _remove_repository_files(project_dir: str, unique_repo_name: str) -> None:
-    """Drop the repository secrets of a repository no other deployment still uses."""
+def _remove_repository_files(project_dir: str, project_name: str, repository_name: str) -> None:
+    """Drop the repository secrets of a repository no other deployment still uses.
+
+    The names come from the same three functions the writer uses, so a sanitized secret name
+    or the SOPS suffix cannot make this miss the file.
+    """
+    secret_name = generate_argocd_repository_secret_name(project_name, repository_name)
     for template in ["argo-repository-https.yaml.jinja", "argo-repository.yaml.jinja"]:
-        file_path = os.path.join(project_dir, get_output_filename_from_template(template, unique_repo_name))
-        if os.path.exists(file_path):
-            os.remove(file_path)
-            logger.info("Deleted repository file: %s", os.path.basename(file_path))
+        names = sops_filenames(get_output_filename_from_template(template, secret_name))
+        for filename in (names.encrypted, names.plaintext):
+            file_path = os.path.join(project_dir, filename)
+            if os.path.exists(file_path):
+                os.remove(file_path)
+                logger.info("Deleted repository file: %s", filename)
 
 
 def _remove_project_application_file(run: _Run, project_dir: str) -> None:
@@ -475,9 +489,8 @@ async def _remove_argocd_files(run: _Run) -> bool:
     project_dir = os.path.join(working_dir, run.cluster, project_name)
     file_full_path = os.path.join(working_dir, app_file_path)
 
-    repo_used_by_others = run.repository_name is not None and any(
-        other.get("name") != deployment_name and other.get("repository") == run.repository_name
-        for other in run.project_data.get("deployments", [])
+    repo_used_by_others = repository_used_by_others(
+        run.project_data.get("deployments", []), run.deployment, run.request.leaving
     )
 
     async def _mutate() -> None:
@@ -509,7 +522,7 @@ async def _remove_argocd_files(run: _Run) -> bool:
             )
 
         if run.repository_name and not repo_used_by_others:
-            _remove_repository_files(project_dir, f"{project_name}-{run.repository_name}")
+            _remove_repository_files(project_dir, project_name, run.repository_name)
 
         # After the removals: before them the kustomization still named what was gone after.
         if os.path.isdir(project_dir):
@@ -610,8 +623,7 @@ async def _await_cascade_start(run: _Run, argo_connector: ArgoConnector, app_nam
 async def _await_application_gone(run: _Run, app_name: str) -> bool:
     """Wait until ArgoCD has really removed this Application, and sweep it away when stuck.
 
-    Returns whether it is confirmed gone. The project application walks the same wait: it
-    deletes nothing of its own, so a second loop would only differ in where it could drift.
+    Returns whether it is confirmed gone.
     """
     argo_connector = create_argo_connector()
     await _await_cascade_start(run, argo_connector, app_name)
@@ -895,7 +907,7 @@ async def _settle_namespace(run: _Run) -> None:
             "confirmed deleted. "
             "Use force=true to override."
         )
-        logger.warning("Skipping namespace deletion - ArgoCD app %s not confirmed deleted", run.app_name)
+        logger.warning("Skipping namespace deletion - ArgoCD app %s not confirmed deleted", run.awaited_applications)
         return
 
     step = run.begin(steps.NAMESPACE_DELETE)

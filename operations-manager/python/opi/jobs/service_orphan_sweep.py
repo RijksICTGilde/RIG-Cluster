@@ -503,10 +503,7 @@ async def sweep(
                     "reason": reason,
                 }
             )
-        # The Applications inside the folder of an EXISTING project. The folder itself is
-        # expected, so until #600 nothing weighed what was in it: the project application of
-        # a project without a deployment on this cluster kept pointing at a namespace that
-        # was gone, and stood on Unknown forever.
+        # The Applications inside the folder of an existing project.
         report["argocd_applications"].extend(_classify_argocd_applications(tree, cluster, projects))
     except Exception as e:
         logger.exception("Orphan sweep: GitOps folder inventory failed")

@@ -46,7 +46,11 @@ delete-taak voor dezelfde deployment staat (RC-254) ook voor hem.
    de projectapplicatie `{project}-project` in dezelfde mutatie mee; anders houdt die de
    AppProject in de map terwijl de namespace wel verdwijnt (#600). Een zusterdeployment die
    in dezelfde ronde vertrekt houdt het projectniveau niet vast, een deployment op een
-   ander cluster ook niet.
+   ander cluster ook niet. De namen van de repository-secrets komen van dezelfde functies
+   als die van de schrijver, inclusief de sanitizing en het `.sops.yaml`-achtervoegsel
+   (#612). De Application `{project}-infrastructure` blijft staan: die hoort bij de
+   project-level service en draagt de data van alle deployments, en gaat pas met de
+   projectdelete mee.
 3. **Wachten tot de Application echt weg is**, en bij een vertrekkend projectniveau ook op
    de projectapplicatie. Een `PermissionError` telt als verwijderd: de AppProject is dan
    eerder weg dan de Application. Onder `force` wordt een vastgelopen Application opgeruimd

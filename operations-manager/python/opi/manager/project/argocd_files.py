@@ -57,6 +57,26 @@ def project_level_stays(
     )
 
 
+def repository_used_by_others(
+    deployments: list[dict[str, Any]], deployment: dict[str, Any], leaving: Collection[str] = ()
+) -> bool:
+    """Whether a deployment that STAYS still uses the repository of ``deployment``.
+
+    The repository secret is written per project per cluster, so a deployment on another
+    cluster holds nothing here. ``leaving`` follows the rule of :func:`project_level_stays`.
+    """
+    repository = deployment.get("repository")
+    if not repository:
+        return False
+    return any(
+        other.get("name") != deployment.get("name")
+        and other.get("name") not in leaving
+        and other.get("cluster") == deployment.get("cluster")
+        and other.get("repository") == repository
+        for other in deployments
+    )
+
+
 def application_files(project_dir: str) -> tuple[list[tuple[str, str, str]], list[str]]:
     """The Application files in an argo project directory.
 

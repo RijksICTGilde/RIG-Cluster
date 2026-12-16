@@ -15,9 +15,11 @@ from opi.utils.naming import (
     generate_argocd_application_name,
     generate_argocd_appproject_prefix,
     generate_argocd_project_application_name,
+    generate_argocd_repository_secret_name,
     generate_gitops_argocd_application_path,
     get_output_filename_from_template,
 )
+from opi.utils.sops import sops_filenames
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -55,6 +57,15 @@ def write_argo_project_folder(
             yaml.safe_dump({"kind": "Application", "metadata": {"name": name}, "spec": {"project": appproject_name}})
         )
     return project_dir
+
+
+def repository_secret_paths(project_dir: Path, project: str, repository: str) -> list[Path]:
+    """The encrypted repository secrets of this repository, named as its writer names them."""
+    secret_name = generate_argocd_repository_secret_name(project, repository)
+    return [
+        project_dir / sops_filenames(get_output_filename_from_template(template, secret_name)).encrypted
+        for template in ("argo-repository-https.yaml.jinja", "argo-repository.yaml.jinja")
+    ]
 
 
 async def remove_from_project_file_edit(

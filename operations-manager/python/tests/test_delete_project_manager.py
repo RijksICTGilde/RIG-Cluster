@@ -19,7 +19,7 @@ from opi.utils.naming import (
     generate_gitops_argocd_application_path,
     get_output_filename_from_template,
 )
-from tests.deployment_removal_helper import remove_from_project_file_edit
+from tests.deployment_removal_helper import remove_from_project_file_edit, repository_secret_paths
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -574,10 +574,7 @@ class TestDeleteDeploymentSeparation:
         appproject_path = project_dir / get_output_filename_from_template(
             "argocd-appproject.yaml.jinja", appproject_name
         )
-        repo_paths = [
-            project_dir / get_output_filename_from_template(template, "test-project-main-repo")
-            for template in ["argo-repository-https.yaml.jinja", "argo-repository.yaml.jinja"]
-        ]
+        repo_paths = repository_secret_paths(project_dir, "test-project", "main-repo")
         for pad in [argocd_app_path, appproject_path, *repo_paths]:
             pad.write_text("kind: Placeholder\n")
 

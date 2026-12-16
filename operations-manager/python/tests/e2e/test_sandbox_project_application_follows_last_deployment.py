@@ -71,6 +71,11 @@ def _argo_application_files(project: str) -> list[str]:
     ]
 
 
+def _argo_repository_files(project: str) -> list[str]:
+    """The repository secrets in the argo folder of this project."""
+    return [name for name in _argo_files(project) if "-argo-repository" in name]
+
+
 def _application_names(project: str) -> list[str]:
     """The Applications ArgoCD holds for this project, by name."""
     items = (
@@ -208,11 +213,11 @@ def test_the_project_level_leaves_with_the_last_deployment(
     assert cluster.wait_for(lambda: _application_names(project) == [], timeout=300.0), (
         f"these Applications of '{project}' are still standing: {_application_names(project)}"
     )
-    # The repository secret and the kustomization stay behind; that is the naming gap in
-    # `_remove_repository_files`, parked on its own card. What this removal owns are the
-    # Applications and the AppProject.
     assert cluster.wait_for(lambda: not _argo_application_files(project), timeout=300.0), (
         f"the argo folder of '{project}' still holds: {_argo_application_files(project)}"
+    )
+    assert cluster.wait_for(lambda: not _argo_repository_files(project), timeout=300.0), (
+        f"the argo folder of '{project}' still holds: {_argo_repository_files(project)}"
     )
     assert "_project" not in _repo_entries(DEPLOYMENTS_REPO, f"{CLUSTER}/{project}")
     assert cluster.wait_for(lambda: not cluster._project_namespaces(project), timeout=300.0), (
