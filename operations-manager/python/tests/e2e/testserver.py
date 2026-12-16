@@ -15,6 +15,7 @@ Usage:
 """
 
 import copy
+import hashlib
 import inspect
 import logging
 import os
@@ -635,10 +636,22 @@ def _load_fixture_projects() -> list[dict]:
     return projects
 
 
+# Version token per project, so a save can read its base back by token.
+_edit_versions: dict[str, str] = {}
+
+
 async def _fake_store_read_for_edit(self, name: str) -> tuple[dict, str]:
-    """In-memory stand-in for GitProjectStore.read_for_edit: the cached project and the fixed version token."""
+    """In-memory stand-in for GitProjectStore.read_for_edit: the cached project and a token for it."""
+    version = hashlib.sha256(name.encode()).hexdigest()[:40]
+    _edit_versions[version] = name
     project = self.get(name)
-    return copy.deepcopy(project.data if project and project.data else {}), "0" * 40
+    return copy.deepcopy(project.data if project and project.data else {}), version
+
+
+async def _fake_store_read_version(self, version: str) -> dict | None:
+    """In-memory stand-in for GitProjectStore.read_version: the cached project behind the token."""
+    project = self.get(_edit_versions[version]) if version in _edit_versions else None
+    return copy.deepcopy(project.data) if project and project.data else None
 
 
 def _seed_projects(projects: list[dict]) -> None:
@@ -724,13 +737,7 @@ def create_test_app():
             patch("opi.services.project_store.GitProjectStore.save", _fake_store_save),
             patch("opi.services.project_store.GitProjectStore.mutate", _fake_store_mutate),
             patch("opi.services.project_store.GitProjectStore.read_for_edit", _fake_store_read_for_edit),
-            # version_of() clones the real repo, hier niet beschikbaar. Stand-in: een vaste
-            # geldige blob-SHA (40 hex per _BLOB_SHA_RE); de nagemaakte save negeert hem.
-            patch(
-                "opi.services.project_store.GitProjectStore.version_of",
-                new_callable=AsyncMock,
-                return_value="0" * 40,
-            ),
+            patch("opi.services.project_store.GitProjectStore.read_version", _fake_store_read_version),
             patch("opi.web.router_user_admin._get_service", _mock_get_service),
             _otp_stubs(),
             # De server-side sessies (RC-390): de middleware vraagt per request om de
