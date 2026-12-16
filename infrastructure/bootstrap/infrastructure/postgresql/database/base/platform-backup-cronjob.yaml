@@ -53,6 +53,20 @@ spec:
                 - |
                   set -eu
 
+                  # Without credentials nothing can be backed up, so stop before the bucket
+                  # and the repository exist. Names only, never a value.
+                  MISSING=""
+                  for name in PGUSER PGPASSWORD KOPIA_PASSWORD S3_ENDPOINT AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY; do
+                    eval "value=\${${name}:-}"
+                    [ -n "$value" ] || MISSING="${MISSING} ${name}"
+                  done
+                  if [ -n "$MISSING" ]; then
+                    echo "Platform backup not configured, missing:${MISSING}"
+                    # Exit 2 and not 0: a cluster without a platform backup has to show up
+                    # red in the monitoring instead of going quiet.
+                    exit 2
+                  fi
+
                   # De dump is onversleuteld. Op de goede weg ruimt backup_database hem
                   # op; breekt de run af, dan blijft de pod met zijn emptyDir staan
                   # (failedJobsHistoryLimit), dus hier ook bij een fout.
@@ -161,16 +175,19 @@ spec:
                     secretKeyRef:
                       name: platform-backup-credentials
                       key: username
+                      optional: true
                 - name: PGPASSWORD
                   valueFrom:
                     secretKeyRef:
                       name: platform-backup-credentials
                       key: password
+                      optional: true
                 - name: KOPIA_PASSWORD
                   valueFrom:
                     secretKeyRef:
                       name: platform-backup-credentials
                       key: KOPIA_PASSWORD
+                      optional: true
                 # Dezelfde bestemming en dezelfde sleutels als de projectback-ups van OPI,
                 # uit het env-secret dat in deze namespace al staat.
                 - name: S3_ENDPOINT
@@ -178,16 +195,19 @@ spec:
                     secretKeyRef:
                       name: operations-manager-env-secrets
                       key: BACKUP_S3_ENDPOINT
+                      optional: true
                 - name: AWS_ACCESS_KEY_ID
                   valueFrom:
                     secretKeyRef:
                       name: operations-manager-env-secrets
                       key: BACKUP_S3_ACCESS_KEY
+                      optional: true
                 - name: AWS_SECRET_ACCESS_KEY
                   valueFrom:
                     secretKeyRef:
                       name: operations-manager-env-secrets
                       key: BACKUP_S3_SECRET_KEY
+                      optional: true
                 - name: S3_BUCKET
                   value: rig-platform-db
                 # De bestemming is een MinIO in het cluster, net als bij de

@@ -861,6 +861,105 @@ tasks:
         echo "✅ backup-destination ({{.CLUSTER}}) applied successfully!"
     silent: true
 
+  platform-backup:restore:
+    desc: "Zet een platformdatabase uit de nachtelijke back-up terug in <db>_restore (DB=<db> [SNAPSHOT=<id>])"
+    summary: |
+      Herstel van een platformdatabase (keycloak, operations_manager, mailrelay, forgejo) uit
+      de back-up van platform-backup-cronjob.yaml, in de namespace van het geselecteerde
+      cluster. Zonder SNAPSHOT is dat de laatste snapshot van die database.
+
+      Het doel is altijd <db>_restore naast de draaiende database, nooit de draaiende zelf.
+      De Job toont per tabel het aantal rijen in beide, zodat het resultaat te controleren is
+      voordat er iets omgezet wordt. Ruim hem daarna op met platform-backup:restore-drop.
+
+      Niet OPI's eigen restore (manifests/restore-database-pod.yaml.jinja): die hoort bij een
+      projectdatabase en loopt via OPI, en operations_manager is juist een van de databases
+      die je terugzet als OPI niet start.
+    requires:
+      vars: [DB]
+    cmds:
+      - task: _platform-restore-job
+        vars:
+          DB: '{{.DB}}'
+          SNAPSHOT: '{{default "" .SNAPSHOT}}'
+          MODE: restore
+          CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'
+          CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}'
+
+  platform-backup:restore-drop:
+    desc: "Verwijder de herstelde database <db>_restore van het geselecteerde cluster (DB=<db>)"
+    requires:
+      vars: [DB]
+    cmds:
+      - task: _platform-restore-job
+        vars:
+          DB: '{{.DB}}'
+          SNAPSHOT: ""
+          MODE: drop
+          CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'
+          CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}'
+
+  _platform-restore-job:
+    internal: true
+    silent: true
+    vars:
+      MANIFEST: infrastructure/bootstrap/infrastructure/postgresql/database/restore/platform-restore-job.yaml
+      JOB: rig-db-platform-restore
+      # Equal to activeDeadlineSeconds in the manifest: the Job is Failed by then, so the
+      # wait never ends while a restore is still writing into <db>_restore.
+      TIMEOUT: '{{default "3600" .TIMEOUT}}'
+    preconditions:
+      - sh: command -v yq
+        msg: "🚨 yq is niet geïnstalleerd; de taak vult DB, SNAPSHOT en MODE met yq in het manifest."
+    cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
+      - |
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} delete job {{.JOB}} --ignore-not-found
+
+        # The sandbox pins the UID numerically, like the overlay does for the CronJob: the
+        # image sets `USER backupuser`, a name, and then the kubelet refuses the pod under runAsNonRoot.
+        PIN_UID=""
+        if [ "{{.CLUSTER_TYPE}}" = "sandboxed-local" ]; then
+          PIN_UID='| .spec.template.spec.securityContext += {"runAsUser": 1001, "runAsGroup": 1001, "fsGroup": 1001}'
+        fi
+
+        export DB={{shellQuote .DB}} SNAPSHOT={{shellQuote .SNAPSHOT}} MODE={{shellQuote .MODE}}
+        yq "(.spec.template.spec.containers[0].env[] | select(.name == \"DB\")).value = strenv(DB)
+          | (.spec.template.spec.containers[0].env[] | select(.name == \"SNAPSHOT\")).value = strenv(SNAPSHOT)
+          | (.spec.template.spec.containers[0].env[] | select(.name == \"MODE\")).value = strenv(MODE)
+          ${PIN_UID}" {{.MANIFEST}} | {{.KUBECTL}} -n {{.RIG_NAMESPACE}} apply -f -
+
+        echo "⏳ Wachten op job/{{.JOB}} in {{.RIG_NAMESPACE}} ($MODE $DB)..."
+        DEADLINE=$(( $(date +%s) + {{.TIMEOUT}} ))
+        OUTCOME="unknown"
+        while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+          CONDITIONS="$({{.KUBECTL}} -n {{.RIG_NAMESPACE}} get job {{.JOB}} -o jsonpath='{.status.conditions[?(@.type=="Complete")].status} {.status.conditions[?(@.type=="Failed")].status}')"
+          case "$CONDITIONS" in
+            "True "*) OUTCOME=succeeded; break ;;
+            *" True") OUTCOME=failed; break ;;
+          esac
+          sleep 5
+        done
+
+        echo "--- log van job/{{.JOB}} ---"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} logs job/{{.JOB}} --tail=-1 || true
+        echo "--- einde log ---"
+
+        # Only clean up a job that finished: a TIMEOUT under activeDeadlineSeconds would
+        # otherwise delete a restore that is still writing into <db>_restore.
+        if [ "$OUTCOME" = "unknown" ]; then
+          echo "❌ job/{{.JOB}} is na {{.TIMEOUT}}s niet klaar; de Job blijft staan."
+          exit 1
+        fi
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} delete job {{.JOB}} --ignore-not-found
+
+        if [ "$OUTCOME" != "succeeded" ]; then
+          echo "❌ job/{{.JOB}} niet geslaagd (status: $OUTCOME); de reden staat in de log hierboven."
+          exit 1
+        fi
+        echo "✅ job/{{.JOB}} geslaagd."
+
   dns:set:
     desc: "Zet een DNS-record bij TransIP vanuit de OPI-pod van het geselecteerde cluster (achter de IP-whitelist, zonder sleutels op je laptop)"
     silent: true

@@ -202,39 +202,92 @@ OPI leest alleen, en alleen deze CronJob: `platform-backup-reader` in
 
 ## Herstel van één database
 
-Herstel is handwerk met de adminrechten, niet met de leesrol. Alles gebeurt in een pod met
-dezelfde image, in de namespace van het platform.
+Herstel is een taak, en gaat met de adminrol en niet met de leesrol van de back-up. De taak
+past een Job toe uit
+`infrastructure/bootstrap/infrastructure/postgresql/database/restore/platform-restore-job.yaml`
+in de namespace van het platform, wacht erop en toont de log. Dat manifest staat bewust in
+geen enkele kustomization: ArgoCD rolt het niet uit, het draait alleen als iemand de taak
+start.
 
 ```bash
-DB=operations_manager
+# De laatste snapshot van keycloak terugzetten in keycloak_restore
+task platform-backup:restore DB=keycloak
 
-kubectl run herstel -n rig-system --rm -it --restart=Never \
-  --image=ghcr.io/minbzk/base-images/rig-backup@sha256:83de51e121e4f022f26699e04a3da2944f0fb18b95b7c3a6dd3a4a16a982a774 \
-  --env=KOPIA_PASSWORD="$(kubectl get secret platform-backup-credentials -n rig-system -o jsonpath='{.data.KOPIA_PASSWORD}' | base64 -d)" \
-  --env=AWS_ACCESS_KEY_ID="$(kubectl get secret operations-manager-env-secrets -n rig-system -o jsonpath='{.data.BACKUP_S3_ACCESS_KEY}' | base64 -d)" \
-  --env=AWS_SECRET_ACCESS_KEY="$(kubectl get secret operations-manager-env-secrets -n rig-system -o jsonpath='{.data.BACKUP_S3_SECRET_KEY}' | base64 -d)" \
-  --env=KOPIA_CONFIG_PATH=/tmp/kopia.config --env=KOPIA_CACHE_DIRECTORY=/tmp/kopia-cache \
-  --env=KOPIA_LOG_DIR=/tmp/kopia-logs -- /bin/sh
+# Of een ander herstelpunt, met de snapshot-id uit de log van een eerdere run
+task platform-backup:restore DB=keycloak SNAPSHOT=<snapshot-id>
 
-kopia repository connect s3 --bucket=rig-platform-db --endpoint=<endpoint> --disable-tls \
-  --override-hostname=rig-db --override-username=$DB
-
-# 1. het herstelpunt kiezen
-kopia snapshot list $DB@rig-db:/dump/$DB.dump
-
-# 2. de dump terughalen
-kopia snapshot restore <snapshot-id> /tmp/$DB.dump
-
-# 3. terug in lege database
-PGHOST=rig-db-rw PGUSER=postgres PGPASSWORD=<uit postgres-admin-credentials> \
-  pg_restore --clean --if-exists --no-owner -d ${DB}_herstel /tmp/$DB.dump
+# De herstelde database weer opruimen
+task platform-backup:restore-drop DB=keycloak
 ```
 
-Zet terug in een lege database en niet over de draaiende heen: dan is het resultaat te
-controleren voordat er iets omgezet wordt. De database die het platform gebruikt wissel je
-daarna bewust, en niet als bijwerking van een herstel.
+`DB` is een van `keycloak`, `operations_manager`, `mailrelay` of `forgejo`; iets anders
+weigert de Job. Het doel is altijd `<db>_restore`, nooit de draaiende database, en bestaat
+dat al, dan stopt de Job in plaats van eroverheen te schrijven. De database die het platform
+gebruikt wissel je daarna bewust, en niet als bijwerking van een herstel.
 
-Gemeten op de sandbox: zie "Gemeten" hieronder.
+De taak wacht tot de Job klaar is en ruimt hem daarna op. Duurt dat langer dan `TIMEOUT`
+(standaard de 3600 seconden van `activeDeadlineSeconds`), dan stopt de taak met een
+foutmelding en laat ze de Job staan: een herstel dat nog schrijft verdwijnt niet halverwege.
+
+De Job sluit af met het aantal rijen per tabel in de draaiende en in de herstelde database
+naast elkaar, zodat het resultaat te beoordelen is voordat er iets omgezet wordt. Tabelnamen
+en aantallen, geen inhoud. Staat een tabel maar aan een kant, dan is het aantal daar `absent`,
+en zo valt een gat in het herstel op.
+
+Het tellen gebeurt in de server: tabelnamen uit de herstelde database bereiken nooit de SQL
+die de shell bouwt. Direct na `createdb` haalt de Job CONNECT en TEMPORARY van `PUBLIC` af.
+PostgreSQL geeft een nieuwe database CONNECT aan `PUBLIC`, en zonder die REVOKE kan elke
+loginrol op `rig-db` erbij tot OPI opnieuw start en `restrict_tenant_databases` hem afsluit.
+
+De geheimen gaan alleen via `secretKeyRef` en nooit door argv: het Kopia-wachtwoord uit
+`platform-backup-credentials`, de S3-sleutels uit `operations-manager-env-secrets` en de
+adminrol uit `postgres-admin-credentials`. De pod draagt hetzelfde
+`app.kubernetes.io/name`-label als de CronJob, zodat de bestaande netwerkregel naar de
+back-upbestemming hem toelaat; `app.kubernetes.io/component: restore-job` onderscheidt de
+twee.
+
+**Niet OPI's eigen restore** (`manifests/restore-database-pod.yaml.jinja`): die hoort bij een
+projectdatabase en loopt via OPI, en `operations_manager` is juist een van de databases die
+je terugzet als OPI niet start.
+
+### Een wegwerp-Keycloak op de herstelde data
+
+Wil je bewijzen dat Keycloak op `keycloak_restore` opkomt, zet dan een Deployment naast de
+draaiende met dezelfde image en `KC_DB_URL` naar `keycloak_restore`, zonder Service en zonder
+Ingress. Twee dingen moeten daarbij goed:
+
+- **Laat `--optimized` staan.** Zonder die vlag bouwt de pod bij het starten zijn image om, en
+  op de sandbox haalt hij dat niet binnen tien minuten. `KC_CACHE` zetten kan daarom ook niet:
+  cache is een bouwoptie, en met `--optimized` weigert Keycloak dan te starten.
+- **Leeg eerst de tabel `jgroupsping` in `keycloak_restore`, als die er is.** Keycloak 26 vindt
+  zijn clusterleden via die tabel, en een herstel neemt de rij van de draaiende pod mee. Op de
+  sandbox bestond de tabel niet (Keycloak maakt hem bij het starten aan) en kwam de wegwerp-pod
+  ook zonder die stap op; op een cluster waar hij wel in de dump zit, is hij nodig.
+
+`tests/e2e/test_sandbox_platform_backup_restore.py` doet deze stap met de sandbox-marker, en
+ruimt de Deployment daarna op.
+
+## Niet ingericht
+
+Ontbreekt `platform-backup-credentials` of een van de `BACKUP_S3_*`-sleutels (een nieuw
+cluster, een secrets-repo zonder het bestand), dan faalt de run meteen en zegt hij welke
+variabelen leeg zijn:
+
+```
+Platform backup not configured, missing: PGUSER PGPASSWORD KOPIA_PASSWORD
+```
+
+Alleen namen, nooit een waarde. De run stopt voor `create_bucket`, dus er komt geen bucket,
+geen Kopia-repository en geen dump, en hij eindigt met exitcode 2. Niet 0: een cluster zonder
+platformback-up hoort rood te staan in de bewaking en niet stil uit te gaan. Die melding komt
+de volgende ochtend uit de regel "laatste run mislukt" hierboven; de oorzaak staat in de
+podlog.
+
+Alle zes de `secretKeyRef`s staan daarom op `optional: true`. Zonder dat blijft de pod in
+`CreateContainerConfigError` hangen tot `activeDeadlineSeconds` (een uur), en al die tijd is
+`status.active` gevuld en leest de bewaking een run die nog loopt.
+
+Zet je het geheim alsnog, dan is er verder niets te doen: de volgende run leest het.
 
 ## Wat er niet in zit
 
@@ -246,6 +299,13 @@ Gemeten op de sandbox: zie "Gemeten" hieronder.
 - **De bestemming zelf.** Die staat vandaag op dezelfde opslaglaag als de productiedata; zie
   `docs/operations/backup-architectuur-overzicht.md`. Verhuist de bestemming, dan verhuist deze dump
   mee, want hij leest het endpoint uit hetzelfde geheim als OPI.
+- **De projectdatabases op `rig-db`.** Die staan alleen in een back-up als het project zelf
+  een `backup.schedule` heeft (`features/scheduled-backups.md`), en dan via OPI. Ze delen de
+  server met de platformdatabases, maar niet deze dump.
+- **WAL-back-up via CNPG.** Issue #203 noemde een `ScheduledBackup` met
+  `firstRecoverabilityPoint` als verificatie; die weg is bewust niet gekozen, zie het punt
+  hierboven over point in time recovery. De verificatie van dit mechanisme is dus een
+  geslaagde run plus een herstel met de taak, niet een CNPG-`Backup`-object.
 - **De rollen en wachtwoorden van PostgreSQL zelf.** Een logische dump per database bevat de
   globale objecten niet. De rollen komen declaratief uit `cluster.yaml` en hun wachtwoorden
   uit de SOPS-geheimen, dus die zijn uit git terug te zetten.
@@ -270,6 +330,23 @@ Op de sandbox doorlopen op 16 oktober 2026, met de echte databases van dat clust
 | Herstel van `operations_manager` | 2 seconden van snapshotkeuze tot `pg_restore` klaar |
 | De herstelde database | dezelfde zeven tabellen met dezelfde rijaantallen als de draaiende |
 | OPI op de herstelde database | start, alembic loopt schoon door, en `/api/v2/admin/marked-for-deletion` geeft dezelfde acht markeringen |
+
+Op 15 december 2026 opnieuw doorlopen, met de taak en de Job uit dit document:
+
+| Wat | Uitkomst |
+|---|---|
+| Een run uit de CronJob | 46 seconden, gereed-regel voor elke database |
+| Herstel van `operations_manager` | 11 seconden, elke tabel gelijk aan de draaiende |
+| Herstel van `keycloak` | 43 seconden, elke tabel gelijk aan de draaiende |
+| Een tweede herstel van dezelfde database | geweigerd, `<db>_restore` bleef zoals hij was |
+| `DB=postgres` | geweigerd, geen platformdatabase |
+| Een run zonder het geheim | `Failed` na 17 seconden, met de namen in de log en zonder waarde |
+| Keycloak op `keycloak_restore` | komt op met `--optimized`, `/realms/master` en de discovery van elke realm uit de herstelde database geven 200 |
+
+Een tabel kan tussen de dump en het herstel een rij verschillen: op de sandbox was
+`public.event_entity` 323123 rijen in de draaiende en 323122 in de herstelde database, een
+inlogevent van na de dump. De e2e-toets laat dat verschil alleen toe op tabellen waar het
+platform aan toevoegt, en alleen als de herstelde achterloopt.
 
 De run doet er zo weinig over dat de 3600 seconden van `activeDeadlineSeconds` ruim staan;
 productie heeft meer data, maar niet in die orde.
