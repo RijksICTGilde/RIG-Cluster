@@ -9,7 +9,7 @@ spec:
       - name: ghcr-rig-robot-pull-secret
       containers:
       - name: operations-manager
-        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/operations-manager/operations-manager:2026.12.17.0929-8158d46a@sha256:6ac02217f1af08377dc3c418a31a90d39df74913e23a979f9914f78b3c6e3486
+        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/operations-manager/operations-manager:2026.12.17.1043-37f24506@sha256:23e7a83063b7048b582d114ef833ca8a49823d14e7c7e516c94f0a2b3e6dd373
         # Limits boven requests, want de pieken zijn kortstondig en het gemiddelde is
         # laag. OPI splitst per aanroep een kubectl af; bij gelijktijdige verzoeken
         # lopen dat er tientallen tegelijk zijn (gemeten: 27), en elk kost tientallen
