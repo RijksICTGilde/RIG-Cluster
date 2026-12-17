@@ -108,7 +108,6 @@ PLATFORM_POLICY_SOURCES: dict[str, str | None] = {
     "infrastructure/bootstrap/infrastructure/external-dns/controller/overlays/odcn-staging/network-policies/external-dns-networkpolicy.yaml": None,
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/argocd-network-policy.yaml": None,
     "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/acme-solver-network-policy.yaml": None,
-    "bootstrap/rig-system/kustomize/overlays/odcn-staging/network-policies/emergency-restore-allow-all.yaml": None,
     "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-staging/network-policy.yaml": None,
     # Sandbox only: the guard of the event socket, which admits only the OpenBao pods on
     # that cluster (features/inkomende-events.md).
