@@ -16,7 +16,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from opi.api.task_models import SupersededByResponse, task_response_from_dict
+from opi.runtime.tasks.platform_rounds import _pause_before_retry
 from opi.runtime.tasks.task_worker import TaskWorker
+from opi.services.tasks.task_rollout import PROCESSING_TASK_TYPES
 from opi.services.tasks.task_supersede import (
     RunningTask,
     TaskSuperseded,
@@ -211,15 +213,20 @@ async def test_lookup_failure_is_not_a_supersede() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _worker_task(task_id: str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa") -> dict:
+def _worker_task(
+    task_id: str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+    task_type: str = "upsert_deployment",
+    affects_deployments: list[str] | None = None,
+) -> dict:
     return {
         "task_id": task_id,
-        "task_type": "upsert_deployment",
+        "task_type": task_type,
         "project_name": "demo",
         "deployment_name": "productie",
         "payload": {},
         "attempt_count": 0,
         "max_attempts": 3,
+        "affects_deployments": affects_deployments,
     }
 
 
@@ -239,7 +246,11 @@ def _worker_service(task: dict, candidates: list[dict]) -> AsyncMock:
     return service
 
 
-async def _run_until_completed(service: AsyncMock, handler: Callable[..., Awaitable[Any]]) -> dict:
+async def _run_until_completed(
+    service: AsyncMock,
+    handler: Callable[..., Awaitable[Any]],
+    task_type: str = "upsert_deployment",
+) -> dict:
     """Run a worker over one task with `handler`, return the result it completed with."""
     with patch("opi.runtime.tasks.task_worker.settings") as s:
         s.TASK_WORKER_POLL_INTERVAL = 0.05
@@ -255,7 +266,7 @@ async def _run_until_completed(service: AsyncMock, handler: Callable[..., Awaita
             progress_cls.return_value = progress
 
             worker = TaskWorker(task_service=service, cluster="test-cluster")
-            worker.register_handler("upsert_deployment", handler)
+            worker.register_handler(task_type, handler)
 
             done = asyncio.Event()
             original_complete = service.complete_task
@@ -284,6 +295,16 @@ _COVERING_CANDIDATE = {
     "project_name": "demo",
     "deployment_name": None,
     "payload": {},
+}
+
+# A newer task scoped to the same single deployment: covers a deployment-scoped task.
+_NEWER_DEPLOYMENT_CANDIDATE = {
+    "task_id": "55555555-5555-5555-5555-555555555555",
+    "task_type": "upsert_deployment",
+    "project_name": "demo",
+    "deployment_name": "productie",
+    "payload": {},
+    "affects_deployments": ["productie"],
 }
 
 
@@ -443,3 +464,58 @@ def test_api_lifts_superseded_by_of_a_task_struck_off_in_the_queue() -> None:
 
     assert response["status"] == "completed"
     assert response["superseded_by"] == identity
+
+
+# ---------------------------------------------------------------------------
+# A deletion never gives way: a newer task reprocesses, it never undoes a delete
+# ---------------------------------------------------------------------------
+
+
+async def _pause_then_succeed(payload: dict, progress: Any) -> dict:
+    """A handler that waits out a simulated platform outage, then finishes."""
+    await _pause_before_retry(progress, 0.0, 1, "deleting the deployment")
+    return {"status": "success"}
+
+
+async def test_a_delete_does_not_give_way_to_a_newer_task_for_the_same_deployment() -> None:
+    """A delete_deployment runs on while a newer task covering its scope is queued."""
+    task = _worker_task(task_type="delete_deployment", affects_deployments=["productie"])
+    service = _worker_service(task, [_NEWER_DEPLOYMENT_CANDIDATE])
+
+    result = await _run_until_completed(service, _pause_then_succeed, task_type="delete_deployment")
+
+    service.fail_task.assert_not_called()
+    assert result == {"status": "success"}
+
+
+async def test_a_delete_project_does_not_give_way_to_a_newer_project_wide_task() -> None:
+    """Same for delete_project against a newer task that reprocesses the whole project."""
+    task = _worker_task(task_type="delete_project")
+    service = _worker_service(task, [_COVERING_CANDIDATE])
+
+    result = await _run_until_completed(service, _pause_then_succeed, task_type="delete_project")
+
+    service.fail_task.assert_not_called()
+    assert result == {"status": "success"}
+
+
+async def test_a_processing_task_still_gives_way() -> None:
+    """An upsert_deployment waiting on ArgoCD still hands over to a newer one."""
+    task = _worker_task(affects_deployments=["productie"])
+    service = _worker_service(task, [_NEWER_DEPLOYMENT_CANDIDATE])
+
+    async def handler(payload: dict, progress: Any) -> None:
+        await raise_if_superseded("waiting for ArgoCD application 'demo-productie' to sync")
+        raise AssertionError("the wait should have given way")
+
+    result = await _run_until_completed(service, handler)
+
+    assert result["status"] == "superseded"
+    assert result["superseded_by"]["task_id"] == _NEWER_DEPLOYMENT_CANDIDATE["task_id"]
+
+
+def test_only_a_processing_task_type_binds_a_running_task() -> None:
+    """The choice sits in one place: the worker only binds for a type that reprocesses."""
+    assert "delete_deployment" not in PROCESSING_TASK_TYPES
+    assert "delete_project" not in PROCESSING_TASK_TYPES
+    assert "upsert_deployment" in PROCESSING_TASK_TYPES

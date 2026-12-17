@@ -400,9 +400,11 @@ kubectl-verbinding die wegvalt, een timeout van een connector) is geen permanent
 is niets aan het project te repareren. `opi/runtime/tasks/platform_rounds.py` probeert zo'n
 ronde daarom opnieuw, tot vijf keer met oplopende pauzes (30, 60, 120, 120 seconden) en
 hooguit 15 minuten in totaal. Elke ronde krijgt een eigen `ProjectManager`, de pauze staat
-als stap "wacht op het cluster" in het voortgangspaneel, en een nieuwere taak voor dezelfde
-scope gaat voor (`raise_if_superseded`). De rollout gebruikt dit, en `delete_deployment` en
-`delete_project` ook: alle drie lezen de vastgelegde staat opnieuw en zijn idempotent.
+als stap "wacht op het cluster" in het voortgangspaneel. De rollout gebruikt dit, en
+`delete_deployment` en `delete_project` ook: alle drie lezen de vastgelegde staat opnieuw en
+zijn idempotent. Alleen een rollout maakt in de pauze plaats voor een nieuwere taak voor
+dezelfde scope (`raise_if_superseded`); een verwijdering loopt altijd af, ook als er intussen
+een nieuwere taak voor dezelfde deployment komt.
 
 Elke andere fout gaat meteen door: een image dat niet bestaat, bestaat op een tweede poging
 nog steeds niet.

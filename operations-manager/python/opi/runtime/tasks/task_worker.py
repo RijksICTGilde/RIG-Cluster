@@ -24,7 +24,7 @@ from opi.services.tasks.task_errors import (
     TaskInputError,
     platform_failure_category,
 )
-from opi.services.tasks.task_rollout import first_phase
+from opi.services.tasks.task_rollout import PROCESSING_TASK_TYPES, first_phase
 from opi.services.tasks.task_supersede import (
     RunningTask,
     TaskSuperseded,
@@ -300,15 +300,20 @@ class TaskWorker:
             # this task's work. The scope comes from the affects_deployments column,
             # written by create_task: one definition, one writer. A row from before
             # the migration carries NULL, and that is project-wide - the safe side.
+            # Only a task that reprocesses the project may give way: a newer task redoes
+            # reprocessing, but it never redoes a deletion, so a delete binds nothing.
             stored_scope = task.get("affects_deployments")
-            supersede_token = set_current_task(
+            running_task = (
                 RunningTask(
                     task_id=task_id,
                     project_name=project_name,
                     scope=None if stored_scope is None else frozenset(stored_scope),
                     task_service=self._task_service,
                 )
+                if task_type in PROCESSING_TASK_TYPES
+                else None
             )
+            supersede_token = set_current_task(running_task)
 
             try:
                 # Call the handler with a global timeout to prevent zombie tasks

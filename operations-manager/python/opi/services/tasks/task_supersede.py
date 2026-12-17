@@ -23,6 +23,11 @@ current task's scope - then it is guaranteed to re-sync everything the current
 task was waiting on. Superseding a wider task with a narrower one would strand
 the deployments the narrower task never touches.
 
+Only a task that reprocesses the project may give way at all. The worker binds a
+``RunningTask`` for a task type in ``PROCESSING_TASK_TYPES`` and for no other, so for a
+deletion nothing is bound and ``find_superseding_task`` reports "not superseded". A newer
+task redoes reprocessing, but provisioning a deployment never undoes a deletion of it.
+
 ``TaskSuperseded`` deliberately subclasses ``BaseException``, not ``Exception``,
 so the broad ``except Exception`` handlers along the processing path do not catch
 it and turn a deliberate hand-over into a failed task. This mirrors how

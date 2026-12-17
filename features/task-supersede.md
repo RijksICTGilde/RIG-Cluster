@@ -47,9 +47,10 @@ oorzaken, beide nu opgelost:
 ## Hoe het werkt
 
 `opi/services/tasks/task_supersede.py`. De worker bindt de identiteit én de berekende scope van de lopende
-taak aan een `ContextVar`. De wachtlussen (`argo_manager.wait_for_application_created` en
-`wait_for_application_synced`) roepen `raise_if_superseded()` aan; die vraagt de task-service om
-nieuwere actieve taken voor het project en gooit `TaskSuperseded` zodra er een de scope dekt.
+taak aan een `ContextVar`, maar alleen als de taaksoort het project herverwerkt. De wachtlussen
+(`argo_manager.wait_for_application_created` en `wait_for_application_synced`) roepen
+`raise_if_superseded()` aan; die vraagt de task-service om nieuwere actieve taken voor het project en
+gooit `TaskSuperseded` zodra er een de scope dekt.
 
 Een `ContextVar` in plaats van een parameter, omdat de wachtlussen enkele lagen onder de handler
 zitten. De vraag gaat naar de **database** (`AsyncTaskService.find_newer_active_tasks`), niet naar een
@@ -141,6 +142,18 @@ die haar niet bevatte.
 
 ## Wat bewust niet wijkt
 
+**Alleen een taak die het project herverwerkt kan wijken.** De worker bindt de identiteit van de
+lopende taak alleen voor een taaksoort uit `PROCESSING_TASK_TYPES`. Voor elke andere soort is er
+niets gebonden, en meldt `find_superseding_task()` "niet ingehaald". Een verwijdering
+(`delete_deployment`, `delete_project`) loopt dus altijd af, ook als er intussen een nieuwere taak
+voor dezelfde deployment komt. De aanname achter supersede is dat de nieuwere taak het werk
+overdoet. Dat klopt voor herverwerken, maar niet voor weggooien: de nieuwere taak richt de
+deployment opnieuw in, terwijl de verwijdering nooit meer gebeurt. Omdat de keuze op één plek
+staat, wijkt een nieuwe taaksoort buiten `PROCESSING_TASK_TYPES` vanzelf niet.
+
+Andersom blijft het wel: een nieuwere verwijdering mag een lopende herverwerking van dezelfde
+deployment laten wijken, want die deployment verdwijnt toch.
+
 De **deletion-wait** van de delete-flows wordt **niet** afgebroken. Dat geldt voor
 `wait_for_application_deletion` (op de Application) en voor `wait_for_resource_absence` (op het
 AppProject vóór de hermeting). Een nieuwere taak kan afhankelijk zijn van het voltooien van de
@@ -163,9 +176,10 @@ disjuncte en smallere scopes níét inhalen), dat `TaskSuperseded` een `BaseExce
 zelf: dat de worker een overgenomen taak afrondt met `superseded_by` erin, dat dat resultaat géén
 `urls` draagt, dat het API-antwoord de drie velden naar het topniveau tilt (en `null` neerzet voor
 een gewone taak), en dat de identiteit van de gevonden taak tot in de envelop niet van naam
-verandert. De real-life
-sandbox-suite herkent de `superseded`-uitkomst als goedaardig (`sandbox_api.task_outcome`) en telt
-hem, in plaats van erover te struikelen.
+verandert. En dat een verwijdering niet wijkt. Een `delete_deployment` en een `delete_project` die
+tijdens de pauze na een platformstoring een nieuwere dekkende taak naast zich hebben, lopen door en
+eindigen normaal. De real-life sandbox-suite herkent de `superseded`-uitkomst als goedaardig
+(`sandbox_api.task_outcome`) en telt hem, in plaats van erover te struikelen.
 
 ## Zie ook
 
