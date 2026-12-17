@@ -466,6 +466,25 @@ def service_namespaces() -> list[str]:
         return []
 
 
+def service_namespace_labels() -> dict[str, str]:
+    """A role name per platform namespace, read from THIS cluster's configuration.
+
+    The dashboard names what runs in a namespace; a namespace without a role in the
+    configuration is not in this map and keeps its own name as its label.
+    """
+    from opi.core.cluster_config import get_cluster_config
+    from opi.core.config import settings
+
+    try:
+        cluster_config = get_cluster_config(settings.CLUSTER_MANAGER)
+    except ValueError:
+        logger.warning("Unknown cluster %s; cannot derive role names", settings.CLUSTER_MANAGER)
+        return {}
+
+    roles = {"namespace": "ZAD platform", "backup_namespace": "Backups", "mail_relay_namespace": "Mailrelay"}
+    return {cluster_config[key]: label for key, label in roles.items() if cluster_config.get(key)}
+
+
 async def fetch_resources() -> Block:
     """CPU, memory and storage per service namespace.
 

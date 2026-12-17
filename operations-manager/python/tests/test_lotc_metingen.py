@@ -606,3 +606,68 @@ def test_alle_projecten_krijgen_een_regel() -> None:
 
     for pad in ("a", "b", "c"):
         assert f'href="/projects/{pad}/details"' in html, f"project {pad} ontbreekt op de kaart"
+
+
+# --- The "Gebruik platform" block ------------------------------------------------------
+#
+# The dashboard counted the platform namespaces nowhere, while in production they are the
+# largest part of the difference with the bill. See RijksICTGilde/RIG-Cluster#624.
+
+
+def _platform_rows() -> list[dict[str, Any]]:
+    return [
+        {
+            "namespace": "rig-prd-operations",
+            "label": "ZAD platform (rig-prd-operations)",
+            "cpu_cores": 2.0,
+            "cpu_request_cores": 3.0,
+            "cpu_limit_cores": 4.0,
+            "memory_mb": 8192.0,
+            "memory_request_mb": 19456.0,
+            "memory_limit_mb": 24576.0,
+        },
+        {
+            "namespace": "rig-prd-ron",
+            "label": "Mailrelay (rig-prd-ron)",
+            "cpu_cores": 0.0,
+            "cpu_request_cores": 0.0,
+            "cpu_limit_cores": 0.0,
+            "memory_mb": 0.0,
+            "memory_request_mb": 0.0,
+            "memory_limit_mb": 0.0,
+        },
+    ]
+
+
+def test_the_platform_block_shows_a_row_per_namespace_with_its_role_name() -> None:
+    text = _tekst(_dashboard(metrics={"platform_usage": _platform_rows()}))
+
+    assert "Gebruik platform" in text, text
+    assert "ZAD platform (rig-prd-operations)" in text, text
+    assert "8.0 GiB gebruikt / 19.0 GiB gevraagd / 24.0 GiB limiet" in text, text
+
+
+def test_a_platform_namespace_without_measurement_stays_visible() -> None:
+    """The same choice as for a project without usage: zero is a measurement."""
+    text = _tekst(_dashboard(metrics={"platform_usage": _platform_rows()}))
+
+    assert "Mailrelay (rig-prd-ron)" in text, text
+
+
+def test_without_platform_rows_the_block_is_absent() -> None:
+    """An ordinary user sees exactly what they always saw.
+
+    Without the key as well, because a hand-built context dict does not carry it and that
+    must not break the fragment.
+    """
+    for metrics in ({}, {"platform_usage": []}):
+        text = _tekst(_dashboard(metrics=metrics))
+        assert "Gebruik platform" not in text, text
+        assert "De meters tellen ook het platform zelf mee" not in text, text
+
+
+def test_the_gauges_say_the_platform_counts_along() -> None:
+    """Without it the difference with what a project member sees cannot be explained."""
+    text = _tekst(_dashboard(metrics={"platform_usage": _platform_rows()}))
+
+    assert "De meters tellen ook het platform zelf mee" in text, text

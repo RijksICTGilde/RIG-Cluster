@@ -80,6 +80,7 @@ from opi.services.project_members import human_members
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_store import ConflictError, get_project_store
 from opi.services.registry import collect_service_routers, find_deployment_action
+from opi.services.shared_services import service_namespace_labels, service_namespaces
 from opi.services.step_up import StepUpAction, is_elevated_admin
 from opi.services.user_otp_service import UserOtpService
 from opi.services.user_service import get_user_service
@@ -1066,9 +1067,29 @@ async def _sum_by_namespace(prom: MetricsBackend, promql: str) -> dict[str, floa
     return values
 
 
+def platform_usage_namespaces(user_email: str) -> list[str]:
+    """The platform's own namespaces for the dashboard, or nothing for an ordinary user.
+
+    A platform admin without a fresh step-up is an ordinary user here, like everywhere else
+    on the site.
+    """
+    if not is_elevated_admin(get_user_service(), user_email):
+        return []
+    return service_namespaces()
+
+
+def dashboard_usage_totals(user_projects: list[dict], metrics: dict) -> tuple[float, float]:
+    """The CPU and memory totals of the usage block: the projects plus the platform rows."""
+    platform = metrics.get("platform_usage") or []
+    cpu = sum(p.get("cpu_cores", 0) for p in user_projects) + sum(row["cpu_cores"] for row in platform)
+    memory = sum(p.get("memory_mb", 0) or 0 for p in user_projects) + sum(row["memory_mb"] for row in platform)
+    return cpu, memory
+
+
 async def collect_dashboard_metrics(
     all_namespaces: list[str],
     user_projects: list[dict],
+    platform_namespaces: list[str] | None = None,
 ) -> tuple[dict, bool, int]:
     """Fetch the resource usage for the dashboard from Prometheus.
 
@@ -1079,13 +1100,20 @@ async def collect_dashboard_metrics(
     ``memory_request_mb`` and ``memory_limit_mb`` per project in ``user_projects``, which
     the per-project usage card needs.
 
+    ``platform_namespaces`` are the platform's own namespaces, which belong to no project.
+    They are measured along with the projects, so the gauges and totals of a platform admin
+    cover the whole cluster, and they come back per namespace in ``metrics["platform_usage"]``.
+
     Returns the metrics, whether Prometheus was reachable, and the number of pods.
     """
     metrics: dict = {}
     prometheus_available = False
     pod_count = 0
 
-    if all_namespaces:
+    platform = platform_namespaces or []
+    measured_namespaces = all_namespaces + [ns for ns in platform if ns not in all_namespaces]
+
+    if measured_namespaces:
         try:
             from opi.connectors.prometheus import get_metrics_connector
             from opi.services.metrics_queries import (
@@ -1098,7 +1126,7 @@ async def collect_dashboard_metrics(
             prometheus_available = prom.is_connected
 
             if prometheus_available:
-                queries = namespace_usage_queries(all_namespaces)
+                queries = namespace_usage_queries(measured_namespaces)
                 cpu_usage_val = 0.0
                 cpu_limit_val = 0.0
                 try:
@@ -1181,7 +1209,7 @@ async def collect_dashboard_metrics(
                     now = datetime.now(UTC)
                     start = now.timestamp() - 1800
                     end = now.timestamp()
-                    traffic = network_traffic_queries(all_namespaces)
+                    traffic = network_traffic_queries(measured_namespaces)
                     in_results = await prom.query_range(
                         traffic["network_in"],
                         start_time=str(int(start)),
@@ -1259,7 +1287,7 @@ async def collect_dashboard_metrics(
                 #
                 # ``by (namespace)`` and not a query PER project: this costs six queries
                 # whatever the number of projects.
-                per_namespace = usage_per_namespace_queries(all_namespaces)
+                per_namespace = usage_per_namespace_queries(measured_namespaces)
                 cpu_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_cores"])
                 cpu_limit_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_limit_cores"])
                 cpu_request_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_request_cores"])
@@ -1276,6 +1304,23 @@ async def collect_dashboard_metrics(
                     project["memory_limit_mb"] = sum(mem_limit_by_ns.get(ns, 0.0) for ns in proj_ns) / (1024 * 1024)
                     project["cpu_request_cores"] = sum(cpu_request_by_ns.get(ns, 0.0) for ns in proj_ns)
                     project["memory_request_mb"] = sum(mem_request_by_ns.get(ns, 0.0) for ns in proj_ns) / (1024 * 1024)
+
+                # The platform block, in the same shape and the same units as a project, so
+                # the template renders both with one macro. Empty for an ordinary user.
+                labels = service_namespace_labels() if platform else {}
+                metrics["platform_usage"] = [
+                    {
+                        "namespace": namespace,
+                        "label": f"{labels[namespace]} ({namespace})" if namespace in labels else namespace,
+                        "cpu_cores": cpu_by_ns.get(namespace, 0.0),
+                        "cpu_request_cores": cpu_request_by_ns.get(namespace, 0.0),
+                        "cpu_limit_cores": cpu_limit_by_ns.get(namespace, 0.0),
+                        "memory_mb": mem_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                        "memory_request_mb": mem_request_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                        "memory_limit_mb": mem_limit_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                    }
+                    for namespace in platform
+                ]
 
         except Exception as e:  # noqa: BLE001  # a failed metrics query leaves the figure empty
             logger.warning(f"Dashboard: failed to fetch Prometheus metrics: {e}")
@@ -1350,8 +1395,7 @@ async def dashboard(request: Request) -> Response:
         prometheus_available = False
         pod_count = 0
 
-        total_cpu_usage = sum(p.get("cpu_cores", 0) for p in user_projects)
-        total_memory_usage = sum(p.get("memory_mb", 0) or 0 for p in user_projects)
+        total_cpu_usage, total_memory_usage = dashboard_usage_totals(user_projects, metrics)
 
         argocd_available = False
         try:
@@ -2304,9 +2348,10 @@ async def dashboard_resource_usage_fragment(request: Request) -> HTMLResponse:
             }
         )
 
-    metrics, prometheus_available, pod_count = await collect_dashboard_metrics(all_namespaces, user_projects)
-    total_cpu_usage = sum(project.get("cpu_cores", 0) for project in user_projects)
-    total_memory_usage = sum(project.get("memory_mb", 0) or 0 for project in user_projects)
+    metrics, prometheus_available, pod_count = await collect_dashboard_metrics(
+        all_namespaces, user_projects, platform_usage_namespaces(user_email)
+    )
+    total_cpu_usage, total_memory_usage = dashboard_usage_totals(user_projects, metrics)
 
     return render(
         request,

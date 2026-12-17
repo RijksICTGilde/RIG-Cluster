@@ -96,6 +96,35 @@ blokken op het tabblad Metrics tellen nooit op tot deze cijfers. Hij staat daaro
 `/projects/<naam>/details`, tussen `Acties` en `Deployments`, en niet op het tabblad
 Metrics (dat per deployment is). Verplaatst, niet gekopieerd.
 
+## Gebruik platform (dashboard, alleen voor platformbeheer)
+
+Onder `Gebruik per project` staat voor een platformbeheerder met verhoogde rechten een
+paneel `Gebruik platform`, met per platformnamespace dezelfde twee regels (geheugen en CPU)
+als een project. Het label is de rolnaam uit de clusterconfiguratie plus de namespace, zoals
+`ZAD platform (rig-prd-operations)`, `Backups (rig-prd-backup)` en
+`Mailrelay (rig-prd-ron)`; een namespace zonder rol toont alleen zijn naam, en een namespace
+zonder meting blijft zichtbaar met nul.
+
+De aanleiding: het dashboard toonde op productie 59,6 GiB gevraagd geheugen terwijl ODCN
+ongeveer 84 GiB voor `rig-prd-*` factureert. Het verschil is vooral het platform zelf, en die
+namespaces staan in geen enkel project.
+
+De lijst komt uit `service_namespaces()` (`opi/services/shared_services.py`), dus uit
+`service_namespaces` in de clusterconfiguratie, dezelfde lijst als het resourceblok op
+`/admin/diensten`. Een cluster zonder die sleutel geeft een lege lijst, en dan is er geen
+paneel.
+
+Wie het ziet: `platform_usage_namespaces()` in `opi/web/router.py` geeft de lijst alleen
+terug voor `is_elevated_admin()`, dezelfde controle als elders op de site. Voor iedereen
+anders verandert er niets: geen paneel, geen platformnamespace in de queries, dezelfde
+totalen.
+
+Voor een platformbeheerder tellen de drie meters, het aantal pods, de netwerkgrafiek en de
+totalen het platform mee, want die lopen over dezelfde namespacelijst. Onder de meters staat
+daarom een regel dat het platform meetelt, zodat het verschil met wat een projectlid ziet te
+verklaren is. De regels zelf komen per namespace terug in `metrics["platform_usage"]`, in
+dezelfde vorm en eenheden als een project.
+
 ## Het blok ververst zichzelf elke minuut
 
 De grafieken gaan over de tijd; met alleen `hx-trigger="intersect once"` moest je F5
@@ -129,8 +158,9 @@ bevragingen, allebei voor de zichtbare deployment.
 | `opi/templates_lotc/bg/_deployment-metrics.html.j2` | de meldingen, en een stack om de knoppenbalk en de kaarten (die plakten tegen elkaar) |
 | `opi/templates_lotc/bg/_resource-usage.html.j2` | de kaart Resourcegebruik |
 | `opi/templates_lotc/bg/_resource-formats.html.j2` | de schrijfwijze van cores en GiB, gedeeld door beide kaarten |
-| `opi/templates_lotc/bg/_dashboard-usage.html.j2` | Network Traffic en Gebruik per project |
+| `opi/templates_lotc/bg/_dashboard-usage.html.j2` | Network Traffic, Gebruik per project en Gebruik platform |
 | `opi/templates_lotc/bg/project-tabs.html.j2` | de plaats van de kaart, en de minuutklok |
 | `opi/web/router.py` | `_has_measurements()`, de twee vlaggen en `collect_dashboard_metrics()` |
 | `tests/test_lotc_metingen.py` | de poorten op de sjablonen |
 | `tests/test_dashboard_per_project_usage.py` | de poorten op de meting per project |
+| `tests/test_dashboard_platform_usage.py` | de poorten op het platformblok: wie het ziet, en de totalen |
