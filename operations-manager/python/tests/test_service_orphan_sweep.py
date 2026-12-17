@@ -152,7 +152,7 @@ class TestSweepDatabaseInventory:
 
 
 class TestSweepReadonlyRoleInventory:
-    """RC-644: the ``_ro`` roles that stayed behind when their owner was purged."""
+    """The ``_ro`` roles that stayed behind when their owner was purged."""
 
     @pytest.mark.asyncio
     async def test_a_role_without_its_owner_is_a_candidate(self) -> None:

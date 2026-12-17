@@ -384,6 +384,15 @@ its subtask "Component toevoegen" had failed -- measured in
 A task that succeeds is unchanged: `complete_task()`, `progress_percent: 100`,
 `current_step: Done`.
 
+Beide deletes kennen er een vierde weg bij. Hun uitkomst wordt bepaald door de hermeting
+("staat er nog iets?"), en een paar stappen noteren hun fout zonder die uitkomst te raken,
+zoals het opruimen van de subdomeinregistraties. Zo'n stap stond als mislukt in het
+voortgangspaneel terwijl de manager `success: True` antwoordde, en de taak eindigde groen
+(#607). `_delete_project_once` en `_delete_deployment_once` lezen daarom na een geslaagde
+ronde `PersistentTaskProgressManager.failed_steps` en falen alsnog, met de stapnamen in de
+foutmelding. Alleen de stappen van DIE ronde tellen (`steps_failed_since`): een eerdere ronde
+die op een platformstoring brak laat zijn mislukte stappen staan.
+
 #### Rondes bij een storing van het platform
 
 Een ronde die faalt op een `PLATFORM_FAILURES`-fout (een onbereikbare git-server, een

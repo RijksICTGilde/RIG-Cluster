@@ -223,7 +223,7 @@ async def orphan_sweep_report(request: Request) -> JSONResponse:
 
 
 def _index_sweep_report(report: dict[str, Any]) -> dict[tuple, dict[str, Any]]:
-    """The sweep report keyed by (type, name[, realm]), the key a confirmed item is looked up with."""
+    """The entries of a fresh sweep report by ``(type, name[, realm])``, as confirm looks them up."""
     candidates: dict[tuple, dict[str, Any]] = {}
     for entry in report["databases"]:
         candidates[("postgresql_database", entry["name"])] = entry
@@ -250,6 +250,9 @@ def _confirm_mark_fields(itype: str, item: dict[str, Any], entry: dict[str, Any]
     because the purge orders a read-only role after its owner.
     """
     metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
+    if entry.get("readonly_of"):
+        # The purge orders a read-only role after its owner.
+        metadata["readonly_of"] = entry["readonly_of"]
     if itype == "keycloak_client":
         metadata["realm"] = item.get("realm", "")
     if itype == "argocd_application":

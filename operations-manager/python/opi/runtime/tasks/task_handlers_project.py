@@ -15,6 +15,7 @@ from opi.runtime.tasks.platform_rounds import (
     RETRY_WINDOW_SECONDS,
     round_catching_outage,
     rounds_until_the_platform_answers,
+    steps_failed_since,
 )
 from opi.services.oom_watcher import reset_oom_tune_attempts
 from opi.services.tasks import progress_steps as steps
@@ -516,6 +517,7 @@ async def _delete_project_once(
 ) -> dict:
     """Tear the project down, or raise what is left after the teardown."""
     delete_task = progress.add_task(steps.PROJECT_DELETE, subject=project_name)
+    failed_before = set(progress.failed_steps)
     try:
         deletion_results = await project_manager.delete_project(project_name)
     except Exception as exc:
@@ -537,6 +539,14 @@ async def _delete_project_once(
             error_msg = f"Project '{project_name}' niet volledig verwijderd: " + (
                 "; ".join(str(e) for e in errors) or "onbekende fout"
             )
+        progress.fail_task(delete_task, error_msg)
+        raise RuntimeError(error_msg)
+
+    failed_steps = steps_failed_since(progress, failed_before)
+    if failed_steps:
+        # A step that failed while the teardown reported success still fails the task,
+        # with the step names in the message.
+        error_msg = f"Project '{project_name}' niet volledig verwijderd: " + "; ".join(failed_steps)
         progress.fail_task(delete_task, error_msg)
         raise RuntimeError(error_msg)
 

@@ -113,3 +113,13 @@ async def _pause_before_retry(progress: PersistentTaskProgressManager, pause: fl
     step = progress.add_task(waiting_for_cluster(attempt, MAX_ATTEMPTS))
     await asyncio.sleep(pause)
     progress.complete_task(step)
+
+
+def steps_failed_since(progress: PersistentTaskProgressManager, failed_before: set[str]) -> list[str]:
+    """The names of the steps that failed during this round.
+
+    ``failed_before`` are the step ids that had already failed when the round began: an
+    earlier round that broke on an outage leaves its failed steps behind, and those say
+    nothing about the round that then succeeded.
+    """
+    return [name for step_id, name in progress.failed_steps.items() if step_id not in failed_before]

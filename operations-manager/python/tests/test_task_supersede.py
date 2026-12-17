@@ -401,7 +401,7 @@ async def test_identity_survives_from_the_lookup_into_the_api_envelope() -> None
 
 
 # ---------------------------------------------------------------------------
-# The second route: a task that never started gives way in the queue (RC-645)
+# The second route: a task that never started gives way in the queue
 # ---------------------------------------------------------------------------
 
 

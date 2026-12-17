@@ -6,11 +6,10 @@ it only after its owner is gone, and a role that stayed behind in an earlier rou
 reported as an orphan candidate and can be confirmed for deletion.
 
 Everything runs inside the OPI pod, with OPI's own settings and connectors, for the same
-reason as ``test_sandbox_kloon_opruimen.py``: ``POST /api/v2/admin/cleanup/trigger`` and
-``GET /api/v2/admin/orphans/report`` want the bearer token of a platform administrator with a
-fresh step-up, and that token cannot be made in this suite. The functions, the database and
-the PostgreSQL servers are the real ones; what the routes add around them is auth and a JSON
-response.
+reason as ``test_sandbox_kloon_opruimen.py``: the functions, the database and the PostgreSQL
+servers are the real ones, and nothing of a browser round stands in between. The routes
+themselves, with the bearer token and the step-up they ask for, are measured in
+``test_sandbox_admin_orphan_routes.py``.
 
 The fixture does not create a project through the wizard: the subject is a pair of roles on
 the shared server, and building that pair directly is the same end state in seconds instead
@@ -146,7 +145,7 @@ async def main():
         report = await sweep(yamls, cluster=CLUSTER)
         entry = next(e for e in report["postgresql_roles"] if e["name"] == STRAY)
         assert entry["classification"] == CONFIRMABLE, entry
-        _, metadata = _confirm_mark_fields("postgresql_user", {}, entry)
+        _, metadata = _confirm_mark_fields("postgresql_user", {"project_name": PROJECT}, entry)
         await service.mark_resource(
             resource_type="postgresql_user",
             resource_name=STRAY,

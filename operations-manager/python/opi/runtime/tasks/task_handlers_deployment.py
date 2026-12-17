@@ -11,6 +11,7 @@ from opi.runtime.tasks.platform_rounds import (
     RETRY_WINDOW_SECONDS,
     round_catching_outage,
     rounds_until_the_platform_answers,
+    steps_failed_since,
 )
 from opi.services.oom_watcher import reset_oom_tune_attempts
 from opi.services.tasks import progress_steps as steps
@@ -141,15 +142,21 @@ async def _one_delete_round(
 
     try:
         return await round_catching_outage(
-            lambda: _delete_deployment_once(project_manager, project_name, deployment_name),
+            lambda: _delete_deployment_once(project_manager, project_name, deployment_name, progress),
             project_manager.get_processing_exception,
         )
     finally:
         await project_manager.close()
 
 
-async def _delete_deployment_once(project_manager: ProjectManager, project_name: str, deployment_name: str) -> dict:
+async def _delete_deployment_once(
+    project_manager: ProjectManager,
+    project_name: str,
+    deployment_name: str,
+    progress: PersistentTaskProgressManager,
+) -> dict:
     """Remove the deployment, or raise what is left after the removal."""
+    failed_before = set(progress.failed_steps)
     result = await project_manager.delete_deployment(project_name, deployment_name, force=True)
 
     if not result.success:
@@ -159,6 +166,14 @@ async def _delete_deployment_once(project_manager: ProjectManager, project_name:
         # until it converges.
         raise RuntimeError(
             f"Deployment '{deployment_name}' in project '{project_name}' not fully deleted: {result.error_detail}"
+        )
+
+    failed_steps = steps_failed_since(progress, failed_before)
+    if failed_steps:
+        # A step that failed while the removal reported success still fails the task,
+        # with the step names in the message.
+        raise RuntimeError(
+            f"Deployment '{deployment_name}' in project '{project_name}' not fully deleted: " + "; ".join(failed_steps)
         )
 
     # A deleted deployment leaves no OOM tune state behind. Tidiness, not a leak: a

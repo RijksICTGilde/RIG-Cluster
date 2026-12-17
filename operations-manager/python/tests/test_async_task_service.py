@@ -1043,8 +1043,6 @@ async def test_find_tasks_since_sees_a_recreate_that_already_finished(orm_db):
 
 # ---------------------------------------------------------------------------
 # A waiting rollout gives way to a newer one that covers it, before it ever started
-# (RC-645): generating manifests and committing for work a newer round redoes is a
-# whole round for nothing.
 # ---------------------------------------------------------------------------
 
 

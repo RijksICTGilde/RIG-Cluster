@@ -2500,7 +2500,7 @@ class TestFinishedTask:
             sandbox_api.finished_task("https://zad.test", "task-6", "key")
 
     def test_a_handover_is_followed_to_the_record_that_carries_the_outcome(self) -> None:
-        """RC-645: a struck-off rollout names superseded_by; the caller wants the result of the work."""
+        """A struck-off rollout names superseded_by; the caller wants the result of the work."""
         client = _client_answering(
             _task_response(200, {"status": "completed", "superseded_by": {"task_id": "task-newer"}}),
             _task_response(200, {"status": "completed", "result": {"status": "success"}}),
@@ -2528,7 +2528,7 @@ class TestFinishedTask:
 
 
 class TestWaitForTask:
-    """RC-645: wait_for_task() must end on the task that did the work, not the one it handed off to."""
+    """wait_for_task() must end on the task that did the work, not the one it handed off to."""
 
     def test_follows_a_handover_and_asserts_on_the_task_that_did_the_work(self) -> None:
         client = _client_answering(

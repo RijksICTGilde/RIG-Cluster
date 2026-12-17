@@ -15,6 +15,7 @@ import httpx
 import pytest
 from opi.services.tasks.async_task_service import HANDOVER_MESSAGE
 from tests.e2e.helpers import cluster, sandbox_api
+from tests.e2e.helpers.lifecycle import RUNNABLE_IMAGE
 
 logger = logging.getLogger(__name__)
 
@@ -89,3 +90,77 @@ def test_a_running_task_is_handed_back_when_its_pod_shuts_down(sandbox_url: str,
         f"the task did not go through the hand-over, so nothing was measured: {terminal}"
     )
     assert cluster.opi_pod() != pod_before, "the pod was not replaced, so nothing was measured"
+
+
+#: Stale recovery hands the row over ``TASK_WORKER_STALE_THRESHOLD`` seconds after the last
+#: heartbeat, and the new pod then has to start, claim and finish the work.
+RECOVERY_BUDGET_SECONDS = 900.0
+
+
+@pytest.mark.serial
+@pytest.mark.timeout(1800)
+def test_an_interrupted_upsert_completes_and_the_app_runs(sandbox_url: str, shared_project) -> None:
+    """An ``:upsert-deployment`` whose pod goes down finishes, and its pod runs.
+
+    The shutdown is a plain pod delete, so the worker hands the row back itself. What this
+    adds to the ``:refresh`` above is the work: a deployment that has to be written,
+    committed and rolled out, and that is the half-finished state a hand-over may not leave.
+    """
+    if not cluster.kubectl_available():
+        pytest.skip("no kubectl access to the sandbox cluster")
+
+    preview = "rc652up"
+    task_id = sandbox_api.start_task(
+        sandbox_url,
+        "POST",
+        f"/api/v2/projects/{shared_project.name}/:upsert-deployment",
+        shared_project.api_key,
+        {
+            "deploymentName": preview,
+            "cloneFrom": shared_project.deployment_name,
+            "components": [{"reference": "web", "image": RUNNABLE_IMAGE}],
+        },
+        verify_ssl=_API_VERIFY_SSL,
+    )
+    try:
+        _wait_for_status(sandbox_url, task_id, shared_project.api_key, {"running"}, budget=180.0)
+        pod_before = cluster.opi_pod()
+
+        cluster.kubectl("delete", "pod", pod_before, "-n", cluster.OPI_NAMESPACE, "--wait=false")
+
+        terminal = _wait_for_status(
+            sandbox_url,
+            task_id,
+            shared_project.api_key,
+            {"completed", "failed", "cancelled"},
+            budget=RECOVERY_BUDGET_SECONDS,
+        )
+        logger.info(
+            "upsert task %s ended as '%s' with reason '%s'",
+            task_id,
+            terminal.get("status"),
+            terminal.get("error_message"),
+        )
+        assert terminal["status"] == "completed", f"the upsert did not survive the shutdown: {terminal}"
+        assert cluster.opi_pod() != pod_before, "the pod was not replaced, so nothing was measured"
+
+        namespace = f"rig-{shared_project.name}"
+        assert cluster.wait_for(lambda: bool(cluster.running_pod_names(namespace, preview)), timeout=600.0), (
+            f"no running pod for '{preview}' in {namespace}"
+        )
+    finally:
+        removal = sandbox_api.start_task(
+            sandbox_url,
+            "DELETE",
+            f"/api/v2/projects/{shared_project.name}/{preview}",
+            shared_project.api_key,
+            {},
+            verify_ssl=_API_VERIFY_SSL,
+        )
+        logger.info(
+            "removal of '%s': %s",
+            preview,
+            sandbox_api.task_outcome(
+                sandbox_url, removal, shared_project.api_key, verify_ssl=_API_VERIFY_SSL, timeout=900.0
+            ),
+        )
