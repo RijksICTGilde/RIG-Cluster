@@ -1,6 +1,6 @@
 # Backup System
 
-This document describes the comprehensive backup system that enables offsite backups of persistent volumes (PVCs), PostgreSQL databases, and MinIO buckets to external S3-compatible storage using Kopia.
+This document describes the comprehensive backup system that backs up persistent volumes (PVCs), PostgreSQL databases, and MinIO buckets to S3-compatible storage using Kopia. That destination is a MinIO inside the cluster; the copy on storage outside the cluster is the separate step described under [Offsite copy](#offsite-copy).
 
 ## Overview
 
@@ -8,7 +8,7 @@ The backup system provides:
 - **Multiple resource types**: PVC, PostgreSQL database, and MinIO bucket backups
 - **Incremental backups** using Kopia's deduplication
 - **Per-project encryption** derived from SOPS age keys
-- **Offsite storage** to external S3-compatible storage
+- **Offsite copy** of the whole repository to storage outside the cluster, per project - see [Offsite copy](#offsite-copy)
 - **Sequential execution** with distributed locking
 - **Label-based selection** of PVCs to backup
 - **Backup all mode** for Helm/external projects without labels
@@ -93,10 +93,13 @@ geen enkele sleutel komt op een commandoregel terecht:
 | `KOPIA_PASSWORD` | `kopia` | alle pods met een Kopia-repository |
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `kopia` (S3-bestemming) | idem |
 | `DB_PASSWORD`, `TARGET_DB_PASSWORD` | `psql`, `pg_dump`, `pg_restore` via `PGPASSWORD` | database-back-up en -restore |
-| `MC_HOST_source`, `MC_HOST_backup`, `MC_HOST_target` | `mc` (alias inclusief sleutels, percent-encoded) | bucket-back-up, -mirror en -restore |
+| `MC_HOST_source`, `MC_HOST_backup`, `MC_HOST_target` | `mc` (alias inclusief sleutels, ongecodeerd) | bucket-back-up, -mirror en -restore |
 
-`mc_host_url` in `opi/manager/backup/base.py` bouwt de `MC_HOST_`-URL; `mc alias set` komt
-in geen enkel sjabloon meer voor. Vastgelegd in `tests/test_backup_pod_credentials.py`,
+`mc_host_url` in `opi/connectors/minio_mc.py` bouwt de `MC_HOST_`-URL, ook voor de aliassen
+van `configure_alias`; `mc alias set` komt in geen enkel sjabloon meer voor. De sleutels gaan
+ongecodeerd de URL in, want mc decodeert de userinfo niet: een `/` als `%2F` komt als `%2F`
+in de signature terecht. Een sleutel met een `:` erin kan niet, want mc leest het derde veld
+als een session token. Vastgelegd in `tests/test_backup_pod_credentials.py`,
 inclusief een veegtoets over elk `manifests/*-pod.yaml.jinja`.
 
 ### Elke pod krijgt het S3-account van zijn eigen bucket
@@ -1248,6 +1251,122 @@ Ceph RBD snapshots are copy-on-write:
 - Snapshot creation is instant (~0 bytes)
 - Only changed blocks consume additional storage
 - Deleted after backup completes
+
+## Offsite copy
+
+The backups land on `rig-backup-destination`, a MinIO in the same cluster on the same
+storage platform as the data itself. Lose the cluster or that storage, and the backups go
+with it. A project can therefore have its repository copied to a bucket outside the
+cluster: on ODCN that is the StorageGRID of ODC-Noord.
+
+What it is:
+
+- **One copy per project.** A project has one Kopia repository (bucket
+  `backup-{org}-{project}-{cluster}`, prefix `{cluster}/{namespace}`) that all its
+  deployments share, so the switch is a project-level one and a copy covers the project.
+- **The repository as it is**, copied with `kopia repository sync-to s3` after a
+  successful backup run. No second dump, no second snapshot, and the copy stays encrypted
+  with the project's own Kopia password.
+- **One bucket and one S3 account for every cluster.** The prefix keeps the clusters
+  apart. The account is a local user with a policy on that bucket only, and its key lives
+  in OPI alone: no project namespace ever holds it, so StorageGRID needs no user per
+  project.
+- **Never `--delete`.** A blob that disappears locally stays in the copy, so emptying or
+  breaking the local repository cannot empty the copy. The price is that the offsite
+  prefix grows; cleaning it up is [#640](https://github.com/RijksICTGilde/RIG-Cluster/issues/640).
+
+### Turning it on
+
+Both sides have to say yes:
+
+- The cluster needs `OFFSITE_S3_ENDPOINT` and `OFFSITE_S3_BUCKET` (see the table below).
+  An empty endpoint means this cluster has no offsite destination, and the switch in a
+  project file then does nothing.
+- The project needs `backup.offsite: true`, which is the "Kopie buiten het cluster
+  bewaren" checkbox in the backup schedule screen of a deployment. It is a project-level
+  field: ticking it on one deployment turns it on for the project.
+
+```yaml
+backup:
+  enabled: true
+  offsite: true
+```
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `OFFSITE_S3_ENDPOINT` | Host of the offsite S3 endpoint, without a scheme. Empty: no offsite on this cluster | - |
+| `OFFSITE_S3_BUCKET` | The one bucket that holds every cluster's prefixes | - |
+| `OFFSITE_S3_ACCESS_KEY` | Access key of the account that may reach only that bucket | - |
+| `OFFSITE_S3_SECRET_KEY` | Secret key of that account | - |
+| `OFFSITE_S3_USE_TLS` | HTTPS (`true`) or HTTP (`false`) to the endpoint | `true` |
+
+A StorageGRID secret key is 40 characters from `[A-Za-z0-9+/]`, so it usually holds a `/`.
+Both readers take that: kopia gets the keys as plain environment values, and `mc_host_url`
+puts them unencoded in `MC_HOST_<alias>`. A key with a `:` in it does not work, because mc
+reads the third field of the userinfo as a session token.
+
+### What a run does
+
+The copy is a step of its own ("Offsite-kopie bijwerken") on the backup task, and it runs
+after the backup itself succeeded. It takes the same backup lock as the run, so no backup
+pod writes into the repository while it is being read.
+
+A failing copy does **not** fail the backup run: the local backup succeeded. What it does
+leave is the failed step on the task, an ERROR line, and a gauge that stops moving:
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `opi_backup_last_offsite_sync_timestamp_seconds` | `project` | Unix timestamp of the last successful offsite copy |
+
+The table behind it is process-local and starts empty, so after an OPI restart a project
+reappears on its next copy.
+
+### Deleting a project
+
+A project deletion marks the backup data and the reconciliation purges it after
+`DELETION_GRACE_PERIOD_DAYS`. That purge now removes the offsite prefix as well, over S3
+and not snapshot by snapshot: without `--delete` the blobs would otherwise stay behind.
+Removing one deployment does not touch the copy, because the repository belongs to the
+project and the other deployments still use it.
+
+### Restoring after losing the cluster
+
+The point of the copy is a restore without the cluster that made it. Everything needed is
+outside it: the project file is in git, the KEK that opens its age key is in
+`.env.<cluster>.secrets` and in the SOPS file of the overlay, and the Kopia password is
+derived from the namespace and the age key file of that project.
+
+```bash
+# 1. The project's age key pair, out of the project file (config.age-private-key and
+#    config.age-public-key), with the cluster's KEK as PROJECT_KEK_PRIVATE_KEY or
+#    SOPS_AGE_PRIVATE_KEY. opi/utils/age.py holds the unwrapping; decrypt_password_smart
+#    is the one reader.
+
+# 2. The Kopia password: derive_backup_password(namespace, age_key) in
+#    opi/manager/backup/base.py, which is
+#    base64(sha256("kopia-backup-<namespace>-<age key>"))[:32].
+#    <age key> is the whole sops-age-key file of the namespace, not the bare private key.
+#    format_age_key_file (opi/core/config.py) produces exactly those bytes:
+#    "# created: project-specific key\n# public key: <public key>\n<private key>\n".
+#    <namespace> is the prefixed namespace, so rig-prd-<project> on odcn-production.
+
+# 3. Open the offsite repository on this project's prefix.
+export KOPIA_PASSWORD='<the derived password>'
+export AWS_ACCESS_KEY_ID='<offsite access key>'
+export AWS_SECRET_ACCESS_KEY='<offsite secret key>'
+kopia repository connect s3 \
+  --bucket "$OFFSITE_BUCKET" \
+  --prefix "<cluster>/<namespace>/" \
+  --endpoint "$OFFSITE_ENDPOINT"
+
+# 4. Find the snapshot and write it out. A database snapshot is the dump file.
+kopia snapshot list --all
+kopia snapshot restore <snapshot id> ./restored
+```
+
+Replacing a project key keeps working: `carry_over_backup_password` changes the password
+of the local repository, and the next copy carries the new format blob along, so the
+offsite repository opens with the new password and not with the old one.
 
 ## Troubleshooting
 

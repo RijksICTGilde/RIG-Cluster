@@ -25,7 +25,7 @@ ZAD kent geen classificatie per project. Er is geen veld in het projectbestand w
 | Projectdatabases op dezelfde server als de platformdatabase (`rig-db`) | Alleen met een schema (paragraaf 3); ze zitten niet in de nachtelijke platformback-up |
 | Projectdefinities en gegenereerde manifesten | Niet via back-up, deze staan in Git bij GitHub, buiten het cluster |
 | De MinIO-installatie zelf (accounts, policies) | Nee, deze wordt opnieuw aangemaakt vanuit het projectbestand |
-| De back-upbestemming zelf | Nee, dit is het eindpunt van de keten |
+| Offsite-kopie van back-uprepositories | Ja, per project optioneel (via `backup.offsite: true`); de hele repository wordt na een back-up naar een S3-bucket buiten het cluster gekopieerd |
 
 Dat de projectdefinities en manifesten buiten het cluster in Git staan is voor het herstel belangrijker dan het lijkt: de inrichting van het platform is daarmee herbouwbaar zonder back-up. Alleen de gegevens niet.
 
@@ -118,7 +118,7 @@ Deze punten zijn erkend, belegd en nog niet afgerond. Ze staan hier omdat een be
 
 | Punt | BIO | Eigenaar | Status |
 |---|---|---|---|
-| Back-upopslag in een eigen faaldomein. De bestemming staat nu op dezelfde opslaglaag als de productiegegevens, waardoor verlies van die laag beide raakt | 8.13.03 | Platformteam | Loopt, gesprek over opslag buiten het cluster |
+| Back-upopslag in een eigen faaldomein. De bestemming (MinIO in het cluster) staat nu op dezelfde opslaglaag als de productiegegevens. Dit is deels opgelost: projecten kunnen nu (via `backup.offsite: true`) een kopie naar StorageGRID laten bewaren | 8.13.03 | Platformteam | Deels afgerond; lokale bestemming blijft op dezelfde opslag |
 | Onveranderlijke opslag (object lock) op de back-upbestemming | 8.13.01 | Platformteam | Belegd, planning volgt; hangt samen met de herinrichting van de opslag |
 | Scheiding van schrijf- en verwijderrechten in de back-upketen | 8.13.01 | Platformteam | Belegd, planning volgt |
 | Signalering op uitblijvende en mislukte back-ups | 8.13.01 | Platformteam | Belegd, planning volgt |

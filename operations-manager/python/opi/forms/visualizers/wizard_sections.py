@@ -38,6 +38,7 @@ from opi.forms.visualizers.fields.deployments import (
     DEPLOYMENT_ENVIRONMENT,
     DEPLOYMENT_NAME,
     DEPLOYMENTS_SEQUENCE,
+    PROJECT_BACKUP_OFFSITE,
     RESTORE_CONFIG_SOURCE,
 )
 from opi.forms.visualizers.fields.domains import (
@@ -1138,6 +1139,7 @@ def build_backup_schedule_section(deployment_index: int) -> FormSection:
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_SCHEDULE_MONTHDAY, deployment_index),
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_RESOURCE_TYPES, deployment_index),
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_SCHEDULE, deployment_index),
+        PROJECT_BACKUP_OFFSITE,
     ]
 
     def _has_backupable_services(yaml_data: dict[str, Any], idx: int = deployment_index) -> bool:
@@ -1170,6 +1172,7 @@ def build_backup_schedule_section(deployment_index: int) -> FormSection:
             f"deployments[{deployment_index}]/backup/schedule:day",
             f"deployments[{deployment_index}]/backup/schedule:monthday",
             f"deployments[{deployment_index}]/backup/resource_types",
+            "backup/offsite",
         ],
         guard=_has_backupable_services,
         guard_message="Deze deployment gebruikt geen services die geback-upt kunnen worden.",

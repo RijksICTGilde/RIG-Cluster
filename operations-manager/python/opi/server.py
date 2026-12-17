@@ -67,7 +67,7 @@ from opi.runtime.startup.startup import run_startup_tasks, warm_connector_single
 # Importing a module registers the metric source it owns. This one is otherwise only
 # reached once the backup scheduler starts, while /metrics carries its families from the
 # first scrape on.
-from opi.services import backup_schedule_report  # noqa: F401
+from opi.services import backup_schedule_report, offsite_backup_report  # noqa: F401
 from opi.services.catalog.sleep_mode.router import sleep_mode_router
 from opi.services.project_store import start_reconcile_poll, stop_reconcile_poll
 from opi.web.deleted_project import ProjectDeletedRedirect

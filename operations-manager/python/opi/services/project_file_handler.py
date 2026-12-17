@@ -2683,11 +2683,13 @@ class ProjectFileHandler:
             Backup configuration dict with keys:
             - enabled: bool (default False)
             - schedule: str (daily, weekly, manual) (default manual)
+            - offsite: bool (default False)
         """
         backup_config = project_data.get("backup", {})
         return {
             "enabled": backup_config.get("enabled", False),
             "schedule": backup_config.get("schedule", "manual"),
+            "offsite": bool(backup_config.get("offsite", False)),
         }
 
     def get_storage_backup_enabled(self, project_data: dict[str, Any], component_name: str, storage_name: str) -> bool:

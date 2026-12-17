@@ -65,7 +65,7 @@ Daarom:
 welke dat is:
 
 ```json
-"x-zad-schema-version": "2.18"
+"x-zad-schema-version": "2.24"
 ```
 
 Een oudere versie wordt samengesteld uit dat schema plus een keten van patches. Elke patch is
@@ -73,7 +73,13 @@ een [RFC 7386 JSON Merge Patch](https://www.rfc-editor.org/rfc/rfc7386) die van 
 de eerstvolgende versie dat van die versie maakt:
 
 ```
-project_v2.json                 (2.18)
+project_v2.json                 (2.24)
+  + project_legacy/v2.23.json -> 2.23  (`backup.offsite`: 2.24 voegde de schakelaar toe voor offsite-kopie)
+  + project_legacy/v2.22.json -> 2.22  (`sidecar-resources`: 2.23 voegde het veld toe)
+  + project_legacy/v2.21.json -> 2.21  (`keys` in de vault-config: 2.22 haalde het veld weg)
+  + project_legacy/v2.20.json -> 2.20  (leeg: 2.21 gaf de vault een vinkje per component zonder de vorm te versmallen)
+  + project_legacy/v2.19.json -> 2.19  (`shutdown` op een deployment: 2.20 voegde het blok toe)
+  + project_legacy/v2.18.json -> 2.18  (opslagvolume boven 2Gi op aanvraag: 2.19 voegde de plafondvelden toe)
   + project_legacy/v2.17.json -> 2.17  (`plain:` op vijf geheime velden: 2.18 laat alleen de versleutelde vormen toe)
   + project_legacy/v2.16.json -> 2.16  (`source-code`: 2.17 voegt het root-veld toe voor broncodelinks)
   + project_legacy/v2.15.json -> 2.15  (`clone-from.run`: 2.16 voegt het veld toe voor backup-restore)
@@ -81,7 +87,8 @@ project_v2.json                 (2.18)
   + project_legacy/v2.13.json -> 2.13  (`accounts` in send-email: 2.14 haalt het blok weg)
   + project_legacy/v2.12.json -> 2.12  (`users[].role` in plaats van `users[].roles`: 2.13 maakte het een lijst)
   + project_legacy/v2.11.json -> 2.11  (`api-key` op root: 2.12 verhuisde het naar `users[...].service-account`)
-  + project_legacy/v2.9.json  -> 2.9   (geen `environment` op een deployment: 2.11 voegde hem toe)
+  + project_legacy/v2.10.json -> 2.10  (geen `environment` op een deployment: 2.11 voegde hem toe)
+  + project_legacy/v2.9.json  -> 2.9   (leeg: die migratie versmalde de vorm niet)
   + project_legacy/v2.8.json  -> 2.8   (registries op root)
   + project_legacy/v2.7.json  -> 2.7   (leeg: die migratie versmalde de vorm niet)
   + project_legacy/v2.6.json  -> 2.6   (webadresvelden op de deployment terug)

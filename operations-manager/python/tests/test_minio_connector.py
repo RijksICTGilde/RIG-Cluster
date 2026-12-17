@@ -71,3 +71,52 @@ class TestPutObject:
             mock_run.return_value = ("", "disk full", 1)
             with pytest.raises(MinioExecutionError, match="disk full"):
                 await connector.put_object("backup", "test-bucket", "x.json", "{}")
+
+
+class TestRemovePrefix:
+    """Removes the objects under a prefix, not the bucket: one bucket holds every project."""
+
+    async def test_removes_the_prefix_with_recursive_force(self) -> None:
+        connector = MinioConnector()
+        with patch.object(connector, "_run_mc_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ("", "", 0)
+
+            result = await connector.remove_prefix("offsite", "test-bucket", "cluster-a/ns-1")
+
+        mock_run.assert_awaited_once_with(["rm", "--recursive", "--force", "offsite/test-bucket/cluster-a/ns-1/"])
+        assert result == {"status": "removed", "message": "Prefix cluster-a/ns-1 removed"}
+
+    async def test_strips_leading_and_trailing_slashes_from_the_prefix(self) -> None:
+        connector = MinioConnector()
+        with patch.object(connector, "_run_mc_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ("", "", 0)
+
+            await connector.remove_prefix("offsite", "test-bucket", "/cluster-a/ns-1/")
+
+        mock_run.assert_awaited_once_with(["rm", "--recursive", "--force", "offsite/test-bucket/cluster-a/ns-1/"])
+
+    async def test_a_missing_prefix_is_not_an_error(self) -> None:
+        connector = MinioConnector()
+        with patch.object(connector, "_run_mc_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ("", "mc: <ERROR> Unable to list. Object does not exist.", 1)
+
+            result = await connector.remove_prefix("offsite", "test-bucket", "cluster-a/ns-1")
+
+        assert result == {"status": "not_found", "message": "Prefix cluster-a/ns-1 does not exist"}
+
+    async def test_a_real_failure_raises_execution_error(self) -> None:
+        connector = MinioConnector()
+        with patch.object(connector, "_run_mc_command", new_callable=AsyncMock) as mock_run:
+            mock_run.return_value = ("", "connection refused", 1)
+            with pytest.raises(MinioExecutionError, match="connection refused"):
+                await connector.remove_prefix("offsite", "test-bucket", "cluster-a/ns-1")
+
+    async def test_an_invalid_bucket_name_is_refused_before_any_command_runs(self) -> None:
+        connector = MinioConnector()
+        with (
+            patch.object(connector, "_run_mc_command", new_callable=AsyncMock) as mock_run,
+            pytest.raises(MinioValidationError),
+        ):
+            await connector.remove_prefix("offsite", "Not-Valid", "cluster-a/ns-1")
+
+        mock_run.assert_not_called()

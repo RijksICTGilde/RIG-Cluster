@@ -51,7 +51,7 @@ flowchart TB
 | MinIO-buckets van projecten | Ja | `mc mirror` van de bucket naar een tijdelijke map, daarna Kopia-snapshot |
 | De MinIO-installatie zelf | Nee | Alleen de inhoud van de buckets die bij een deployment horen. Users, policies en serviceaccounts van MinIO zitten er niet in; die worden opnieuw aangemaakt vanuit het projectbestand |
 | De platformdatabase (`rig-db`) | Ja | Een eigen CronJob naast het cluster, los van OPI: `pg_dump` per platformdatabase (Keycloak, OPI, de mailrelay) naar een Kopia-snapshot in de bucket `rig-platform-db`. Dat is de enige bucket met object lock, nog zonder vergrendelde termijn. Zie `features/platformdatabase-back-up.md` |
-| De backupbestemming zelf | Nee | Dat is het eindpunt van de keten, daar zit geen tweede kopie achter |
+| Offsite-kopie van repositories | Ja | Per project optioneel (via `backup.offsite: true`): de hele Kopia-repository wordt na een geslaagde backup gekopieerd naar een S3-bucket buiten het cluster (zie `features/backup-system.md#offsite-copy`) |
 | Cluststaat en manifesten | Niet nodig | Die staan in Git (zad-projects, zad-argo-user-applications, zad-deployments) en worden door ArgoCD teruggezet |
 
 De platformdatabase loopt bewust NIET via de keten hierboven: die hangt aan projecten en

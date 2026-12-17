@@ -714,6 +714,15 @@ class Settings(BaseSettings):
     BACKUP_S3_SECRET_KEY: str = "backup-secret-key-local"  # noqa: S105  # a dev default, overridden by the environment in a cluster
     BACKUP_S3_USE_TLS: bool = False  # Use HTTP (False) or HTTPS (True) for S3 endpoint
     BACKUP_SNAPSHOT_CLASS: str = "ocs-storagecluster-rbdplugin-snapclass"
+
+    # Offsite copy of the Kopia repositories, on storage outside the cluster
+    # (features/backup-system.md). An empty endpoint turns offsite off on this cluster,
+    # whatever a project file asks for.
+    OFFSITE_S3_ENDPOINT: str = ""
+    OFFSITE_S3_BUCKET: str = ""
+    OFFSITE_S3_ACCESS_KEY: str = ""
+    OFFSITE_S3_SECRET_KEY: str = ""
+    OFFSITE_S3_USE_TLS: bool = True
     BACKUP_TIMEOUT_SECONDS: int = 3600
     # Retention: Kopia keeps the union of all "keep-*" rules. With these
     # defaults a daily-scheduled deployment retains 30 daily snapshots, then

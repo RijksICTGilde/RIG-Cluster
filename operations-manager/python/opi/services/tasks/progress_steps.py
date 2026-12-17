@@ -147,6 +147,7 @@ PROJECT_KEY_ROTATE = "Nieuwe projectsleutel maken, de velden omzetten en opslaan
 BACKUP_PASSWORD_CARRY = "Backupwachtwoord meeverhuizen"  # noqa: S105  # a step text, not a secret
 
 BACKUP_RUN = "Backup uitvoeren"
+BACKUP_OFFSITE_SYNC = "Offsite-kopie bijwerken"
 BACKUP_RUN_LOOKUP = "Backup-run opzoeken"
 PROJECT_DEPLOYMENT_LOOKUP = "Project en deployment opzoeken"
 # PVC is a domain term, so it stays.

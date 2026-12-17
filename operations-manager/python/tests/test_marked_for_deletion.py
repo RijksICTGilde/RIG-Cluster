@@ -605,6 +605,85 @@ class TestPurgeBackupData:
         mock_service.delete_mark.assert_not_called()
         assert results["purged"][0]["snapshots_deleted"] == 1
 
+    @pytest.mark.asyncio
+    async def test_the_offsite_prefix_is_removed_before_the_local_snapshots(self) -> None:
+        """Project deletion also drops the offsite copy, via the same mark."""
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        mock_kopia_instance = AsyncMock()
+        mock_kopia_instance.list_snapshots = AsyncMock(return_value=[])
+        mock_kopia_cls = MagicMock(is_kopia_available=True, return_value=mock_kopia_instance)
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock(return_value=True)) as remove_offsite,
+            patch.dict(
+                "sys.modules",
+                {"opi.connectors.kopia": MagicMock(KopiaConnector=mock_kopia_cls, KopiaRepositoryConfig=MagicMock())},
+            ),
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=False)
+
+        remove_offsite.assert_awaited_once_with("prefix")
+        mock_service.delete_mark.assert_called_once_with(mark["id"])
+
+    @pytest.mark.asyncio
+    async def test_a_failing_offsite_removal_keeps_the_mark_and_skips_the_local_purge(self) -> None:
+        """A retry on the next reconciliation tick needs the mark to still be there."""
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock(return_value=False)),
+            patch("opi.connectors.kopia.KopiaConnector") as mock_kopia_cls,
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=False)
+
+        mock_service.delete_mark.assert_not_called()
+        mock_kopia_cls.assert_not_called()
+        assert any("offsite" in error for error in results["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_dry_run_does_not_touch_the_offsite_prefix(self) -> None:
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        mock_kopia_instance = AsyncMock()
+        mock_kopia_instance.list_snapshots = AsyncMock(return_value=[])
+        mock_kopia_cls = MagicMock(is_kopia_available=True, return_value=mock_kopia_instance)
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock()) as remove_offsite,
+            patch.dict(
+                "sys.modules",
+                {"opi.connectors.kopia": MagicMock(KopiaConnector=mock_kopia_cls, KopiaRepositoryConfig=MagicMock())},
+            ),
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=True)
+
+        remove_offsite.assert_not_awaited()
+
 
 class TestBuildExpectedResourcesV2:
     """Schema-v2 shapes as they exist in production project files.

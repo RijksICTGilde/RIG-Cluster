@@ -47,6 +47,7 @@ ADMIN_KEY_IS_ALLOWED_IN = frozenset(
         "list_bucket_snapshots",
         "list_database_snapshots",
         "carry_over_backup_password",
+        "repository_config",
     }
 )
 

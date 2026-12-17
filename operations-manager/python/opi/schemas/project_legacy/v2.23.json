@@ -1,0 +1,10 @@
+{
+  "$comment": "v2.23 -> 2.24 (RC-659) voegde backup.offsite toe: de schakelaar waarmee een project zijn backup-repository naar de offsite-bucket van het platform laat kopiëren. Een 2.23-bestand kent dat veld niet, en omdat het backup-blok een gesloten object is wordt het daar geweigerd.",
+  "$defs": {
+    "backup": {
+      "properties": {
+        "offsite": null
+      }
+    }
+  }
+}

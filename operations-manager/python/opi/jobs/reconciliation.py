@@ -24,6 +24,7 @@ from opi.connectors.minio_mc import MinioConnector, create_minio_connector
 from opi.connectors.seaweedfs_shell import SeaweedfsConnector, create_seaweedfs_connector
 from opi.core.config import settings
 from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.manager.backup.offsite import remove_offsite_prefix
 from opi.services.audit import subject_of
 from opi.services.expected_resources import build_expected_resources
 from opi.services.mark_audit import record_mark_outcome, set_run
@@ -800,6 +801,15 @@ async def _purge_backup_data(
             "cannot connect to Kopia repository (manual cleanup required). "
             f"Mark '{mark['id']}' retained for visibility in admin API."
         )
+        logger.warning(error_msg)
+        results["errors"].append(error_msg)
+        await record_mark_outcome(mark, "refused", cause="error")
+        return
+
+    if dry_run:
+        logger.info("[DRY RUN] Would remove the offsite copy of '%s'", resource_name)
+    elif not await remove_offsite_prefix(s3_prefix):
+        error_msg = f"Failed to remove the offsite copy of '{resource_name}' - keeping mark for retry"
         logger.warning(error_msg)
         results["errors"].append(error_msg)
         await record_mark_outcome(mark, "refused", cause="error")

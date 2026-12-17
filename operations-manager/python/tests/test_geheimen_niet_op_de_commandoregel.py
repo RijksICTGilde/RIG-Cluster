@@ -84,6 +84,51 @@ async def test_kopia_krijgt_zijn_geheimen_via_de_omgeving() -> None:
 
 
 @pytest.mark.asyncio
+async def test_kopia_sync_to_s3_sends_the_destination_keys_through_the_environment() -> None:
+    source = KopiaRepositoryConfig(
+        s3_endpoint="minio:9000",
+        s3_bucket="backups",
+        s3_access_key="bron-access-key",
+        s3_secret_key="bron-secret-key",
+        s3_prefix="project",
+        password="het-wachtwoord",
+    )
+    destination = KopiaRepositoryConfig(
+        s3_endpoint="offsite.example",
+        s3_bucket="offsite-backups",
+        s3_access_key="bestemming-access-key",
+        s3_secret_key="bestemming-secret-key",
+        s3_prefix="project",
+        password="",
+    )
+    secrets = {
+        "bron-access-key",
+        "bron-secret-key",
+        "het-wachtwoord",
+        "bestemming-access-key",
+        "bestemming-secret-key",
+    }
+
+    connector = KopiaConnector()
+    with (
+        patch.object(KopiaConnector, "is_kopia_available", True),
+        patch("asyncio.create_subprocess_exec", new_callable=AsyncMock) as exec_mock,
+    ):
+        exec_mock.return_value.communicate = AsyncMock(return_value=(b"", b""))
+        exec_mock.return_value.returncode = 0
+        await connector.sync_to_s3(source, destination)
+
+    for call in exec_mock.call_args_list:
+        assert secrets.isdisjoint(call.args), call.args
+    all_environment_values = {w for a in exec_mock.call_args_list for w in a.kwargs["env"].values()}
+    assert secrets <= all_environment_values
+
+    sync = next(a for a in exec_mock.call_args_list if "sync-to" in a.args)
+    assert {"bestemming-access-key", "bestemming-secret-key"} <= set(sync.kwargs["env"].values())
+    assert "--delete" not in sync.args
+
+
+@pytest.mark.asyncio
 async def test_mc_krijgt_zijn_sleutels_via_de_omgeving_en_stdin() -> None:
     connector = MinioConnector()
     with (

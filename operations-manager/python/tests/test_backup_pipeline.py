@@ -837,6 +837,91 @@ class TestHandleBackupExecution:
         backup_mocks["database_backup_manager"].return_value.backup_database.assert_awaited_once()
         backup_mocks["bucket_backup_manager"].return_value.backup_bucket.assert_awaited_once()
 
+    def test_offsite_disabled_does_not_sync(self, backup_mocks) -> None:
+        """Without offsite on, the sync step is never added and never runs."""
+        from opi.runtime.backup.task_handlers_backup import handle_backup
+
+        progress = _make_progress()
+        payload = {
+            "project_name": "test-project",
+            "deployment_name": "prod",
+            "resource_types": ["pvc"],
+        }
+        with (
+            patch("opi.runtime.backup.task_handlers_backup.offsite_enabled", return_value=False),
+            patch("opi.runtime.backup.task_handlers_backup.sync_project_offsite", AsyncMock()) as sync,
+        ):
+            result = _run(handle_backup(payload, progress))
+
+        assert result["success"] is True
+        sync.assert_not_awaited()
+
+    def test_offsite_enabled_syncs_as_its_own_step_after_a_successful_run(self, backup_mocks) -> None:
+        """A successful run with offsite on adds and completes the offsite step."""
+        from opi.runtime.backup.task_handlers_backup import handle_backup
+        from opi.services.tasks import progress_steps as steps
+
+        progress = _make_progress()
+        payload = {
+            "project_name": "test-project",
+            "deployment_name": "prod",
+            "resource_types": ["pvc"],
+        }
+        with (
+            patch("opi.runtime.backup.task_handlers_backup.offsite_enabled", return_value=True),
+            patch("opi.runtime.backup.task_handlers_backup.sync_project_offsite", AsyncMock(return_value=True)) as sync,
+        ):
+            result = _run(handle_backup(payload, progress))
+
+        assert result["success"] is True
+        sync.assert_awaited_once_with("test-project", "local", "rig-test-project")
+        progress.add_task.assert_any_call(steps.BACKUP_OFFSITE_SYNC)
+        progress.fail_task.assert_not_called()
+
+    def test_a_failing_offsite_sync_fails_only_its_own_step_and_not_the_run(self, backup_mocks) -> None:
+        """The local backup already succeeded, so a failing copy may not flip success."""
+        from opi.manager.backup.offsite import OFFSITE_SYNC_FAILED
+        from opi.runtime.backup.task_handlers_backup import handle_backup
+
+        progress = _make_progress()
+        payload = {
+            "project_name": "test-project",
+            "deployment_name": "prod",
+            "resource_types": ["pvc"],
+        }
+        with (
+            patch("opi.runtime.backup.task_handlers_backup.offsite_enabled", return_value=True),
+            patch("opi.runtime.backup.task_handlers_backup.sync_project_offsite", AsyncMock(return_value=False)),
+        ):
+            result = _run(handle_backup(payload, progress))
+
+        assert result["success"] is True
+        progress.fail_task.assert_called_once()
+        assert progress.fail_task.call_args.args[1] == OFFSITE_SYNC_FAILED
+        progress.complete_project.assert_called_once()
+
+    def test_a_failed_backup_run_never_attempts_the_offsite_sync(self, backup_mocks) -> None:
+        """Offsite copies a repository that a successful run just wrote; a failed run has none."""
+        from opi.runtime.backup.task_handlers_backup import handle_backup
+
+        failed_pvc = BackupResult(
+            namespace="rig-test-project", pvc_name="prod-web-data-v1", success=False, error="pod mislukt"
+        )
+        backup_mocks["backup_manager"].return_value.backup_project_deployment = AsyncMock(return_value=[failed_pvc])
+        payload = {
+            "project_name": "test-project",
+            "deployment_name": "prod",
+            "resource_types": ["pvc"],
+        }
+        with (
+            patch("opi.runtime.backup.task_handlers_backup.offsite_enabled", return_value=True),
+            patch("opi.runtime.backup.task_handlers_backup.sync_project_offsite", AsyncMock()) as sync,
+        ):
+            result = _run(handle_backup(payload, _make_progress()))
+
+        assert result["success"] is False
+        sync.assert_not_awaited()
+
 
 # ---------------------------------------------------------------------------
 # Full pipeline: YAML → scheduler → handler

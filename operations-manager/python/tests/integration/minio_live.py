@@ -12,8 +12,8 @@ import os
 import subprocess
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import quote
 
+from opi.connectors.minio_mc import mc_host_url
 from tests.integration.live import MINIO
 
 #: De alias waarop OPI zijn eigen MinIO aanspreekt, zoals de MinioManager hem noemt.
@@ -23,6 +23,10 @@ ADMIN_ALIAS = "default-minio"
 #: bereikt alleen de MinIO waar deze groep tegen meet.
 USER_SECRET = "example-Secret-Key-1234"
 OTHER_SECRET = "example-Secret-Key-5678"
+
+#: A key shaped like StorageGRID hands them out: letters, digits, "/" and "+". The "/" and
+#: the "+" have to reach mc unencoded, or it fails on the signature.
+SLASHED_SECRET = "exampleSecret/Key+1234567890abcdefghijklm"
 
 
 def host() -> str:
@@ -57,8 +61,10 @@ class Mc:
 
     @property
     def env(self) -> dict[str, str]:
-        url = f"http://{quote(self.access_key, safe='')}:{quote(self.secret_key, safe='')}@{host()}"
-        return {**os.environ, f"MC_HOST_{self.alias}": url}
+        return {
+            **os.environ,
+            f"MC_HOST_{self.alias}": mc_host_url(f"http://{host()}", self.access_key, self.secret_key),
+        }
 
     def run(self, *args: str, stdin: str | None = None) -> tuple[str, int]:
         done = subprocess.run(

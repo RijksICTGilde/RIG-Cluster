@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from opi.connectors.minio_mc import mc_endpoint_is_usable, mc_host_url
 from opi.core.backup_constants import (
     BACKUP_DUMP_FAILED_ERROR,
     BACKUP_DUMP_FAILED_EXIT_CODE,
@@ -25,7 +26,7 @@ from opi.core.backup_constants import (
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
 )
-from opi.manager.backup.base import mc_endpoint_is_usable, mc_host_url, pod_credentials_secret_name
+from opi.manager.backup.base import pod_credentials_secret_name
 from opi.manager.backup.bucket_backup import BucketBackupManager
 from opi.manager.backup.pvc_backup import PVCBackupManager
 from opi.utils.manifest_render import MANIFEST_FILTERS
@@ -363,10 +364,15 @@ class TestDeExitcodeWordtEenTaakfout:
 
 
 class TestMcHostUrl:
-    def test_de_sleutels_worden_gecodeerd(self) -> None:
-        url = mc_host_url("http://minio:9000", "ak/with slash", "sk+placeholder:colon@at")
+    def test_the_keys_go_in_unencoded(self) -> None:
+        """mc does not decode the userinfo, so an escape reaches the signature as an escape."""
+        url = mc_host_url("https://osg.gn2.rijkscloud.nl", "ZADoffsite", "aB3/xY9+zQ@1wE2%rT4")
 
-        assert url == "http://ak%2Fwith%20slash:sk%2Bplaceholder%3Acolon%40at@minio:9000"
+        assert url == "https://ZADoffsite:aB3/xY9+zQ@1wE2%rT4@osg.gn2.rijkscloud.nl"
+
+    def test_a_key_holding_a_colon_is_refused(self) -> None:
+        with pytest.raises(ValueError, match="session token"):
+            mc_host_url("http://minio:9000", "ak", "sk:with:colons")
 
     def test_een_endpoint_zonder_schema_wordt_geweigerd(self) -> None:
         with pytest.raises(ValueError, match="scheme"):

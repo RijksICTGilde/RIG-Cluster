@@ -24,6 +24,7 @@ from opi.utils.naming import generate_bucket_name, generate_minio_username
 from tests.integration.minio_live import (
     ADMIN_ALIAS,
     OTHER_SECRET,
+    SLASHED_SECRET,
     USER_SECRET,
     Mc,
     admin_access_key,
@@ -86,6 +87,24 @@ async def test_configure_alias_answers_false_on_credentials_that_do_not_work(
         is False
     )
     assert connector.is_alias_configured("zadlive-wrong") is False
+
+
+async def test_an_alias_works_with_a_secret_holding_a_slash_and_a_plus(connector: MinioConnector, alias: str) -> None:
+    """A StorageGRID secret holds "/", and percent-encoding it breaks the signature."""
+    assert (await connector.create_user(alias, USER, SLASHED_SECRET))["status"] == "created"
+    assert (await connector.create_bucket(alias, BUCKET))["status"] == "created"
+    assert (await connector.grant_bucket_access(alias, USER, BUCKET))["status"] == "granted"
+
+    assert (
+        await connector.configure_alias(
+            alias="zadlive-slashed", host=host(), access_key=USER, secret_key=SLASHED_SECRET
+        )
+        is True
+    )
+    assert (await connector.put_object("zadlive-slashed", BUCKET, "offsite/regel.txt", "inhoud"))["success"] is True
+
+    readback = Mc(alias="zadlive-readback", access_key=USER, secret_key=SLASHED_SECRET)
+    assert readback.read(BUCKET, "offsite/regel.txt") == "inhoud"
 
 
 async def test_a_user_with_a_bucket_policy_writes_only_in_its_own_bucket(connector: MinioConnector, alias: str) -> None:

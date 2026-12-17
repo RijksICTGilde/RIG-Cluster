@@ -4,6 +4,7 @@ import logging
 import os
 from dataclasses import dataclass
 
+from opi.connectors.minio_mc import mc_endpoint_is_usable, mc_host_url
 from opi.core.backup_constants import (
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
@@ -16,8 +17,6 @@ from opi.manager.backup.base import (
     RestoreResult,
     SnapshotInfo,
     kopia_backup_identity,
-    mc_endpoint_is_usable,
-    mc_host_url,
     pod_credentials_secret_name,
     utc_now,
 )

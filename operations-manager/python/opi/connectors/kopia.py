@@ -440,6 +440,72 @@ class KopiaConnector:
             logger.info(f"Changed the Kopia repository password at {config.s3_prefix}")
             return True
 
+    async def sync_to_s3(
+        self,
+        source: KopiaRepositoryConfig,
+        destination: KopiaRepositoryConfig,
+        timeout: int = 3600,
+    ) -> bool:
+        """Copy the repository at ``source`` to ``destination``; False when there is none yet.
+
+        Without ``--delete``, so a blob that is gone from the source stays at the
+        destination: emptying or breaking the source repository cannot empty the copy.
+        The destination keys reach kopia through AWS_ACCESS_KEY_ID and
+        AWS_SECRET_ACCESS_KEY; the source reads its own from the config file that
+        ``repository connect`` wrote.
+
+        Raises:
+            KopiaConnectionError: the source repository could not be reached.
+            KopiaExecutionError: the copy itself failed.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            config_file = os.path.join(temp_dir, "repository.config")
+            cache_dir = os.path.join(temp_dir, "cache")
+            os.makedirs(cache_dir, exist_ok=True)
+
+            _, stderr, code = await self._run_kopia_command(
+                self._connect_args(source, cache_dir),
+                config_file=config_file,
+                timeout=30,
+                credentials=source,
+            )
+
+            if code != 0:
+                if _is_missing_repository(stderr):
+                    logger.debug(f"No repository found at {source.s3_prefix}, nothing to copy offsite")
+                    return False
+                raise KopiaConnectionError(f"Failed to connect to Kopia repository: {stderr}")
+
+            try:
+                _, stderr, code = await self._run_kopia_command(
+                    [
+                        "repository",
+                        "sync-to",
+                        "s3",
+                        "--bucket",
+                        destination.s3_bucket,
+                        "--prefix",
+                        f"{destination.s3_prefix}/",
+                        "--endpoint",
+                        destination.s3_endpoint,
+                        *([] if destination.use_tls else ["--disable-tls"]),
+                    ],
+                    config_file=config_file,
+                    timeout=timeout,
+                    credentials=source,
+                    extra_env={
+                        "AWS_ACCESS_KEY_ID": destination.s3_access_key,
+                        "AWS_SECRET_ACCESS_KEY": destination.s3_secret_key,
+                    },
+                )
+                if code != 0:
+                    raise KopiaExecutionError(f"Could not copy the repository at {source.s3_prefix} offsite: {stderr}")
+            finally:
+                await self._disconnect_from_repository(config_file)
+
+            logger.info(f"Copied the Kopia repository at {source.s3_prefix} to {destination.s3_prefix}")
+            return True
+
     async def delete_snapshot(
         self,
         config: KopiaRepositoryConfig,

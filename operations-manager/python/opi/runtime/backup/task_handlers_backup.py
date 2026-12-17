@@ -11,6 +11,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from opi.core.backup_constants import DEFAULT_BACKUP_RESOURCE_TYPES, ResourceType
+from opi.manager.backup.offsite import OFFSITE_SYNC_FAILED, offsite_enabled, sync_project_offsite
 from opi.manager.backup.restore_run import (
     NewDeploymentRestore,
     RefreshPolicy,
@@ -89,6 +90,8 @@ async def handle_backup(
 
     if result.success:
         progress.complete_task(backup_task)
+        if offsite_enabled(project_data):
+            await _sync_offsite(project_name, app_namespace, current_cluster, progress)
         progress.complete_project()
         logger.info(
             "Backup completed: %d resources backed up for %s/%s",
@@ -100,6 +103,23 @@ async def handle_backup(
         progress.fail_task(backup_task, "Een of meer backups zijn mislukt")
         progress.fail_project("Backup gedeeltelijk mislukt")
     return backup_run_answer(result)
+
+
+async def _sync_offsite(
+    project_name: str,
+    namespace: str,
+    cluster: str,
+    progress: PersistentTaskProgressManager,
+) -> None:
+    """Copy the project's backup repository offsite as a step of its own.
+
+    A failing copy fails that step and not the backup run: the local backup succeeded.
+    """
+    offsite_task = progress.add_task(steps.BACKUP_OFFSITE_SYNC)
+    if await sync_project_offsite(project_name, cluster, namespace):
+        progress.complete_task(offsite_task)
+    else:
+        progress.fail_task(offsite_task, OFFSITE_SYNC_FAILED)
 
 
 async def handle_restore(

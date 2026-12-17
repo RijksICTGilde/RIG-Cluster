@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import threading
 from typing import Any, ClassVar
-from urllib.parse import quote
 
 from opi.core.config import settings
 from opi.core.subprocess_env import child_env
@@ -34,6 +33,27 @@ class MinioValidationError(Exception):
 #: The ID of the lifecycle rule OPI owns on a bucket with versioning. Other rules on the same
 #: bucket stay; this one is replaced.
 NONCURRENT_VERSION_RULE_ID = "zad-noncurrent-versions"
+
+
+def mc_endpoint_is_usable(endpoint: str) -> bool:
+    """Whether ``mc_host_url`` can turn this endpoint into an alias: a scheme and a host."""
+    scheme, separator, host = endpoint.partition("://")
+    return bool(scheme and separator and host)
+
+
+def mc_host_url(endpoint: str, access_key: str, secret_key: str) -> str:
+    """Build MC_HOST_<alias> (keys stay out of argv and /proc/<pid>/cmdline).
+
+    The keys go in unencoded: mc does not percent-decode the userinfo, so an escape reaches
+    the signature as its literal characters. It splits the userinfo on ":", which makes a key
+    containing one unrepresentable; the third field is a session token.
+    """
+    if not mc_endpoint_is_usable(endpoint):
+        raise ValueError(f"An mc endpoint needs a scheme and a host, got {endpoint!r}")
+    if ":" in access_key or ":" in secret_key:
+        raise ValueError("An mc key cannot contain ':': mc reads what follows it as a session token")
+    scheme, _, host = endpoint.partition("://")
+    return f"{scheme}://{access_key}:{secret_key}@{host}"
 
 
 class MinioConnector:
@@ -193,9 +213,7 @@ class MinioConnector:
             # MC_HOST_<alias> in the environment rather than "mc alias set": the keys are then
             # not on a command line, which every process in the container can read through
             # /proc/<pid>/cmdline.
-            self.env[f"MC_HOST_{alias}"] = (
-                f"{protocol}://{quote(access_key, safe='')}:{quote(secret_key, safe='')}@{host}"
-            )
+            self.env[f"MC_HOST_{alias}"] = mc_host_url(f"{protocol}://{host}", access_key, secret_key)
 
             test_stdout, test_stderr, test_code = await self._run_mc_command(["ls", alias])
             if test_code != 0:
@@ -557,6 +575,36 @@ class MinioConnector:
         except Exception as e:
             logger.exception(f"Failed to delete bucket {bucket_name}")
             raise MinioExecutionError(f"Bucket deletion failed: {e}") from e
+
+    async def remove_prefix(self, alias: str, bucket_name: str, prefix: str) -> dict[str, Any]:
+        """Remove every object under a prefix; status "removed" or "not_found".
+
+        Removes the objects, not the bucket: one bucket holds the prefixes of every
+        project, so only this prefix may go.
+        """
+        try:
+            validated_bucket_name = self._validate_bucket_name(bucket_name)
+            target = f"{alias}/{validated_bucket_name}/{prefix.strip('/')}/"
+
+            stdout, stderr, code = await self._run_mc_command(["rm", "--recursive", "--force", target])
+
+            if code != 0:
+                if "does not exist" in stderr.lower() or "not found" in stderr.lower():
+                    logger.warning(f"Nothing under {prefix} in bucket {validated_bucket_name}")
+                    return {"status": "not_found", "message": f"Prefix {prefix} does not exist"}
+
+                error_msg = f"Failed to remove prefix {prefix} from bucket {validated_bucket_name}: {stderr}"
+                logger.error(error_msg)
+                raise MinioExecutionError(error_msg)
+
+            logger.info(f"Removed prefix {prefix} from bucket {validated_bucket_name}")
+            return {"status": "removed", "message": f"Prefix {prefix} removed"}
+
+        except MinioValidationError, MinioExecutionError:
+            raise
+        except Exception as e:
+            logger.exception(f"Failed to remove prefix {prefix} from bucket {bucket_name}")
+            raise MinioExecutionError(f"Prefix removal failed: {e}") from e
 
     async def list_buckets(self, alias: str) -> list[dict[str, Any]]:
         """Every bucket, as {name, size, last_modified}."""
