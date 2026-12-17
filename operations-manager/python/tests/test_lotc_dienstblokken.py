@@ -252,6 +252,10 @@ ELDERS_GEMETEN = {
     "shared/section-backups.html.j2",
     # tests/test_lotc_fragmenten.py::test_de_tijdvakknoppen_wijzen_naar_een_id_dat_bestaat
     "metrics_scraper/section-deployment.html.j2",
+    # tests/test_mail_failures_block.py::TestTheBlock::test_the_block_loads_its_content_from_this_service_own_endpoint
+    "send_email/section-deployment.html.j2",
+    # tests/test_mail_failures_block.py renders the fragment empty, filled and with a hostile reason.
+    "send_email/failures-fragment.html.j2",
 }
 
 
