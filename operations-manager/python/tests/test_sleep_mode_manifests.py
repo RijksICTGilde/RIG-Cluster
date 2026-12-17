@@ -173,23 +173,21 @@ class TestBuildWakerDeploymentValues:
         assert values["env_from_configmaps"] == ["PR-1-frontend-waker-config"]
         assert values["env_from_secrets"] == ["PR-1-frontend-waker-token"]
         assert values["probe_readiness_failure_threshold"] == 1
-        # digest default -> IfNotPresent
-        assert values["imagePullPolicy"] == "IfNotPresent"
+        assert values["imagePullPolicy"] == "Always"
 
-    def test_pinned_image_tag_uses_ifnotpresent(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        "image",
+        [
+            f"ghcr.io/minbzk/base-images/zad-waker@sha256:{'2' * 64}",
+            "zad-waker:test",
+            "ghcr.io/minbzk/base-images/zad-waker:latest",
+        ],
+    )
+    def test_the_waker_always_pulls_whatever_the_image_reference(self, monkeypatch, image: str) -> None:
+        """ODCN sets Always at admission; anything else in git stays an ArgoCD diff forever."""
         from opi.core.config import settings
 
-        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", "zad-waker:test")
-        values = manifests.build_waker_deployment_values(
-            app_name="a", namespace="ns", project_name="p", deployment_name="PR-1", cluster="local", port=8080
-        )
-        assert values["imagePullPolicy"] == "IfNotPresent"
-
-    def test_latest_image_tag_uses_always(self, monkeypatch) -> None:
-        """That branch stays for whoever sets the image to `:latest` by hand."""
-        from opi.core.config import settings
-
-        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", "ghcr.io/minbzk/base-images/zad-waker:latest")
+        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", image)
         values = manifests.build_waker_deployment_values(
             app_name="a", namespace="ns", project_name="p", deployment_name="PR-1", cluster="local", port=8080
         )

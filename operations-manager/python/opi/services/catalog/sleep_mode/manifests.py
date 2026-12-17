@@ -165,9 +165,6 @@ def build_waker_deployment_values(
     listens elsewhere with a healthy pod and a dead hostname.
     """
     image = settings.SLEEP_MODE_WAKER_IMAGE
-    # A moving :latest tag must be re-pulled; a pinned tag (incl. a kind-loaded local
-    # image on the sandbox) must use the present image, so IfNotPresent.
-    image_pull_policy = "Always" if image.endswith(":latest") else "IfNotPresent"
     return {
         "object_name": waker_object_name(app_name),
         "object_annotations": WAKER_OBJECT_ANNOTATIONS,
@@ -180,7 +177,9 @@ def build_waker_deployment_values(
         "pod_replacement_mode": pod_replacement_mode,
         "generated_at": generated_at,
         "imageURL": image,
-        "imagePullPolicy": image_pull_policy,
+        # Always, even on a digest: ODCN rewrites every pod to Always at admission, and any
+        # other value leaves ArgoCD with a diff it can never close.
+        "imagePullPolicy": "Always",
         "imagePullSecretsMap": image_pull_secrets_map or {},
         "replicas": 1,
         "inbound_ports": [port],
