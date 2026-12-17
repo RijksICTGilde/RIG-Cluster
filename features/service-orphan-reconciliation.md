@@ -111,7 +111,9 @@ rol met een verbinding, of een rol waarvan die telling niet lukte, is `in_use_an
 dus niet bevestigbaar. Het entry draagt `readonly_of`, de naam van zijn eigenaar.
 
 Het rapport bevat ook `stale_marks`: marks waarvan de resource al weg is of
-juist weer in de verwachte set zit.
+juist weer in de verwachte set zit. Een database- of rolmark heet alleen weg als elke
+gedeelde PostgreSQL zijn inventaris gaf en niemand de naam heeft. Antwoordde een server
+niet, dan blijft die mark buiten `stale_marks` en staat de reden in `errors`.
 
 ### Bevestigen (start grace-periode)
 

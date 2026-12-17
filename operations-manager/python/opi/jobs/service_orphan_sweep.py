@@ -290,9 +290,6 @@ async def sweep(
         "errors": [],
     }
 
-    actual_databases: set[str] = set()
-    actual_roles: set[str] = set()
-
     # PostgreSQL databases, on every shared server: a project on PostgreSQL 18 has its
     # database on the other cluster, and reading only the default one would report every
     # 18 database as absent. A server that does not answer degrades the report (its error is
@@ -307,7 +304,6 @@ async def sweep(
     report["errors"].extend(f"database inventory failed: {error}" for error in servers.errors)
     for server in servers.servers:
         for db_name in sorted(server.databases or ()):
-            actual_databases.add(db_name)
             classification, reason = _classify_database(db_name, cluster, expected, projects)
             entry: dict[str, Any] = {
                 "name": db_name,
@@ -338,7 +334,6 @@ async def sweep(
     # The read-only companion roles. A role is only a candidate when nothing claims it: not
     # the expected set, not an existing owner, not a database it owns, and no open session.
     for server in servers.servers:
-        actual_roles.update(server.roles or ())
         for role_name in sorted(role for role in (server.roles or ()) if role.endswith(READONLY_ROLE_SUFFIX)):
             classification, reason = _classify_readonly_role(role_name, cluster, expected, server)
             role_entry: dict[str, Any] = {
@@ -580,8 +575,8 @@ async def sweep(
                         "reason": "resource is in the expected set - mark is wrong, should be unmarked",
                     }
                 )
-            elif (rtype == "postgresql_database" and actual_databases and rname not in actual_databases) or (
-                rtype == "postgresql_user" and actual_roles and rname not in actual_roles
+            elif (rtype == "postgresql_database" and servers.absent_everywhere(rname)) or (
+                rtype == "postgresql_user" and servers.absent_everywhere(rname, of_roles=True)
             ):
                 report["stale_marks"].append(
                     {

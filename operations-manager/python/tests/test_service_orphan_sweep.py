@@ -21,6 +21,7 @@ from opi.jobs.service_orphan_sweep import (
     _realm_project_name,
     sweep,
 )
+from opi.jobs.shared_postgres import SharedPostgresServers
 
 
 @pytest.fixture(autouse=True)
@@ -252,6 +253,67 @@ class TestSweepReadonlyRoleInventory:
             patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
             patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=service)),
         ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert report["stale_marks"] == []
+
+
+class TestSweepStaleMarks:
+    """A mark is only stale when the inventory proves the resource is gone."""
+
+    @staticmethod
+    def _marks() -> AsyncMock:
+        service = AsyncMock()
+        service.get_all_marks = AsyncMock(
+            return_value=[
+                {
+                    "resource_type": "postgresql_database",
+                    "resource_name": "regel_k4c_pr104",
+                    "cluster": "odcn-production",
+                },
+                {
+                    "resource_type": "postgresql_user",
+                    "resource_name": "regel_k4c_pr104",
+                    "cluster": "odcn-production",
+                },
+            ]
+        )
+        return service
+
+    @pytest.mark.asyncio
+    async def test_a_silent_server_makes_no_mark_stale(self) -> None:
+        silent = _pg_server("18", ())
+        silent.connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        silent.databases = None
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("waggl_9et_productie",)), silent])
+        with (
+            patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())),
+        ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert report["stale_marks"] == []
+        assert any("geen antwoord" in error for error in report["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_mark_is_stale_only_when_every_server_answered(self) -> None:
+        servers = SharedPostgresServers(
+            servers=[_pg_server("17", ("waggl_9et_productie",)), _pg_server("18", ("other_db",))]
+        )
+        with (
+            patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())),
+        ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert {(mark["type"], mark["name"]) for mark in report["stale_marks"]} == {
+            ("postgresql_database", "regel_k4c_pr104"),
+            ("postgresql_user", "regel_k4c_pr104"),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_failed_inventory_makes_no_mark_stale(self) -> None:
+        with patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())):
             report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
 
         assert report["stale_marks"] == []
