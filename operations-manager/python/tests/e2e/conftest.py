@@ -25,7 +25,7 @@ import pytest
 import uvicorn
 from itsdangerous import TimestampSigner
 from tests.e2e.helpers.forgejo import ForgejoClient
-from tests.e2e.helpers.sandbox_api import make_session_cookie
+from tests.e2e.helpers.sandbox_api import delete_project_via_api, make_session_cookie
 from tests.e2e.testserver import (
     SECRET_KEY,
     create_test_app,
@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
     from playwright.sync_api import BrowserContext, Page
+    from tests.e2e.helpers.lifecycle import CreatedProject
 
 # Sandbox config - override via environment variables
 E2E_BASE_URL = os.environ.get("E2E_BASE_URL", "")
@@ -55,6 +56,10 @@ FORGEJO_VERIFY_SSL = os.environ.get("FORGEJO_VERIFY_SSL", "true").lower() not in
 
 # Playwright tracing / screenshots of events. Trace defaults on for sandbox runs.
 E2E_TRACE = os.environ.get("E2E_TRACE", "1").lower() not in ("0", "false", "no")
+
+#: Marker in project descriptions so the sweep recognizes test projects (the name shape is not unique).
+#: The wizard helper writes it; keep it when replacing a description.
+E2E_PROJECT_MARKER = "[zad-e2e]"
 
 TEST_USER = {
     "sub": "e2e-user",
@@ -399,6 +404,35 @@ def sandbox_page(
         if E2E_TRACE:
             sandbox_context.tracing.stop_chunk(path=str(artifact_dir / f"trace-{safe_name}.zip"))
         page.close()
+
+
+@pytest.fixture(scope="session")
+def shared_project(
+    sandbox_context: BrowserContext,
+    sandbox_url: str,
+    forgejo: ForgejoClient,
+) -> Generator[CreatedProject]:
+    """One project for modules that may share one; see the guard in `tests/test_e2e_project_sharing.py`."""
+    # Imported here: ``helpers.step_up`` reads constants from this conftest, so importing
+    # lifecycle at the top closes the circle.
+    from tests.e2e.helpers.lifecycle import create_project_via_wizard
+    from tests.e2e.helpers.wizard import unique_project_name
+
+    page = sandbox_context.new_page()
+    created: CreatedProject | None = None
+    try:
+        created = create_project_via_wizard(
+            page,
+            sandbox_url,
+            forgejo,
+            unique_project_name("e2edeel"),
+            user_email=SANDBOX_TEST_USER["email"],
+        )
+        yield created
+    finally:
+        page.close()
+        if created is not None:
+            delete_project_via_api(sandbox_url, created.name, created.api_key, verify_ssl=FORGEJO_VERIFY_SSL)
 
 
 @pytest.fixture

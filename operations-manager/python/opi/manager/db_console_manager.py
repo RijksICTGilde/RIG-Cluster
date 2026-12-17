@@ -63,6 +63,7 @@ from opi.services.project_store import get_project_store
 from opi.services.runs_service import RunKind, RunStatus, get_runs_service
 from opi.services.runs_support import is_stale_starting, parse_expires
 from opi.services.secrets import DatabaseSecret
+from opi.services.sidecars import declared_sidecar_resources
 from opi.utils.naming import (
     generate_db_console_client_id,
     generate_db_console_hostname,
@@ -117,6 +118,9 @@ WRITE_LOCK_TIMEOUT = "5s"
 
 # The oauth2-proxy sidecar (Service targetPort) port; the tool listens behind it.
 AUTH_WALL_PORT = 4180
+
+#: The sidecar of the authorization-wall service, as its template and its container are named.
+AUTH_WALL_SIDECAR = "authorization-wall"
 _TOOL_PORTS = {DbConsoleTool.PGWEB: 8081, DbConsoleTool.DBGATE: 3000}
 
 
@@ -565,6 +569,9 @@ class DbConsoleManager:
                 "secret_name": common["name"],
                 "hostname": hostname,
                 "authorization_wall": authorization_wall,
+                # The wall sidecar renders its resources from this map. A console pod has
+                # no project file and is not tuned, so it gets what the service declares.
+                "sidecar_resources": declared_sidecar_resources(AUTH_WALL_SIDECAR),
             },
         )
         route_values = {

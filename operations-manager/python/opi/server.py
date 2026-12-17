@@ -30,6 +30,7 @@ from opi.api.step_up_router import step_up_api_router
 from opi.api.task_router import task_router
 from opi.api.token_router import token_router
 from opi.api.v2.models import ProblemDetail, category_for_status
+from opi.api.v2.notifications_router import notifications_router
 from opi.api.v2.router import v2_router
 from opi.connectors.prometheus import close_metrics_connector
 from opi.core.authz.actions import Action, action
@@ -69,6 +70,7 @@ from opi.runtime.startup.startup import run_startup_tasks, warm_connector_single
 from opi.services import backup_schedule_report  # noqa: F401
 from opi.services.catalog.sleep_mode.router import sleep_mode_router
 from opi.services.project_store import start_reconcile_poll, stop_reconcile_poll
+from opi.web.deleted_project import ProjectDeletedRedirect
 from opi.web.router import dev_router, web_router
 
 if TYPE_CHECKING:
@@ -83,9 +85,12 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # Print distinctive boot banner
-    from opi.runtime.startup.startup import print_boot_banner
+    from opi.runtime.startup.startup import print_boot_banner, refuse_plain_passwords_outside_development
 
     print_boot_banner()
+
+    # Before the probe server, so a pod with a sandbox password never becomes Ready.
+    refuse_plain_passwords_outside_development()
 
     # A second lifespan in one process (the live test groups) has to accept tasks again.
     from opi.core.shutdown import reset_drain
@@ -294,6 +299,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
             logger.error("Failed to start routing mode watcher: %s", e)
 
+    # Bring Applications back that ArgoCD gave up on after a failed sync.
+    if settings.ARGOCD_RESYNC_AFTER_FAILED_SYNC:
+        try:
+            from opi.runtime.periodic.failed_sync_reconciler import FailedSyncReconciler
+
+            _failed_sync_reconciler = FailedSyncReconciler()
+            await _failed_sync_reconciler.start()
+            app.state.failed_sync_reconciler = _failed_sync_reconciler
+        except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+            logger.error("Failed to start failed sync reconciler: %s", e)
+
     if settings.CAPACITY_WATCH_ENABLED and settings.CAPACITY_WATCH_TENANT:
         try:
             from opi.runtime.periodic.capacity_watcher import CapacityWatcher
@@ -363,6 +379,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
 
     begin_drain()
 
+    # The task worker goes first, before the other schedulers: its handover time has to come
+    # out of the 30s between SIGTERM and SIGKILL.
+    if _worker_instance is not None:
+        await _worker_instance.stop()
+    # Cancel the worker asyncio task to clean up helper loops (stale recovery, cleanup)
+    if _worker_asyncio_task is not None:
+        _worker_asyncio_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _worker_asyncio_task
+        logger.info("Task worker stopped")
+
     # The probe server goes down LAST, further below: the kubelet has to keep getting an
     # answer for as long as we are shutting down.
 
@@ -430,22 +457,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     if routing_mode_watcher is not None:
         await routing_mode_watcher.stop()
 
+    failed_sync_reconciler = getattr(app.state, "failed_sync_reconciler", None)
+    if failed_sync_reconciler is not None:
+        await failed_sync_reconciler.stop()
+
     capacity_watcher = getattr(app.state, "capacity_watcher", None)
     if capacity_watcher is not None:
         await capacity_watcher.stop()
 
     # Stop the metrics connector: its recovery task and its HTTP client
     await close_metrics_connector()
-
-    # Stop task worker: stop claiming new tasks, then wait for active tasks to finish
-    if _worker_instance is not None:
-        await _worker_instance.stop()
-    # Cancel the worker asyncio task to clean up helper loops (stale recovery, cleanup)
-    if _worker_asyncio_task is not None:
-        _worker_asyncio_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await _worker_asyncio_task
-        logger.info("Task worker stopped")
 
     # Stop peak memory tracking
     from opi.core.metrics import stop_peak_memory_tracking
@@ -717,6 +738,11 @@ def create_app() -> FastAPI:
         logger.exception("Unhandled exception on %s %s", request.method, redact_invite_key_in_path(request.url.path))
         return _error_response(request, 500, None)
 
+    @app.exception_handler(ProjectDeletedRedirect)
+    async def _deleted_project_to_the_list(request: Request, exc: ProjectDeletedRedirect) -> Response:
+        """A page of a project its own delete took away answers with the project list."""
+        return RedirectResponse(url="/projects", status_code=302)
+
     @app.exception_handler(StepUpRequired)
     async def _step_up_required(request: Request, exc: StepUpRequired) -> Response:
         """A change refused deep inside, answered as the step-up problem detail."""
@@ -779,8 +805,8 @@ def create_app() -> FastAPI:
     # scope["client"] with a value from X-Forwarded-For, after which the peer address can no
     # longer be read. See opi/utils/client_ip.py.
     app.add_middleware(PeerAddressMiddleware)
-    # Outside session, CSRF and authorization: an oversized attachment upload is refused
-    # before the multipart parser receives its body.
+    # Outside session, CSRF and authorization: an oversized body is refused before the
+    # form parser or the CSRF middleware reads it.
     app.add_middleware(BodyLimitMiddleware, image_push_endpoint=push_image)
 
     # Flow ID middleware - runs first (outermost) to tag all log lines for this request
@@ -809,6 +835,7 @@ def create_app() -> FastAPI:
     app.include_router(resource_router, include_in_schema=True)  # Resource tuning & sanitization
     app.include_router(sleep_mode_router, include_in_schema=True)  # Sleep-mode wake/status (waker pod + project key)
     app.include_router(v2_router, include_in_schema=True)  # V2 async API endpoints
+    app.include_router(notifications_router, include_in_schema=True)  # Postvak and project notifications
     app.include_router(task_router, include_in_schema=True)  # Async task status API
     app.include_router(token_router, include_in_schema=True)  # API tokens and service accounts
     app.include_router(federation_router, include_in_schema=True)  # Federation peers/health

@@ -104,7 +104,7 @@ def _render_modal_step(
     flow = get_flow(FLOW_ID)
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     context = {
         "request": request,

@@ -74,7 +74,14 @@ RESTORE_TARGET_UNUSABLE_EXIT_CODE = 20
 # A pod never removes backup data; the caller must inspect the destination.
 BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE = 21
 
+# Exit code a database backup pod uses when pg_dump failed or wrote an empty dump.
+# No snapshot is created then: an unreadable snapshot that reports success is worse
+# than a backup that fails.
+BACKUP_DUMP_FAILED_EXIT_CODE = 22
+
 BACKUP_REPOSITORY_UNUSABLE_ERROR = (
     "The Kopia repository for this backup exists but could not be opened, and creating a new one "
     "failed. No backup data was removed. Check the backup password and the S3 destination."
 )
+
+BACKUP_DUMP_FAILED_ERROR = "De databasedump kon niet worden voltooid. Geen snapshot is aangemaakt."

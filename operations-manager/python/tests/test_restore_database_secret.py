@@ -23,6 +23,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from opi.connectors.kubectl import KubectlExecutionError
 from opi.manager.backup.restore import restore_database_with_versioning
 from opi.manager.database_manager import DatabaseManager
 from opi.services.secrets import DatabaseSecret
@@ -285,3 +286,26 @@ class TestWijzigingNaDeRestore:
             )
 
         assert password == LIVE_PASSWORD
+
+
+class TestAnUnreadableSecretRotatesNothing:
+    """A failed read is not "no secret": the restore must fail instead (RC-583)."""
+
+    @pytest.mark.asyncio
+    async def test_a_failed_read_generates_no_password(self, server: _FakePostgresServer) -> None:
+        backup_manager = MagicMock()
+        backup_manager.restore_database = AsyncMock(return_value=MagicMock(success=True, error=None))
+        kubectl = MagicMock()
+        kubectl.get_secret = AsyncMock(side_effect=KubectlExecutionError("Command timed out after 60s"))
+
+        with (
+            patch("opi.connectors.postgres.create_postgres_connector", return_value=_FakePostgresConnector(server)),
+            patch("opi.core.cluster_config.get_database_server", return_value=HOST),
+            patch("opi.manager.backup.restore.create_database_backup_manager", return_value=backup_manager),
+            patch("opi.manager.backup.restore.create_kubectl_connector", return_value=kubectl),
+        ):
+            result = await _run_restore()
+
+        assert result["success"] is False
+        assert server.password_writes == []
+        backup_manager.restore_database.assert_not_awaited()

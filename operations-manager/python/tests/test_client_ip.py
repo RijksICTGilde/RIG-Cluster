@@ -156,6 +156,10 @@ def _app(peer: str) -> TestClient:
     async def project(request: Request, project_name: str) -> dict[str, str]:
         return {"project": project_name}
 
+    @app.get("/projects")
+    async def portal_page() -> dict[str, bool]:
+        return {"ok": True}
+
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=["*"])  # type: ignore[arg-type]
     app.add_middleware(PeerAddressMiddleware)
@@ -207,6 +211,26 @@ class TestDoorDeEchteMiddlewarestapel:
                 )
 
         assert goed.status_code == 200
+
+    def test_a_flood_on_a_portal_path_with_a_spoofed_address_runs_into_the_limit(self):
+        """The coarse limit holds outside /api/ too, and counts on the same real address."""
+        peer = "147.181.15.240"
+        client = _app(peer)
+        with _hops(1):
+            codes = set()
+            for attempt in range(settings.API_RATE_LIMIT_BURST * 2):
+                response = client.get(
+                    "/projects",
+                    headers=[
+                        ("x-forwarded-for", f"198.51.100.{attempt % 254 + 1}"),
+                        ("x-forwarded-for", peer),
+                    ],
+                )
+                codes.add(response.status_code)
+                if response.status_code == 429:
+                    break
+
+        assert codes == {200, 429}, "the bucket per client holds, whatever address is spoofed"
 
     def test_zonder_de_header_telt_de_rem_op_de_peer(self):
         """Een aanroeper die de ingress omzeilt kan geen vers adres kiezen."""

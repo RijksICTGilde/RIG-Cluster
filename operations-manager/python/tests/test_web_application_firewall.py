@@ -22,6 +22,7 @@ from opi.services.catalog.base import ManifestContext, ManifestContribution
 from opi.services.catalog.web_application_firewall import DEFAULT_RATE_LIMIT, WAF_CONF_DIR, WAF_PORT, config_revision
 from opi.services.catalog.web_application_firewall.config_model import (
     ALLOWED_RULE_RANGES,
+    PROTECTED_RULE_RANGES,
     RATE_LIMIT_CHOICES,
     WebApplicationFirewallConfig,
 )
@@ -33,6 +34,7 @@ from opi.services.catalog.web_application_firewall.visualizers import WAF_RATE_L
 from opi.services.project_validation import ProjectIntegrityError, validate_project_structure
 from opi.services.registry import component_fronting_services, fronting_service_ports, get_service
 from opi.services.services_enums import ServiceType
+from opi.tools.crs_rule_ids import crs_version_from_dockerfile, load_snapshot
 from pydantic import ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -190,6 +192,7 @@ def _variables(services: list[str], *, waf_config: dict[str, Any] | None = None)
         "project": {"name": "demo"},
         "cluster": "sandboxed-local",
         "pod_replacement_mode": "RollingUpdate",
+        "replicas": 1,
         "imageURL": "ghcr.io/org/app:1",
         "imagePullPolicy": "IfNotPresent",
         "application_port": APP_PORT,
@@ -285,6 +288,7 @@ def test_the_firewall_brings_no_init_container_of_its_own() -> None:
     sidecar = next(c for c in pod["containers"] if c["name"] == "web-application-firewall")
     assert [(m["mountPath"], m.get("subPath")) for m in sidecar["volumeMounts"]] == [
         ("/etc/nginx/conf.d/zad-rate-limit.conf", "rate-limit.conf"),
+        ("/etc/nginx/includes/zad-front-limits.conf", "front-limits.conf"),
         ("/opt/owasp-crs/plugins/zad-disabled-rules-after.conf", "disabled-rules.conf"),
         ("/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf", "log-only-blocked.conf"),
         ("/var/cache/nginx", None),
@@ -323,6 +327,23 @@ def test_the_audit_log_leaves_request_bodies_and_headers_out() -> None:
     the log."""
     env = _waf_env()
     assert env["MODSEC_AUDIT_LOG_PARTS"] == "AHZ"
+
+
+def test_the_body_limits_keep_memory_bounded() -> None:
+    """SecRequestBodyLimit sets the memory per concurrent upload; without files the CRS
+    default of 128 KB applies."""
+    env = _waf_env()
+    assert env["MODSEC_REQ_BODY_LIMIT"] == "1048576"
+    assert env["MODSEC_REQ_BODY_LIMIT_ACTION"] == "ProcessPartial"
+    assert "MODSEC_REQ_BODY_NOFILES_LIMIT" not in env
+
+
+def test_octet_stream_is_an_allowed_content_type() -> None:
+    env = _waf_env()
+    allowed = env["ALLOWED_REQUEST_CONTENT_TYPE"].split()
+    assert "|application/octet-stream|" in allowed
+    assert "|multipart/form-data|" in allowed
+    assert "|application/json|" in allowed
 
 
 def test_the_access_log_of_the_image_is_off() -> None:
@@ -425,30 +446,43 @@ def test_without_disabled_rules_nothing_is_removed() -> None:
 
 
 def test_detect_only_logs_an_exceeded_rate_limit() -> None:
-    data = _waf_configmap({"mode": "detect"})["data"]["rate-limit.conf"]
-    assert "limit_req_dry_run on;" in data
-    assert "rate=20r/s" in data
+    data = _waf_configmap({"mode": "detect"})["data"]
+    assert "rate=20r/s" in data["rate-limit.conf"]
+    assert "limit_req_dry_run on;" in data["front-limits.conf"]
+    assert "limit_conn_dry_run on;" in data["front-limits.conf"]
 
 
 def test_block_enforces_the_rate_limit() -> None:
-    data = _waf_configmap({"mode": "block"})["data"]["rate-limit.conf"]
-    assert "limit_req_dry_run" not in data
+    data = _waf_configmap({"mode": "block"})["data"]["front-limits.conf"]
+    assert "dry_run" not in data
     assert "limit_req_status 429;" in data
+    assert "limit_conn zad_conn_per_ip 20;" in data
+    assert "limit_conn_status 429;" in data
+
+
+def test_the_limits_apply_only_in_front_of_modsecurity() -> None:
+    """At http level the limits would also apply in the ModSecurity server behind the front
+    server, and count every request twice."""
+    data = _waf_configmap({"mode": "block"})["data"]["rate-limit.conf"]
+    assert "limit_req " not in data
+    assert "limit_conn " not in data
 
 
 def test_rate_limit_zero_renders_no_zone() -> None:
-    data = _waf_configmap({"rate-limit": 0})["data"]["rate-limit.conf"]
-    assert "limit_req_zone" not in data
+    data = _waf_configmap({"rate-limit": 0})["data"]
+    assert "limit_req_zone" not in data["rate-limit.conf"]
+    assert "limit_conn_zone" not in data["rate-limit.conf"]
+    assert "limit_" not in data["front-limits.conf"]
 
 
 @pytest.mark.parametrize("mode", ["block", "detect"])
 @pytest.mark.parametrize("rate_limit", [0, 20])
 def test_only_a_rate_limited_request_reaches_the_access_log(mode: str, rate_limit: int) -> None:
-    """Without a rate limit $limit_req_status is empty, so the map yields 0 and nothing is
+    """Without a rate limit both statuses are empty, so the map yields 0 and nothing is
     logged; with one, only a REJECTED (in detect REJECTED_DRY_RUN) gives a line."""
     data = _waf_configmap({"mode": mode, "rate-limit": rate_limit})["data"]["rate-limit.conf"]
-    assert "map $limit_req_status $zad_rate_limited {" in data
-    assert "~^REJECTED  1;" in data
+    assert 'map "$limit_req_status $limit_conn_status" $zad_rate_limited {' in data
+    assert "~REJECTED  1;" in data
     assert "access_log /dev/stdout main if=$zad_rate_limited;" in data
 
 
@@ -495,8 +529,28 @@ def test_a_rule_id_outside_the_allowed_ranges_is_refused(disabled_rules: list[An
 
 
 def test_both_allowed_ranges_are_accepted() -> None:
-    config = WebApplicationFirewallConfig(**{"disabled-rules": [900000, 999999, 200000, 200099]})
-    assert config.disabled_rules == [900000, 999999, 200000, 200099]
+    """902000 instead of the low bound of the CRS range: 900000 carries the CRS setup."""
+    config = WebApplicationFirewallConfig(**{"disabled-rules": [902000, 999999, 200000, 200099]})
+    assert config.disabled_rules == [902000, 999999, 200000, 200099]
+
+
+@pytest.mark.parametrize(
+    "rule_id",
+    [949110, 959100, 901100, 900110, 980170, 900000],
+    ids=["inbound-blocking", "outbound-blocking", "initialization", "crs-setup", "correlation", "the-low-bound"],
+)
+def test_a_rule_that_carries_the_blockade_cannot_be_switched_off(rule_id: int) -> None:
+    """Switching one of these off switches block off without saying so."""
+    with pytest.raises(ValidationError, match=str(rule_id)):
+        WebApplicationFirewallConfig(**{"disabled-rules": [rule_id]})
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, str(rule_id))
+
+
+@pytest.mark.parametrize("rule_id", [941100, 920350, 905100, 200002])
+def test_a_detection_rule_and_a_request_limit_stay_switchable(rule_id: int) -> None:
+    """The way out of a false positive: switching 905 off only makes the firewall stricter."""
+    assert WebApplicationFirewallConfig(**{"disabled-rules": [rule_id]}).disabled_rules == [rule_id]
+    assert validate_field(WAF_DISABLED_RULES_EDITABLE, str(rule_id)) == []
 
 
 @pytest.mark.parametrize(
@@ -626,6 +680,57 @@ async def test_the_guards_also_refuse_a_write_straight_to_the_project_file() -> 
     project_data["services"] = ["publish-on-web", WAF]
     with pytest.raises(ProjectIntegrityError, match="passthrough"):
         await validate_project_structure(project_data)
+
+
+@pytest.mark.asyncio
+async def test_a_project_file_that_switches_the_blockade_off_is_refused() -> None:
+    """Also on a reprocess: a file that came in over git is judged by the same chokepoint."""
+    project_data = _project([{WAF: {"config": {"disabled-rules": [949110]}}}, "publish-on-web"])
+    project_data["services"] = ["publish-on-web", WAF]
+    with pytest.raises(ProjectIntegrityError, match="949110") as refusal:
+        await validate_project_structure(project_data)
+    assert "app" in str(refusal.value)
+
+
+# ---------------------------------------------------------------------------
+# The protected ranges against the CRS of the pinned image
+# ---------------------------------------------------------------------------
+
+#: The CRS files that carry the blocking decision or set the CRS up, so the ones whose ids
+#: the protected ranges have to cover.
+BLOCKADE_FILE_PREFIXES = ("crs-setup.conf", "REQUEST-901-", "REQUEST-949-", "RESPONSE-959-", "RESPONSE-980-")
+
+
+def _is_protected(rule_id: int) -> bool:
+    return any(low <= rule_id <= high for low, high in PROTECTED_RULE_RANGES)
+
+
+def _snapshot_files() -> dict[str, list[int]]:
+    files = load_snapshot()["files"]
+    assert isinstance(files, dict)
+    return files
+
+
+def test_the_snapshot_is_the_crs_of_the_pinned_image() -> None:
+    """A new WAF_VERSION needs a new snapshot: task waf-crs-rule-ids."""
+    assert load_snapshot()["crs_version"] == crs_version_from_dockerfile()
+
+
+def test_every_rule_that_carries_the_blockade_falls_in_a_protected_range() -> None:
+    outside = {
+        name: [rule_id for rule_id in ids if not _is_protected(rule_id)]
+        for name, ids in _snapshot_files().items()
+        if name.startswith(BLOCKADE_FILE_PREFIXES)
+    }
+    assert {name: ids for name, ids in outside.items() if ids} == {}
+
+
+def test_no_detection_rule_falls_in_a_protected_range() -> None:
+    """A protected detection rule would take a tenant's way out of a false positive away."""
+    detection = {name: ids for name, ids in _snapshot_files().items() if not name.startswith(BLOCKADE_FILE_PREFIXES)}
+    assert 941100 in detection["REQUEST-941-APPLICATION-ATTACK-XSS.conf"]
+    protected = {name: [rule_id for rule_id in ids if _is_protected(rule_id)] for name, ids in detection.items()}
+    assert {name: ids for name, ids in protected.items() if ids} == {}
 
 
 @pytest.mark.parametrize(("stored", "selected"), [(None, ""), (50, "50"), (30, "30"), (20, "20")])

@@ -8,3 +8,4 @@ resources:
   - service.yaml
   - service-account.yaml
   - argo-application-role.yaml
+  - platform-backup-reader-role.yaml

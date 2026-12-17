@@ -683,3 +683,151 @@ func TestPostStillWakes(t *testing.T) {
 		})
 	}
 }
+
+// TestAwakeWithoutTheAppFailsTheWake is RC-586: on production (11-12-2026) OPI accepted a
+// wake, its processing of the deployment failed on a migrating Keycloak, and the sweeper put
+// the project file back to "awake". The render of that wake never reached the cluster, so the
+// app stayed at zero pods and this pod kept serving its page -- latched forever, because
+// releaseExpiredWake only releases on "sleeping". ZAD calling the deployment awake while the
+// app is not back means this wake failed, and a failed wake is one the next visit retries.
+func TestAwakeWithoutTheAppFailsTheWake(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	// Older than the grace: the render has had every chance to arrive.
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+
+	w.failStrandedWake(time.Now().UnixNano(), "awake")
+
+	if w.currentState() != "error" {
+		t.Fatalf("a wake that never landed should put the waker in error, got %q", w.currentState())
+	}
+	if w.wakeFailedAt.Load() == 0 {
+		t.Fatal("the failure has to be stamped, or releaseFailedWake never retries")
+	}
+}
+
+// TestAwakeWithinTheGraceKeepsWaiting: between ZAD committing "awake" and the render that
+// removes this pod, awake-without-the-app is the normal picture. Failing on it at once would
+// turn every successful wake into an error panel.
+func TestAwakeWithinTheGraceKeepsWaiting(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	w.failStrandedWake(time.Now().UnixNano(), "awake")
+
+	if w.currentState() != "waking" {
+		t.Fatalf("inside the grace the waker should still be waking, got %q", w.currentState())
+	}
+	if w.wakeFailedAt.Load() != 0 {
+		t.Fatal("inside the grace nothing failed yet")
+	}
+}
+
+// TestStrandedWakeRetriesAfterThePause is what the failure is for: with a new OPI the retried
+// call makes ZAD re-render the deployment, so this is the half that actually repairs it.
+func TestStrandedWakeRetriesAfterThePause(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+	w.failStrandedWake(time.Now().UnixNano(), "awake")
+
+	w.wake()
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("a wake that just failed must not be retried at once, got %d calls", got)
+	}
+
+	w.wakeFailedAt.Store(time.Now().Add(-errorRetryAfter - time.Second).UnixNano())
+	w.wake()
+	if got := srv.wakes.Load(); got != 2 {
+		t.Fatalf("after the pause the next visit should ask ZAD again, got %d calls", got)
+	}
+}
+
+// TestAwakeFromBeforeTheWakeDoesNotFail is the mirror of
+// TestSleepingFromBeforeTheWakeDoesNotRearm: a status poll that left before the wake call
+// returned still carries the old "awake". Acting on it would fail every wake on its first
+// poll.
+func TestAwakeFromBeforeTheWakeDoesNotFail(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+	departed := w.wakeDoneAt.Load() - int64(time.Millisecond)
+
+	w.failStrandedWake(departed, "awake")
+
+	if w.wakeFailedAt.Load() != 0 {
+		t.Fatal("a status fetched before the wake call returned must not fail that wake")
+	}
+}
+
+// TestWakingStaysLatched: while ZAD is still working on the wake there is nothing wrong.
+// The deadline of OPI and its sweeper decide when a "waking" is over, and the answer after
+// that is "awake" -- which is the case above.
+func TestWakingStaysLatched(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := testWakerInMode(t, srv, "auto", 20*time.Millisecond, 20*time.Millisecond)
+
+	w.handlePage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	waitFor(t, 2*time.Second, "the wake to reach ZAD", func() bool { return srv.wakes.Load() == 1 })
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+	waitFor(t, 2*time.Second, "several status polls after the wake", func() bool { return srv.calls.Load() >= 3 })
+
+	if w.currentState() != "waking" {
+		t.Fatalf("a wake ZAD still reports as waking must stay latched, got %q", w.currentState())
+	}
+	if got := srv.wakes.Load(); got != 1 {
+		t.Fatalf("exactly one wake while ZAD reports waking, got %d", got)
+	}
+}
+
+// TestStrandedWakeFailsOnceAndNoMore: the polls keep coming after the failure, and each one
+// would push the retry pause forward again -- so the retry would never arrive.
+func TestStrandedWakeFailsOnceAndNoMore(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := newWaker(config{apiURL: srv.URL, project: "demo", deployment: "web", mode: "auto"})
+
+	w.wake()
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+	w.failStrandedWake(time.Now().UnixNano(), "awake")
+	first := w.wakeFailedAt.Load()
+
+	w.failStrandedWake(time.Now().UnixNano(), "awake")
+
+	if w.wakeFailedAt.Load() != first {
+		t.Fatal("a second poll must not restamp the failure, or errorRetryAfter never passes")
+	}
+}
+
+// TestStrandedWakeThroughTheRealPoller: the same thing through checkStatus, so the wiring in
+// the poll loop is covered and not only the function.
+func TestStrandedWakeThroughTheRealPoller(t *testing.T) {
+	srv := newStatusServer()
+	defer srv.Close()
+	w := testWakerInMode(t, srv, "auto", 20*time.Millisecond, 20*time.Millisecond)
+
+	w.handlePage(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil))
+	waitFor(t, 2*time.Second, "the wake to reach ZAD", func() bool { return srv.wakes.Load() == 1 })
+	// The sweeper reverted the stuck wake; the app never came back.
+	w.wakeDoneAt.Store(time.Now().Add(-awakeWithoutAppGrace - time.Second).UnixNano())
+	srv.sleepState.Store("awake")
+
+	waitFor(t, 2*time.Second, "the waker to report the failed wake", func() bool {
+		return w.currentState() == "error"
+	})
+	if readyCode(t, w) != http.StatusOK {
+		t.Fatal("the waker still serves the traffic of a deployment whose app is down")
+	}
+}

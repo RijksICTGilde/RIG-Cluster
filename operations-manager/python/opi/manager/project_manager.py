@@ -31,7 +31,7 @@ from opi.connectors.git_repo import (
 )
 from opi.connectors.kubectl import KubectlConnector
 from opi.core.actor import get_actor
-from opi.core.cluster_config import get_database_server, is_reserved_project_name
+from opi.core.cluster_config import get_database_server
 from opi.core.config import settings
 from opi.core.metrics import (
     PHASE_GENERATE,
@@ -89,10 +89,7 @@ from opi.services.project_key_secret import ProjectKeySecretHandler
 from opi.services.project_reconciliation_service import record_reconciliation
 from opi.services.project_schema import ProjectIntegrityError, validate_project_schema
 from opi.services.project_store import MutationResult, get_project_store
-from opi.services.project_utils import (
-    RESERVED_PROJECT_NAME_MESSAGE,
-    resolve_deployment_filter,
-)
+from opi.services.project_utils import resolve_deployment_filter
 from opi.services.project_validation import validate_project_structure
 from opi.services.registry import (
     provisioning_services,
@@ -102,6 +99,7 @@ from opi.services.secrets import (
 )
 from opi.services.services_enums import ManagerKey
 from opi.services.tasks import progress_steps as steps
+from opi.services.tasks.async_task_service import queue_automated_refresh
 from opi.services.tasks.task_errors import TaskInputError
 
 # Environment variables are now generated using service definitions
@@ -112,6 +110,7 @@ from opi.utils.naming import (
     generate_project_manifest_folder_path,
     get_infrastructure_namespace,
 )
+from opi.utils.project_names import invalid_new_project_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -523,19 +522,7 @@ class ProjectManager:
     ) -> None:
         """Queue a refresh_deployment task via the task queue."""
         if task_service:
-            await task_service.create_task(
-                task_type="refresh_deployment",
-                project_name=project_name,
-                deployment_name=deployment_name,
-                cluster=settings.CLUSTER_MANAGER,
-                payload={
-                    "project_name": project_name,
-                    "deployment_name": deployment_name,
-                    "force_clone": False,
-                    # Automated retry after a disable: must not re-enable moving-tag disables.
-                    "automated_remediation": True,
-                },
-            )
+            await queue_automated_refresh(task_service, project_name, deployment_name)
         else:
             logger.warning(
                 "Task service not available, cannot queue refresh for %s/%s",
@@ -546,6 +533,14 @@ class ProjectManager:
     def get_processing_exception(self) -> Exception | None:
         """Get the original exception from the most recent processing failure."""
         return getattr(self, "_processing_exception", None)
+
+    def note_processing_exception(self, exception: Exception) -> None:
+        """Keep the exception an operation broke on, for a caller that reports on its kind.
+
+        For an operation that answers a result instead of raising: the result carries the
+        error as text, and a platform outage is only recognisable as an exception (RC-608).
+        """
+        self._processing_exception = exception
 
     async def get_repositories(self) -> list[dict[str, Any]]:
         """
@@ -1184,10 +1179,10 @@ class ProjectManager:
 
             # A project file that turns up here for the first time is a create, even when
             # it was committed straight to zad-projects.
-            if analysis["previous_yaml"] is None and is_reserved_project_name(str(current_yaml.get("name", ""))):
-                raise ProjectIntegrityError(
-                    RESERVED_PROJECT_NAME_MESSAGE.format(name=current_yaml.get("name", "(onbekend)"))
-                )
+            if analysis["previous_yaml"] is None:
+                refusal = invalid_new_project_name(str(current_yaml.get("name", "")))
+                if refusal is not None:
+                    raise ProjectIntegrityError(refusal)
         except Exception as e:
             self._end_step(validate_step, str(e))
             raise

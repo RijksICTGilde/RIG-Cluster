@@ -158,6 +158,55 @@ class TestInterpretEvents:
         assert result[0].severity == EventSeverity.ACTIONABLE
         assert "naam en tag kloppen" in result[0].suggestion
 
+    def test_translates_replica_failure_with_no_recognizable_cause_in_the_message(self):
+        """When the message carries no pattern the patterns recognize, the generic
+        missing-replica translation applies: there is still something to tell the user."""
+        events = [
+            {
+                "reason": "ReplicaFailure",
+                "message": "admission webhook 'policy.example' denied the request",
+                "object": "deploy-prod-api",
+                "time": "",
+            }
+        ]
+        result = interpret_events(events)
+        assert len(result) == 1
+        assert result[0].title == "Een instantie ontbreekt"
+        assert result[0].severity == EventSeverity.ACTIONABLE
+
+    def test_exceeded_quota_names_the_tenant_quota(self):
+        """RC-587: a missing replica (the synthetic ``ReplicaFailure`` reason, see
+        ``UNPLACEABLE_REPLICA_REASON``) whose message carries a full tenant quota gets a
+        suggestion naming the quota, not the generic missing-replica text."""
+        events = [
+            {
+                "reason": "ReplicaFailure",
+                "message": "FailedCreate: exceeded quota: rig-myproject, requested: requests.memory=512Mi",
+                "object": "deploy-prod-api",
+                "time": "",
+            }
+        ]
+        result = interpret_events(events)
+        assert len(result) == 1
+        assert result[0].title == "Quotum van de tenant is vol"
+        assert "quotum" in result[0].suggestion.lower()
+
+    def test_exceeded_quota_as_a_plain_failedcreate_event_keeps_its_own_translation(self):
+        """A real ReplicaSet Event has reason FailedCreate, not the synthetic
+        ReplicaFailure, and that reason table entry is unrelated to high availability:
+        this locks that the new quota pattern does not reach it."""
+        events = [
+            {
+                "reason": "FailedCreate",
+                "message": "exceeded quota: rig-myproject, requested: requests.memory=512Mi",
+                "object": "replicaset-prod-api-6c444",
+                "time": "",
+            }
+        ]
+        result = interpret_events(events)
+        assert len(result) == 1
+        assert result[0].title == "Container kon niet worden aangemaakt"
+
     def test_translates_crash_loop_backoff(self):
         events = [
             {"reason": "BackOff", "message": "back-off 5m0s restarting failed container", "object": "pod-1", "time": ""}

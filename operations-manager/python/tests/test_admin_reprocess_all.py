@@ -33,6 +33,7 @@ def _request(platformbeheerder_token, verse_otp) -> AsyncMock:
     request = AsyncMock()
     request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
     request.url = SimpleNamespace(path="/api/v2/admin/projects/:reprocess-all")
+    request.scope = {"endpoint": reprocess_all_projects}
     return request
 
 
@@ -110,6 +111,7 @@ async def test_nothing_gets_through_without_a_platform_admin(live_settings, plat
     task_service = _task_service()
     request = AsyncMock()
     request.headers = platformbeheerder_token["headers_gewone_gebruiker"]
+    request.scope = {"endpoint": reprocess_all_projects}
 
     with (
         patch.object(admin_module, "get_task_service", return_value=task_service),

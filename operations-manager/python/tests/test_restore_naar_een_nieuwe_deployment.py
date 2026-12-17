@@ -584,7 +584,10 @@ class TestDeploymentToevoegenMetCloneFromViaDeModalOpslag:
             patch("opi.web.router_detail_edit.apply_modal_edit", new=AsyncMock(return_value=copy.deepcopy(na))),
             patch("opi.manager.project.update.ensure_approval_requests"),
         ):
-            await _process_and_save_modal_edit(_rights_request(email), manager, PROJECT_NAME, flow, None, {}, [], None)
+            # A session without an opened version: this test covers the rights on clone-from,
+            # not the base the save compares against.
+            state = SimpleNamespace(opened_version=None)
+            await _process_and_save_modal_edit(_rights_request(email), manager, PROJECT_NAME, flow, None, {}, [], state)
         return manager
 
     @pytest.mark.asyncio

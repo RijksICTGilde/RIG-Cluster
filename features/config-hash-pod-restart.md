@@ -104,6 +104,33 @@ Currently, the hash includes ALL Secrets and ConfigMaps in the Application's ren
 - If a Deployment only uses `secret-a`, but `secret-b` also exists in the Application, changing `secret-b` will still restart the Deployment
 - This is a conservative approach that ensures no configuration change is missed
 
+### Opting Out
+
+A Secret or ConfigMap that only an auxiliary pod of the platform reads can declare itself
+out of the hash by carrying the label `zad.rig/config-hash: ignore`; the plugin leaves it
+out of the sum. Services never write that label themselves: they declare
+`include_in_config_hash=False` and `config_hash_labels` in `opi/generation/manifests.py`
+translates it, for Secrets and ConfigMaps alike.
+
+Sleep-mode uses it for both of the waker's hashed objects (its ConfigMap and its
+wake-token Secret), and deployment-shutdown for its switched-off page's ConfigMap.
+Those objects exist only while a deployment sleeps or is off, so without the opt-out
+pruning them changed the hash and restarted the application a second time right after it
+had come back up.
+
+The label alone was not enough. The plugin writes a `---` before each folder it builds, and
+yq keeps that explicit document marker on the first document of the stream. Filter that
+first document out, as the label does, and the marker disappears from the hashed text: the
+sum changed even though no counted object did. The hash is therefore computed with `yq -N`,
+which prints no document separators, so only the documents themselves count. Measured on
+the sandbox: with the waker in the render the app's hash went `537c71c49c98fd4a` ->
+`f67ea4fc7378e88f` and back once the waker was pruned, which is two rollouts per wake.
+
+`-N` changes the sum for every Application, not just the ones that opt out: each workload
+gets a new `checksum/config` the first time it is rendered after the plugin is rolled out,
+and rolls out once more. That is a one-off, and it happens per deployment at the moment it
+is rendered anyway, so no mass refresh is needed.
+
 ### Ideal Future State
 
 A more precise implementation would:

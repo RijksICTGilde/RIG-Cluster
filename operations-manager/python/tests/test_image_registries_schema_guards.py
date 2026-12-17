@@ -568,6 +568,7 @@ class TestHetSecretNameKanNietUitZijnRegelBreken:
                 },
                 "storage_class": "standard",
                 "imagePullSecretsMap": {image: SECRET_NAME_INJECTIE},
+                "max_wal_size": "256MB",
             },
         )
         documenten = [doc for doc in yaml.safe_load_all(uitvoer) if doc]

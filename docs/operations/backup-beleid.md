@@ -22,6 +22,7 @@ ZAD kent geen classificatie per project. Er is geen veld in het projectbestand w
 | PostgreSQL-databases | Ja |
 | MinIO-buckets die bij een deployment horen | Ja |
 | De platformdatabase zelf (Keycloak, de Operations Manager, de mailrelay) | Ja, nachtelijk en los van de Operations Manager |
+| Projectdatabases op dezelfde server als de platformdatabase (`rig-db`) | Alleen met een schema (paragraaf 3); ze zitten niet in de nachtelijke platformback-up |
 | Projectdefinities en gegenereerde manifesten | Niet via back-up, deze staan in Git bij GitHub, buiten het cluster |
 | De MinIO-installatie zelf (accounts, policies) | Nee, deze wordt opnieuw aangemaakt vanuit het projectbestand |
 | De back-upbestemming zelf | Nee, dit is het eindpunt van de keten |

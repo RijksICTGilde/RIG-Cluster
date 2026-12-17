@@ -13,11 +13,13 @@ TEST_IMAGES = {
     "oauth2-proxy": "quay.io/oauth2-proxy/oauth2-proxy:v0.0.0-test",
     "web-application-firewall": f"ghcr.io/minbzk/base-images/web-application-firewall:0.0.0-test@sha256:{'0' * 64}",
     "openbao": "openbao/openbao:0.0.0-test",
-    "zad-waker": "ghcr.io/minbzk/base-images/zad-waker:latest",
+    "zad-waker": f"ghcr.io/minbzk/base-images/zad-waker@sha256:{'2' * 64}",
     "kopia": "ghcr.io/minbzk/base-images/kopia:latest",
     "rig-backup": f"ghcr.io/minbzk/base-images/rig-backup@sha256:{'1' * 64}",
     "pgweb": "sosedoff/pgweb:0.0.0-test",
     "dbgate": "dbgate/dbgate:0.0.0-test",
+    "postgres-17": "ghcr.io/cloudnative-pg/postgresql:17.0",
+    "postgres-18": "ghcr.io/cloudnative-pg/postgresql:18.0",
 }
 
 #: Which setting takes its default from which images.yaml entry (see opi/core/config.py).

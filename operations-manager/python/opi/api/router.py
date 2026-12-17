@@ -5,7 +5,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from prometheus_client.core import GaugeMetricFamily, Metric
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from opi.api.params import ProjectNamePath
 from opi.api.validation import (
@@ -14,7 +14,6 @@ from opi.api.validation import (
     validate_api_payload,
 )
 from opi.core.authz.actions import Action, action
-from opi.core.cluster_config import is_reserved_project_name
 from opi.core.config import settings
 from opi.core.metrics import register_metric_source
 from opi.http.auth.endpoint_util import (
@@ -23,15 +22,13 @@ from opi.http.auth.endpoint_util import (
     validate_api_token,
 )
 from opi.http.auth.step_up_conditions import deployment_environment_change
+from opi.http.component_values_edit import check_values_storable
 from opi.http.rate_limiter import IPRateLimiter
 from opi.http.task_helpers import (
     task_actor,
 )
 from opi.manager.clone import CLONE_SOURCE_INCOMPLETE
-from opi.manager.project.deployment_upsert import (
-    INVALID_PROJECT_NAME,
-    invalid_deployment_name,
-)
+from opi.manager.project.deployment_upsert import invalid_deployment_name
 from opi.manager.project_manager import ProjectManager
 from opi.services.catalog.base import CHOICES_PROVIDER_KEY
 from opi.services.catalog.image_registries.config_model import (
@@ -46,14 +43,17 @@ from opi.services.catalog.publish_on_web.subdomain import (
     SubdomainValidationError,
 )
 from opi.services.clone_validation import validate_clone_readiness
+from opi.services.component_values import ComponentValuesError, validate_values
 from opi.services.persistence.subdomain_registry import create_subdomain_connector
 from opi.services.project_environment import Omgeving
 from opi.services.project_store import get_project_store
-from opi.services.project_utils import RESERVED_PROJECT_NAME_MESSAGE, generate_self_service_project_yaml
+from opi.services.project_utils import generate_self_service_project_yaml
 from opi.services.project_validation import validate_component_references
+from opi.services.services_enums import ServiceType
 from opi.utils.age import encrypt_age_content
 from opi.utils.egress_guard import has_direct_clone_source
-from opi.utils.project_names import validate_project_name
+from opi.utils.patterns import PROJECT_NAME_MAX_LENGTH
+from opi.utils.project_names import INVALID_PROJECT_NAME, invalid_new_project_name, validate_project_name
 from opi.utils.yaml_util import load_yaml_from_string
 
 logger = logging.getLogger(__name__)
@@ -105,6 +105,29 @@ class ProjectDeployment(BaseModel):
 class ComponentReference(BaseModel):
     reference: str = Field(..., max_length=63, description="Component reference name", examples=["frontend"])
     image: str = Field(..., max_length=512, description="Image URL for this component", examples=["nginx:1.21"])
+    env_vars: dict[str, str] | None = Field(
+        None,
+        description=(
+            "Environment variables to set on this component inside this deployment, keyed by name. "
+            "The names given are set or replaced and the rest are left as they are, so a pipeline "
+            "that sends one variable does not drop the others. The values are stored AGE-encrypted "
+            "and cannot be read back; removing a name goes through DELETE on "
+            "/api/v2/projects/{project_name}/services/user-env-vars/values/deployment/{deployment_name}/component/{component_name}. "
+            "An empty map sets nothing. Writing these asks for `service.write-values` on top of the "
+            "right to write the deployment, and on a production deployment for a fresh second factor."
+        ),
+        examples=[{"DATABASE_TIMEOUT": "30", "FEATURE_X": "on"}],
+    )
+
+    @field_validator("env_vars")
+    @classmethod
+    def _valid_env_vars(cls, values: dict[str, str] | None) -> dict[str, str] | None:
+        if values:
+            try:
+                validate_values(values)
+            except ComponentValuesError as error:
+                raise ValueError(str(error)) from error
+        return values
 
 
 # The two domain fields recur in three request models, and the choices behind them live on
@@ -187,7 +210,11 @@ class UpsertDeploymentRequest(BaseModel):
                 "deploymentName": "production",
                 "components": [
                     {"reference": "frontend", "image": "ghcr.io/minbzk/amt:pr-597"},
-                    {"reference": "backend", "image": "ghcr.io/minbzk/amt-api:v1.2.0"},
+                    {
+                        "reference": "backend",
+                        "image": "ghcr.io/minbzk/amt-api:v1.2.0",
+                        "env_vars": {"DATABASE_TIMEOUT": "30"},
+                    },
                 ],
                 "cloneFrom": "staging",
                 "forceClone": False,
@@ -224,6 +251,16 @@ async def validate_upsert_deployment_request(
             {"newImageUrl": comp.image},
             UPDATE_IMAGE_VALIDATORS,
         )
+
+    # The values travel to storage as KEY=value lines, so a value that would not come back
+    # byte for byte is refused here, before anything is written. The message names the key
+    # only, never the value.
+    for comp in deployment_data.components:
+        if comp.env_vars:
+            try:
+                check_values_storable(ServiceType.USER_ENV_VARS.value, comp.env_vars)
+            except ComponentValuesError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
 
     # A reference to a component the catalogue does not hold is the caller's mistake and not
     # a failure, so it answers 400 here instead of a task that fails afterwards. The same
@@ -675,7 +712,7 @@ class AddServiceRequest(BaseModel):
 
 
 class SelfServiceProjectRequest(BaseModel):
-    project_name: str = Field(..., max_length=63)  # Generated technical name (short, compliant)
+    project_name: str = Field(..., max_length=PROJECT_NAME_MAX_LENGTH)  # Generated technical name
     display_name: str = Field(..., max_length=128)  # User-friendly name from form (maps to name="display-name")
     project_description: str | None = Field(None, max_length=1024)  # Maps to name="project-description"
     cluster: str = Field(..., max_length=63)  # Maps to name="cluster"
@@ -952,16 +989,9 @@ async def create_self_service_project(
     try:
         logger.info(f"Creating self-service project: {project_data.project_name}")
 
-        if not validate_project_name(project_data.project_name):
-            raise HTTPException(
-                status_code=400,
-                detail="Project name must start with lowercase letter, then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters",
-            )
-        if is_reserved_project_name(project_data.project_name):
-            raise HTTPException(
-                status_code=400,
-                detail=RESERVED_PROJECT_NAME_MESSAGE.format(name=project_data.project_name),
-            )
+        refusal = invalid_new_project_name(project_data.project_name)
+        if refusal is not None:
+            raise HTTPException(status_code=400, detail=refusal)
 
         if project_data.domain_format:
             await validate_api_payload(

@@ -1,0 +1,10 @@
+{#
+  The bell with the count. It is reloaded on page load and every minute
+  (js/meldingen-teller.js), so a new notification shows within a minute. The count is also
+  in the button's accessible label; the badge itself is decorative.
+#}
+<span class="meldingen-bel">
+    <nldd-icon-button icon="bell" href="/meldingen"
+                      accessible-label="{% if unread %}Meldingen, {{ unread }} ongelezen{% else %}Meldingen, geen ongelezen{% endif %}"></nldd-icon-button>
+    {% if unread and unread > 0 %}<nldd-badge number="{{ unread }}" max="99" decorative></nldd-badge>{% endif %}
+</span>

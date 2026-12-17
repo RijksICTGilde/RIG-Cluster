@@ -178,11 +178,17 @@ from opi.services.catalog.publish_on_web.subdomain import (
     validate_subdomain_for_domain,
 )
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
-from opi.services.component_values import VALUES_LAYERS, ComponentValuesError, ValuesOperation
+from opi.services.component_values import (
+    VALUES_LAYERS,
+    ComponentValuesError,
+    ValueNameExistsError,
+    ValueNameUnknownError,
+    ValuesOperation,
+    validate_values,
+)
 from opi.services.component_values import decode as decode_values
 from opi.services.component_values import locate as locate_values_node
 from opi.services.component_values import validate_key as validate_values_key
-from opi.services.component_values import validate_value as validate_values_value
 from opi.services.config_lists import PatchableList, patchable_lists
 from opi.services.config_singular import overflowing_list, singular_config_model, to_singular, to_stored
 from opi.services.credential_rotation import rotatable_services_for_deployment, services_with_pending_clone
@@ -1182,7 +1188,9 @@ async def upsert_deployment_v2(
 
     An absent deployment is created, with its cluster, namespace and repository filled in
     from the project when there is only one of each. An existing one has the images of the
-    components you name written, plus the settings in the body.
+    components you name written, plus the settings in the body. A component may carry
+    `env_vars` as well: those names are set on it inside this deployment, stored encrypted,
+    so a new image and the configuration it needs travel in one call and one rollout.
 
     The write happens in this request, so a refusal is a 4xx right away. What is left is the
     rollout: 202 with its `task_id`, to poll at /api/tasks/{task_id}.
@@ -1620,7 +1628,14 @@ class ImageWrittenResponse(RolloutTail):
     tags=["deployments"],
     status_code=202,
     responses={
-        202: {"model": ImageWrittenResponse, "description": "Written; the rollout is queued"},
+        202: {
+            "model": ImageWrittenResponse,
+            "description": (
+                "Written; the rollout is queued. Its task result carries "
+                "'processing.component_failures': a row per component that did not come up "
+                "healthily, an image that does not pull above all."
+            ),
+        },
         404: {"description": "No such deployment, or no such component in it"},
     },
 )
@@ -4453,9 +4468,7 @@ class ServiceValuesPayload(BaseModel):
     def _valid(cls, values: dict[str, str]) -> dict[str, str]:
         if not values:
             raise ValueError("Geef minstens een naam/waarde-paar op.")
-        for key, value in values.items():
-            validate_values_key(key)
-            validate_values_value(key, value)
+        validate_values(values)
         return values
 
 
@@ -4579,6 +4592,12 @@ async def _write_component_values(
     outcome = ValuesWriteOutcome()
     try:
         result = await edit_project_file(request, project_name, values_entrance(change, outcome=outcome), {})
+    except ValueNameExistsError as error:
+        # A name that is already there is a conflict with the current set, not a malformed
+        # request, so the caller can see from the code that PATCH is the way in.
+        raise HTTPException(status_code=409, detail={"detail": str(error), "existing": error.names}) from error
+    except ValueNameUnknownError as error:
+        raise HTTPException(status_code=404, detail={"detail": str(error), "unknown": error.names}) from error
     except ComponentValuesError as error:
         # Never the exception of a failed write itself: that one can carry a decrypted value.
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -4769,9 +4788,14 @@ _VALUES_PLACE = {
 
 #: What each operation promises about a name that is or is not already there.
 _VALUES_RULE = {
-    ValuesOperation.ADD: "A name that is already there fails the whole request; use PATCH to change one.",
-    ValuesOperation.PATCH: "A name that is not there fails the whole request; use POST to add one.",
-    ValuesOperation.DELETE: "A name that is not there fails the whole request.",
+    ValuesOperation.ADD: (
+        "A name that is already there fails the whole request with a 409, naming it in "
+        "`existing`; use PATCH to change one."
+    ),
+    ValuesOperation.PATCH: (
+        "A name that is not there fails the whole request with a 404, naming it in `unknown`; use POST to add one."
+    ),
+    ValuesOperation.DELETE: ("A name that is not there fails the whole request with a 404, naming it in `unknown`."),
     ValuesOperation.CLEAR: "Removes every value at this layer. Nothing stored is still a success.",
 }
 
@@ -4811,6 +4835,33 @@ def _values_description(service_name: str, layer: ConfigLayer, operation: Values
 #: OpenAPI responses shared by every values route.
 _VALUES_RESPONSES: dict[int | str, dict[str, Any]] = {
     202: {"model": ServiceValuesWrittenResponse, "description": "Written; the rollout is queued"},
+}
+
+_VALUES_EXISTS_RESPONSE: dict[int | str, dict[str, Any]] = {
+    409: {
+        "description": "A name is already there; `detail.existing` names them",
+        "content": {
+            "application/json": {"example": {"detail": {"detail": "Bestaat al: TOKEN.", "existing": ["TOKEN"]}}}
+        },
+    }
+}
+_VALUES_UNKNOWN_RESPONSE: dict[int | str, dict[str, Any]] = {
+    404: {
+        "description": "A name is not there; `detail.unknown` names them",
+        "content": {
+            "application/json": {
+                "example": {"detail": {"detail": "Onbekende naam/namen: TOKEN.", "unknown": ["TOKEN"]}}
+            }
+        },
+    }
+}
+
+#: What a refusal on a name looks like, per operation: only ADD can meet one that is
+#: already there, and only PATCH and DELETE one that is not.
+_VALUES_NAME_RESPONSES: dict[ValuesOperation, dict[int | str, dict[str, Any]]] = {
+    ValuesOperation.ADD: _VALUES_EXISTS_RESPONSE,
+    ValuesOperation.PATCH: _VALUES_UNKNOWN_RESPONSE,
+    ValuesOperation.DELETE: _VALUES_UNKNOWN_RESPONSE,
 }
 
 
@@ -4857,7 +4908,7 @@ def _register_service_values_routes(router: APIRouter) -> None:
                     methods=[method],
                     tags=[service_name],
                     status_code=202,
-                    responses=_VALUES_RESPONSES,
+                    responses=_VALUES_RESPONSES | _VALUES_NAME_RESPONSES.get(operation, {}),
                     summary=summary,
                     description=_values_description(service_name, layer, operation),
                 )

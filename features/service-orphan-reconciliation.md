@@ -78,6 +78,16 @@ classificeert tegen de live projectbestanden:
 | `in_use_anomaly` | lijkt wees maar heeft actieve connecties | nee — onderzoeken |
 | `unknown` | matcht geen naamgevingsconventie | nee |
 
+Naast de resources per service weegt de sweep de **ArgoCD-Applications in de map van een
+bestaand project** (sectie `argocd_applications`). De map zelf is `expected` zolang het
+project bestaat, dus wat erin stond werd niet gewogen: de projectapplicatie
+`{project}-project` van een project zonder deployment op dit cluster bleef achter, wees naar
+een verdwenen namespace en stond voorgoed op Unknown (#600). Verwacht zijn een Application
+per live deployment op dit cluster, plus de projectapplicatie als het project hier minstens
+één deployment heeft; de rest is `orphan_candidate`. De map `{project}-infrastructure`,
+`_bootstrap` en de mappen van onbekende projecten blijven bij `gitops_folders`: daar is de
+hele map het onderwerp.
+
 Voor een **realm** geldt de naamregel strikt: alleen een realm die precies
 `{project}-{cluster}` heet, met ervoor een naam die een project ook echt kan
 dragen (`validate_project_name`), kan `orphan_candidate` worden. Een met de hand
@@ -93,8 +103,17 @@ en het platformrealm altijd, ook als er een mark op staat. Is de realm zelf al w
 draaien de andere twee stappen alsnog: een realm die eerder halverwege verdween liet zijn
 admin en platform-client achter, en geen rapport toont die twee.
 
+De sectie `postgresql_roles` noemt de read-only rollen (`<gebruikersnaam>_ro`) per server.
+Zo'n rol wordt alleen `orphan_candidate` als niets hem claimt: zijn eigenaar bestaat niet
+meer, hij staat zelf niet in de expected set (een deployment `x-ro` heeft de gewone
+gebruiker `<project>_x_ro`), hij bezit geen database en hij heeft geen open verbinding. Een
+rol met een verbinding, of een rol waarvan die telling niet lukte, is `in_use_anomaly` en
+dus niet bevestigbaar. Het entry draagt `readonly_of`, de naam van zijn eigenaar.
+
 Het rapport bevat ook `stale_marks`: marks waarvan de resource al weg is of
-juist weer in de verwachte set zit.
+juist weer in de verwachte set zit. Een database- of rolmark heet alleen weg als elke
+gedeelde PostgreSQL zijn inventaris gaf en niemand de naam heeft. Antwoordde een server
+niet, dan blijft die mark buiten `stale_marks` en staat de reden in `errors`.
 
 ### Bevestigen (start grace-periode)
 
@@ -104,11 +123,27 @@ curl -X POST "https://<opi>/api/v2/admin/orphans/confirm" \
   -H "Content-Type: application/json" \
   -d '{"items": [{"type": "postgresql_database", "name": "regel_k4c_pr104"},
                  {"type": "keycloak_client", "name": "regel-k4c-pr250-public", "realm": "regel-k4c-odcn-production"},
+                 {"type": "postgresql_user", "name": "regel_k4c_pr104_ro"},
                  {"type": "keycloak_realm", "name": "bouwm-75c-odcn-production"}]}'
 ```
 
 Bevestigbare types: `postgresql_database`, `postgresql_user`, `minio_bucket`,
-`keycloak_client` (met `realm`) en `keycloak_realm`.
+`keycloak_client` (met `realm`), `keycloak_realm` en `argocd_application`.
+
+Een bevestigde Application wordt gemarkeerd met het project en het pad uit het rapport:
+
+```bash
+curl -X POST "https://<opi>/api/v2/admin/orphans/confirm" \
+  -H "Authorization: Bearer $ZAD_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"items": [{"type": "argocd_application", "name": "kalis-orb-project"}]}'
+```
+
+De purge haalt daarna alleen het git-bestand weg uit `zad-argo-user-applications`, plus de
+AppProject als geen Application in die map hem nog noemt, en bouwt de kustomization opnieuw.
+De Application zelf verwijdert ArgoCD, na een hard refresh van `user-applications`: precies
+zoals het deployment-pad het doet. Gegenereerde bestanden zijn machine-eigendom, dus dit
+gaat met dezelfde naamfuncties als de schrijver en nooit met een handmatige edit.
 
 Naast het token van de platformbeheerder vraagt de route een verse step-up
 (`features/platformbeheer-via-de-api.md`). Dat geldt ook voor het rapport.
@@ -122,6 +157,14 @@ De nachtelijke reconciliation (03:00) doet dat ook vanzelf: op sandbox, staging 
 productie staat `RECONCILIATION_DRY_RUN=false` in de configmap van de operations-manager.
 Zonder die regel is de standaard dry-run, en logt de nachtelijke run alleen wat hij zou
 verwijderen.
+
+Een bevestigde read-only rol krijgt `readonly_of` uit het rapport in zijn metadata. De purge
+zet hem daarmee achter zijn eigenaar en weigert hem bij actieve verbindingen
+(`features/yaml-diff-driven-deletion.md`).
+
+Kloonrestanten van een gemarkeerde gebruiker hoeven hier niet meer langs: de nachtrun
+markeert ze zelf en ruimt ze in de volgende ronde op
+(`features/yaml-diff-driven-deletion.md`).
 
 ### Veiligheidslagen (lessen van waggl-9et)
 

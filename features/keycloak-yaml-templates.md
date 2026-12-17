@@ -57,6 +57,12 @@ realms:
     loginTheme: "nl-design-system"
 ```
 
+`displayName` only reaches a realm that does not exist yet: `create_realm` skips an existing
+realm and `displayName` is not one of the fields a blueprint reconciles. The platform realm
+is the exception: `KeycloakSetup.ensure_platform_realm_display_name` sets it from
+`KEYCLOAK_DEFAULT_REALM_DISPLAY_NAME` on every start, so a name changed in the admin console
+goes back. A project realm keeps the name it has.
+
 ### Platform Clients
 
 Create federation clients in the platform realm (for IdP federation):

@@ -51,6 +51,19 @@ SCRIPTS_WITH_CLUSTER_ACCESS = {
     "scripts/renew-sandbox-cert.sh": None,
 }
 
+#: Module entry points (python -m) with cluster access, and the flag that hands them their cluster.
+MODULES_WITH_CLUSTER_ACCESS: dict[str, str | None] = {
+    "tests.e2e.helpers.sweep": "--kube-context",
+    # Task netpol:meet writes kind get kubeconfig to a mktemp file and sets KUBECONFIG.
+    "tests.netpol.measure": None,
+}
+
+#: kubectl called from python or shell, as the source of a script or a module shows it.
+_KUBECTL_CALL = r'(?:\[|,\s*)"kubectl"|(?<![\w.$/{-])kubectl\s+[a-z-]'
+
+#: How a python module reaches the cluster: kubectl itself, or the e2e cluster helper.
+_CLUSTER_ACCESS = re.compile(rf"{_KUBECTL_CALL}|helpers import cluster|helpers\.cluster")
+
 #: Verbs with which kubectl changes something in the cluster.
 WRITE_VERBS = (
     "apply",
@@ -251,10 +264,44 @@ def test_a_script_without_a_context_flag_gets_a_context_check() -> None:
     assert "exit 1" in shell, "a mismatch does not stop the task"
 
 
+def _module_calls() -> list[tuple[str, str]]:
+    """``(module, line)`` for every ``python -m <module>`` the Taskfile starts."""
+    pattern = re.compile(r"python -m ([\w.]+)")
+    return [(found.group(1), line) for line in _call_lines() for found in pattern.finditer(line)]
+
+
+def test_modules_with_cluster_access_are_handed_their_cluster() -> None:
+    """A module started with ``python -m`` gets its cluster from the task that starts it.
+
+    The scripts check above reads filenames under scripts/, so a module entry point slips past
+    it: tests.e2e.helpers.sweep deletes namespaces and Applications.
+    """
+    for module, flag in MODULES_WITH_CLUSTER_ACCESS.items():
+        calls = [line for found, line in _module_calls() if found == module]
+        assert calls, f"{module} is no longer started by a task; take it out of the list"
+        if flag is None:
+            continue
+        for call in calls:
+            assert flag in call, f"{module} gets no {flag}: {call.strip()}"
+
+
+def test_the_list_of_modules_with_cluster_access_is_complete() -> None:
+    """A new module reaching the cluster shows up instead of silently using the current context."""
+    python_root = REPO_ROOT / "operations-manager" / "python"
+    for module, line in _module_calls():
+        source = python_root / (module.replace(".", "/") + ".py")
+        if not source.is_file() or not _CLUSTER_ACCESS.search(source.read_text()):
+            continue
+        assert module in MODULES_WITH_CLUSTER_ACCESS, (
+            f"{module} reaches the cluster and is started by {line.strip()};"
+            " add it to MODULES_WITH_CLUSTER_ACCESS with how it gets its cluster"
+        )
+
+
 def test_the_list_of_scripts_with_cluster_access_is_complete() -> None:
     """A new script calling kubectl shows up instead of silently using the current context."""
     text = TASKFILE.read_text()
-    call = re.compile(r"(?:\[|,\s*)\"kubectl\"|(?<![\w.$/{-])kubectl\s+[a-z-]")
+    call = re.compile(_KUBECTL_CALL)
     scripts = [*sorted(REPO_ROOT.glob("scripts/**/*.py")), *sorted(REPO_ROOT.glob("scripts/**/*.sh"))]
     for path in scripts:
         relative = str(path.relative_to(REPO_ROOT))

@@ -35,6 +35,7 @@ NAMESPACE_VELDEN = (
     "backup_namespace",
     "mail_relay_namespace",
     "database_operator_namespace",
+    "billing_system_namespace",
 )
 
 

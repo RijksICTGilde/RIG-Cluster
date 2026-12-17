@@ -62,6 +62,25 @@ class ComponentValuesError(ValueError):
     """
 
 
+class ValueNameExistsError(ComponentValuesError):
+    """ADD was asked for a name the layer already carries.
+
+    ``names`` are those names, so a caller can act on them without parsing the message.
+    """
+
+    def __init__(self, message: str, names: list[str]) -> None:
+        super().__init__(message)
+        self.names = names
+
+
+class ValueNameUnknownError(ComponentValuesError):
+    """PATCH or DELETE was asked for a name the layer does not carry."""
+
+    def __init__(self, message: str, names: list[str]) -> None:
+        super().__init__(message)
+        self.names = names
+
+
 class ValuesOperation(StrEnum):
     """What a request does to the set of values at one layer."""
 
@@ -70,6 +89,9 @@ class ValuesOperation(StrEnum):
     DELETE = "delete"
     CLEAR = "clear"
     REPLACE = "replace"
+    #: Set or replace the names given, leaving the rest. No route of its own: this is what
+    #: the deployment upsert carries along with an image (RC-624).
+    SET = "set"
 
 
 def validate_key(key: str) -> None:
@@ -96,6 +118,13 @@ def validate_value(key: str, value: str) -> None:
         raise ComponentValuesError(
             f"De waarde van '{key}' bevat een null-byte; dat kan niet in een omgevingsvariabele."
         )
+
+
+def validate_values(values: dict[str, str]) -> None:
+    """Raise unless every name and value in *values* can travel as a ``KEY=value`` line."""
+    for key, value in values.items():
+        validate_key(key)
+        validate_value(key, value)
 
 
 def _block_roundtrip(value: str) -> str | None:
@@ -278,33 +307,39 @@ def apply_operation(
     one that was meant, or overwrites a value nobody wanted touched -- and since the
     stored form is encrypted, nobody would see it in the diff either. Replacing refuses
     no name: it carries the whole set, from an editor that showed the author every name
-    in it.
+    in it. Setting refuses no name either, and keeps the names it does not carry: a
+    pipeline that sends one variable alongside a new image may not drop the others.
     """
     updated = dict(current)
     if operation is ValuesOperation.CLEAR:
         return {}
     if operation is ValuesOperation.REPLACE:
         return dict(values or {})
+    if operation is ValuesOperation.SET:
+        updated.update(values or {})
+        return updated
     if operation is ValuesOperation.DELETE:
-        missing = [key for key in (keys or []) if key not in updated]
+        missing = sorted(key for key in (keys or []) if key not in updated)
         if missing:
-            raise ComponentValuesError(f"Onbekende naam/namen: {', '.join(sorted(missing))}.")
+            raise ValueNameUnknownError(f"Onbekende naam/namen: {', '.join(missing)}.", missing)
         for key in keys or []:
             del updated[key]
         return updated
 
     incoming = values or {}
     if operation is ValuesOperation.ADD:
-        existing = [key for key in incoming if key in updated]
+        existing = sorted(key for key in incoming if key in updated)
         if existing:
-            raise ComponentValuesError(
-                f"Bestaat al: {', '.join(sorted(existing))}. Gebruik PATCH om een bestaande waarde te wijzigen."
+            raise ValueNameExistsError(
+                f"Bestaat al: {', '.join(existing)}. Gebruik PATCH om een bestaande waarde te wijzigen.",
+                existing,
             )
     else:
-        missing = [key for key in incoming if key not in updated]
+        missing = sorted(key for key in incoming if key not in updated)
         if missing:
-            raise ComponentValuesError(
-                f"Onbekende naam/namen: {', '.join(sorted(missing))}. Gebruik POST om een nieuwe waarde toe te voegen."
+            raise ValueNameUnknownError(
+                f"Onbekende naam/namen: {', '.join(missing)}. Gebruik POST om een nieuwe waarde toe te voegen.",
+                missing,
             )
     updated.update(incoming)
     return updated

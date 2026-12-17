@@ -22,6 +22,7 @@ HANDELING = ACTIE.phrase
 
 def _request(path: str, *, htmx: bool = False, email: str = "eigenaar@example.org") -> SimpleNamespace:
     return SimpleNamespace(
+        scope={},
         url=SimpleNamespace(path=path),
         method="POST",
         headers={"HX-Request": "true"} if htmx else {},

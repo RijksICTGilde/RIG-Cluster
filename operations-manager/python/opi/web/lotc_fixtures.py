@@ -148,7 +148,8 @@ def build_details_context(name: str) -> dict[str, Any] | None:
         "current_cluster": "odcn-production",
         "cluster_base_domains": {},
         "csrf_token": "voorbeeld-token",
-        "pending_rollout": {"count": 0, "since": None, "task_types": [], "rollout_in_progress": False},
+        "pending_rollout": {"count": 0, "failed": 0, "since": None, "task_types": [], "rollout_in_progress": False},
+        "deletion": {"project": None, "deployments": {}},
         "service_config_sections": SERVICE_CONFIG_MODAL_FLOWS,
         "deployment_service_actions": {},
         "deployment_service_sections": {},
@@ -385,7 +386,7 @@ def page_data(slug: str) -> dict[str, Any]:
             "flow_title": flow.title,
             "flow_id": "create-project",
             "project_name": None,
-            "steps": state.get_steps(get_section_metadata(sections)),
+            "steps": state.get_steps(get_section_metadata(sections), sections[0].section_id),
             "section": sections[0],
             "step_html": _render_step_html(request, sections[0], yaml_data={}),
             "preset_html": "",
@@ -441,7 +442,7 @@ def page_data(slug: str) -> dict[str, Any]:
         # belongs on the page as well: the same state a real instance without a billing
         # datasource passes.
         months = [
-            {"month": number, "name": name, "year": 2026, "gib": gib, "cost": round(gib * 27.0, 2)}
+            {"month": number, "name": name, "year": 2026, "gib": gib, "total_gib": gib, "cost": round(gib * 27.0, 2)}
             for number, (name, gib) in enumerate([("January", 12.5), ("February", 13.0), ("March", 14.25)], start=1)
         ]
         return {

@@ -47,6 +47,7 @@ pytestmark = [
     pytest.mark.serial,
     pytest.mark.timeout(1200),
     pytest.mark.skipif(cli_pad() is None, reason=GEEN_CLI),
+    pytest.mark.own_project(reason="the CLI walkthrough adds and removes a component, serially"),
 ]
 
 _API_VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")

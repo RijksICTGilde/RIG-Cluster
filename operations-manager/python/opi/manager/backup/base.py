@@ -16,6 +16,8 @@ from opi.connectors.kopia import KopiaRepositoryConfig, create_kopia_connector
 from opi.connectors.kubectl import KubectlConnectionError, KubectlConnector, KubectlExecutionError
 from opi.connectors.minio_mc import MinioConnector, create_minio_connector
 from opi.core.backup_constants import (
+    BACKUP_DUMP_FAILED_ERROR,
+    BACKUP_DUMP_FAILED_EXIT_CODE,
     BACKUP_REPOSITORY_UNUSABLE_ERROR,
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
@@ -860,9 +862,13 @@ class BaseBackupManager:
         return await self._pod_exit_code(namespace, pod_name) == RESTORE_TARGET_UNUSABLE_EXIT_CODE
 
     async def _backup_pod_failure_error(self, namespace: str, pod_name: str, logs: str) -> str:
-        """Why a backup pod failed: its repository gate, or the tail of its logs."""
-        if await self._pod_exit_code(namespace, pod_name) == BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE:
+        """Why a backup pod failed: one of its gates, or the tail of its logs."""
+        exit_code = await self._pod_exit_code(namespace, pod_name)
+        if exit_code == BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE:
             return BACKUP_REPOSITORY_UNUSABLE_ERROR
+        if exit_code == BACKUP_DUMP_FAILED_EXIT_CODE:
+            log_tail = logs[-500:] if logs else "Geen logs beschikbaar."
+            return f"{BACKUP_DUMP_FAILED_ERROR} {log_tail}"
         return f"Backup pod failed. Logs: {logs[-500:] if logs else 'no logs'}"
 
     async def _get_pod_logs(self, namespace: str, pod_name: str) -> str:

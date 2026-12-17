@@ -151,6 +151,8 @@ async def test_de_route_zet_met_het_beheerderstoken_een_taak_in_de_wachtrij(plat
     request = AsyncMock()
     request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
     request.url = SimpleNamespace(path="/api/v2/projects/demo/:rotate-project-key")
+    request.method = "POST"
+    request.scope = {"endpoint": v2_router_module.rotate_project_key_v2}
 
     with patch.object(v2_router_module, "create_async_task", AsyncMock(return_value={"task_id": "taak-1"})) as create:
         response = await v2_router_module.rotate_project_key_v2(request=request, project_name="demo")
@@ -168,6 +170,8 @@ async def test_de_route_weigert_een_ongeldige_projectnaam_ook_met_het_beheerders
     request = AsyncMock()
     request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
     request.url = SimpleNamespace(path="/api/v2/projects/demo/:rotate-project-key")
+    request.method = "POST"
+    request.scope = {"endpoint": v2_router_module.rotate_project_key_v2}
 
     with (
         patch.object(v2_router_module, "create_async_task", AsyncMock()) as create,

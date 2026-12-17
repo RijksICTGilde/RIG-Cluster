@@ -340,18 +340,25 @@ class ArgoConnector:
 
         return status, response_text
 
-    async def sync_application(self, app_name: str | None = None) -> bool:
+    async def sync_application(self, app_name: str | None = None, *, prune: bool = False) -> bool:
         """Trigger synchronization of an ArgoCD application.
 
-        ``app_name`` defaults to ``default_app_name``.
+        ``app_name`` defaults to ``default_app_name``. ``prune`` makes the sync what
+        auto-sync would have done: remove what git no longer holds. The body names no
+        revision, because ArgoCD refuses a sync to an explicit revision as long as
+        auto-sync is on ("Cannot sync to <sha>: auto-sync currently set to <branch>"), and
+        the Application's own target revision is the one auto-sync would have used.
         """
         app_name = app_name or self.default_app_name
-        logger.info(f"Triggering sync for application: {app_name}")
+        logger.info(f"Triggering sync for application: {app_name} (prune={prune})")
 
         sync_url = f"{self._actual_base_url}/api/v1/applications/{app_name}/sync"
+        body: dict[str, Any] = {}
+        if prune:
+            body["prune"] = True
 
         try:
-            status_code, response_text = await self._make_authenticated_request("POST", sync_url)
+            status_code, response_text = await self._make_authenticated_request("POST", sync_url, body or None)
 
             if status_code in [200, 201]:
                 logger.info(f"Successfully triggered sync for application: {app_name}")

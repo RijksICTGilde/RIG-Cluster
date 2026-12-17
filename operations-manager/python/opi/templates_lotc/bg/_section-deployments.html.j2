@@ -29,6 +29,7 @@
 #}
 {% from "bg/_patterns.html.j2" import panel, approval_alerts %}
 
+{% set deletion = deletion | default({'project': none, 'deployments': {}}) %}
 {% macro deployment_panel(deployment, project, approval_notices={}) %}
 {% call panel("Deployment: " ~ deployment.name, "arrow-up-arrow-down") %}
     {# ---- De stand van deze deployment ------------------------------------------
@@ -97,7 +98,7 @@
                    dat je aanklikte; de andere componenten van de deployment staan niet in het
                    formulier en blijven bij het opslaan onaangeroerd. Alleen klikbaar voor wie
                    mag bewerken. #}
-                {% if can('component.update', deployment=deployment.name) %}
+                {% if can('component.update', deployment=deployment.name) and not (deletion.project or deletion.deployments.get(deployment.name)) %}
                     {% set comp_index = project.deployments.index(deployment) %}
                     {% set comp_bewerken = "openEditModal('modal-edit-deployment-" ~ comp_index ~ "', '" ~ component.reference ~ " in " ~ deployment.name ~ "', {components: '" ~ component.reference ~ "'})" %}
                     <c-layer
@@ -191,7 +192,7 @@
                         </c-cluster>
                         {# htmx, geen JS: het antwoord vraagt zelf om de step-up of opent
                            het venster; de haak in edit_modal.js opent de modal. #}
-                        {% if can('env-vars.manage', deployment=deployment.name, component=component.reference) %}
+                        {% if can('env-vars.manage', deployment=deployment.name, component=component.reference) and not (deletion.project or deletion.deployments.get(deployment.name)) %}
                             <c-button type="tertiary" size="sm" label="Bekijken en bewerken" icon="pencil-on-square" show-icon="before"
                                       hx-get="{{ env_vars_url }}" hx-target="#edit-section-inner" hx-swap="innerHTML" />
                         {% endif %}

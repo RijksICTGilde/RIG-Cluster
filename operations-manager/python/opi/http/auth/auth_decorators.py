@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from starlette.requests import Request  # noqa: TC002 -- FastAPI needs Request at runtime
 
 from opi.core.audit_trail import fields_from_form
+from opi.core.authz.actions import Action, action_of
+from opi.core.authz.engine import Audience, Cause, Decision, RecordedDecision, Resource, record_decision, rule_for
 from opi.core.request_user import get_current_user
 from opi.services.step_up import StepUpAction, has_fresh_step_up, is_elevated_admin, log_step_up_refusal
 
@@ -36,6 +38,42 @@ def requires_sso(func: Callable) -> Callable:
     return wrapper
 
 
+#: Methods with no audit row on success; platform rules cover both page and action.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _action_of_request(request: Request) -> Action | None:
+    """The action of the route this request matched, out of the scope FastAPI filled."""
+    endpoint = request.scope.get("endpoint")
+    return action_of(endpoint) if endpoint is not None else None
+
+
+def is_platform_route(request: Request) -> bool:
+    """Whether the action of this route is platform administration."""
+    requested = _action_of_request(request)
+    return requested is not None and rule_for(requested).audience is Audience.PLATFORM_ADMIN
+
+
+def record_platform_decision(request: Request, *, allowed: bool, cause: Cause | None, step_up: bool) -> None:
+    """Record the platform decision for the audit, replacing an earlier one (last outcome wins)."""
+    requested = _action_of_request(request)
+    if requested is None:
+        # ``check_route_actions`` refuses to start without one, so this is a fault in the
+        # route and not a refusal of this call.
+        raise RuntimeError(f"Route {request.url.path} is bewaakt maar draagt geen action")
+    earlier: list[RecordedDecision] = getattr(request.state, "authz_decisions", [])
+    request.state.authz_decisions = [record for record in earlier if record.action is not requested]
+    if allowed and request.method in _READ_METHODS:
+        return
+    record_decision(
+        request,
+        action=requested,
+        resource=Resource(project="", path=f"platform{request.url.path}"),
+        decision=Decision(allowed=allowed, cause=cause),
+        step_up_fresh=step_up,
+    )
+
+
 def require_platform_admin(request: Request) -> dict[str, Any]:
     """Return the current user, or refuse the request if they are not a platform admin.
 
@@ -46,13 +84,19 @@ def require_platform_admin(request: Request) -> dict[str, Any]:
 
     user = get_current_user(request)
     if not user:
+        # No identity, so no decision about an administrator either: an authentication
+        # failure without an actor gets no audit row.
         raise HTTPException(status_code=401, detail="Niet ingelogd")
     email = str(user.get("email", "")).lower()
     users = get_user_service()
+    elevated = is_elevated_admin(users, email)
     if not users.is_platform_admin(email):
+        record_platform_decision(request, allowed=False, cause=Cause.INSUFFICIENT_ROLE, step_up=elevated)
         raise HTTPException(status_code=403, detail="Alleen beheerders hebben toegang")
-    if not is_elevated_admin(users, email):
+    if not elevated:
+        record_platform_decision(request, allowed=False, cause=Cause.STEP_UP_REQUIRED, step_up=elevated)
         raise _elevation_required(request)
+    record_platform_decision(request, allowed=True, cause=None, step_up=elevated)
     return user
 
 
@@ -134,12 +178,13 @@ def requires_step_up(
 
                 problem = await verify_api_step_up(request, project_name=project_name, action=action, target=target)
                 if problem is not None:
+                    _record_platform_step_up_refusal(request)
                     return step_up_problem_response(problem)
                 return await func(*args, **kwargs)
 
-            email = str((get_current_user(request) or {}).get("email", ""))
             if not has_fresh_step_up(request):
-                text = log_step_up_refusal(action.phrase, project_name=project_name, actor=email, target=target)
+                _record_platform_step_up_refusal(request)
+                text = log_step_up_refusal(action.phrase, project_name=project_name, target=target)
                 return await _step_up_refusal(
                     request,
                     action.phrase,
@@ -149,11 +194,10 @@ def requires_step_up(
                 )
 
             logger.info(
-                "Verse step-up gebruikt om %s: doel '%s', project '%s', door %s",
+                "Verse step-up gebruikt om %s: doel '%s', project '%s'",
                 action.phrase,
                 target,
                 project_name,
-                email,
             )
             return await func(*args, **kwargs)
 
@@ -161,6 +205,12 @@ def requires_step_up(
         return wrapper
 
     return decorator
+
+
+def _record_platform_step_up_refusal(request: Request) -> None:
+    """Record a refused step-up on a platform route (not on project routes - gate handles that)."""
+    if is_platform_route(request):
+        record_platform_decision(request, allowed=False, cause=Cause.STEP_UP_REQUIRED, step_up=False)
 
 
 async def _step_up_refusal(
@@ -190,8 +240,10 @@ def _register_requires_step_up(request: Request) -> bool:
     Deciding again would be a second read of the project file, and therefore a second
     answer to the same question.
 
-    When the decision is missing, the gate did not run, and asking for a second factor is
-    the safe outcome.
+    When the decision is missing, the gate did not run - asking for a second factor is
+    safe. A platform route's decision carries no grant (audit-only), so always ask.
     """
+    if is_platform_route(request):
+        return True
     decision = getattr(request.state, "authz_decision", None)
     return decision.requires_step_up if decision is not None else True

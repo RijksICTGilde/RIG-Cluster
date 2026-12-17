@@ -34,6 +34,7 @@ env:
     *.blob.core.windows.net:443
     agent.api.stepsecurity.io:443
     api.github.com:443
+    apt.postgresql.org:443
     archive.ubuntu.com:80
     astral.sh:443
     auth.docker.io:443
@@ -104,6 +105,12 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      # platform.json staat niet in git: de build maakt hem uit deze commit, en de
+      # Dockerfile weigert zonder. CI heeft geen go-task, de generator is stdlib.
+      - name: Genereer platform.json
+        working-directory: operations-manager/python
+        run: python3 -m opi.tools.zad_map_platform
 
       - name: Log in to GitHub Container Registry
         if: github.ref == 'refs/heads/main'

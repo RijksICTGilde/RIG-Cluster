@@ -1,33 +1,31 @@
 {#
-  Geheugengebrek van EEN deployment, als los fragment.
+  Memory shortage of ONE deployment, as a lazy fragment.
 
-  WAAROM DIT BLOK BESTAAT
+  WHY THIS BLOCK EXISTS
 
-  Tot 30 juni 2026 stond hier een kaart die precies dit zei (project-details/_memory-check.html.j2).
-  Commit 2df6b507 haalde hem weg met de redenering "The deployment card's ArgoCD health badge
-  still surfaces crashing/OOM pods". Die aanname klopt niet: die badge toont een OOM alleen
-  zolang ArgoCD ongezond is, en de auto-tuner heeft als hele taak om dat zo snel mogelijk weer
-  gezond te maken. Het signaal wist dus zichzelf uit. Wie 's nachts omvalt en 's ochtends kijkt,
-  ziet groen en weet van niets.
+  Until 30 June 2026, a card here spelled this out exactly (project-details/_memory-check.html.j2).
+  Commit 2df6b507 removed it claiming "The deployment card's ArgoCD health badge still surfaces
+  crashing/OOM pods". That is wrong: the badge only shows an OOM while ArgoCD is unhealthy, and
+  the auto-tuner's entire job is to fix that as fast as possible. The signal erased itself. Someone
+  who crashes at night and checks in the morning sees green and knows nothing.
 
-  De knop "Tune resources" komt NIET terug. Tunen is automatisch, dat was een bewust besluit;
-  wat ontbrak is niet de knop maar het bericht.
+  The button "Tune resources" is NOT back. Tuning is automatic, that was a deliberate choice;
+  what was missing is not the button but the message.
 
-  TWEE BRONNEN, EN DAT IS GEEN DUBBELING
+  TWO SOURCES, AND THAT IS NOT DUPLICATION
 
-  - oom_components komt uit de metriekbron en zegt WAT ER GEBEURD IS, ook als de tuner het
-    inmiddels heeft rechtgezet.
-  - oom_tunes komt uit het projectbestand en zegt WAT DE TUNER GEDAAN HEEFT. Dat overleeft
-    elke bewaartermijn: de metriekvensters, de Kubernetes-events en de pod zelf.
+  - oom_components from the metrics backend says WHAT HAPPENED, even if the tuner fixed it meanwhile.
+  - resource_tunes from the project file says WHAT THE PLATFORM DID. That outlives every
+    retention period: the metric window, Kubernetes events, the pod itself.
 
-  Ze verschijnen los van elkaar, want ze kunnen los voorkomen. Een OOM zonder tune betekent dat
-  er nog iets moet gebeuren; een tune zonder OOM in het venster is de normale toestand een dag
-  na een incident, en juist dan is dit het enige spoor dat er nog is.
+  They appear separately because they can occur separately. An OOM with no tune means something
+  still needs to happen; a tune with no OOM in the window is the normal state a day after an
+  incident, and that is exactly when this is the only trace left.
 
-  Verwacht: deployment, oom_components (lijst met namen), oom_tunes (component/timestamp/limit/count),
-  oom_window_hours.
+  Expected: deployment, oom_components (list of names), resource_tunes (ResourceTune from
+  latest_resource_tunes), oom_window_hours.
 #}
-{% if oom_components or oom_tunes %}
+{% if oom_components or resource_tunes %}
 <c-stack gap="md">
     {% if oom_components %}
         {% set kop = (oom_components | length | string)
@@ -39,25 +37,17 @@
                 {% for component in oom_components %}
                     <c-paragraph size="sm">{{ component }}</c-paragraph>
                 {% endfor %}
-                {# Het platform verhoogt het geheugen zelf. Dat hier zeggen scheelt de lezer de
-                   vraag of hij nu iets moet doen, en het zegt ook wanneer dat NIET genoeg is:
-                   blijft dit terugkomen, dan zit de oorzaak in de applicatie of tegen het
-                   plafond aan, en dan helpt nog een verhoging niet. #}
+                {# The platform raises memory itself. Saying that here saves the reader the question
+                   of whether they need to do something, and it also says when that is NOT enough:
+                   if this keeps happening, the cause is in the app or the ceiling, and raising it
+                   more will not help. #}
                 <c-paragraph size="sm">Het platform verhoogt het geheugen hierna automatisch. Komt dit terug, dan is meer geheugen niet het antwoord: kijk dan naar het geheugengebruik van de applicatie zelf, of neem contact op.</c-paragraph>
             </c-stack>
         </c-alert>
     {% endif %}
 
-    {% if oom_tunes %}
-        <c-stack gap="xs">
-            <c-cluster gap="xs" align="center">
-                <c-icon icon="info-circle" size="sm" />
-                <c-span>Automatisch bijgestelde geheugenlimiet</c-span>
-            </c-cluster>
-            {% for tune in oom_tunes %}
-                <c-paragraph size="sm">{{ tune.component }}: {{ tune.limit }}{% if tune.timestamp %} sinds {{ tune.timestamp | dutch_date }}{% endif %}{% if tune.count > 1 %} ({{ tune.count }} keer verhoogd){% endif %}</c-paragraph>
-            {% endfor %}
-        </c-stack>
+    {% if resource_tunes %}
+        {% include "bg/_resource-tunes.html.j2" %}
     {% endif %}
 </c-stack>
 {% endif %}

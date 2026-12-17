@@ -26,13 +26,20 @@ DE LIJST BIJWERKEN
 
     ZAD_SCHRIJF_OPPERVLAK=1 uv run pytest tests/e2e/test_gedragsoppervlak.py -m e2e
 
-Dat herschrijft het bestand met wat er vandaag staat. Lees de diff dan ook echt: elke regel
-die verdwijnt is gedrag dat verdwijnt, en dat is precies wat deze poort hoort te vangen.
+The file is rewritten with what exists today. Read the diff carefully: each missing line is
+behaviour that is gone, and that is exactly what this gate catches.
 
-WAT DEZE TEST NIET DEKT, en dat hoor je te weten voor je hem vertrouwt: hij meet wat er in
-de HTML staat, en dus alleen gedrag dat bij de gegevens van de testserver ZICHTBAAR is. Die
-server heeft geen Prometheus en geen ArgoCD, dus blokken die daarvan afhangen - de meters
-op het dashboard, de statuskaarten - staan er niet in.
+WHERE THIS GATE RUNS
+
+In its own pytest process, not in the standard selection: locally as a second task-test command,
+in CI as a step on shard 0. The e2e marker keeps it out of ``pytest tests/`` and must stay.
+``app_server`` is session-scoped and keeps test-server mocks open (``GitProjectStore.save``,
+``.mutate``). In a mixed run all later tests see those mocks and fail.
+
+WHAT THIS TEST DOES NOT COVER, and you should know before trusting it: it measures what
+the HTML shows, so only behaviour visible in the test-server data. That server has no
+Prometheus or ArgoCD, so blocks that depend on them (dashboard meters, status cards) do not
+appear.
 """
 
 from __future__ import annotations
@@ -88,6 +95,9 @@ FLOWS = [
     "modal-edit-attachments",
     "modal-edit-component-0",
     "modal-edit-component-1",
+    # The index is only a start: the server opens the add behind the last component, as
+    # modal-add-deployment- does for deployments.
+    "modal-add-component-1",
     "modal-add-deployment-1",
     "modal-edit-deployment-0",
     "modal-edit-domain-0",

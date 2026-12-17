@@ -136,11 +136,18 @@ def test_the_monthly_exercise_is_not_running_yet_and_the_doc_still_says_so() -> 
 
 
 def _pytest_argv(workflow: dict, job: str) -> list[str]:
-    """The arguments the pytest step of ``job`` hands to pytest, without the runner in front."""
+    """The arguments the coverage-run pytest step of ``job`` hands to pytest, without the runner in front.
+
+    Since RC-588 the job also runs a second, unrelated pytest step (the surface gate, its own
+    process, no coverage) - selecting on ``coverage run`` instead of on ``pytest`` keeps this
+    guard pointed at the step whose selection decides whether the rotation modules run.
+    """
     running = [
-        step.get("run", "") for step in workflow["jobs"][job].get("steps", []) if "pytest" in step.get("run", "")
+        step.get("run", "") for step in workflow["jobs"][job].get("steps", []) if "coverage run" in step.get("run", "")
     ]
-    assert len(running) == 1, f"job {job!r} has {len(running)} steps running pytest, so this guard reads the wrong one"
+    assert len(running) == 1, (
+        f"job {job!r} has {len(running)} steps running coverage+pytest, so this guard reads the wrong one"
+    )
     tokens = shlex.split(running[0])
     return tokens[tokens.index("pytest") + 1 :]
 

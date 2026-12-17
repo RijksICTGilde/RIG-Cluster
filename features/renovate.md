@@ -286,12 +286,11 @@ levert niets op.
 - **Eigen images zonder upstream-versiereeks** (`argocd-rig`, `zad-waker`,
   `rig-cmp-argo-kustomize-sops`, `kopia`). De sidecar staat sinds RC-348 op een digest; ophogen
   gaat met `task pin-cmp-image` en is een deploybeslissing, dus ook de digest-update blijft
-  uit.
+  uit. `zad-waker` staat sinds RC-626 op een digest, met dezelfde reden: ophogen betekent
+  publiceren, de digest zetten en OPI uitrollen. De Go- en npm-afhankelijkheden binnen
+  `images/zad-waker/` volgt Renovate wel, via `gomod` en `npm`.
 - **Lokale sandboxverwijzingen** (`localhost:5001/...`, `operations-manager:latest`): er
   is geen registry om een versie bij op te zoeken.
-- **De klant-major van postgresql** (`ghcr.io/cloudnative-pg/postgresql:17` in de
-  service-schema's van `postgresql_database` en `namespace_postgres`). Dat is een major die
-  de klant kiest en die met opzet binnen 17 meeloopt.
 - **De policy-fixtures in `.github/aanvalsproef/`** en de gevendorde fork
   `operations-manager/python/vendor/pyrage`.
 - **De Flux-HelmRelease `vault`** (`infrastructure/bootstrap/infrastructure/vault/controller`)
@@ -308,6 +307,12 @@ hebben nu een `# renovate:`-annotatie, die de generieke manager leest.
 RC-348 pinde `rig-cmp-argo-kustomize-sops` en `rig-backup`, RC-353 de images van derden.
 `TestVasteVersies` in `operations-manager/python/tests/test_image_layer_guard.py` houdt dit
 vast en noemt per uitzondering de reden.
+
+De kale major-tags van een eigen database (`postgres-17`, `postgres-18`) staan sinds RC-638
+in de `images.yaml` van het platform, zodat de scan ze ziet en Renovate ze leest. Renovate
+zet daar de update op uit (`matchCurrentValue` op een kale major, `enabled: false`): de
+major kiest de klant, en vastpinnen op een minor laat elke eigen database zonder eigen
+image herstarten. Dat is een apart besluit.
 
 ## Wat nog niet gedekt is
 
@@ -360,11 +365,37 @@ Een beheerder van `RijksICTGilde/RIG-Cluster`:
 
 Daarna verschijnt het Dependency Dashboard als issue.
 
+Verloopt een fine-grained PAT, dan meldt de workflow dat als issue op de repo; zie "Als
+Renovate stilvalt" hieronder.
+
 Ontbreekt Commit statuses, dan pusht Renovate de eerste branch, krijgt een 403 op de
 status check en breekt de hele run af met "Repository has changed during renovation".
 De run is dan toch groen. Er komt geen PR en het dashboard blijft op de vorige stand
-staan. Een fine-grained PAT verloopt bovendien, en daar meldt GitHub alleen iets aan de
-maker van het token; een verlopen token geeft `401 unauthorized` in de log.
+staan. Dat is de stille groene run die buiten de melding hieronder valt: de job faalt niet,
+dus de `if: failure()`-stap komt niet aan de beurt.
+
+## Als Renovate stilvalt
+
+Een run die faalt laat een issue achter in `RijksICTGilde/RIG-Cluster`, met het label
+`renovate-watch` en de link naar de run. De workflow doet dat met
+`scripts/renovate_watch.py` in een stap met `if: failure()`, dus elke oorzaak telt mee, niet
+alleen een verlopen token. Bestaat het issue al, dan komt er een commentaar bij in plaats van
+een tweede issue.
+
+Voor de Renovate-action draait hetzelfde script één controle: het leest de header
+`github-authentication-token-expiration` uit `GET https://api.github.com/rate_limit` met
+`RENOVATE_TOKEN`. Verloopt het token over minder dan 14 dagen, dan opent of werkt het script
+hetzelfde issue bij met de verloopdatum. Een 401 op die aanroep is zelf een melding: het
+script meldt het ongeldige token op het issue en laat de stap falen.
+
+Die verloopcontrole geldt alleen voor een fine-grained PAT. Een classic token en een GitHub
+App-token sturen de header niet mee, en dan doet het script niets. Zodra `RENOVATE_TOKEN` een
+App-token is (zie de handstap), vervalt deze controle en blijft alleen de `if: failure()`-stap
+over.
+
+Het issue komt op de repo, niet automatisch op het ZAD-bord: `GITHUB_TOKEN` mag een issue niet
+aan een org-project hangen. Het label `renovate-watch` maakt het vindbaar; staat er geen
+auto-add op het bord, dan is toevoegen een handstap.
 
 ## De configuratie toetsen
 

@@ -51,8 +51,16 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     gnupg2 \
     ca-certificates \
     age \
-    tini \
-    postgresql-client
+    tini
+
+# pg_dump 17 refuses to dump PostgreSQL 18, so the PGDG client is needed for 18 servers.
+# The repository key comes from postgresql-client-common, so nothing is fetched separately.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends postgresql-client-common \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo "${VERSION_CODENAME}")-pgdg main" \
+      > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && apt-get install -y --no-install-recommends postgresql-client-18
 
 # Install kubectl - cached unless kubectl version changes
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -235,6 +243,10 @@ COPY --chown=appuser:appuser operations-manager/python/static/js ./static/js
 COPY --chown=appuser:appuser operations-manager/python/static/swagger-ui ./static/swagger-ui
 COPY --chown=appuser:appuser operations-manager/python/static/redoc ./static/redoc
 COPY --chown=appuser:appuser operations-manager/python/opi ./opi
+
+# platform.json is not in git: every build site generates it first (task zad-map). Without
+# this check a build site that forgets it ships an empty platform map, silently.
+RUN test -s opi/services/zad_map/platform.json
 
 # Switch to non-root user
 USER appuser

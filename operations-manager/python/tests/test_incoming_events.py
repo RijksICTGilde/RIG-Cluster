@@ -7,6 +7,9 @@ may not know a single source by name; the last test checks exactly that.
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
 import socket
 from pathlib import Path
@@ -25,6 +28,7 @@ from opi.services.incoming_events.listener import EventSocketListener
 from opi.services.incoming_events.runner import IncomingEvents
 from opi.services.incoming_events.sources import event_sources, find_source
 from opi.services.project_service import ProjectSummary
+from opi.utils.age import AgeDecryptionError
 from opi.utils.client_ip import PEER_SCOPE_KEY
 from starlette.requests import Request
 
@@ -265,7 +269,9 @@ async def test_a_socket_without_a_declared_sender_stays_closed():
         await listener.stop()
 
 
-def _request(body: bytes = b"", *, ip: str = "203.0.113.7") -> Request:
+def _request(
+    body: bytes = b"", *, ip: str = "203.0.113.7", headers: list[tuple[bytes, bytes]] | None = None
+) -> Request:
     """A real request: the failure buckets around the TokenReview read the client off it."""
 
     async def receive() -> dict[str, Any]:
@@ -276,7 +282,7 @@ def _request(body: bytes = b"", *, ip: str = "203.0.113.7") -> Request:
             "type": "http",
             "method": "POST",
             "path": "/api/internal/events/" + SOURCE,
-            "headers": [],
+            "headers": headers or [],
             "query_string": b"",
             "client": (ip, 44444),
             PEER_SCOPE_KEY: ip,
@@ -301,8 +307,10 @@ async def _post(
     body: bytes = b"",
     ip: str = "203.0.113.7",
     connector: MagicMock | None = None,
+    signature: str | None = None,
+    events: MagicMock | None = None,
 ) -> Any:
-    events = MagicMock()
+    events = events or MagicMock()
     events.accept = AsyncMock(return_value=1)
     with (
         patch(
@@ -312,7 +320,10 @@ async def _post(
         patch("opi.api.internal_events_router.find_source", return_value=source),
         patch("opi.api.internal_events_router.incoming_events", return_value=events),
     ):
-        return await receive_event(source_name, _request(body, ip=ip), authorization)
+        headers: list[tuple[bytes, bytes]] = []
+        if signature is not None and source is not None and source.signature_header is not None:
+            headers.append((source.signature_header.lower().encode(), signature.encode()))
+        return await receive_event(source_name, _request(body, ip=ip, headers=headers), authorization)
 
 
 @pytest.mark.asyncio
@@ -533,3 +544,194 @@ def test_generic_code_names_no_source():
     code = Path(__file__).resolve().parent.parent / "opi"
     named = [path for path in code.rglob("*.py") if SOURCE in path.read_text(encoding="utf-8")]
     assert named == []
+
+
+#: The shared key of the signed test source; only the shape matters, not the value.
+SIGNING_KEY = "een-gedeelde-sleutel"
+
+#: The header the signed test source declares; the router reads the name off the source.
+SIGNATURE_HEADER = "X-Test-Signature"
+
+
+async def _record(message: str) -> int:
+    """The outcome of the signed test source: it writes down and restarts nothing."""
+    return len(json.loads(message)["rows"])
+
+
+def _signed_source(**kwargs: Any) -> EventSource:
+    return EventSource(
+        name=SOURCE,
+        record=_record,
+        signature_key=AsyncMock(return_value=SIGNING_KEY),
+        signature_header=SIGNATURE_HEADER,
+        **kwargs,
+    )
+
+
+def _signature(body: bytes, key: str = SIGNING_KEY) -> str:
+    return base64.b64encode(hmac.new(key.encode(), body, hashlib.sha256).digest()).decode()
+
+
+def test_a_source_names_exactly_one_outcome():
+    """Two outcomes or none is a declaration error, not something to find out at runtime."""
+    with pytest.raises(ValueError, match="exactly one"):
+        EventSource(name=SOURCE, translate=_translate, record=_record)
+    with pytest.raises(ValueError, match="exactly one"):
+        EventSource(name=SOURCE)
+
+
+def test_a_source_names_its_signature_header_along_with_its_key():
+    """The router reads the header name off the source, so one without the other is an error."""
+    with pytest.raises(ValueError, match="signature key and its header together"):
+        EventSource(name=SOURCE, record=_record, signature_key=AsyncMock(return_value=SIGNING_KEY))
+    with pytest.raises(ValueError, match="signature key and its header together"):
+        EventSource(name=SOURCE, record=_record, signature_header=SIGNATURE_HEADER)
+
+
+@pytest.mark.asyncio
+async def test_http_a_signature_in_another_header_is_401():
+    """A sender that signs in a header this source does not name presents nothing."""
+    body = json.dumps({"rows": [1]}).encode()
+    source = _signed_source()
+    with (
+        patch("opi.api.internal_events_router.find_source", return_value=source),
+        pytest.raises(HTTPException) as refused,
+    ):
+        await receive_event(SOURCE, _request(body, headers=[(b"x-elders", _signature(body).encode())]))
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_http_a_signed_body_is_accepted_without_a_tokenreview():
+    body = json.dumps({"rows": [1, 2]}).encode()
+    connector = _token_review("system:serviceaccount:rig-system:zender")
+    answer = await _post(
+        SOURCE, authorization=None, source=_signed_source(), body=body, signature=_signature(body), connector=connector
+    )
+
+    assert answer.status_code == 202
+    connector.review_token.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("presented", [None, "onzin", "bm9ucw==", "niet-asci\u00ef"])
+async def test_http_a_wrong_or_missing_signature_is_401(presented: str | None):
+    """A non-ASCII header is a 401 too: compare_digest on two str would raise instead."""
+    body = json.dumps({"rows": [1]}).encode()
+    with pytest.raises(HTTPException) as refused:
+        await _post(SOURCE, authorization=None, source=_signed_source(), body=body, signature=presented)
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_http_a_signature_over_another_body_is_401():
+    """The signature is over the bytes that arrived, so replaying one of another body fails."""
+    with pytest.raises(HTTPException) as refused:
+        await _post(
+            SOURCE,
+            authorization=None,
+            source=_signed_source(),
+            body=b'{"rows": [1]}',
+            signature=_signature(b'{"rows": [1, 2]}'),
+        )
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_http_an_empty_key_refuses_instead_of_letting_everything_in():
+    """OPI mounts the relay secret as optional, so an absent one is an empty key, not a crash."""
+    body = json.dumps({"rows": [1]}).encode()
+    source = EventSource(
+        name=SOURCE, record=_record, signature_key=AsyncMock(return_value=""), signature_header=SIGNATURE_HEADER
+    )
+    with pytest.raises(HTTPException) as refused:
+        await _post(SOURCE, authorization=None, source=source, body=body, signature=_signature(body, key=""))
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_http_a_key_opi_cannot_read_is_401_and_not_500():
+    """A key OPI fails to decrypt is our misconfiguration, and still refuses the caller."""
+    body = json.dumps({"rows": [1]}).encode()
+    source = EventSource(
+        name=SOURCE,
+        record=_record,
+        signature_key=AsyncMock(side_effect=AgeDecryptionError("no recipient")),
+        signature_header=SIGNATURE_HEADER,
+    )
+    with pytest.raises(HTTPException) as refused:
+        await _post(SOURCE, authorization=None, source=source, body=body, signature=_signature(body))
+    assert refused.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_http_a_wrong_signature_empties_the_failure_bucket():
+    """A guesser is capped the same way as one with a wrong token: 401 until 429."""
+    body = b'{"rows": [1]}'
+    answers: list[int] = []
+    for attempt in range(100):
+        with pytest.raises(HTTPException) as refused:
+            await _post(
+                SOURCE,
+                authorization=None,
+                source=_signed_source(),
+                body=body,
+                signature=_signature(body, key=f"fout-{attempt}"),
+                ip="198.51.100.12",
+            )
+        answers.append(refused.value.status_code)
+
+    assert set(answers) == {401, 429}
+    assert answers[-1] == 429
+
+
+@pytest.mark.asyncio
+async def test_a_source_with_a_record_outcome_restarts_nothing(project_store, restart, audit):
+    events = IncomingEvents(WINDOW)
+    assert await events.accept(_signed_source(), json.dumps({"rows": [1, 2, 3]})) == 3
+    await asyncio.sleep(AFTER_WINDOW)
+
+    restart.assert_not_awaited()
+    audit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_broken_message_for_a_record_source_writes_nothing(project_store, restart, audit):
+    events = IncomingEvents(WINDOW)
+    assert await events.accept(_signed_source(), "dit is geen json") == 0
+    restart.assert_not_awaited()
+
+
+def test_a_source_may_carry_a_ceiling_of_its_own():
+    """A sender that bundles events needs more than one notification's worth."""
+    bundled = _signed_source(max_message_bytes=100_000)
+    assert bundled.body_limit == 100_000
+    assert _source().body_limit == MAX_MESSAGE_BYTES
+    with patch("opi.middleware.body_limit.find_source", return_value=bundled):
+        assert body_limit_for("/api/internal/events/" + SOURCE) == 100_000
+
+
+@pytest.mark.asyncio
+async def test_http_a_bundled_body_over_the_source_ceiling_is_413():
+    with pytest.raises(HTTPException) as refused:
+        await _post(
+            SOURCE,
+            authorization=None,
+            source=_signed_source(max_message_bytes=100),
+            body=b"x" * 101,
+            signature=_signature(b"x" * 101),
+        )
+    assert refused.value.status_code == 413
+
+
+@pytest.mark.asyncio
+async def test_the_vault_source_still_reports_over_the_socket_without_a_signature():
+    """The source that was there keeps its own shape: a socket, a translation, no key."""
+    from opi.services.catalog.vault import VaultService
+
+    sources = VaultService().event_sources()
+    assert [source.name for source in sources] == ["vault"]
+    assert sources[0].signature_key is None
+    assert sources[0].record is None
+    assert sources[0].translate is not None
+    assert sources[0].socket_sender

@@ -18,17 +18,11 @@ from opi.services.project_utils import normalize_container_image
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_errors import CLIENT_ERROR_TYPES
 from opi.utils.naming import sanitize_kubernetes_name
-from opi.utils.project_names import validate_project_name
+from opi.utils.project_names import INVALID_PROJECT_NAME, validate_project_name
 
 if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager
     from opi.manager.service.progress import ProgressReporter
-
-#: What an entrance is told when the project name cannot be one.
-INVALID_PROJECT_NAME = (
-    "Invalid project name format. Must start with lowercase letter, "
-    "then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters"
-)
 
 #: What a refusal on the names is, as the API answer and the task result have always said.
 VALIDATION_ERROR = "validation_error"
@@ -40,7 +34,7 @@ def invalid_deployment_name(deployment_name: str) -> str | None:
     Shared with the entrances, so the route refuses the same names the use case does.
     """
     suggestion = sanitize_kubernetes_name(deployment_name)
-    if suggestion == deployment_name.lower():
+    if suggestion == deployment_name:
         return None
     return f"Invalid deployment name. Use lowercase letters, numbers, and hyphens only. Suggested: {suggestion}"
 
@@ -140,8 +134,6 @@ async def upsert_deployment(
         progress,
     )
     urls = _urls(change, project_manager, progress) if change.rollout else {}
-    if processing.get("status") == "completed" and (failures := project_manager.get_component_failures()):
-        processing = {**processing, "component_failures": failures}
     return DeploymentUpsertResult(
         created=bool(result.get("created", False)),
         urls=urls,

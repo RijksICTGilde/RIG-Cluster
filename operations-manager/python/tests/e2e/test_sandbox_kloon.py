@@ -55,6 +55,7 @@ pytestmark = [
     pytest.mark.serial,
     pytest.mark.timeout(1800),
     pytest.mark.skipif(cli_pad() is None, reason=GEEN_CLI),
+    pytest.mark.own_project(reason="clones the project's database into a second generation"),
 ]
 
 _VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")

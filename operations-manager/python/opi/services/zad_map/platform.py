@@ -1,8 +1,10 @@
 """The platform map: the Operations Manager and the systems around it, for THIS cluster.
 
-The data comes from ``platform.json``, generated in the repo
+The data comes from ``platform.json``, which every image build generates
 (:mod:`opi.tools.zad_map_platform`). ``infrastructure/`` and ``features/`` are not in the
-image, so at run time there is nothing else to read.
+image, so at run time there is nothing else to read. The file is not in the repo, so a
+checkout without that step (``docker-compose.dev.yaml`` mounts ``opi`` over the image) has
+an empty map until you generate it.
 
 There is no switch: the page shows the cluster this OPI manages.
 """
@@ -10,6 +12,7 @@ There is no switch: the page shows the cluster this OPI manages.
 from __future__ import annotations
 
 import json
+import logging
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -17,7 +20,12 @@ from typing import Any
 from opi.core.config import REPO_BLOB_URL, settings
 from opi.services.zad_map.contract import Color, Column, Edge, Graph, Group, Info, InfoItem, InfoSection, Node
 
+logger = logging.getLogger(__name__)
+
 PLATFORM_JSON = Path(__file__).resolve().parent / "platform.json"
+
+#: What the map falls back to when the build step did not run.
+EMPTY_PLATFORM: dict[str, Any] = {"clusters": {}, "systems": []}
 
 #: From the cluster OPI manages to its folder name in ``infrastructure/bootstrap/clusters``.
 CLUSTER_FOLDER = {
@@ -48,6 +56,12 @@ GROUP_COLOR: dict[str, Color] = {
 
 @cache
 def _platform_data() -> dict[str, Any]:
+    if not PLATFORM_JSON.exists():
+        logger.warning(
+            "platform.json is missing, the platform map stays empty."
+            " Generate it with: uv run python -m opi.tools.zad_map_platform"
+        )
+        return EMPTY_PLATFORM
     return json.loads(PLATFORM_JSON.read_text(encoding="utf-8"))
 
 

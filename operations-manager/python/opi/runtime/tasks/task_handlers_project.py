@@ -11,7 +11,12 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opi.core.actor import get_actor
-from opi.core.cluster_config import is_reserved_project_name
+from opi.runtime.tasks.platform_rounds import (
+    RETRY_WINDOW_SECONDS,
+    round_catching_outage,
+    rounds_until_the_platform_answers,
+    steps_failed_since,
+)
 from opi.services.oom_watcher import reset_oom_tune_attempts
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_errors import platform_failure_fields
@@ -20,6 +25,7 @@ from opi.utils.yaml_util import load_yaml_from_string
 
 if TYPE_CHECKING:
     from opi.manager.project.deployment_upsert import DeploymentUpsert, DeploymentUpsertResult
+    from opi.manager.project_manager import ProjectManager
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +47,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
     from opi.manager.project_manager import ProjectManager
     from opi.runtime.tasks.simple_background import _monitor_argocd_and_deployment
     from opi.services.project_store import ConflictError, ProjectExistsError, get_project_store
-    from opi.services.project_utils import RESERVED_PROJECT_NAME_MESSAGE, generate_self_service_project_yaml
-    from opi.utils.project_names import validate_project_name
+    from opi.services.project_utils import generate_self_service_project_yaml
+    from opi.utils.project_names import invalid_new_project_name, validate_project_name
 
     start_time = time.time()
     project_name: str = payload["project_name"]
@@ -71,8 +77,8 @@ async def handle_create_project(payload: dict, progress: PersistentTaskProgressM
             "error_type": "invalid_project_name",
         }
 
-    if payload.get("is_new_project", False) and is_reserved_project_name(project_name):
-        error_msg = RESERVED_PROJECT_NAME_MESSAGE.format(name=project_name)
+    error_msg = invalid_new_project_name(project_name) if payload.get("is_new_project", False) else None
+    if error_msg is not None:
         progress.fail_task(validate_task, error_msg)
         progress.fail_project(error_msg)
         return {
@@ -358,7 +364,9 @@ async def handle_upsert_deployment(payload: dict, progress: PersistentTaskProgre
     change = DeploymentUpsert(
         project_name=project_name,
         deployment_name=deployment_name,
-        components=[SimpleNamespace(reference=c["reference"], image=c["image"]) for c in components],
+        components=[
+            SimpleNamespace(reference=c["reference"], image=c["image"], env_vars=c.get("env_vars")) for c in components
+        ],
         clone_from=payload.get("clone_from") or payload.get("cloneFrom"),
         force_clone=payload.get("force_clone") or payload.get("forceClone", False),
         domain_format=payload.get("domain_format"),
@@ -452,29 +460,69 @@ async def handle_delete_project(payload: dict, progress: PersistentTaskProgressM
     file. A task and not a request, so the dialog can follow it and the answer comes back
     through the same progress fragment as every other action.
 
+    A round that failed on a platform outage is tried again, so a git server that is away
+    for a minute does not end the delete (RC-608). The teardown is idempotent, so a second
+    round asks for exactly the same deletion.
+
     Expected payload keys:
         project_name: Name of the project to delete
     """
-    from opi.manager.project_manager import create_project_manager
-
     project_name: str = payload["project_name"]
 
     logger.info(f"Task: deleting project {project_name}")
 
-    delete_task = progress.add_task(steps.PROJECT_DELETE, subject=project_name)
+    try:
+        result, outage = await rounds_until_the_platform_answers(
+            lambda: _one_teardown_round(project_name, progress),
+            progress,
+            "deleting the project",
+            window_seconds=RETRY_WINDOW_SECONDS,
+        )
+    except Exception as exc:
+        progress.fail_project(f"Failed to delete project: {exc}")
+        raise
+    if outage is not None:
+        # Only now, so a round that still had an attempt left does not leave a project
+        # failure behind that the worker turns into a permanent one.
+        progress.fail_project(f"Failed to delete project: {outage}")
+        raise outage
+    return result
+
+
+async def _one_teardown_round(
+    project_name: str, progress: PersistentTaskProgressManager
+) -> tuple[dict, BaseException | None]:
+    """One teardown round with its own ProjectManager, plus the outage that broke it.
+
+    A fresh manager per round, so an attempt does not carry on with what the failed one had
+    half built up.
+    """
+    from opi.manager.project_manager import create_project_manager
+
     project_manager = create_project_manager()
     # Attach the progress manager so the delete names its own steps (infrastructure,
     # Keycloak, ArgoCD, namespaces, remeasurement) instead of one long-running task.
     project_manager.set_progress_manager(progress)
     try:
-        deletion_results = await project_manager.delete_project(project_name)
-    except Exception as exc:
-        error_msg = f"Failed to delete project: {exc}"
-        progress.fail_task(delete_task, error_msg)
-        progress.fail_project(error_msg)
-        raise
+        return await round_catching_outage(
+            lambda: _delete_project_once(project_manager, project_name, progress),
+            project_manager.get_processing_exception,
+        )
     finally:
         await project_manager.close()
+
+
+async def _delete_project_once(
+    project_manager: ProjectManager, project_name: str, progress: PersistentTaskProgressManager
+) -> dict:
+    """Tear the project down, or raise what is left after the teardown."""
+    delete_task = progress.add_task(steps.PROJECT_DELETE, subject=project_name)
+    failed_before = set(progress.failed_steps)
+    try:
+        deletion_results = await project_manager.delete_project(project_name)
+    except Exception as exc:
+        progress.fail_task(delete_task, f"Failed to delete project: {exc}")
+        raise
 
     if not deletion_results.get("success"):
         # Deployments on another cluster are the one refusal that is not an error: this
@@ -492,7 +540,14 @@ async def handle_delete_project(payload: dict, progress: PersistentTaskProgressM
                 "; ".join(str(e) for e in errors) or "onbekende fout"
             )
         progress.fail_task(delete_task, error_msg)
-        progress.fail_project(error_msg)
+        raise RuntimeError(error_msg)
+
+    failed_steps = steps_failed_since(progress, failed_before)
+    if failed_steps:
+        # A step that failed while the teardown reported success still fails the task,
+        # with the step names in the message.
+        error_msg = f"Project '{project_name}' niet volledig verwijderd: " + "; ".join(failed_steps)
+        progress.fail_task(delete_task, error_msg)
         raise RuntimeError(error_msg)
 
     progress.complete_task(delete_task)

@@ -184,6 +184,18 @@ Scheduled backup overdue for <project>/<deployment> (schedule <rrule>): last suc
 Known limitation: the log watcher's dedup collapses overdue deployments with hyphenated
 names into one alert. The metrics above keep them apart.
 
+### The platform's own nightly backup
+
+The same tick also watches the CronJob that backs up the platform's own databases, which is
+a different thing entirely: it runs outside OPI and has no project or deployment. Two
+unlabelled gauges and one ERROR of its own, described in
+[platformdatabase-back-up.md](platformdatabase-back-up.md):
+
+| Metric | Labels | Meaning |
+|---|---|---|
+| `opi_platform_backup_last_success_timestamp_seconds` | none | Unix timestamp of the last successful run of `rig-db-platform-backup`. `0` while no run has ever succeeded. |
+| `opi_platform_backup_unknown` | none | `1` when the last tick could not read that CronJob. |
+
 ## Concurrency Control
 
 Backup and restore tasks are limited to `BACKUP_MAX_CONCURRENT` (default 2) running simultaneously. When the limit is reached, additional pending backup/restore tasks stay in the queue and are picked up as slots free up. Other task types (deployments, image updates, etc.) are unaffected by this limit.

@@ -11,7 +11,7 @@ The API has two modes depending on whether the deployment already exists:
 When the deployment name is new, a deployment entry is added to the project YAML. The caller provides:
 
 - `deploymentName` - name for the new deployment
-- `components` - list of `{reference, image}` pairs
+- `components` - list of `{reference, image}` pairs, each optionally with `env_vars`
 - `cloneFrom` (optional) - source deployment to clone configuration from
 
 **Only the provided components are included.** If the source deployment has 3 components but the API call only sends 1, the new deployment will only contain that 1 component. This is by design: CI/CD pipelines typically only build one component per PR.
@@ -23,8 +23,38 @@ When the deployment exists, component images are updated in place:
 - **Existing component**: image is updated to the new value
 - **New component**: if a component reference is sent that doesn't exist in the deployment yet, it is **added** to the deployment
 - Components not mentioned in the request are left unchanged
+- **`env_vars`**: the names sent are set on that component inside this deployment, the rest stay
 
 This means you can incrementally add components to a deployment by sending updates for them.
+
+### Env vars in the same call
+
+A component may carry `env_vars`, a map of name to value. Those variables are set on the
+component inside this deployment, so a new image and the configuration it needs travel in
+one call: one commit in `zad-projects`, one rollout, and never a pod running the new image
+on the old configuration.
+
+- **Setting, not replacing.** The names sent are set or replaced; the names already there
+  stay. A pipeline that sends one variable does not empty the rest, which would not show in
+  an encrypted diff.
+- **Removing goes elsewhere.** An empty value is a valid env var, so there is no way to
+  remove one here. Use `DELETE .../services/user-env-vars/values/deployment/{deployment_name}/component/{component_name}`
+  (see [component-values-api.md](component-values-api.md)).
+- **Stored encrypted, never read back.** The whole set is one AGE block under
+  `user-env-vars` on the deployment component. A `GET` on the values endpoint shows the
+  names, with `***` as the value.
+- **Only the deployment-component layer.** The component catalogue keeps its own values,
+  which the values endpoints and the portal window write.
+- **Idempotent.** The same call twice gives the same result, and the second time
+  `changed: false` and no commit: the stored set is compared after decryption, because AGE
+  encrypts differently every time.
+- **Rights.** On top of writing the deployment this asks for `service.write-values`, the
+  right the values endpoints ask for, and on a production deployment for a fresh second
+  factor. A pipeline with `ops-ci` may therefore replace an image on production, but not
+  send `env_vars` along; those go through `ops`.
+- **Refused up front.** A name that cannot be an environment variable, or a value with a
+  newline, a null byte, edge whitespace or surrounding quotes, is a 422 before anything is
+  written. The message names the key, never the value.
 
 ## Clone-From Behavior
 
@@ -76,7 +106,8 @@ curl -X POST "https://operations-manager/api/v2/projects/my-project/:upsert-depl
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `deploymentName` | string | yes | Name of the deployment (lowercase, hyphens allowed; `project` is reserved) |
-| `components` | list | yes | Components with their image references |
+| `components` | list | yes | Components with their image references, each optionally with `env_vars` |
+| `components[].env_vars` | object | null | Name to value, set on this component inside this deployment; stored encrypted, not readable back |
 | `cloneFrom` | string | null | Source deployment to clone config from (only on create, or if `forceClone` is true) |
 | `forceClone` | boolean | false | Re-clone even if the deployment already exists |
 
@@ -84,7 +115,24 @@ curl -X POST "https://operations-manager/api/v2/projects/my-project/:upsert-depl
 
 - `201` - deployment was created
 - `200` - deployment was updated
+- `422` - the deployment could not be saved; the body holds `{"errors": [...]}`
 - Response includes deployment URLs and processing status
+
+#### 422: het webadres is al van een andere deployment
+
+Twee deployments van een project kunnen geen hostnaam delen. Een upsert die een deployment
+op het webadres van een andere deployment zet, wordt geweigerd:
+
+```json
+{
+  "errors": [
+    "Project 'demo': Deployment 'b' krijgt het webadres 'proef.mijn-app.nl', en dat heeft deployment 'a' van dit project al. Twee deployments kunnen geen webadres delen: kies een domeinvorm met de deploymentnaam erin, of een ander subdomein."
+  ]
+}
+```
+
+Een preview-deployment per PR gebruikt daarom een vorm met de deploymentnaam erin, zoals
+`deployment-subdomain`. Zie `features/domain-format.md`.
 
 ## Examples
 
@@ -131,3 +179,21 @@ Result: `backend` is added to the existing deployment. The `frontend` component 
 ```
 
 Result: only the `frontend` image is updated. All other components and configuration remain unchanged.
+
+### A new image with the configuration it needs
+
+```json
+{
+  "deploymentName": "pr-42",
+  "components": [
+    {
+      "reference": "frontend",
+      "image": "ghcr.io/org/frontend:pr-42-v3",
+      "env_vars": {"FEATURE_X": "on", "API_TIMEOUT": "30"}
+    }
+  ]
+}
+```
+
+Result: the image and both variables are written in one commit and rolled out together.
+A later call sending only `{"API_TIMEOUT": "60"}` leaves `FEATURE_X` as it is.

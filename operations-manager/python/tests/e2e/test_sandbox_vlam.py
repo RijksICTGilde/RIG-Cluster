@@ -38,7 +38,7 @@ from opi.services.catalog.vlam.endpoint import vlam_endpoint
 from opi.services.services_enums import ServiceType
 from tests.e2e.conftest import FORGEJO_VERIFY_SSL, SANDBOX_TEST_USER
 from tests.e2e.helpers import cluster, sandbox_api, vlam_stub
-from tests.e2e.helpers.lifecycle import CreatedProject, create_project_via_wizard, create_project_with_services
+from tests.e2e.helpers.lifecycle import CreatedProject, create_project_with_services
 from tests.e2e.helpers.wizard import WizardHelper, unique_project_name
 
 if TYPE_CHECKING:
@@ -50,7 +50,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="the consumer project needs the vlam service"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 _SERVICE = ServiceType.VLAM.value
@@ -182,31 +186,6 @@ def stub_endpoint() -> Generator[VlamEndpoint]:
         vlam_stub.remove(endpoint)
 
 
-@pytest.fixture(scope="module")
-def project_without_vlam(
-    sandbox_context: BrowserContext,
-    sandbox_url: str,
-    forgejo: ForgejoClient,
-) -> Generator[CreatedProject]:
-    """A project with no services at all: the counter-example for the egress measurement."""
-    page = sandbox_context.new_page()
-    created: CreatedProject | None = None
-    try:
-        created = create_project_via_wizard(
-            page,
-            sandbox_url,
-            forgejo,
-            unique_project_name(prefix="zvlam"),
-            user_email=SANDBOX_TEST_USER["email"],
-        )
-        logger.info("Created project without vlam: %s", created.name)
-        yield created
-    finally:
-        page.close()
-        if created is not None:
-            sandbox_api.delete_project_via_api(sandbox_url, created.name, created.api_key, verify_ssl=_VERIFY_SSL)
-
-
 def _first_running_pod(project: CreatedProject) -> tuple[str, str]:
     """The namespace and one running application pod of a created project."""
     namespaces = cluster._project_namespaces(project.name)
@@ -278,7 +257,7 @@ def policies_are_enforced(vlam_project: CreatedProject, stub_endpoint: VlamEndpo
 
 @pytest.mark.timeout(900)
 def test_a_project_without_the_service_does_not_get_through(
-    project_without_vlam: CreatedProject, stub_endpoint: VlamEndpoint, policies_are_enforced: bool
+    shared_project: CreatedProject, stub_endpoint: VlamEndpoint, policies_are_enforced: bool
 ) -> None:
     """Without the service there is no road: the tenant baseline only opens 80 and 443.
 
@@ -293,7 +272,7 @@ def test_a_project_without_the_service_does_not_get_through(
             "noemt staat in test_the_egress_policy_opens_only_the_proxy; dat hij ook BLOKKEERT is "
             "alleen vast te stellen op een cluster met een handhavende CNI (ODCN/Calico)."
         )
-    namespace, pod = _first_running_pod(project_without_vlam)
+    namespace, pod = _first_running_pod(shared_project)
 
     answer = _call_models(namespace, pod, stub_endpoint.api_url, probe="rc144-dicht")
 

@@ -27,14 +27,14 @@ from opi.core.cluster_config import (
     supports_vpa,
 )
 from opi.core.config import settings
-from opi.generation.manifests import MANIFEST_TEMPLATES_DIR
+from opi.generation.manifests import MANIFEST_TEMPLATES_DIR, config_hash_labels
 from opi.manager.project.aliases import (
     generate_storage_env_vars_from_services,
     generate_web_env_vars_from_services,
     resolve_aliases,
     scope_direct_aliases_to_component,
 )
-from opi.manager.project.emitters import emit_letsencrypt_issuer
+from opi.manager.project.emitters import emit_letsencrypt_issuer, emit_service_deployment_manifests
 from opi.manager.project.manifests.contributions import apply_manifest_contributions, collect_manifest_contributions
 from opi.manager.project.manifests.routing import (
     ROUTE_MANIFEST_TYPES,
@@ -75,9 +75,10 @@ from opi.services.catalog.publish_on_web.subdomain import (
 from opi.services.catalog.publish_on_web.urls import public_url_map_for_deployment
 from opi.services.catalog.shared.storage_size import resolve_component_storage
 from opi.services.persistence.subdomain_registry import SubdomainConnector
+from opi.services.pod_shape import PodShape, derive_pod_shape
 from opi.services.project_file_handler import extract_service_names_from_component
-from opi.services.registry import deployment_manifest_services
 from opi.services.secrets import BaseSecret, KeycloakSecret, PlatformSecret, UserSecret
+from opi.services.sidecars import component_sidecars
 from opi.utils.age import project_private_key_or_none
 from opi.utils.env_vars import substitute_known_variables
 from opi.utils.naming import (
@@ -122,6 +123,29 @@ class ComponentContributions:
     uses_authorization_wall: bool
 
 
+def _sidecar_resources(
+    file_handler: ProjectFileHandler,
+    project_data: dict[str, Any],
+    deployment_name: str,
+    component_reference: str,
+) -> dict[str, dict[str, str]]:
+    """Per sidecar of this component the resources it renders with.
+
+    What the service declares, with the resource tuner's override on top: the same merge
+    the application container gets from its catalog component and its deployment override.
+    """
+    resources: dict[str, dict[str, str]] = {}
+    for spec in component_sidecars(project_data, component_reference):
+        merged = dict(spec.resources)
+        override = file_handler.extract_deployment_component_resources(
+            project_data, deployment_name, component_reference, sidecar=spec.name
+        )
+        if override:
+            merged.update(override)
+        resources[spec.name] = merged
+    return resources
+
+
 @dataclass
 class ComponentSettings:
     """What one component's manifests are built from, as read from the project file."""
@@ -139,7 +163,10 @@ class ComponentSettings:
     component_security: dict[str, Any] | None
     command_override: list[str] | None
     component_resources: dict[str, Any]
-    replicas: int
+    #: Per sidecar of this component the resources it renders with: what its service
+    #: declares, with the resource tuner's override on top.
+    sidecar_resources: dict[str, dict[str, str]]
+    pod_shape: PodShape
     user_env_vars: dict[str, Any]
     attachment_secret_mounts: list[dict[str, str]]
     attachment_file_secrets: dict[str, dict[str, str]]
@@ -412,7 +439,9 @@ class ApplicationManifests:
         configmap_manifest_name = generate_manifest_name(component_name, "waker-config")
         self._host._manifest_generator.create_manifest_file(
             template_path=configmap_template,
-            values=configmap_values,
+            # Only the waker pod reads this, and it is pruned on wake. Counting it in the
+            # config hash restarted the application again right after it came up.
+            values={**configmap_values, "extra_labels": config_hash_labels(include_in_config_hash=False)},
             output_dir=output_dir,
             output_filename=configmap_manifest_name,
             use_sops=False,
@@ -507,7 +536,9 @@ class ApplicationManifests:
         configmap_manifest_name = generate_manifest_name(component_name, "shutdown-config")
         self._host._manifest_generator.create_manifest_file(
             template_path=os.path.join(MANIFEST_TEMPLATES_DIR, "configmap.yaml.jinja"),
-            values=configmap_values,
+            # Read by the switched-off pod only, and pruned when the deployment is switched
+            # back on, so the application must not restart for it.
+            values={**configmap_values, "extra_labels": config_hash_labels(include_in_config_hash=False)},
             output_dir=output_dir,
             output_filename=configmap_manifest_name,
             use_sops=False,
@@ -666,7 +697,6 @@ class ApplicationManifests:
         self._emit_service_deployment_manifests(
             project_data=project_data,
             deployment=deployment,
-            deployment_name=deployment_name,
             namespace=namespace,
             cluster=cluster,
             project_name=project_name,
@@ -957,32 +987,27 @@ class ApplicationManifests:
             logger.info(f"Found deployment-level resource overrides for component: {component_name}")
             component_resources.update(deployment_resources)
 
+        sidecar_resources = _sidecar_resources(
+            self._host._project_file_handler, project_data, deployment_name, component_reference
+        )
+
         # Extract disabled state - disabled components get replicas: 0
         # Check deployment-level first, falls back to component-definition level
         is_disabled, disabled_reason = self._host._project_file_handler.extract_deployment_component_disabled(
             project_data, deployment_name, component_reference
         )
-        # Sleep-mode: a sleeping deployment scales every component to zero (a broken
-        # image `disabled` always wins). `waking` keeps the app at 1 so it cold-starts
-        # while the waker still serves the loading page. Applies to every component,
-        # endpoint or not.
-        from opi.services.catalog.deployment_shutdown.state import is_shut_down
-        from opi.services.catalog.sleep_mode import state as sleep_mode_state
-
-        sleep_state = sleep_mode_state.read(project_data, deployment_name).state
-        is_sleeping = sleep_state == sleep_mode_state.STATE_SLEEPING
-        # Switched off outranks both: it holds every component at zero whatever the sleep
-        # state says and whatever a rollout brings, until somebody switches it back on.
-        is_switched_off = is_shut_down(project_data, deployment_name)
-        replicas = 0 if (is_disabled or is_sleeping or is_switched_off) else 1
-        if is_switched_off:
-            logger.info(
-                f"Deployment '{deployment_name}' is switched off, setting component '{component_name}' replicas=0"
-            )
-        elif is_disabled:
+        # How many pods and how they are replaced: one derivation for the whole shape
+        # (opi/services/pod_shape.py). Zero replicas when the component itself is off, or
+        # when a service says this deployment's application pods are meant to be absent
+        # (sleeping, switched off); a waking deployment comes back on its normal count.
+        pod_shape = derive_pod_shape(project_data, deployment, component, disabled=is_disabled)
+        if is_disabled:
             logger.info(f"Component '{component_name}' is disabled (reason: {disabled_reason}), setting replicas=0")
-        elif is_sleeping:
-            logger.info(f"Deployment '{deployment_name}' is sleeping, setting component '{component_name}' replicas=0")
+        elif pod_shape.replicas == 0:
+            logger.info(
+                f"Deployment '{deployment_name}' runs no application pods, setting component "
+                f"'{component_name}' replicas=0"
+            )
 
         user_env_vars = await self._host._project_file_handler.extract_component_user_env_vars(
             project_data, component_reference
@@ -1090,7 +1115,8 @@ class ApplicationManifests:
             component_security=component_security,
             command_override=command_override,
             component_resources=component_resources,
-            replicas=replicas,
+            sidecar_resources=sidecar_resources,
+            pod_shape=pod_shape,
             user_env_vars=user_env_vars,
             attachment_secret_mounts=attachment_secret_mounts,
             attachment_file_secrets=attachment_file_secrets,
@@ -1247,16 +1273,10 @@ class ApplicationManifests:
             env_from_secrets.append(user_secret_name)
             logger.debug(f"User secret added to envFrom: {user_secret_name}")
 
-        pod_replacement_mode = (
-            "Recreate"
-            if any(item.get("type") == "persistent" for item in settings.storage_configs)
-            else "RollingUpdate"
-        )
-
         return ComponentContributions(
             manifest_contributions=manifest_contributions,
             env_from_secrets=env_from_secrets,
-            pod_replacement_mode=pod_replacement_mode,
+            pod_replacement_mode=settings.pod_shape.strategy,
             uses_authorization_wall=component_uses_authorization_wall,
         )
 
@@ -1325,8 +1345,10 @@ class ApplicationManifests:
             "resources_requests_cpu": settings.component_resources["requests_cpu"],
             "resources_limits_memory": settings.component_resources["limits_memory"],
             "resources_limits_cpu": settings.component_resources["limits_cpu"],
-            # Replicas (0 when component is disabled)
-            "replicas": settings.replicas,
+            # Per sidecar its own resources; each sidecar template reads its own entry.
+            "sidecar_resources": settings.sidecar_resources,
+            # Replicas (0 when the component is off or the deployment runs nothing)
+            "replicas": settings.pod_shape.replicas,
             # Optional per-component pod securityContext override (sandbox-only).
             # Template reads K8s-native field names (runAsUser/runAsGroup/fsGroup).
             "security": (
@@ -2171,7 +2193,6 @@ class ApplicationManifests:
         *,
         project_data: dict[str, Any],
         deployment: dict[str, Any],
-        deployment_name: str,
         namespace: str,
         cluster: str,
         project_name: str,
@@ -2193,20 +2214,7 @@ class ApplicationManifests:
             cluster=cluster,
             namespace=namespace,
         )
-        for service in deployment_manifest_services():
-            for spec in service.contribute_deployment_manifests(ctx):
-                self._host._manifest_generator.create_manifest_file(
-                    template_path=os.path.join(MANIFEST_TEMPLATES_DIR, spec.template_path),
-                    values=spec.values,
-                    output_dir=output_dir,
-                    output_filename=spec.filename,
-                    use_sops=False,
-                )
-                created_files.append(f"{spec.filename}.yaml")
-                logger.info(
-                    f"Created {service.service_type.value} deployment manifest '{spec.filename}.yaml' "
-                    f"for deployment '{deployment_name}'"
-                )
+        created_files.extend(emit_service_deployment_manifests(self._host._manifest_generator, ctx, output_dir))
 
     async def create_kustomization_file(
         self,

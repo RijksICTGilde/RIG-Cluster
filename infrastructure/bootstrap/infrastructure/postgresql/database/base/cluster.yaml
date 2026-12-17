@@ -44,6 +44,10 @@ spec:
     parameters:
       max_connections: "250"
       reserved_connections: "10"
+      # The CNPG defaults (wal_keep_size 512MB, max_wal_size 1GB) are sized for replicas and
+      # large volumes; with one instance they only hold disk. 256MB also fits the 1Gi sandbox.
+      wal_keep_size: "64MB"
+      max_wal_size: "256MB"
       idle_in_transaction_session_timeout: "10min"
 
   # Resource limits
@@ -70,7 +74,7 @@ spec:
       - name: keycloak
         ensure: present
         login: true
-        createdb: true
+        createdb: false
         connectionLimit: 20
         inRoles:
           - pg_use_reserved_connections
@@ -80,7 +84,7 @@ spec:
       - name: forgejo
         ensure: present
         login: true
-        createdb: true
+        createdb: false
         connectionLimit: 10
         inRoles:
           - pg_use_reserved_connections

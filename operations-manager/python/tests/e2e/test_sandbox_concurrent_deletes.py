@@ -9,21 +9,22 @@ Three projects is the smallest shape that has the concurrency: the commits race 
 repo, which a single project can never do. The same shape measures the storm of CREATING
 (RC-577): three ``pr-1`` deployments in one window, after which no refresh of
 `user-applications` may have missed its own commit.
+
+The storm at the bottom (RC-579) is about the GitOps repos themselves: several PROJECTS
+deleted in one window, where every write goes to the same deployments and argo repo.
 """
 
 from __future__ import annotations
 
 import contextlib
-import datetime
 import logging
 import os
-import re
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING
 
 import httpx
 import pytest
+from tests.e2e.conftest import FORGEJO_PASSWORD, FORGEJO_URL, FORGEJO_USER, FORGEJO_VERIFY_SSL
 from tests.e2e.helpers import cluster, sandbox_api
 from tests.e2e.helpers.lifecycle import RUNNABLE_IMAGE, create_project_with_services
 
@@ -35,7 +36,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="deletes the project, twice at once"),
+]
 
 _USER_EMAIL = os.environ.get("E2E_SANDBOX_USER", "admin@sandbox.rijksapp.dev")
 _API_VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
@@ -62,52 +67,10 @@ UMBRELLA_GAVE_UP_LINE = "refreshes nog op revisie"
 #: What `_await_cascade_start` logs when the parent never picked the deletion up.
 CASCADE_GAVE_UP_LINE = "still has no deletionTimestamp"
 
-OPI_NAMESPACE = "rig-system"
-OPI_DEPLOYMENT = "operations-manager"
-
-
-def _opi_pod() -> str:
-    pods = cluster.running_pod_names(OPI_NAMESPACE, OPI_DEPLOYMENT)
-    assert pods, f"no running pod with prefix '{OPI_DEPLOYMENT}' in {OPI_NAMESPACE}"
-    return pods[0]
-
-
-def _opi_port() -> int:
-    """The port OPI itself serves on, read from its deployment instead of pinned here."""
-    deployment = cluster.get_json_strict("get", "deployment", OPI_DEPLOYMENT, "-n", OPI_NAMESPACE)
-    for container in deployment["spec"]["template"]["spec"]["containers"]:
-        if container["name"] in (OPI_DEPLOYMENT, "app"):
-            return int(container["ports"][0]["containerPort"])
-    raise AssertionError(f"no container port on deployment/{OPI_DEPLOYMENT}")
-
 
 def _umbrella_refresh_lost() -> float:
-    """The counter from OPI's own /metrics, over a port-forward past the ingress.
-
-    /metrics demands the scrape token Prometheus also sends, and it is in the cluster.
-    """
-    token = cluster.secret_values(OPI_NAMESPACE, "prometheus-metrics-auth")["token"]
-    with cluster.port_forward(OPI_NAMESPACE, _opi_pod(), _opi_port(), ready_timeout=60.0) as base_url:
-        url = f"{base_url}/metrics"
-        request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})  # noqa: S310
-        with urllib.request.urlopen(request, timeout=30.0) as response:  # noqa: S310  (fixed localhost)
-            body = response.read().decode()
-    found = re.search(rf"^{LOST_METRIC}\s+([0-9.e+]+)$", body, re.MULTILINE)
-    return float(found.group(1)) if found else 0.0
-
-
-def _opi_log_since(moment: str) -> str:
-    """Everything OPI logged since ``moment`` (an RFC3339 timestamp)."""
-    result = cluster._run(
-        ["logs", f"deployment/{OPI_DEPLOYMENT}", "-n", OPI_NAMESPACE, f"--since-time={moment}", "--tail=-1"],
-        timeout=120.0,
-    )
-    assert result.returncode == 0, f"reading the OPI log failed: {result.stderr}"
-    return result.stdout
-
-
-def _now() -> str:
-    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    """The counter from OPI's own /metrics; an absent series counts as zero."""
+    return cluster.opi_metric(LOST_METRIC) or 0.0
 
 
 @pytest.fixture(scope="module")
@@ -140,7 +103,7 @@ def three_previews(
 
     try:
         create_storm["lost_before"] = _umbrella_refresh_lost()
-        create_storm["since"] = _now()
+        create_storm["since"] = cluster.now_rfc3339()
         # Started on all three before any of them is waited out, which is what makes the
         # previews land in one window the way a CI run does.
         tasks = [
@@ -165,7 +128,7 @@ def three_previews(
                 f"measure a half rollout instead of the race"
             )
         create_storm["lost_after"] = _umbrella_refresh_lost()
-        create_storm["log"] = _opi_log_since(str(create_storm["since"]))
+        create_storm["log"] = cluster.opi_log_since(str(create_storm["since"]))
         yield projects
     finally:
         for name, api_key in projects:
@@ -244,7 +207,7 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
     orphan. What may never happen is a resource whose Application is gone, or a delete that
     reports success while its Application stands.
     """
-    since = _now()
+    since = cluster.now_rfc3339()
     with ThreadPoolExecutor(max_workers=len(three_previews)) as pool:
         answers = list(pool.map(lambda entry: _delete_preview(sandbox_url, entry[0], entry[1]), three_previews))
 
@@ -274,7 +237,7 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
     # The parent has to pick the deletion up within the hard refreshes of
     # _await_cascade_start; beyond that the force route runs on an Application whose cascade
     # never began, which is the RC-576 damage.
-    assert CASCADE_GAVE_UP_LINE not in _opi_log_since(since), (
+    assert CASCADE_GAVE_UP_LINE not in cluster.opi_log_since(since), (
         "the parent did not pick a deletion up within the hard refreshes of user-applications"
     )
 
@@ -286,3 +249,96 @@ def test_three_simultaneous_preview_deletes_leave_no_orphans(
             )
         if status == "failed":
             logger.info("Delete of %s/%s ended red without leaving orphans: %s", name, PREVIEW, reason)
+
+
+# ---------------------------------------------------------------------------
+# RC-579: a storm of project deletes on one GitOps repo
+# ---------------------------------------------------------------------------
+
+#: How many projects the storm below creates and then deletes at once. Thirteen replays the
+#: incident of 13-11-2026, where seven of thirteen deletes ended on "Kon na 5 pogingen";
+#: three is the smallest shape that still has the race, and keeps a normal run affordable.
+STORM_PROJECTS = int(os.environ.get("E2E_STORM_PROJECTS", "3"))
+
+#: The two repos every project write lands in, and the cluster directory it writes under.
+DEPLOYMENTS_REPO = os.environ.get("FORGEJO_DEPLOYMENTS_REPO", "rig-admin/zad-deployments")
+ARGO_REPO = os.environ.get("FORGEJO_ARGO_REPO", "rig-admin/zad-argo-user-applications")
+STORM_CLUSTER = os.environ.get("E2E_CLUSTER", "sandboxed-local")
+
+#: What GitRepo logs when a write was refused, and when it gave up after MAX_WRITE_ATTEMPTS.
+PUSH_REJECTED_LINE = "afgewezen ("
+WRITE_GAVE_UP_LINE = "pogingen niet naar"
+
+
+def _repo_entries(repo: str, path: str) -> list[str]:
+    """The names directly under ``path`` in a Forgejo repo; empty when the path is not there."""
+    url = f"{FORGEJO_URL}/api/v1/repos/{repo}/contents/{path}?ref=main"
+    with httpx.Client(verify=FORGEJO_VERIFY_SSL, timeout=30.0) as client:
+        response = client.get(url, auth=(FORGEJO_USER, FORGEJO_PASSWORD))
+    if response.status_code == 404:
+        return []
+    assert response.status_code == 200, f"reading '{path}' in {repo} failed: HTTP {response.status_code}"
+    return [str(entry["name"]) for entry in response.json()]
+
+
+def test_a_storm_of_project_deletes_loses_no_push(
+    sandbox_context: BrowserContext, sandbox_url: str, forgejo: ForgejoClient
+) -> None:
+    """``STORM_PROJECTS`` projects deleted in one window: every write lands, nothing is left.
+
+    The RC-579 acceptance. The deletes of different projects write to the same two GitOps
+    repos, and before the write lock they overtook each other until the attempts ran out.
+    """
+    secret_key = os.environ.get("E2E_SECRET_KEY") or os.environ.get("ZAD_SECRET_KEY", "")
+    admin = {"sub": "sandbox-e2e-user", "email": _USER_EMAIL, "name": "Sandbox E2E User"}
+    names: list[str] = []
+    page = sandbox_context.new_page()
+    try:
+        for index in range(STORM_PROJECTS):
+            project = create_project_with_services(
+                page,
+                sandbox_url,
+                forgejo,
+                f"rc579-{index}",
+                user_email=_USER_EMAIL,
+                services=["publish-on-web"],
+                create_timeout=600.0,
+            )
+            names.append(project.name)
+    finally:
+        page.close()
+
+    since = _now()
+    try:
+        # Started on all of them before any is waited out: that is the storm.
+        polls = [
+            sandbox_api.start_verwijdering(
+                sandbox_url, name, secret_key=secret_key, gebruiker=admin, verify_ssl=_API_VERIFY_SSL
+            )
+            for name in names
+        ]
+        outcomes = {
+            name: sandbox_api.wacht_tot_de_taak_klaar_is(
+                sandbox_url, poll, secret_key=secret_key, gebruiker=admin, verify_ssl=_API_VERIFY_SSL, timeout=1800
+            )
+            for name, poll in zip(names, polls, strict=True)
+        }
+        logger.info("Delete outcomes of the storm: %s", outcomes)
+
+        log = _opi_log_since(since)
+        assert WRITE_GAVE_UP_LINE not in log, "a write gave up after MAX_WRITE_ATTEMPTS during the storm"
+        assert PUSH_REJECTED_LINE not in log, "a push was refused during the storm, so writes overtook each other"
+
+        for name in names:
+            assert forgejo.wait_for_project_gone(name, timeout=300.0), f"'{name}' is still in zad-projects"
+        left_behind = {
+            repo: sorted(
+                entry for entry in _repo_entries(repo, STORM_CLUSTER) if entry.split("-infrastructure")[0] in names
+            )
+            for repo in (DEPLOYMENTS_REPO, ARGO_REPO)
+        }
+        assert not any(left_behind.values()), f"a deleted project still has a directory in git: {left_behind}"
+    finally:
+        for name in names:
+            with contextlib.suppress(Exception):
+                sandbox_api.delete_project_via_api(sandbox_url, name, "", verify_ssl=_API_VERIFY_SSL, timeout=600)

@@ -268,6 +268,57 @@ class TestPerComponentGenerationLock:
         assert outcomes == []
 
 
+class TestOomContainersReachTheTuner:
+    """``tune_after_oom`` has to forward WHICH container OOM'd, not just which component.
+
+    ``ComponentHealth.oom_containers`` is the pod watcher's per-container evidence; the
+    tuner uses it to raise the sidecar that actually crashed instead of the application
+    container beside it. A dropped or mis-keyed forward here would silently fall back to
+    "the application container", exactly the misattribution this task fixes.
+    """
+
+    @staticmethod
+    def _project() -> dict:
+        resources = {"requests": {"memory": "45Mi", "cpu": "50m"}, "limits": {"memory": "45Mi", "cpu": "1000m"}}
+        return {
+            "name": "my-project",
+            "components": [{"name": "api", "resources": resources}],
+            "deployments": [
+                {
+                    "name": "production",
+                    "namespace": "my-project",
+                    "cluster": "odcn-production",
+                    "components": [{"reference": "api"}],
+                }
+            ],
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_oom_containers_of_the_health_report_reach_the_tuner(self):
+        from opi.services.catalog.base import ComponentHealth, DeploymentObservationContext
+
+        service = get_service(ServiceType.RESOURCE_TUNING)
+        ctx = DeploymentObservationContext(
+            project_name="my-project",
+            deployment_name="production",
+            project_data=self._project(),
+            cluster="odcn-production",
+            namespace="rig-prd-my-project",
+            component_health={"api": ComponentHealth(oom_detected=True, oom_containers=["web-application-firewall"])},
+        )
+
+        with patch(
+            "opi.services.resource_tuning_service.apply_resource_tuning",
+            new_callable=AsyncMock,
+        ) as mock_apply:
+            mock_apply.return_value = ([{"component": "api", "new_limit": "120Mi"}], [])
+            await service.tune_after_oom(ctx)
+
+        assert mock_apply.call_args.kwargs["oom_containers"] == {"api": ["web-application-firewall"]}, (
+            f"the OOM'd container was not forwarded to the tuner: {mock_apply.call_args.kwargs}"
+        )
+
+
 class TestSystemServiceKind:
     def test_resource_tuning_applies_to_project_without_services(self):
         svc = get_service(ServiceType.RESOURCE_TUNING)

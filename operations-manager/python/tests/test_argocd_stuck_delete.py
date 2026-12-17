@@ -648,10 +648,16 @@ class TestListArgocdApplications:
         assert run.await_args.args[0] == ["get", "applications", "-n", "argocd", "-o", "json"]
 
     @pytest.mark.asyncio
-    async def test_a_failed_query_yields_no_applications(self, connector) -> None:
-        """Empty must never be read as 'nothing exists': that would orphan every resource."""
+    async def test_a_failed_query_answers_that_it_did_not_read(self, connector) -> None:
+        """Empty must never be read as 'nothing exists': that would orphan every resource,
+        and in the failed-sync reconciler it would wipe the backoff of every failing app."""
         with patch.object(connector, "_run_kubectl_command", AsyncMock(return_value=("", "timeout", 1))):
-            assert await connector.list_argocd_applications() == []
+            assert await connector.list_argocd_applications() is None
+
+    @pytest.mark.asyncio
+    async def test_unparseable_json_answers_that_it_did_not_read(self, connector) -> None:
+        with patch.object(connector, "_run_kubectl_command", AsyncMock(return_value=("not json", "", 0))):
+            assert await connector.list_argocd_applications() is None
 
 
 class TestListTrackedResources:
@@ -1395,11 +1401,15 @@ def _deployment_harness(
         "repository": "main-repo",
         "components": [{"reference": "web"}],
     }
+    # A sibling on the same cluster, so the project level stays behind: these tests are
+    # about the deployment Application's own operation-clear, wait and cascade behavior,
+    # not the doubled waiting the last deployment on a cluster also does for #600.
+    sibling = {"name": "pr-999", "cluster": "local", "namespace": "mpfm-w3h-other"}
     project_data = {
         "name": "mpfm-w3h",
         "services": [],
         "components": [{"name": "web"}],
-        "deployments": [deployment],
+        "deployments": [deployment, sibling],
         "repositories": [{"name": "main-repo", "path": ""}],
     }
     return pm, argo, project_data, deployment

@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING
 import pytest
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
-from tests.e2e.conftest import FORGEJO_VERIFY_SSL, SANDBOX_TEST_USER
+from tests.e2e.conftest import E2E_PROJECT_MARKER, FORGEJO_VERIFY_SSL, SANDBOX_TEST_USER
 from tests.e2e.helpers import sandbox_api
 from tests.e2e.helpers.edit_modal import EditModalHelper
 from tests.e2e.helpers.lifecycle import (
@@ -61,7 +61,13 @@ if TYPE_CHECKING:
     from playwright.sync_api import Browser, BrowserContext, Page
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.reallife, pytest.mark.serial]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.reallife,
+    pytest.mark.serial,
+    pytest.mark.own_project(reason="builds project history over rounds and measures what they left behind"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 
@@ -89,7 +95,9 @@ UI_ENV_MARKER = "RL_FROM_UI=ui-value-4517"
 API_ENV_MARKER = "RL_FROM_API=api-value-7391"
 
 EXTRA_TEAM_EMAIL = "reallife-dev@sandbox.rijksapp.dev"
-NEW_DESCRIPTION = "Beschrijving aangepast via UI tijdens gelijktijdige API-taak"
+# The marker stays in: a project whose description loses it is no longer recognisable to the
+# sandbox sweep, and this is the only test that replaces a description.
+NEW_DESCRIPTION = f"Beschrijving aangepast via UI tijdens gelijktijdige API-taak {E2E_PROJECT_MARKER}"
 
 AGE_ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----"
 

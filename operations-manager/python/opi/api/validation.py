@@ -51,6 +51,16 @@ def _optional(editable: Editable) -> Editable:
     return replace(editable, required=False)
 
 
+def _validate_only(editable: Editable) -> Editable:
+    """The same field, but without its converter.
+
+    For a field the component routes hand to ``ComponentSpec``: ``apply_add_component``
+    encrypts it against the project it merges into, so converting it a second time in the
+    field map reaches ``encode_with_key`` without a project and raises.
+    """
+    return replace(editable, converter=None)
+
+
 ADD_COMPONENT_VALIDATORS: dict[str, Editable] = {
     "name": COMPONENT_NAME_EDITABLE,
     "description": COMPONENT_DESCRIPTION_EDITABLE,
@@ -59,7 +69,7 @@ ADD_COMPONENT_VALIDATORS: dict[str, Editable] = {
     "rewrite": COMPONENT_PATH_REWRITE_EDITABLE,
     "cpu_limit": COMPONENT_RESOURCES_CPU_LIMIT_EDITABLE,
     "memory_limit": COMPONENT_RESOURCES_MEMORY_LIMIT_EDITABLE,
-    "env_vars": COMPONENT_USER_ENV_VARS_EDITABLE,
+    "env_vars": _validate_only(COMPONENT_USER_ENV_VARS_EDITABLE),
 }
 
 #: The partial update of a component. The SAME editables as the add side, so a field is

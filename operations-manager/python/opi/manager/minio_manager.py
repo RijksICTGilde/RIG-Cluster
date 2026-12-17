@@ -9,7 +9,6 @@ if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager
     from opi.services.marked_for_deletion_service import MarkedForDeletionService
 
-from opi.connectors.kubectl import KubectlConnectionError, KubectlExecutionError
 from opi.connectors.minio_mc import (
     MinioConnectionError,
     MinioConnector,
@@ -779,8 +778,8 @@ class MinioManager:
             if secret_data:
                 return MinIOSecret.from_k8s_secret_data(secret_data)
             return None
-        except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
-            logger.debug(f"Could not retrieve MinIO secret for {deployment_name}: {e}")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            logger.debug(f"Could not parse MinIO secret for {deployment_name}: {e}")
             return None
 
     async def _check_minio_user_exists(self, minio_connector: MinioConnector, alias: str, username: str) -> bool:

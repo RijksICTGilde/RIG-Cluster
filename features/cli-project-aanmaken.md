@@ -43,7 +43,7 @@ curl -X POST "https://zad.rijksapps.nl/api/v2/projects" \
 
 | Veld | Verplicht | Betekenis |
 |---|---|---|
-| `name` | ja | Technische naam. Begint met een kleine letter, verder kleine letters, cijfers en koppeltekens, maximaal 20 tekens. |
+| `name` | ja | Technische naam. Begint met een kleine letter, verder kleine letters, cijfers en koppeltekens, maximaal 20 tekens, zonder dubbel koppelteken en niet eindigend op een koppelteken. |
 | `description` | ja | Waar het project voor is. |
 | `display_name` | nee | Naam zoals getoond in het portaal. Standaard gelijk aan `name`. |
 

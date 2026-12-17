@@ -71,6 +71,7 @@ SCHEMA_VERSIONS: tuple[SchemaVersion, ...] = tuple(
         "2.20",
         "2.21",
         "2.22",
+        "2.23",
     )
 )
 
@@ -1776,6 +1777,15 @@ def vault_keys_out_of_the_deployment(project_data: dict[str, Any]) -> bool:
     return changed
 
 
+def sidecar_resources(project_data: dict[str, Any]) -> bool:
+    """Added deployments[].components[].sidecar-resources (v2.22 -> 2.23).
+
+    Optional field that only the resource tuner writes, so nothing to migrate. This step
+    registers the new version in the chain.
+    """
+    return False
+
+
 #: The migration chain as data: (version this step produces, step). ``migrate_to_latest``
 #: runs every step whose version is newer than the file's. Declaring it here rather than
 #: as a run of ``if version < X`` lines is what lets the schema check compare the chain
@@ -1803,6 +1813,7 @@ MIGRATION_STEPS: tuple[tuple[SchemaVersion, Callable[[dict[str, Any]], bool]], .
     (parse_schema_version("2.20"), deployment_shutdown),
     (parse_schema_version("2.21"), vault_per_component),
     (parse_schema_version("2.22"), vault_keys_out_of_the_deployment),
+    (parse_schema_version("2.23"), sidecar_resources),
 )
 
 # The v1 -> v2 step is the odd one out (it replaces the dict rather than mutating it) and

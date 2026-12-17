@@ -1,16 +1,20 @@
 """ArgoCD manager for handling ArgoCD resources and repository secrets."""
 
+from __future__ import annotations
+
 import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from opi.connectors.argo import ArgoTransportError
 from opi.core.cluster_config import get_argo_namespace, get_prefixed_namespace
 from opi.core.config import settings
 from opi.core.metrics import PHASE_ARGO_WAIT_HEALTHY, PHASE_ARGO_WAIT_SYNCED, observe_rollout_phase
-from opi.services.argocd_operation import read_sync_operation
+from opi.services.argocd_operation import compared_revisions, read_sync_operation
+from opi.services.argocd_resync import get_resync_backoff, read_failed_sync, resync_after_failed_sync
 from opi.services.event_interpreter import condense_render_error
 from opi.services.project_utils import project_level_deployment
 from opi.services.tasks.task_supersede import raise_if_superseded
@@ -37,6 +41,8 @@ from opi.utils.sops import encrypt_to_sops_files_or_fail
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
+    from opi.connectors.git_repo import GitCredentials, GitRepo
+
 logger = logging.getLogger(__name__)
 
 #: ArgoCD condition types that mean the application can never reach a healthy synced state
@@ -45,6 +51,35 @@ logger = logging.getLogger(__name__)
 #: sync.status=Unknown and starts NO sync operation, so there is no operationState.phase to
 #: key off and the message lives only in status.conditions.
 _TERMINAL_CONDITION_TYPES = frozenset({"ComparisonError", "InvalidSpecError", "SyncError", "UnknownError"})
+
+
+@dataclass(frozen=True)
+class ExpectedRevision:
+    """The commit this round pushed, and the repository to judge a compared revision against."""
+
+    commit: str
+    repo: GitRepo
+    credentials: GitCredentials
+
+    async def is_applied(self, status_data: dict[str, Any]) -> bool:
+        """Whether the Application compared our commit or a descendant of it.
+
+        The deployments repository is shared by every project, so a commit from another task
+        after ours is normal and equality alone is not enough.
+        """
+        revisions = compared_revisions(status_data.get("status", {}).get("sync", {}) or {})
+        if self.commit in revisions:
+            return True
+        for revision in revisions:
+            if await self.repo.is_ancestor(self.commit, revision, self.credentials):
+                logger.info(
+                    "Revision %s of %s is a descendant of our commit %s; counts as applied",
+                    revision[:8],
+                    self.repo,
+                    self.commit[:8],
+                )
+                return True
+        return False
 
 
 def terminal_condition_message(status_data: dict[str, Any]) -> str | None:
@@ -1110,7 +1145,8 @@ class ArgoManager:
         timeout: int = 300,
         poll_interval: int = POLL_INTERVAL_SECONDS,
         refreshed_after: str | None = None,
-        on_progressing: Callable[[int], Awaitable[None]] | None = None,
+        expected_revision: ExpectedRevision | None = None,
+        on_progressing: Callable[[int, dict[str, Any]], Awaitable[None]] | None = None,
         on_poll: Callable[[int, dict[str, Any], bool], Awaitable[None]] | None = None,
     ) -> bool:
         """Poll the ArgoCD API until the application is Synced and Healthy, or terminally failed.
@@ -1120,9 +1156,13 @@ class ArgoManager:
                 ``refresh_application``. Given, the loop does not treat ``Degraded`` or
                 ``Failed``/``Error`` as terminal until ArgoCD has reconciled AT or after this
                 timestamp, which keeps a status from a previous reconciliation out.
+            expected_revision: The commit this round pushed. Given, ``on_progressing`` only
+                runs once the Application compared that commit or a descendant of it: before
+                that the live Deployment is still the previous one, and its pods report the
+                failure of the previous rollout.
             on_progressing: Async callback per poll while health is ``Progressing`` and the
-                status is fresh, given the elapsed time in seconds. An exception from it
-                propagates to the caller.
+                status is fresh, given the elapsed time in seconds and the application
+                status. An exception from it propagates to the caller.
             on_poll: Async callback per poll that read a status and is still waiting,
                 whatever sync and health say, given the elapsed time, the application status
                 and whether that status is fresh. Runs before ``on_progressing``.
@@ -1158,6 +1198,11 @@ class ArgoManager:
         synced_at: float | None = None
         # The last status that reflected our refresh, which decides what a time-out means.
         last_fresh_status: dict[str, Any] | None = None
+        # One recovery sync attempt allowed per wait.
+        resync_sent = False
+        # Has ArgoCD applied the commit of this round? Once proven it stays proven, so the
+        # descent test costs at most one git call per wait.
+        revision_applied = expected_revision is None
         while elapsed_time < timeout:
             await raise_if_superseded(f"waiting for ArgoCD application '{app_name}' to sync")
             try:
@@ -1242,29 +1287,47 @@ class ArgoManager:
 
                     operation_state = status_data.get("status", {}).get("operationState", {})
                     operation_phase = operation_state.get("phase")
+                    if operation_phase in ("Failed", "Error") and read_sync_operation(status_data).attached:
+                        # New operation started; operationState not yet updated.
+                        await asyncio.sleep(poll_interval)
+                        elapsed_time = _elapsed_since(start)
+                        continue
                     if operation_phase in ("Failed", "Error"):
                         operation_message = operation_state.get("message", "")
                         error_msg = f"Application '{app_name}' sync failed: {operation_phase}"
                         if operation_message:
                             error_msg += f" - {operation_message}"
                         logger.error(error_msg)
+                        # Retry once; second failure ends the wait.
+                        failed_sync = read_failed_sync(status_data)
+                        if failed_sync is not None and not resync_sent and settings.ARGOCD_RESYNC_AFTER_FAILED_SYNC:
+                            resync_sent = True
+                            await resync_after_failed_sync(argo_connector, app_name, failed_sync, get_resync_backoff())
+                            await asyncio.sleep(poll_interval)
+                            elapsed_time = _elapsed_since(start)
+                            continue
                         raise RuntimeError(error_msg)
 
-                # Invoke the health check callback when the application is not
-                # yet healthy.  The callback uses kubectl to check pod state
-                # directly (OOM, CrashLoopBackOff, ImagePullBackOff), so it
-                # does not depend on ArgoCD's reconciliation freshness.
-                # This covers both "Progressing" (new deploy) and "Degraded"
-                # (refresh of an already-failing app where ArgoCD skips the
-                # Progressing phase).  Runs before the terminal Degraded
-                # check so that per-component details are available.
-                call_on_progressing = on_progressing is not None and health_status in ("Progressing", "Degraded")
+                # The health callback reads the pods themselves, for both "Progressing" (new
+                # deploy) and "Degraded" (refresh of an already-failing app, where ArgoCD
+                # skips Progressing). It runs before the terminal Degraded check, so the
+                # per-component details come out instead of a bare "is degraded".
+                health_is_judgeable = on_progressing is not None and health_status in ("Progressing", "Degraded")
+                if health_is_judgeable and expected_revision is not None and not revision_applied:
+                    revision_applied = await expected_revision.is_applied(status_data)
+                    if not revision_applied:
+                        logger.debug(
+                            "Application '%s' has not compared our commit %s yet; not judging pods",
+                            app_name,
+                            expected_revision.commit[:8],
+                        )
+                call_on_progressing = health_is_judgeable and revision_applied
                 poll_status = (status_data, status_is_fresh)
 
                 # Check for terminal health failure (only if no callback
                 # will run — the callback provides richer per-component
                 # details via DeploymentHealthError)
-                if status_is_fresh and health_status == "Degraded" and not call_on_progressing:
+                if status_is_fresh and health_status == "Degraded" and not health_is_judgeable:
                     error_msg = f"Application '{app_name}' is degraded"
                     logger.error(error_msg)
                     raise RuntimeError(error_msg)
@@ -1305,7 +1368,7 @@ class ArgoManager:
             if on_poll is not None:
                 await on_poll(int(elapsed_time), *poll_status)
             if call_on_progressing:
-                await on_progressing(int(elapsed_time))  # type: ignore[misc]
+                await on_progressing(int(elapsed_time), poll_status[0])  # type: ignore[misc]
 
         if _sync_finished(last_fresh_status):
             raise ApplicationNotReadyError(f"Application '{app_name}' synced but was not ready after {timeout}s")

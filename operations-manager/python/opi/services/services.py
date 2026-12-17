@@ -1555,14 +1555,20 @@ class ServiceAdapter:
     def _entry_is_its_config(cls, service_name: str, layer: ConfigLayer) -> bool:
         """Whether an entry of this service at *layer* is NOTHING without its config.
 
-        Only at the two component layers: at project level the selection is the user's own
-        separate decision.
+        Always on the deployment layer, and on the two component layers for a service whose
+        config IS its selection. At project level the selection is the user's own separate
+        decision.
         """
         # Lazy, both of them: the registry imports this module, and ``catalog.base`` is
         # part of that same cycle.
         from opi.services.catalog.base import ConfigLayer as _ConfigLayer
         from opi.services.registry import get_service
 
+        # A deployment never SELECTS a service, it only configures one, and the schema
+        # requires an object there (``$defs/deployment-service``), so a demoted entry would
+        # be both meaningless and a project file the save refuses.
+        if layer is _ConfigLayer.DEPLOYMENT:
+            return True
         if layer not in (_ConfigLayer.COMPONENT, _ConfigLayer.DEPLOYMENT_COMPONENT):
             return False
         try:

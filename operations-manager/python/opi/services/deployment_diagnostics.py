@@ -25,6 +25,7 @@ from opi.services.argocd_operation import (
     operation_age_seconds,
     read_sync_operation,
 )
+from opi.services.argocd_resync import get_resync_backoff
 from opi.services.catalog.image_registries.resolution import display_image
 from opi.services.event_interpreter import _friendly_resource_name
 from opi.services.image_pull_report import image_pull_failures_for
@@ -316,9 +317,13 @@ async def gather_deployment_errors(
     errors.extend(conditions_to_errors(status_data))
 
     if operation_state.get("phase") in ("Failed", "Error"):
+        message = operation_state.get("message", "Sync operation failed")
+        # ArgoCD skips auto-sync after a failed sync, so OPI retries it; say so, or the
+        # reader sees only the failure and reaches for a manual sync.
+        recovery = get_resync_backoff().recovery_note(app_name)
         op_entry: dict[str, str] = {
             "resource": "SyncOperation",
-            "message": operation_state.get("message", "Sync operation failed"),
+            "message": f"{message} ({recovery})" if recovery else message,
         }
         finished_at = operation_state.get("finishedAt")
         if finished_at:

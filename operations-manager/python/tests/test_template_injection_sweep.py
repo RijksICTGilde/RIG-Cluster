@@ -41,6 +41,7 @@ class TestDeploymentTemplateInjection:
                 "namespace": "rig-proj",
                 "project": {"name": "myproj"},
                 "pod_replacement_mode": "RollingUpdate",
+                "replicas": 1,
                 "application_port": 3000,
                 "imageURL": "registry.example.com/app:latest",
                 "imagePullPolicy": "Always",
@@ -67,6 +68,7 @@ class TestDeploymentTemplateInjection:
                 "namespace": "rig-proj",
                 "project": {"name": "myproj"},
                 "pod_replacement_mode": "RollingUpdate",
+                "replicas": 1,
                 "application_port": 3000,
                 "imageURL": "registry.example.com/app:latest",
                 "imagePullPolicy": "Always",
@@ -100,6 +102,7 @@ class TestDeploymentTemplateInjection:
                 "namespace": "rig-proj",
                 "project": {"name": "myproj"},
                 "pod_replacement_mode": "RollingUpdate",
+                "replicas": 1,
                 "application_port": 3000,
                 "imageURL": "registry.example.com/app:latest",
                 "imagePullPolicy": "Always",
@@ -306,6 +309,7 @@ BACKUP_CTX: dict = {
     "backup_prefix": "local/rig-wies",
     "credentials_secret": "wies-production-backup-credentials",
     "repository_unusable_exit_code": 21,
+    "dump_failed_exit_code": 22,
     "target_unusable_exit_code": 22,
     "kopia_hostname": "wies-production-pvc-data",
     "kopia_source": "opi-backup@wies-production-pvc-data",
@@ -556,6 +560,7 @@ def _sjabloon_fixtures(waarde: str) -> dict[str, dict[str, Any]]:
             },
             # Platform: de storageClass komt uit de clusterconfig.
             "storage_class": "standard",
+            "max_wal_size": waarde,
         },
         "generic-secret.yaml.to-sops.jinja": {
             "name": waarde,
@@ -594,6 +599,11 @@ def _sjabloon_fixtures(waarde: str) -> dict[str, dict[str, Any]]:
             "secret_name": waarde,
             "service_account": waarde,
             "argo_namespace": waarde,
+        },
+        "pod-disruption-budget.yaml.jinja": {
+            "name": waarde,
+            "namespace": waarde,
+            "pod_selector": {waarde: waarde},
         },
         "default-deny-network-policy.yaml.jinja": {
             "name": waarde,

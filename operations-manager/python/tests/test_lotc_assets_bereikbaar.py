@@ -19,10 +19,17 @@ Twee dingen kunnen dat veroorzaken, en dit bestand dekt ze allebei:
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from lord_of_the_components.design_system import discover_design_systems
+from opi.http.render import templates_lotc as templates_lotc_module
 from opi.http.render.static_files import LOTC_VERSIONED_PATH
 from opi.http.render.templates_lotc import DESIGN_SYSTEMS, resolve_lotc_static, templates_lotc
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    import pytest
 from tests.e2e.test_sandbox_lotc import STATIC_ASSETS
 
 #: Wat een gerenderde pagina in haar <head> ophaalt, met het /static/lotc/-voorvoegsel.
@@ -112,3 +119,30 @@ def test_a_null_byte_in_the_path_resolves_to_nothing() -> None:
     assert resolve_lotc_static(existing) is not None
     assert resolve_lotc_static(f"{existing}\x00x") is None
     assert resolve_lotc_static("../../etc/passwd\x00.css") is None
+
+
+def test_a_path_climbing_out_of_its_root_resolves_to_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A root of its own, with a real file just outside it at the distance the traversal
+    has to bridge: on the real LOTC packages the nesting depth decides the outcome."""
+    root = tmp_path / "root"
+    (root / "lotc").mkdir(parents=True)
+    (tmp_path / "secret.txt").write_text("not for the browser")
+    monkeypatch.setattr(templates_lotc_module, "LOTC_STATIC_ROOTS", [root])
+
+    assert resolve_lotc_static("../../secret.txt") is None
+
+
+def test_a_file_symlinked_to_outside_the_root_stays_resolvable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """uv stores an installed package as a symlink into its cache, so the real file lies
+    outside the root while belonging under it; ``resolve()`` rejected that as traversal."""
+    cache = tmp_path / "uv-cache"
+    cache.mkdir()
+    real_file = cache / "style.css"
+    real_file.write_text("body {}")
+
+    root = tmp_path / "root"
+    (root / "lotc").mkdir(parents=True)
+    (root / "lotc" / "style.css").symlink_to(real_file)
+    monkeypatch.setattr(templates_lotc_module, "LOTC_STATIC_ROOTS", [root])
+
+    assert resolve_lotc_static("style.css") == root / "lotc" / "style.css"

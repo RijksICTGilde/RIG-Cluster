@@ -5,12 +5,14 @@ Tests the IPRateLimiter class that provides rate limiting for the
 subdomain check endpoint with periodic memory cleanup.
 """
 
+import itertools
 import time
 from typing import Any
 from unittest.mock import patch
 
 import pytest
 from opi.api.router import IPRateLimiter
+from opi.middleware.rate_limit import RateLimitArea, _area
 from starlette.requests import Request
 
 
@@ -459,45 +461,21 @@ class TestIPRateLimiterClientIdentification:
 
         assert fp1 != fp2  # Different user agents should produce different fingerprints
 
-    def test_get_client_identifier_combines_factors(self):
-        """get_client_identifier combines IP, fingerprint, and session."""
-        request = _request(
-            "203.0.113.50",
-            headers={
-                "user-agent": "TestAgent/1.0",
-                "accept-language": "en",
-                "accept-encoding": "gzip",
-            },
-            sessie={"_session_id": "abc123def456"},
-        )
+    def test_get_client_identifier_is_ip_and_fingerprint(self):
+        """The client id has two parts, with or without a session in the scope."""
+        headers = {
+            "user-agent": "TestAgent/1.0",
+            "accept-language": "en",
+            "accept-encoding": "gzip",
+        }
 
-        identifier = IPRateLimiter.get_client_identifier(request)
+        for session in (None, {"_session_id": "abc123def456"}):
+            identifier = IPRateLimiter.get_client_identifier(_request("203.0.113.50", headers, session))
 
-        # Should contain IP, fingerprint, and session
-        parts = identifier.split("|")
-        assert len(parts) == 3
-        assert parts[0] == "203.0.113.50"  # IP
-        assert len(parts[1]) == 16  # Fingerprint hash
-        assert parts[2] == "abc123def456"[:32]  # Session (truncated)
-
-    def test_get_client_identifier_without_session(self):
-        """get_client_identifier works without session (unauthenticated)."""
-        request = _request(
-            "192.168.1.1",
-            headers={
-                "user-agent": "TestAgent/1.0",
-                "accept-language": "en",
-                "accept-encoding": "gzip",
-            },
-        )
-
-        identifier = IPRateLimiter.get_client_identifier(request)
-
-        parts = identifier.split("|")
-        assert len(parts) == 3
-        assert parts[0] == "192.168.1.1"
-        assert len(parts[1]) == 16
-        assert parts[2] == ""  # Empty session
+            parts = identifier.split("|")
+            assert len(parts) == 2
+            assert parts[0] == "203.0.113.50"
+            assert len(parts[1]) == 16
 
     def test_spoofed_xff_levert_hetzelfde_client_id(self):
         """Een verzonnen X-Forwarded-For geeft geen eigen emmer meer.
@@ -558,3 +536,35 @@ class TestIPRateLimiterRetention:
         limiter.cleanup_old_entries()
 
         assert "oud.ip" not in limiter._last_update
+
+
+class TestFreshBucket:
+    """A fresh bucket starts full. The clock advances a hair per read, so a coarse clock
+    cannot hide a negative ``elapsed``."""
+
+    def test_fresh_bucket_with_burst_one_admits_first_request(self):
+        """Burst 1 refused its own first request: the default last-update was in the future."""
+        clock = itertools.count(1000.0, 0.001)
+        with patch("time.monotonic", lambda: next(clock)):
+            limiter = IPRateLimiter(requests_per_minute=1, burst=1)
+
+            assert limiter.is_allowed("198.51.100.1|fp") is True
+            assert limiter.is_allowed("198.51.100.1|fp") is False
+
+    def test_fresh_bucket_starts_full(self):
+        """With burst 5 exactly five requests get through."""
+        clock = itertools.count(1000.0, 0.001)
+        with patch("time.monotonic", lambda: next(clock)):
+            limiter = IPRateLimiter(requests_per_minute=5, burst=5)
+            client = "198.51.100.2|fp"
+
+            assert [limiter.is_allowed(client) for _ in range(6)] == [True] * 5 + [False]
+
+
+class TestRateLimitArea:
+    """The label the refusal counter is observed under."""
+
+    def test_area_values(self):
+        assert _area("/api/projects") is RateLimitArea.API
+        assert _area("/portaal/projecten") is RateLimitArea.PORTAL
+        assert (RateLimitArea.API, RateLimitArea.PORTAL) == ("api", "portal")

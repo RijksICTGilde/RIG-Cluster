@@ -129,6 +129,7 @@ async def trigger_reconciliation(
     Reconciliation performs three operations:
     1. Unmarks resources that reappeared in project YAMLs (git revert recovery).
     2. Purges resources that are marked AND past the grace period.
+    3. Asks again for a delete that failed on a platform outage (``requeued_deletes``).
 
     Uses all currently loaded project YAML definitions as the source of truth.
 
@@ -138,11 +139,14 @@ async def trigger_reconciliation(
         curl -X POST "http://localhost:9595/api/v2/admin/reconciliation/trigger?dry_run=false" \\
           -H "Authorization: Bearer $ZAD_TOKEN"
     """
+    from opi.jobs.failed_deletes import requeue_failed_deletes
     from opi.jobs.reconciliation import reconcile
+    from opi.services.tasks.async_task_service import AsyncTaskService
 
     all_projects = get_project_store().get_all()
     project_yamls: list[dict[str, Any]] = [p.data for p in all_projects if p.data]
 
+    requeued = await requeue_failed_deletes(AsyncTaskService(cluster=settings.CLUSTER_MANAGER), dry_run=dry_run)
     results = await reconcile(
         project_yamls=project_yamls,
         grace_period_days=grace_period_days,
@@ -155,6 +159,7 @@ async def trigger_reconciliation(
             "projects_evaluated": len(project_yamls),
             "dry_run": dry_run,
             "grace_period_days": grace_period_days or settings.DELETION_GRACE_PERIOD_DAYS,
+            "requeued_deletes": requeued,
             **results,
         },
         status_code=200,
@@ -217,6 +222,48 @@ async def orphan_sweep_report(request: Request) -> JSONResponse:
     return JSONResponse(content=report, status_code=200)
 
 
+def _index_sweep_report(report: dict[str, Any]) -> dict[tuple, dict[str, Any]]:
+    """The entries of a fresh sweep report by ``(type, name[, realm])``, as confirm looks them up."""
+    candidates: dict[tuple, dict[str, Any]] = {}
+    for entry in report["databases"]:
+        candidates[("postgresql_database", entry["name"])] = entry
+        candidates[("postgresql_user", entry["name"])] = entry
+    for entry in report["postgresql_roles"]:
+        candidates[("postgresql_user", entry["name"])] = entry
+    for entry in report["minio_buckets"]:
+        candidates[("minio_bucket", entry["name"])] = entry
+    for entry in report["keycloak_clients"]:
+        candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
+    for entry in report["keycloak_realms"]:
+        candidates[("keycloak_realm", entry["name"])] = entry
+    for entry in report["argocd_applications"]:
+        candidates[("argocd_application", entry["name"])] = entry
+    return candidates
+
+
+def _confirm_mark_fields(itype: str, item: dict[str, Any], entry: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The project name and the metadata one confirmed orphan is marked with.
+
+    The realm purge derives the admin and platform-client names from project and cluster, and
+    the Application purge needs the project whose argo folder holds the file, so for those
+    two the project name the sweep read travels with the mark. ``readonly_of`` travels along
+    because the purge orders a read-only role after its owner.
+    """
+    metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
+    if entry.get("readonly_of"):
+        # The purge orders a read-only role after its owner.
+        metadata["readonly_of"] = entry["readonly_of"]
+    if itype == "keycloak_client":
+        metadata["realm"] = item.get("realm", "")
+    if itype == "argocd_application":
+        metadata["path"] = entry["path"]
+    if entry.get("readonly_of"):
+        metadata["readonly_of"] = entry["readonly_of"]
+    if itype in ("keycloak_realm", "argocd_application"):
+        return entry.get("project", ""), metadata
+    return item.get("project_name", ""), metadata
+
+
 @admin_router.post("/orphans/confirm")
 @action(Action.PLATFORM_CLEANUP)
 @validate_platform_admin_token
@@ -226,7 +273,8 @@ async def confirm_orphans(request: Request) -> JSONResponse:
 
     Body: {"items": [{"type": "...", "name": "...", "realm": "..."}]}
     with type one of postgresql_database, postgresql_user, minio_bucket,
-    keycloak_client (keycloak_client requires "realm") or keycloak_realm.
+    keycloak_client (keycloak_client requires "realm"), keycloak_realm or
+    argocd_application.
 
     Safety: the sweep is re-run server-side and each submitted item must
     still be classified ``orphan_candidate`` in the fresh report. Items
@@ -253,17 +301,7 @@ async def confirm_orphans(request: Request) -> JSONResponse:
 
     report = await sweep(project_yamls, cluster=cluster)
 
-    # Index the fresh report by (type, name[, realm]) -> classification
-    candidates: dict[tuple, dict[str, Any]] = {}
-    for entry in report["databases"]:
-        candidates[("postgresql_database", entry["name"])] = entry
-        candidates[("postgresql_user", entry["name"])] = entry
-    for entry in report["minio_buckets"]:
-        candidates[("minio_bucket", entry["name"])] = entry
-    for entry in report["keycloak_clients"]:
-        candidates[("keycloak_client", entry["client_id"], entry["realm"])] = entry
-    for entry in report["keycloak_realms"]:
-        candidates[("keycloak_realm", entry["name"])] = entry
+    candidates = _index_sweep_report(report)
 
     service = _get_marked_for_deletion_service()
     accepted: list[dict[str, Any]] = []
@@ -285,13 +323,7 @@ async def confirm_orphans(request: Request) -> JSONResponse:
             )
             continue
 
-        metadata: dict[str, Any] = {"confirmed_via": "orphans/confirm", "sweep_reason": entry["reason"]}
-        if itype == "keycloak_client":
-            metadata["realm"] = realm
-        # The realm purge derives the admin and platform-client names from project and
-        # cluster, so the project name the sweep read out of the realm name has to travel
-        # with the mark.
-        project_name = entry.get("project", "") if itype == "keycloak_realm" else item.get("project_name", "")
+        project_name, metadata = _confirm_mark_fields(itype, item, entry)
         await service.mark_resource(
             resource_type=itype,
             resource_name=name,

@@ -62,6 +62,8 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     ("GET", "/api/v1/restore/snapshots/{cluster}/{namespace}"): Action.RESTORE_READ,
     ("GET", "/api/v1/restore/snapshots/{cluster}/{namespace}/{pvc_name}"): Action.RESTORE_READ,
     ("GET", "/api/v2/projects/{project_name}"): Action.PROJECT_READ,
+    ("GET", "/api/v2/projects/{project_name}/notifications"): Action.PROJECT_NOTIFICATION_READ,
+    ("POST", "/api/v2/projects/{project_name}/notifications/read"): Action.PROJECT_NOTIFICATION_MARK_READ,
     ("POST", "/api/v2/projects/{project_name}/:refresh"): Action.PROJECT_REFRESH,
     ("POST", "/api/v2/projects/{project_name}/:upsert-deployment"): Action.DEPLOYMENT_WRITE,
     ("GET", "/api/v2/projects/{project_name}/clusters"): Action.CLUSTER_READ,
@@ -188,6 +190,22 @@ SLEUTELROUTES: dict[tuple[str, str], Action] = {
     (
         "PUT",
         "/api/v2/projects/{project_name}/services/health-check/config/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
+        "/api/v2/projects/{project_name}/services/high-availability/config/deployment/{deployment_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/high-availability/config/deployment/{deployment_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "DELETE",
+        "/api/v2/projects/{project_name}/services/high-availability/config/deployment/{deployment_name}/component/{component_name}",
+    ): Action.SERVICE_CONFIGURE,
+    (
+        "PUT",
+        "/api/v2/projects/{project_name}/services/high-availability/config/deployment/{deployment_name}/component/{component_name}",
     ): Action.SERVICE_CONFIGURE,
     (
         "DELETE",
@@ -433,6 +451,9 @@ BEARERROUTES = {
     ("DELETE", "/api/v2/step-up"): Action.STEP_UP_VERIFY,
     ("GET", "/api/v2/projects"): Action.PROJECT_LIST,
     ("POST", "/api/v2/projects"): Action.PROJECT_CREATE,
+    ("GET", "/api/v2/notifications"): Action.NOTIFICATION_READ,
+    ("GET", "/api/v2/notifications/unread-count"): Action.NOTIFICATION_READ,
+    ("POST", "/api/v2/notifications/read"): Action.NOTIFICATION_MARK_READ,
     ("GET", "/api/v2/projects/{project_name}/api-key"): Action.PROJECT_KEY_READ,
     ("GET", "/api/v2/projects/{project_name}/leden"): Action.TOKEN_READ,
     # Een lid toevoegen, weghalen of zijn rollen wijzigen is member.manage; een TOKEN

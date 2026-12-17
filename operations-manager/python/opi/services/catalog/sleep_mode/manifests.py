@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 # Built from the platform key so "this pod is not the application" stays one concept:
 # every application-level pod lookup excludes anything carrying it.
 WAKER_ROLE_LABEL: dict[str, str] = {SERVICE_ROLE_LABEL_KEY: "waker"}
+#: Annotation that keeps the waker out of the Application's health, so a waker that is still
+#: there (its readiness is 503 by design once the app runs) does not hold the Application on
+#: Progressing. ArgoCD honours it on a direct child of an Application since v2.14.
+WAKER_OBJECT_ANNOTATIONS: dict[str, str] = {"argocd.argoproj.io/ignore-healthcheck": "true"}
+
 #: TLS modes the waker cannot serve (it holds no certificate of its own).
 _UNSUPPORTED_TLS = ("passthrough", "provided")
 
@@ -49,24 +54,12 @@ def ops_api_url(cluster: str) -> str:
     return f"http://operations-manager.{ops_namespace}.svc.cluster.local:8000"
 
 
-def select_waker_component(
+def waker_candidates(
     project_data: dict[str, Any],
     deployment: dict[str, Any],
-    waker_component: str | None,
     handler: ProjectFileHandler,
-) -> str | None:
-    """Pick the one component that gets the waker, or None.
-
-    ``waker_component`` is the project's explicit choice (``config.waker-component``), or
-    None to let the rule below decide. It is a plain name rather than the sleep-mode config
-    because deployment-shutdown places its own pod in front of the same Service and asks
-    the same question, without a sleep-mode config to ask it with.
-
-    1. ``waker-component`` set and web-published with standard TLS -> that one.
-    2. Exactly one web-published (standard TLS) component -> that one.
-    3. Zero, or two-or-more without ``waker-component`` -> no waker, and a log line
-       naming the candidates. Not picking is honest: the deployment still sleeps and is
-       wakeable via the UI/API, and one waker per hostname would waste a pod each.
+) -> list[str]:
+    """The deployment's components that could carry a waker: web-published, standard TLS.
 
     A component behind an authorization wall IS a candidate. The wall moves the Service
     to the oauth2-proxy port and the caller hands that port straight to the waker, so the
@@ -86,10 +79,46 @@ def select_waker_component(
         if tls in _UNSUPPORTED_TLS:
             continue
         web.append(ref)
+    return web
+
+
+def pick_waker(candidates: list[str], waker_component: str | None) -> str | None:
+    """Which candidate gets the waker, or None.
+
+    1. ``waker-component`` set and among the candidates -> that one.
+    2. Exactly one candidate -> that one.
+    3. Zero candidates, or two-or-more without ``waker-component`` -> no waker. Not
+       picking is honest: the deployment still sleeps and is wakeable via the UI/API, and
+       one waker per hostname would waste a pod each.
+
+    Pure and silent, so the deployment page can ask the same question as the renderer
+    without logging a warning on every render.
+    """
+    if waker_component is not None:
+        return waker_component if waker_component in candidates else None
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def select_waker_component(
+    project_data: dict[str, Any],
+    deployment: dict[str, Any],
+    waker_component: str | None,
+    handler: ProjectFileHandler,
+) -> str | None:
+    """Pick the one component that gets the waker, or None, and log why not.
+
+    ``waker_component`` is the project's explicit choice (``config.waker-component``), or
+    None to let ``pick_waker`` decide. It is a plain name rather than the sleep-mode config
+    because deployment-shutdown places its own pod in front of the same Service and asks
+    the same question, without a sleep-mode config to ask it with.
+    """
+    deployment_name = deployment.get("name", "")
+    web = waker_candidates(project_data, deployment, handler)
+    picked = pick_waker(web, waker_component)
+    if picked is not None:
+        return picked
 
     if waker_component is not None:
-        if waker_component in web:
-            return waker_component
         logger.warning(
             "sleep-mode: waker-component '%s' on deployment '%s' is not web-published with standard TLS; "
             "no waker (candidates: %s)",
@@ -97,11 +126,7 @@ def select_waker_component(
             deployment_name,
             web,
         )
-        return None
-
-    if len(web) == 1:
-        return web[0]
-    if not web:
+    elif not web:
         logger.info("sleep-mode: deployment '%s' has no standard-TLS web component; no waker", deployment_name)
     else:
         logger.warning(
@@ -140,11 +165,9 @@ def build_waker_deployment_values(
     listens elsewhere with a healthy pod and a dead hostname.
     """
     image = settings.SLEEP_MODE_WAKER_IMAGE
-    # A moving :latest tag must be re-pulled; a pinned tag (incl. a kind-loaded local
-    # image on the sandbox) must use the present image, so IfNotPresent.
-    image_pull_policy = "Always" if image.endswith(":latest") else "IfNotPresent"
     return {
         "object_name": waker_object_name(app_name),
+        "object_annotations": WAKER_OBJECT_ANNOTATIONS,
         "name": app_name,  # app label + Service match
         "extra_selector_labels": WAKER_ROLE_LABEL,
         "namespace": namespace,
@@ -154,7 +177,9 @@ def build_waker_deployment_values(
         "pod_replacement_mode": pod_replacement_mode,
         "generated_at": generated_at,
         "imageURL": image,
-        "imagePullPolicy": image_pull_policy,
+        # Always, even on a digest: ODCN rewrites every pod to Always at admission, and any
+        # other value leaves ArgoCD with a diff it can never close.
+        "imagePullPolicy": "Always",
         "imagePullSecretsMap": image_pull_secrets_map or {},
         "replicas": 1,
         "inbound_ports": [port],

@@ -24,6 +24,7 @@ class TestServiceType:
             "web-application-firewall",
             "metrics-scraper",
             "health-check",
+            "high-availability",
             "platform",
             "attachments",
             "sleep-mode",
@@ -44,7 +45,8 @@ class TestServiceType:
         assert actual == expected
 
     def test_enum_count(self):
-        # 28 sinds web-application-firewall erbij kwam (RC-558); 27 sinds vault (RC-528);
+        # 29 sinds high-availability erbij kwam (RC-587); 28 sinds
+        # web-application-firewall (RC-558); 27 sinds vault (RC-528);
         # 26 sinds deployment-shutdown (RC-524); 25 sinds seaweedfs-storage
         # erbij kwam (RC-331); 24 sinds image-registries
         # (RC-177); 23 sinds vlam (RC-142); 22 sinds
@@ -52,7 +54,7 @@ class TestServiceType:
         # systeemdienst werd (RC-28); 20 sinds user-env-vars en aliases systeemdiensten
         # werden (RC-25); daarvoor 18, sinds cross-domain-access en resource-tuning er
         # allebei bij kwamen.
-        assert len(ServiceType) == 28
+        assert len(ServiceType) == 29
 
 
 class TestGetAllServices:

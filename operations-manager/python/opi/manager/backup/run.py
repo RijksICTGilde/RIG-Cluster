@@ -11,7 +11,7 @@ import logging
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
-from opi.connectors.kubectl import create_kubectl_connector
+from opi.connectors.kubectl import KubectlConnectionError, KubectlExecutionError, create_kubectl_connector
 from opi.core.cluster_config import get_prefixed_namespace
 from opi.core.config import settings
 from opi.manager.backup.base import BackupLockBusyError
@@ -41,7 +41,9 @@ DATABASE_SERVICE_TYPES: list[str] = [
 ]
 
 #: What a single backup step may break on without taking the steps behind it down.
-STEP_ERRORS = (ValueError, RuntimeError, OSError, ConnectionError)
+# The kubectl errors are in because every step reads a Secret for its credentials, and
+# an unreadable Secret must fail its own step instead of the whole run.
+STEP_ERRORS = (ValueError, RuntimeError, OSError, ConnectionError, KubectlConnectionError, KubectlExecutionError)
 
 
 class DeploymentLookupError(ValueError):

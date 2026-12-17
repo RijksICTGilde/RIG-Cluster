@@ -540,3 +540,11 @@ type = "stdout"
 level = "info"
 ansi = false
 enable = true
+
+# Webhook to OPI: every recipient refused for good (delivery.dsn-perm-fail).
+# See features/send-email.md and inkomende-events.md.
+[webhook."zad"]
+url = "%{env:MAIL_RELAY_EVENTS_URL}%"
+signature-key = "%{env:MAIL_RELAY_ADMIN_PASSWORD}%"
+throttle = "1s"
+events = ["delivery.dsn-perm-fail"]

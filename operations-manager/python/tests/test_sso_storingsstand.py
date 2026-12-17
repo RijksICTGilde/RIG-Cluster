@@ -51,12 +51,14 @@ def _request(
     fresh_step_up: bool = True,
     wanted: str = "aan",
     path: str = "/admin/platform",
+    route: str = "set_sso_outage",
 ) -> Any:
     session = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()} if fresh_step_up else {}
     request = SimpleNamespace(
         state=SimpleNamespace(user={"email": email} if email else None),
         session=session,
-        method="POST",
+        method="GET" if route == "platform_actions" else "POST",
+        scope={"endpoint": getattr(router_platform_admin, route)},
         url=SimpleNamespace(path=path),
         headers={},
         query_params={},
@@ -121,7 +123,7 @@ async def test_a_non_admin_does_not_get_in(route: str) -> None:
         patch("opi.services.sso_outage.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         pytest.raises(HTTPException) as error,
     ):
-        await getattr(router_platform_admin, route)(_request(email=DEVELOPER))
+        await getattr(router_platform_admin, route)(_request(email=DEVELOPER, route=route))
 
     assert error.value.status_code == 403
     keycloak.ensure_browser_flow.assert_not_awaited()
@@ -135,7 +137,7 @@ async def test_without_a_session_nobody_gets_in(route: str) -> None:
         patch("opi.services.sso_outage.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         pytest.raises(HTTPException) as error,
     ):
-        await getattr(router_platform_admin, route)(_request(email=None))
+        await getattr(router_platform_admin, route)(_request(email=None, route=route))
 
     assert error.value.status_code == 401
     keycloak.ensure_browser_flow.assert_not_awaited()
@@ -216,7 +218,7 @@ async def test_a_failing_keycloak_on_the_page_is_a_503_and_not_a_crash() -> None
         patch("opi.services.sso_outage.create_keycloak_connector", AsyncMock(return_value=keycloak)),
         pytest.raises(HTTPException) as error,
     ):
-        await router_platform_admin.platform_actions(_request(path="/admin/platform"))
+        await router_platform_admin.platform_actions(_request(path="/admin/platform", route="platform_actions"))
 
     assert error.value.status_code == 503
 
@@ -244,7 +246,9 @@ async def test_the_page_shows_the_state_from_keycloak(flow: str | None, active: 
         patch("opi.web.router_platform_admin.get_menu_items", return_value=[]),
         patch("opi.web.router_platform_admin.ensure_csrf_token", return_value="t"),
     ):
-        answer = await router_platform_admin.platform_actions(_request(path="/admin/platform"))
+        answer = await router_platform_admin.platform_actions(
+            _request(path="/admin/platform", route="platform_actions")
+        )
 
     assert answer == "gerenderd"
     status = render.call_args.kwargs["context"]["sso_status"]

@@ -350,6 +350,19 @@ class PersistentTaskProgressManager:
             logger.exception("Failed to mark task %s as completed in DB", self._task_id)
 
     @property
+    def failed_steps(self) -> dict[str, str]:
+        """The steps that failed so far, by step id, as the lines the progress panel shows.
+
+        A delete handler reads this after a round that reported success, so a step that
+        failed while the outcome stayed success still fails the task.
+        """
+        return {
+            step_id: format_step_line(step["name"], step.get("subject"))
+            for step_id, step in self._subtasks.items()
+            if step["status"] == TaskStatus.FAILED.value
+        }
+
+    @property
     def project_failure(self) -> str | None:
         """The reason this task was marked as failed, or ``None``.
 

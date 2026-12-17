@@ -64,12 +64,25 @@ jobs:
   renovate:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Een job-blok vervangt de permissions van de workflow, dus `contents: read` staat hier
+    # opnieuw; zonder dat verliest checkout zijn token.
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # Waarschuwt op het watch-issue als de PAT binnen twee weken verloopt, en faalt op een
+      # 401 zodat een ongeldig token niet stil blijft. Zonder verloopheader doet de stap niets.
+      - name: Check the token expiry
+        env:
+          RENOVATE_TOKEN: ${{ secrets.RENOVATE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/renovate_watch.py
 
       # Een eigen token, geen GITHUB_TOKEN: PR's van GITHUB_TOKEN starten geen workflows,
       # waardoor ci.yml niet op de Renovate-PR's zou draaien.
@@ -85,3 +98,10 @@ jobs:
           RENOVATE_ALLOWED_COMMANDS: '["^python3 scripts/renovate_checksums\\.py$", "^python3 scripts/vendor_static\\.py$"]'
         with:
           token: ${{ secrets.RENOVATE_TOKEN }}
+
+      # Vangt elke mislukte run, niet alleen een verlopen token: het issue draagt de run-link.
+      - name: Report a failed run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/renovate_watch.py --failure "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

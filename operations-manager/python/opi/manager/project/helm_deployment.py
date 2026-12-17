@@ -20,10 +20,14 @@ from opi.core.cluster_config import (
 )
 from opi.core.config import settings
 from opi.generation.manifests import MANIFEST_TEMPLATES_DIR, cmp_env_rejection
-from opi.manager.project.emitters import emit_letsencrypt_issuer
+from opi.manager.project.emitters import emit_letsencrypt_issuer, emit_service_deployment_manifests
+from opi.manager.project.manifests.pruning import prune_obsolete_service_manifests
+from opi.services.catalog.base import DeploymentManifestContext
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.publish_on_web.issuer import effective_issuer
-from opi.services.secrets import DatabaseSecret, KeycloakSecret, MinIOSecret, RedisSecret
+from opi.services.catalog.send_email.variables import SendEmailVariables
+from opi.services.secrets import DatabaseSecret, KeycloakSecret, MinIOSecret, RedisSecret, SendEmailSecret
+from opi.services.services_enums import ServiceType
 from opi.utils.age import (
     carries_encrypted_value,
     decrypt_password_smart,
@@ -357,6 +361,8 @@ class HelmDeploymentAccess(Protocol):
 
     async def get_deployment_by_name(self, deployment_name: str) -> dict[str, Any] | None: ...
 
+    async def get_name(self) -> str: ...
+
     def _get_secret_from_map[T: BaseSecret](
         self, deployment_name: str, secret_type: str, secret_class: type[T] | None = None
     ) -> T | None: ...
@@ -457,8 +463,43 @@ class HelmDeployment:
             context["REDIS_USERNAME"] = redis_secret.username
             context["REDIS_URL"] = redis_secret.url
 
+        mail_secret = self._host._get_secret_from_map(deployment_name, ServiceType.SEND_EMAIL.value, SendEmailSecret)
+        if mail_secret:
+            context[SendEmailVariables.HOST.value.name] = mail_secret.host
+            # Stays an int, so the YAML keeps its type.
+            context[SendEmailVariables.PORT.value.name] = mail_secret.port
+            context[SendEmailVariables.USERNAME.value.name] = mail_secret.username
+            context[SendEmailVariables.PASSWORD.value.name] = mail_secret.password
+            context[SendEmailVariables.FROM.value.name] = mail_secret.from_address
+
         logger.debug(f"Built helm values context with {len(context)} variables for deployment '{deployment_name}'")
         return context
+
+    async def _emit_service_manifests(
+        self,
+        project_data: dict[str, Any],
+        deployment: dict[str, Any],
+        namespace: str,
+        cluster: str,
+        target_path: str,
+        also_written: list[str],
+    ) -> list[str]:
+        """Write the service-owned deployment manifests and prune the ones this run dropped.
+
+        ``also_written`` is everything else this run wrote: the prune removes any
+        ``<deployment>-<service>-`` file it does not know, and a secret or a values file of a
+        chart named after a service carries that prefix too.
+        """
+        ctx = DeploymentManifestContext(
+            project_name=await self._host.get_name(),
+            project_data=project_data,
+            deployment=deployment,
+            cluster=cluster,
+            namespace=namespace,
+        )
+        created = emit_service_deployment_manifests(self._host._manifest_generator, ctx, target_path)
+        prune_obsolete_service_manifests(deployment, target_path, [*created, *also_written])
+        return created
 
     async def process_helm_chart_deployment(
         self,
@@ -489,6 +530,7 @@ class HelmDeployment:
 
         # For the helmCharts section of kustomization.yaml.
         helm_charts_config: list[dict[str, Any]] = []
+        values_files: list[str] = []
 
         for helm_chart_ref in helm_chart_refs:
             chart_reference = helm_chart_ref.get("reference")
@@ -520,6 +562,7 @@ class HelmDeployment:
             # Use naming convention that matches CMP plugin pattern: *-helm-values.sops.yaml
             values_file_sops = generate_helm_values_filename(deployment_name, chart_reference, encrypted=True)
             values_file_to_sops = sops_filenames(values_file_sops).plaintext
+            values_files.append(values_file_to_sops)
             values_path = os.path.join(target_path, values_file_to_sops)
 
             with open(values_path, "w") as f:
@@ -566,6 +609,17 @@ class HelmDeployment:
                     output_dir=target_path,
                 )
             )
+
+        regular_files.extend(
+            await self._emit_service_manifests(
+                project_data,
+                deployment,
+                prefixed_namespace,
+                cluster_name,
+                target_path,
+                also_written=[*regular_files, *secret_files, *values_files],
+            )
+        )
 
         await self.create_helm_kustomization(
             target_path,
@@ -643,6 +697,7 @@ class HelmDeployment:
             get_external_dns_target_for_hostname(cluster_name, helmfile_hostname) if helmfile_hostname else None
         )
 
+        custom_files: list[str] = []
         for helmfile_ref in helmfile_refs:
             helmfile_reference = helmfile_ref.get("reference")
             if not helmfile_reference:
@@ -753,9 +808,10 @@ class HelmDeployment:
 
             logger.info(f"Created helmfile values file (to be encrypted): {values_path}")
 
-            custom_files = write_helmfile_custom_files(helmfile_def, helmfile_ref, target_path)
-            if custom_files:
-                logger.info(f"Wrote {len(custom_files)} custom file(s) for helmfile deployment")
+            written = write_helmfile_custom_files(helmfile_def, helmfile_ref, target_path)
+            if written:
+                logger.info(f"Wrote {len(written)} custom file(s) for helmfile deployment")
+            custom_files.extend(written)
 
         secret_files = await self.create_deployment_secrets(
             deployment_name,
@@ -783,6 +839,17 @@ class HelmDeployment:
                     output_dir=target_path,
                 )
             )
+
+        regular_files.extend(
+            await self._emit_service_manifests(
+                project_data,
+                deployment,
+                prefixed_namespace,
+                cluster_name,
+                target_path,
+                also_written=[*regular_files, *secret_files, *custom_files],
+            )
+        )
 
         # Create kustomization.yaml for additional resources (Issuer, NetworkPolicy, Secrets).
         # The CMP plugin runs both kustomize build and helmfile template, so additional resources
@@ -923,6 +990,26 @@ class HelmDeployment:
             )
             created_files.append(sops_filenames(manifest_name).plaintext)
             logger.info(f"Created Redis secret manifest: {manifest_name}")
+
+        # The mail manager reads the password back from this Secret; without it every run
+        # would set a new one on the relay.
+        mail_secret = self._host._get_secret_from_map(deployment_name, ServiceType.SEND_EMAIL.value, SendEmailSecret)
+        if mail_secret:
+            secret_vars = {
+                "name": SendEmailSecret.get_secret_name(deployment_name),
+                "namespace": namespace,
+                "secret_pairs": mail_secret.to_k8s_secret_data(),
+            }
+            manifest_name = f"{SendEmailSecret.get_secret_name(deployment_name)}-secret"
+            self._host._manifest_generator.create_manifest_file(
+                template_path=secret_template_path,
+                values=secret_vars,
+                output_dir=target_path,
+                output_filename=manifest_name,
+                use_sops=True,
+            )
+            created_files.append(sops_filenames(manifest_name).plaintext)
+            logger.info(f"Created send-email secret manifest: {manifest_name}")
 
         return created_files
 

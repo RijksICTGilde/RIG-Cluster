@@ -97,8 +97,8 @@ class TestSequenceEditables:
         # image-registries override (een andere registry alleen voor deze deployment), plus
         # the two storage sequences of RC-499 (an own size per volume).
         # user-env-vars staat hier sinds RC-388 niet meer tussen: die overschrijving gaat
-        # alleen via het step-up-venster.
-        assert len(nested_seq[0].children) == 9
+        # alleen via het step-up-venster. Het aantal instanties van RC-587 telt wel mee.
+        assert len(nested_seq[0].children) == 10
 
 
 class TestReadonlyEditables:

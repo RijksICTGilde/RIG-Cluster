@@ -473,9 +473,9 @@ class KeycloakYamlHandler:
         if not wanted:
             return
 
-        await self._write_drift(realm_name, realm, wanted)
+        await self.write_drift(realm_name, realm, wanted)
 
-    async def _write_drift(self, realm_name: str, realm: dict[str, Any], wanted: dict[str, Any]) -> None:
+    async def write_drift(self, realm_name: str, realm: dict[str, Any], wanted: dict[str, Any]) -> None:
         """Write only the fields that stand differently on the realm than the blueprint asks.
 
         A write that changes nothing still lands in the admin event log, on every reconcile
@@ -577,7 +577,7 @@ class KeycloakYamlHandler:
                 continue
 
             wanted = {field: item[field] for field in _HARDENING_REALM_FIELDS if field in item}
-            await self._write_drift(realm_name, realm, wanted)
+            await self.write_drift(realm_name, realm, wanted)
 
     async def _process_identity_providers(self, idp_section: Any, variables: dict[str, Any]) -> None:  # noqa: ANN401  # a bootstrap YAML value
         """The identityProviders section; ``providerId`` picks between OIDC and SAML."""

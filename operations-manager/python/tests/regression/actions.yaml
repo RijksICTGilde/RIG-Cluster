@@ -33,6 +33,9 @@ startup:
   - step: print_boot_banner
     where: lifespan
     dependencies: {}
+  - step: refuse_plain_passwords_outside_development
+    where: lifespan
+    dependencies: {}
   - step: reset_drain
     where: lifespan
     dependencies: {}
@@ -174,6 +177,11 @@ startup:
     dependencies:
       kubernetes: {status: planned, phase: later}
       postgres: {status: planned, phase: later}
+  - step: FailedSyncReconciler
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
+      argocd: {status: planned, phase: later}
   - step: ImagePullObserver
     where: lifespan
     dependencies:

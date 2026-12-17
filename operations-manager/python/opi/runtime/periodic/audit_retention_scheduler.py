@@ -1,8 +1,9 @@
-"""The daily retention loop of the audit trail.
+"""The daily retention loop of the audit trail, and of what hangs off it.
 
 Without this loop, ``notification_events`` keeps personal data without a term. That is why
 there is no switch to turn it off; it starts along with the task worker and runs once every
-24 hours. The two passes themselves live in ``opi/services/audit.py``.
+24 hours. The two passes themselves live in ``opi/services/audit.py``; a service with a term
+of its own declares it as ``retention()`` and runs after them, not on a scheduler of its own.
 """
 
 from __future__ import annotations
@@ -16,6 +17,8 @@ from opi.core.actor import scheduler_actor, set_actor
 from opi.core.config import settings
 from opi.runtime.periodic.reconciliation_scheduler import _TZ, _seconds_until_next_run
 from opi.services.audit import run_retention
+from opi.services.notifications import run_retention as run_notification_retention
+from opi.services.registry import retention_services
 
 logger = logging.getLogger(__name__)
 
@@ -67,4 +70,16 @@ class AuditRetentionScheduler:
             result["pseudonymized"],
             result["deleted"],
         )
+        retained = await run_notification_retention()
+        logger.info(
+            "Notification retention: %d rows pseudonymized, %d read deliveries deleted, %d rows deleted",
+            retained["pseudonymized"],
+            retained["read_deleted"],
+            retained["deleted"],
+        )
+        for service in retention_services():
+            name = service.service_type.value
+            dropped = await service.retention()
+            logger.info("Retention for service '%s': %s", name, dropped)
+            result.update({f"{name}:{table}": rows for table, rows in dropped.items()})
         return result

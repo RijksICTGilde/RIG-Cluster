@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError
+from opi.connectors.kubectl import KubectlConnectionError, KubectlConnector, KubectlExecutionError
 from opi.connectors.mail import MailAccount, MailConnector, MailRelayNotConfiguredError, create_mail_connector
 from opi.core.cluster_config import (
     get_mail_from_address,
@@ -259,38 +259,16 @@ class MailManager:
 
         await self._remove_legacy_project_account(project_data, project_name)
 
-    @staticmethod
-    async def _read_secret_or_refuse(
-        kubectl: KubectlConnector, secret_name: str, namespace: str, whose: str
-    ) -> dict[str, str] | None:
-        """The stored Secret, or ``None`` when it is CONFIRMED absent.
-
-        Raises ``KubectlExecutionError`` when its existence cannot be determined.
-        ``get_secret`` answers ``None`` for a missing Secret AND for any kubectl failure (no
-        rights, API server away, timeout), and every caller turns a ``None`` into a NEW
-        password, so one unreadable moment would silently rotate an account out of its own
-        password. Refusing here makes that moment a failure the next run repairs by reading
-        the Secret back.
-        """
-        stored = await kubectl.get_secret(secret_name, namespace)
-        if stored is not None:
-            return stored
-
-        if await kubectl.secret_exists(secret_name, namespace) is not False:
-            raise KubectlExecutionError(
-                f"Kan niet vaststellen of secret {secret_name} in {namespace} bestaat; "
-                f"geen nieuw wachtwoord gegenereerd om {whose} niet te resetten"
-            )
-        return None
-
     async def _read_deployment_secret(self, deployment_name: str, deployment: dict[str, Any]) -> SendEmailSecret | None:
-        """The SMTP credentials this deployment already holds, or ``None`` if it has none."""
+        """The SMTP credentials this deployment already holds, or ``None`` if it has none.
+
+        ``get_secret`` answers ``None`` only for a CONFIRMED absence and raises on a read it
+        could not complete, so an unreadable moment cannot rotate the account out of its own
+        password here.
+        """
         namespace = get_prefixed_namespace(settings.CLUSTER_MANAGER, deployment["namespace"])
-        stored = await self._read_secret_or_refuse(
-            self.project_manager._kubectl_connector,
-            SendEmailSecret.get_secret_name(deployment_name),
-            namespace,
-            f"het mailaccount van {deployment_name}",
+        stored = await self.project_manager._kubectl_connector.get_secret(
+            SendEmailSecret.get_secret_name(deployment_name), namespace
         )
         return None if stored is None else SendEmailSecret.from_k8s_secret_data(stored)
 
@@ -400,14 +378,11 @@ class MailManager:
         """The stored platform-account credentials from OPI's own namespace.
 
         ``None`` when the Secret is not there yet, which is the normal state of a cluster
-        that has never met a running relay. An unreadable Secret raises rather than
-        rotating ZAD out of its own account; see ``_read_secret_or_refuse``.
+        that has never met a running relay. An unreadable Secret raises out of ``get_secret``
+        rather than rotating ZAD out of its own account.
         """
-        return await MailManager._read_secret_or_refuse(
-            KubectlConnector(),
-            settings.MAIL_PLATFORM_SECRET_NAME,
-            get_namespace(settings.CLUSTER_MANAGER),
-            "het platform-mailaccount",
+        return await KubectlConnector().get_secret(
+            settings.MAIL_PLATFORM_SECRET_NAME, get_namespace(settings.CLUSTER_MANAGER)
         )
 
     @staticmethod
@@ -496,10 +471,16 @@ class MailManager:
 
         Unlike the platform account there is nothing to protect against a MISREAD here: a
         ``None`` leads to "no Keycloak mail on this cluster" and never to a generated password
-        that overwrites anything, so an unreadable moment costs one reconcile.
+        that overwrites anything, so an unreadable moment costs one reconcile. Comply or
+        explain: a failed read is swallowed here, where ``get_secret`` raises it, so one
+        unreachable moment does not stop the whole mail reconcile.
         """
         namespace = get_namespace(settings.CLUSTER_MANAGER)
-        stored = await KubectlConnector().get_secret(settings.MAIL_KEYCLOAK_SECRET_NAME, namespace)
+        try:
+            stored = await KubectlConnector().get_secret(settings.MAIL_KEYCLOAK_SECRET_NAME, namespace)
+        except (KubectlConnectionError, KubectlExecutionError) as e:
+            logger.warning(f"Kon de Keycloak-mailsecret in {namespace} niet lezen: {e}")
+            return None
         if stored is None:
             return None
         return stored.get(settings.MAIL_KEYCLOAK_SECRET_KEY) or None

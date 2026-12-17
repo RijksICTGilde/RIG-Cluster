@@ -7,10 +7,8 @@ wordt op "nu" geevalueerd, en daar stond hetzelfde venster van een volle maand: 
 augustus 2026 reikte dat terug tot 28 juli, dus stonden er vier dagen juli in de
 augustusrij en ontbraken de laatste drie dagen van augustus.
 
-Het venster loopt nu tot de eerste van de maand, terwijl de NOEMER de hele maand blijft.
-Die twee moesten uit elkaar, en dat is precies wat hier getoetst wordt: een lopende maand
-toont wat er tot nu toe is opgebouwd, in dezelfde grootheid als een afgesloten maand, en
-niet een gemiddelde over een venster dat toevallig in de vorige maand hangt.
+For the running month the window now reaches back to the first, and the denominator is
+the hours elapsed: the row is a forecast of the whole month based on usage so far.
 """
 
 from __future__ import annotations
@@ -21,9 +19,11 @@ from typing import Any
 import pytest
 from freezegun import freeze_time
 from opi.connectors.grafana_prometheus import GrafanaPrometheusConnector
+from opi.core.cluster_config import get_billing_system_namespace
 from opi.web.router_usage import (
     MEMORY_USAGE_QUERY,
     RECORDED_USAGE_QUERY,
+    SYSTEM_USAGE_QUERY,
     _get_month_end,
     _is_current_month,
     _query_month_usage,
@@ -60,7 +60,7 @@ class TestLopendeMaand:
         venster, noemer = _window_and_divisor(2026, 8, 31)
 
         assert venster == "662h"
-        assert noemer == 744, "de noemer blijft de hele maand, anders is het geen maandhoeveelheid"
+        assert noemer == 662, "the forecast divides by the hours elapsed, not the whole month"
 
     @freeze_time("2026-08-01 00:30:00")
     def test_vlak_na_middernacht_op_de_eerste_is_het_venster_geldig(self) -> None:
@@ -85,18 +85,32 @@ class TestDeTweeQueries:
     """
 
     def test_beide_queries_vragen_om_window_and_divisor(self) -> None:
-        for query in (RECORDED_USAGE_QUERY, MEMORY_USAGE_QUERY):
+        for query in (RECORDED_USAGE_QUERY, MEMORY_USAGE_QUERY, SYSTEM_USAGE_QUERY):
             assert "{venster}" in query
             assert "{noemer_uren}" in query
             # De oude, vaste dagparameter mag nergens meer staan: die was de bug.
             assert "{days}" not in query
 
     def test_beide_queries_zijn_in_te_vullen(self) -> None:
-        for query in (RECORDED_USAGE_QUERY, MEMORY_USAGE_QUERY):
-            ingevuld = query.format(namespace_filter="rig-prd-.*", venster="668h", noemer_uren=744)
+        for query in (RECORDED_USAGE_QUERY, MEMORY_USAGE_QUERY, SYSTEM_USAGE_QUERY):
+            ingevuld = query.format(
+                namespace_filter="rig-prd-.*", system_namespace="rig-system", venster="668h", noemer_uren=744
+            )
 
             assert "[668h" in ingevuld
             assert "/ 744 /" in ingevuld
+
+    def test_usage_is_the_pod_total_as_odcn_bills_it(self) -> None:
+        """ODCN reads the pod cgroup (container=""); per-container series would count differently."""
+        for query in (MEMORY_USAGE_QUERY, SYSTEM_USAGE_QUERY):
+            assert 'container=""' in query
+            assert 'container!=""' not in query
+
+
+class TestSystemNamespace:
+    def test_only_odcn_production_has_a_billed_system_namespace(self) -> None:
+        assert get_billing_system_namespace("odcn-production") == "rig-system"
+        assert get_billing_system_namespace("odcn-staging") is None
 
 
 @pytest.fixture
@@ -161,3 +175,42 @@ class TestQueryMonthUsage:
         result = await _query_month_usage(_MONTH, "rig-prd-.*", "billing-uid")
 
         assert result["gib"] == 0.0
+
+    async def test_the_system_namespace_is_queried_and_added_to_the_total(self, grafana_connector: Any) -> None:
+        async def fake_answer(query: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            grafana_connector.calls.append(query)
+            return [{"value": [0, "2.5" if 'namespace="rig-system"' in query else "10.0"]}]
+
+        grafana_connector.query = fake_answer
+
+        result = await _query_month_usage(_MONTH, "rig-prd-.*", "billing-uid", "rig-system")
+
+        assert result["gib"] == 10.0
+        assert result["system_gib"] == 2.5
+        assert result["total_gib"] == 12.5
+
+    async def test_without_a_system_namespace_no_system_query_runs(self, grafana_connector: Any) -> None:
+        async def fake_answer(query: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            grafana_connector.calls.append(query)
+            return [{"value": [0, "10.0"]}]
+
+        grafana_connector.query = fake_answer
+
+        result = await _query_month_usage(_MONTH, "rig-prd-.*", "billing-uid")
+
+        assert result["system_gib"] == 0.0
+        assert result["total_gib"] == 10.0
+        assert len(grafana_connector.calls) == 1
+
+    async def test_a_failing_system_query_keeps_the_tenant_figure(self, grafana_connector: Any) -> None:
+        async def fake_answer(query: str, **_kwargs: Any) -> list[dict[str, Any]]:
+            if 'namespace="rig-system"' in query:
+                raise RuntimeError("mimir unreachable")
+            return [{"value": [0, "10.0"]}]
+
+        grafana_connector.query = fake_answer
+
+        result = await _query_month_usage(_MONTH, "rig-prd-.*", "billing-uid", "rig-system")
+
+        assert result["gib"] == 10.0
+        assert result["system_gib"] == 0.0

@@ -138,6 +138,41 @@ Wat dat in de praktijk verandert:
   van het component -- letterlijk de melding uit het incident, en het deel dat de labelfix
   in `4b86aed7` niet raakte.
 
+## Wanneer een component beoordeeld wordt
+
+Een oordeel over de pods zegt alleen iets over deze uitrol als de nieuwe spec er ook
+staat. Daarom wordt een component pas beoordeeld als drie dingen gelden (RC-584):
+
+1. de Application vergeleek de commit die deze ronde naar de deployments-repo ging, of een
+   nakomeling daarvan. De repo is gedeeld, dus een commit van een andere taak na de onze is
+   normaal; de toets staat in `GitRepo.is_ancestor`;
+2. `status.resources` van de Application zet `Deployment/<naam>` op `Synced`, dus de live
+   spec is gelijk aan wat wij pushten;
+3. de Deployment in het cluster heeft `status.observedGeneration >= metadata.generation`,
+   dus de nieuwe ReplicaSet bestaat en `_get_current_pod_template_hash` wijst hem aan.
+
+Zolang een van de drie niet geldt, is het component niet gezond en niet ziek: het wordt
+overgeslagen, de voortgangsregel zegt dat ArgoCD nog toepast, en de tijdsgrens van de
+gezondheidscheck (120 s, en de OOM-grace van 30 s) begint pas te lopen op het moment dat
+het component toegepast is. Zonder die wacht werd de fout van de VORIGE uitrol gemeld:
+op productie (algor-odc, 16 november 2026) faalde een taak op een `ImagePullBackOff` van
+het oude image, terwijl de uitrol die hij zelf pushte een minuut later gezond draaide.
+
+## Een deployment die een secret mist
+
+Een component dat een `envFrom` naar een secret krijgt dat ZAD niet kon schrijven, bleef op
+`CreateContainerConfigError` staan tot de sync na 300 seconden opgaf, en de gebruiker zag
+alleen een mislukte uitrol. Sinds RC-606 weigert de verwerking dat voor de commit, met:
+
+> Component 'web' van deployment 'productie' gebruikt postgresql-database, maar ZAD heeft het
+> secret 'productie-database' niet kunnen schrijven. Verwerk het project opnieuw; blijft dit,
+> neem dan contact op met het platformteam.
+
+De taak wordt rood, er gaat niets naar de deployments-repo, en de versie die draaide blijft
+staan. De controle zelf staat in `opi/manager/project/manifests/env_from.py`. Een secret dat
+een eerdere ronde wel schreef, blijft in de repo staan en telt mee: een deployment die al
+draaide, wordt dus niet geweigerd omdat de gegevens eenmalig onleesbaar waren.
+
 ## Op de deploymentweergave
 
 `project-details/section-deployment-state.html.j2` toont per deployment de gemelde

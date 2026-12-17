@@ -112,6 +112,9 @@ SKIP: set[ServiceType] = {
     ServiceType.DEPLOYMENT_HEALTH,
     ServiceType.DEPLOYMENT_SHUTDOWN,
     ServiceType.CROSS_DOMAIN_ACCESS,
+    # Verandert alleen de VORM van de pod (hoeveel instanties, hoe ze vervangen worden);
+    # er komt geen verbindingsgegeven in de container die te lezen valt.
+    ServiceType.HIGH_AVAILABILITY,
     # System services that own a plain component property; they inject no connection
     # variables of their own -- they ARE the user's own variables (RC-25).
     ServiceType.USER_ENV_VARS,

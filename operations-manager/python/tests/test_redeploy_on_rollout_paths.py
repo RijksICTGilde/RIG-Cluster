@@ -116,11 +116,12 @@ class TestTheImageUpdatePath:
 
 
 class _ComponentRef:
-    """Stand-in for the router's ComponentReference (reference + image)."""
+    """Stand-in for the router's ComponentReference (reference, image, env vars)."""
 
-    def __init__(self, reference: str, image: str) -> None:
+    def __init__(self, reference: str, image: str, env_vars: dict[str, str] | None = None) -> None:
         self.reference = reference
         self.image = image
+        self.env_vars = env_vars
 
 
 class TestTheUpsertPath:

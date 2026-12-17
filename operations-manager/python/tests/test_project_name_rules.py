@@ -10,11 +10,15 @@ import pytest
 from opi.core.config import settings
 from opi.forms.editables.generators import ProjectNameGenerator
 from opi.forms.models.project_file import ProjectFileModel
+from opi.services.project_schema import ProjectIntegrityError
+from opi.services.project_validation import validate_project_structure
 from opi.utils.naming import REGISTRY_TAG_OWNER_RE
-from opi.utils.patterns import PROJECT_NAME
+from opi.utils.patterns import PROJECT_NAME, PROJECT_NAME_MAX_LENGTH
 from opi.utils.project_names import (
+    INVALID_NEW_PROJECT_NAME,
     ensure_unique_project_name,
     generate_project_name,
+    invalid_new_project_name,
     validate_project_name,
 )
 from pydantic import ValidationError, create_model
@@ -45,8 +49,8 @@ def _registry_tag_accepts(name: str) -> bool:
 # name, validate_project_name, registry tag owner, JSON schema, form model
 NAME_CASES: list[tuple[str, bool, bool, bool, bool]] = [
     ("a" * 20, True, True, True, True),
-    ("a" * 21, False, True, True, True),
-    ("a" * 30, False, True, True, True),
+    ("a" * 21, False, True, False, True),
+    ("a" * 30, False, True, False, True),
     ("a" * 31, False, True, False, True),
     ("abc-", True, True, True, True),
     ("a--b", True, True, True, True),
@@ -95,13 +99,56 @@ def test_both_spellings_of_the_pattern_judge_the_same_names() -> None:
         assert by_re is _form_model_accepts(name), name
 
 
-def test_a_name_of_25_is_storable_but_not_manageable() -> None:
-    """The two length limits disagree, so git can bring in a project that every route and
-    task afterwards refuses.
+def test_the_schema_and_the_code_read_the_same_length_limit() -> None:
+    """One limit for one name (issue #382): git can no longer bring in a project that every
+    route and task afterwards refuses.
     """
-    name = "a" * 25
-    assert _schema_accepts(name) is True
-    assert validate_project_name(name) is False
+    name_schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))["properties"]["name"]
+    assert name_schema["maxLength"] == PROJECT_NAME_MAX_LENGTH
+    assert _schema_accepts("a" * PROJECT_NAME_MAX_LENGTH) is True
+    assert _schema_accepts("a" * (PROJECT_NAME_MAX_LENGTH + 1)) is False
+
+
+# A name that is being introduced is judged more strictly than the name a project carries.
+NEW_NAME_REFUSALS = [
+    pytest.param("abc-", id="trailing-dash"),
+    pytest.param("a--b", id="double-dash"),
+    pytest.param("a" * (PROJECT_NAME_MAX_LENGTH + 1), id="too-long"),
+    pytest.param("abc\n", id="trailing-newline"),
+    pytest.param("Abc", id="uppercase"),
+    pytest.param("1abc", id="starts-with-digit"),
+    pytest.param("", id="empty"),
+]
+
+
+@pytest.mark.parametrize("name", NEW_NAME_REFUSALS)
+def test_a_new_project_name_is_refused(name: str) -> None:
+    assert invalid_new_project_name(name) == INVALID_NEW_PROJECT_NAME
+
+
+@pytest.mark.parametrize("name", ["abc", "a-b-c", "a" * PROJECT_NAME_MAX_LENGTH, "a1-2b"])
+def test_a_new_project_name_is_accepted(name: str) -> None:
+    assert invalid_new_project_name(name) is None
+
+
+@pytest.mark.parametrize("name", ["abc-", "a--b"])
+def test_an_existing_project_keeps_the_name_it_carries(name: str) -> None:
+    """Only a name being introduced is judged on the stricter rule, so a project that is
+    already called this stays readable and saveable.
+    """
+    assert validate_project_name(name) is True
+    assert invalid_new_project_name(name) is not None
+
+
+def test_a_reserved_name_is_refused_with_its_own_sentence() -> None:
+    assert "niet beschikbaar" in str(invalid_new_project_name("operations"))
+
+
+def test_every_generated_name_may_be_introduced() -> None:
+    display_names = ["My New Application", "WebShop", "a", "9 Lives", "!!! Een Zeer Lange Weergavenaam !!!"]
+    for i in range(50):
+        name, _display = ensure_unique_project_name(display_names[i % len(display_names)])
+        assert invalid_new_project_name(name) is None, name
 
 
 @pytest.mark.parametrize(
@@ -151,3 +198,50 @@ def test_the_wizard_generator_avoids_a_name_already_in_the_store(monkeypatch: py
 
     assert name != "mna-zzz"
     assert validate_project_name(name) is True
+
+
+# ---------------------------------------------------------------------------
+# The entrances that introduce a name (issue #382)
+# ---------------------------------------------------------------------------
+
+
+class TestANewNameAtTheEntrances:
+    """The stricter rule sits where ``is_reserved_project_name`` sat: only on a create."""
+
+    async def test_the_save_gate_refuses_a_create(self) -> None:
+        with pytest.raises(ProjectIntegrityError, match="Invalid project name"):
+            await validate_project_structure({"name": "abc-"}, previous=None)
+
+    async def test_an_existing_project_stays_saveable(self) -> None:
+        project = {"name": "abc-"}
+        await validate_project_structure(project, previous=project)
+
+    async def test_the_task_fails_on_a_new_project(self) -> None:
+        from opi.runtime.tasks.task_handlers_project import handle_create_project
+
+        progress = MagicMock()
+        progress.add_task.side_effect = lambda name, subject=None: f"task-{name}"
+        result = await handle_create_project({"project_name": "abc-", "is_new_project": True}, progress)
+
+        assert result["status"] == "failed"
+        assert result["error_type"] == "invalid_project_name"
+
+    async def test_self_service_returns_400(self) -> None:
+        from fastapi import HTTPException
+        from opi.api.router import SelfServiceProjectRequest, create_self_service_project
+
+        request = SelfServiceProjectRequest(project_name="abc-", display_name="Abc", cluster="local")
+        with pytest.raises(HTTPException) as excinfo:
+            await create_self_service_project(MagicMock(), request)
+
+        assert excinfo.value.status_code == 400
+        assert "Invalid project name" in str(excinfo.value.detail)
+
+    def test_a_name_of_21_characters_never_reaches_the_model(self) -> None:
+        """The v1 model reads the same limit, so the name never reaches the route body."""
+        from opi.api.router import SelfServiceProjectRequest
+
+        with pytest.raises(ValidationError):
+            SelfServiceProjectRequest(
+                project_name="a" * (PROJECT_NAME_MAX_LENGTH + 1), display_name="Abc", cluster="local"
+            )

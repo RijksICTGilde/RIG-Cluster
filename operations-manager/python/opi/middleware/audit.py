@@ -127,7 +127,9 @@ async def _write_rows(
             actor=actor,
             action=str(decision_record.action),
             resource_path=resource.path,
-            project=resource.project,
+            # Empty becomes NULL: a platform decision has no project, and ``subject_of``
+            # then leaves the subject out instead of writing an empty one.
+            project=resource.project or None,
             deployment=resource.deployment,
             environment=resource.environment,
             allowed=decision.allowed,

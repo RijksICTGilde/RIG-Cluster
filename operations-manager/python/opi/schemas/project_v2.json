@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://zad.rijksapp.dev/schemas/project-v2.json",
-  "title": "ZAD Project File (v2.22)",
+  "title": "ZAD Project File (v2.23)",
   "description": "Schema for ZAD self-service project definition files at the LATEST schema version. Older versions are not described here: they are composed from this file plus the legacy patches in schemas/project_legacy/ (see opi/services/project_schema.py). Anything an existing migration already removes belongs in the patch of the version that still carried it, not here.",
-  "x-zad-schema-version": "2.22",
+  "x-zad-schema-version": "2.23",
   "type": "object",
   "required": [
     "name"
@@ -13,7 +13,7 @@
     "name": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9-]*\\Z",
-      "maxLength": 30
+      "maxLength": 20
     },
     "display-name": {
       "type": "string"
@@ -865,6 +865,13 @@
         },
         "auto-tune-resources": {
           "type": "boolean"
+        },
+        "sidecar-resources": {
+          "comment": "Per sidecar of this component the resources the resource tuner measured it needs, keyed by sidecar name, which is also the container name. Only the tuner writes this; without an entry a sidecar renders the resources its service declares.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/resources"
+          }
         }
       }
     },

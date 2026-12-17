@@ -24,9 +24,9 @@ def _project_data() -> dict:
         "name": "demo",
         "components": [{"name": "web"}, {"name": "ongebruikt"}],
         "deployments": [
-            {"name": "productie", "components": [{"reference": "web"}]},
-            {"name": "acceptatie", "components": [{"reference": "web"}]},
-            {"name": "zonder-web", "components": []},
+            {"name": "productie", "cluster": "local", "components": [{"reference": "web", "image": "nginx:1.21"}]},
+            {"name": "acceptatie", "cluster": "local", "components": [{"reference": "web"}]},
+            {"name": "zonder-web", "cluster": "local", "components": []},
         ],
     }
 
@@ -122,3 +122,18 @@ class TestAddServiceScoping:
         assert response.status_code == 202, response.text
         payload = rollout_task.call_args.kwargs["payload"]
         assert payload["deployment_names"] is None
+
+
+class TestUpdateImageScoping:
+    """Replacing an image rolls out the one deployment it was replaced in (RC-607)."""
+
+    def test_replacing_an_image_rolls_out_only_that_deployment(self, client, written, rollout_task) -> None:
+        response = client.put(
+            "/api/v2/projects/demo/deployments/productie/image",
+            headers=HEADERS,
+            json={"componentName": "web", "newImageUrl": "nginx:1.22"},
+        )
+
+        assert response.status_code == 202, response.text
+        assert response.json()["task_type"] == "rollout_project"
+        assert rollout_task.call_args.kwargs["payload"]["deployment_names"] == ["productie"]

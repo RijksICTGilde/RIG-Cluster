@@ -1,5 +1,7 @@
 """V2 API response models for async task endpoints."""
 
+import uuid
+from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -328,10 +330,22 @@ class StatusDeviation(BaseModel):
 
 
 class PendingRolloutResponse(BaseModel):
-    """Changes that were saved but deliberately not rolled out."""
+    """Changes that were saved and are not on the cluster: deferred, or a rollout that did not
+    roll out because it failed or was cancelled.
+    """
 
     project: str = Field(..., description="Technical name of the project.")
     count: int = Field(..., description="Number of saved changes that have not been rolled out yet. 0 means in sync.")
+    failed: int = Field(
+        default=0,
+        description=(
+            "How many of 'count' are a rollout that FAILED rather than one that was "
+            "deliberately deferred with rollout=false or cancelled. A failed rollout saved the "
+            "change and then did not get it to the cluster, so it needs a new attempt; 'Nu "
+            "verwerken' or POST /:refresh is that attempt. A cancelled rollout counts in "
+            "'count' but not here. Defaults to 0, so an older caller reads it as before."
+        ),
+    )
     since: str | None = Field(
         default=None,
         description=(
@@ -702,3 +716,55 @@ class ClusterListResponse(BaseModel):
 
     project: str
     clusters: list[ClusterInfo] = Field(default_factory=list)
+
+
+class NotificationItem(BaseModel):
+    """One notification as the postvak and the project feed hand it out.
+
+    ``read`` is a person's read state; on a service account's project feed it is ``null``,
+    because a service account has no postvak. ``link`` is where the notification leads in the
+    portal, derived from its kind and columns at read time.
+    """
+
+    id: uuid.UUID
+    type: str = Field(..., examples=["nl.rig.zad.rollout.failed.v1"])
+    category: str = Field(..., examples=["uitrol"])
+    severity: str = Field(..., examples=["outage"])
+    time: datetime
+    project: str | None = None
+    deployment: str | None = None
+    summary: str
+    link: str
+    read: bool | None = None
+
+
+class NotificationListResponse(BaseModel):
+    """A page of notifications and the cursors to walk it.
+
+    ``next_before`` asks for older rows (newest first); ``next_since`` asks for newer rows
+    (oldest first), for a follow. A cursor is ``<iso-time>_<id>`` and is null when there is
+    nothing further in that direction.
+    """
+
+    notifications: list[NotificationItem] = Field(default_factory=list)
+    next_before: str | None = None
+    next_since: str | None = None
+
+
+class NotificationUnreadCountResponse(BaseModel):
+    """The unread count, for the bell."""
+
+    unread: int = Field(..., ge=0)
+
+
+class NotificationReadRequest(BaseModel):
+    """Mark some deliveries read, or all of the caller's unread ones."""
+
+    ids: list[uuid.UUID] = Field(default_factory=list)
+    all: bool = False
+
+
+class NotificationReadResponse(BaseModel):
+    """How many deliveries were marked read by this call."""
+
+    marked: int = Field(..., ge=0)

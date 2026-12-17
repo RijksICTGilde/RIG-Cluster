@@ -35,10 +35,20 @@ ROUTES = [
 ]
 
 
-def _verzoek(email: str | None) -> Any:
-    """Een verzoek met (of zonder) een ingelogde gebruiker."""
+def _verzoek(email: str | None, route: Any) -> Any:
+    """Een verzoek met (of zonder) een ingelogde gebruiker.
+
+    De endpoint staat in de scope, zoals de router hem daar zet: de audit leest er de
+    action uit.
+    """
     user = {"email": email} if email else None
-    return SimpleNamespace(state=SimpleNamespace(user=user), query_params={})
+    return SimpleNamespace(
+        state=SimpleNamespace(user=user),
+        query_params={},
+        method="GET",
+        url=SimpleNamespace(path="/admin/diensten"),
+        scope={"endpoint": route},
+    )
 
 
 def _gebruikersdienst(admins: set[str]) -> Any:
@@ -54,7 +64,7 @@ async def test_een_niet_beheerder_komt_er_niet_in(route: Any) -> None:
         patch("opi.services.user_service.get_user_service", return_value=_gebruikersdienst(set())),
         pytest.raises(HTTPException) as fout,
     ):
-        await route(_verzoek("ontwikkelaar@rijksoverheid.nl"))
+        await route(_verzoek("ontwikkelaar@rijksoverheid.nl", route))
 
     assert fout.value.status_code == 403
 
@@ -66,7 +76,7 @@ async def test_zonder_sessie_komt_er_niemand_in(route: Any) -> None:
         patch("opi.services.user_service.get_user_service", return_value=_gebruikersdienst(set())),
         pytest.raises(HTTPException) as fout,
     ):
-        await route(_verzoek(None))
+        await route(_verzoek(None, route))
 
     assert fout.value.status_code == 401
 
@@ -91,7 +101,7 @@ async def test_een_beheerder_komt_langs_de_grendel(route: Any) -> None:
         patch("opi.web.router_shared_services.fetch_storage", return_value=None),
         patch("opi.web.router_shared_services.fetch_databases", return_value=None),
     ):
-        antwoord = await route(_verzoek("beheerder@rijksoverheid.nl"))
+        antwoord = await route(_verzoek("beheerder@rijksoverheid.nl", route))
 
     assert antwoord == "gerenderd"
     assert render.called

@@ -90,7 +90,7 @@ class Wizard:
     def __init__(self, client: TestClient, store: Path) -> None:
         self._client = client
         self._store = store
-        assert client.get("/forms/wizard/create-project").status_code == 200
+        assert client.post("/forms/wizard/create-project/new").status_code == 200
 
     def step(self, section_id: str, payload: dict[str, Any], goto: str = "next") -> str:
         response = self._client.post(f"/forms/wizard/create-project/step/{section_id}", json={**payload, "_goto": goto})

@@ -137,6 +137,24 @@ class UpdateImageResult(BaseModel):
     error_category: ErrorCategory | None = ERROR_CATEGORY_FIELD
 
 
+class RolloutProjectResult(BaseModel):
+    """Result of a rollout_project task: the round that follows an inline write.
+
+    Every entrance that saves the project file inside the request answers with such a task
+    (RC-530), so this is the shape a client polls after a write. On status "success" the
+    round ran; a component that does not run healthily, an image that does not pull above
+    all, is a row in ``processing.component_failures`` and not a failed task.
+    """
+
+    status: str
+    project_name: str = ""
+    processing: ProcessingStatus | None = None
+    urls: dict[str, DeploymentUrls] = Field(default_factory=dict)
+    error: str | None = None
+    error_type: str | None = None
+    error_category: ErrorCategory | None = ERROR_CATEGORY_FIELD
+
+
 class DeleteComponentResult(BaseModel):
     """Result of a delete_component task."""
 
@@ -432,6 +450,7 @@ TASK_RESULT_MODELS: dict[TaskType, type[BaseModel]] = {
     TaskType.CREATE_PROJECT: CreateProjectResult,
     TaskType.UPSERT_DEPLOYMENT: UpsertDeploymentResult,
     TaskType.UPDATE_IMAGE: UpdateImageResult,
+    TaskType.ROLLOUT_PROJECT: RolloutProjectResult,
     TaskType.DELETE_DEPLOYMENT: DeleteDeploymentResult,
     TaskType.CLONE_DATABASE: CloneDatabaseResult,
     TaskType.CLONE_BUCKET: CloneBucketResult,
@@ -505,7 +524,8 @@ class TaskResponse[TResult: BaseModel](BaseModel):
             "A task whose work failed reports 'failed' here, also when it failed part-way. "
             "'completed' means the task reached its end state without failing - usually that "
             "the whole task succeeded, but a task can also be 'completed' while its result "
-            "carries status 'superseded': it gave way to a newer task that redoes its work. "
+            "carries status 'superseded': it gave way to a newer task that redoes its work, "
+            "either part-way through or before it ever started. "
             "In that case 'superseded_by' names that task, and this task's result carries no "
             "outcome of its own."
         ),

@@ -42,9 +42,9 @@ class ResourceTuningService(Service):
     async def tune_after_oom(self, ctx: DeploymentObservationContext) -> list[ObservationOutcome]:
         """After a sync, tune the memory of any component that OOM'd.
 
-        Reads the OOM signals from the context, tunes only the OOM'd components on the
-        OOM path, compacts history, and reports the outcome. It only mutates
-        ``ctx.project_data`` and never commits -- the runner commits once for the whole
+        Reads the OOM signals from the context, tunes only the OOM'd containers of the
+        OOM'd components on the OOM path, compacts history, and reports the outcome. It
+        only mutates ``ctx.project_data`` and never commits -- the runner commits once for the whole
         scan, which is the ``ActionEvent`` contract.
 
         This is also where the pod-generation lock is applied, because every tuning path
@@ -90,7 +90,11 @@ class ResourceTuningService(Service):
         file_handler = ProjectFileHandler()
         try:
             changes, _ = await apply_resource_tuning(
-                ctx.project_data, file_handler, ctx.deployment_name, oom_components=oom_components
+                ctx.project_data,
+                file_handler,
+                ctx.deployment_name,
+                oom_components=oom_components,
+                oom_containers={ref: list(ctx.component_health[ref].oom_containers) for ref in oom_components},
             )
         except RuntimeError as exc:
             return [

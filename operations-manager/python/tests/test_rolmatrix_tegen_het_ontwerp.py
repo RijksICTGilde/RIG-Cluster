@@ -44,6 +44,10 @@ ONTWERP: dict[tuple[str, str], tuple[str, ...]] = {
     },
     # row 1b: what a pipeline reads back after a deploy
     **{(naam, ""): ("v", "v", "v", "v", "v", "v") for naam in ("project.read", "deployment.read", "task.read")},
+    # The project's postvak: a pipeline reads the notifications too, but does not
+    # mark them read. The human-only rule lives in the engine, not in this matrix.
+    ("project.notification-read", ""): ("v", "v", "v", "v", "v", "v"),
+    ("project.notification-mark-read", ""): ("v", "v", "v", "v", "v", ""),
     # rij 2 en 3: deployment aanmaken of wijzigen
     **{
         (naam, scope): cellen

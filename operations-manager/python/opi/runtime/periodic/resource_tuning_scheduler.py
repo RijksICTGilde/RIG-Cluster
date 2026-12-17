@@ -87,7 +87,7 @@ class ResourceTuningScheduler:
 
     async def _sweep(self) -> None:
         """Tune every project on this cluster; the deadband decides what changes."""
-        from opi.services.resource_tuning_service import tune_deployment_resources
+        from opi.services.resource_tuning_service import SidecarChangeBudget, tune_deployment_resources
 
         projects = get_project_store().get_all()
         names: list[str] = []
@@ -103,11 +103,14 @@ class ResourceTuningScheduler:
 
         logger.info("Nightly resource tuning sweep starting: %d project(s) on cluster %s", len(names), self._cluster)
         changed = 0
+        # One budget for the whole sweep: a sidecar's first override rolls a deployment's
+        # pods, and the night after the rollout that would be every deployment at once.
+        sidecar_budget = SidecarChangeBudget(remaining=resource_tuning_config().sidecar_changes_per_sweep)
         for name in sorted(names):
             if not self._running:
                 break
             try:
-                result = await tune_deployment_resources(name)
+                result = await tune_deployment_resources(name, sidecar_budget=sidecar_budget)
                 if result.changes:
                     changed += 1
                     logger.info("Resource tuning: %s - %d component(s) changed", name, len(result.changes))
@@ -120,4 +123,9 @@ class ResourceTuningScheduler:
             except Exception:
                 logger.exception("Resource tuning failed for project %s", name)
 
-        logger.info("Nightly resource tuning sweep complete: %d/%d project(s) changed", changed, len(names))
+        logger.info(
+            "Nightly resource tuning sweep complete: %d/%d project(s) changed, %d sidecar change(s) deferred",
+            changed,
+            len(names),
+            sidecar_budget.deferred,
+        )

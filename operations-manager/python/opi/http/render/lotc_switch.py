@@ -424,13 +424,22 @@ def filter_lotc_deployments(
     }
 
 
+#: The only label a deployment on its way out carries, in place of everything else.
+DELETING_TAG: dict[str, str] = {"label": "Wordt verwijderd", "type": "info"}
+
+
 def deployment_status_tags(
     *,
     replacing_badges: list[str],
     accompanying_badges: list[str],
     argocd: dict[str, Any] | None,
+    being_deleted: bool = False,
 ) -> list[dict[str, str]]:
     """The status labels of ONE row in the deployment table: ``[{'label': .., 'type': ..}]``.
+
+    ``being_deleted`` yields that one label: a delete takes the ArgoCD application out
+    minutes before the deployment itself, and "Niet in ArgoCD" then reads as a breakage
+    (RC-592).
 
     Two sources that belong together in one column: what the SERVICES report (sleep mode,
     switched off), and the health and sync from ARGOCD out of the bundled query in
@@ -445,6 +454,9 @@ def deployment_status_tags(
     remain: the page says in plain words that the status is missing, and a made-up
     "Unknown" per row would make that unreadable.
     """
+    if being_deleted:
+        return [dict(DELETING_TAG)]
+
     tags: list[dict[str, str]] = [{"label": badge, "type": "info"} for badge in accompanying_badges]
     tags += [{"label": badge, "type": "info"} for badge in replacing_badges]
 
@@ -501,18 +513,26 @@ def build_deployment_status_column(
     deployments: list[dict[str, Any]],
     deployment_states: dict[str, Any],
     argocd_statuses: dict[str, dict[str, Any]],
+    deletion: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """The status column of the whole table: deployment name -> labels.
 
     A dict and not a computation in the template, so that the rule from
     :func:`deployment_status_tags` sits in ONE place and can be tested without rendering a
     page.
+
+    ``deletion`` is what the page knows about open delete tasks (``{"project": task id or
+    None, "deployments": {name: task id}}``); a delete of the whole project covers every
+    row.
     """
+    project_deleting = bool((deletion or {}).get("project"))
+    deleting = set((deletion or {}).get("deployments") or ())
     return {
         name: deployment_status_tags(
             replacing_badges=state.replacing_badges if state else [],
             accompanying_badges=state.accompanying_badges if state else [],
             argocd=argocd_statuses.get(name) if argocd_statuses else None,
+            being_deleted=project_deleting or name in deleting,
         )
         for deployment in deployments
         for name in (deployment["name"],)

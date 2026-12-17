@@ -28,6 +28,7 @@ def _verzoek(email: str | None) -> Any:
     user = {"email": email} if email else None
     return SimpleNamespace(
         state=SimpleNamespace(user=user),
+        scope={"endpoint": reset_user_otp},
         query_params={},
         session={STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()},
         method="POST",

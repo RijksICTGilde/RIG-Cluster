@@ -51,8 +51,9 @@ E2E tests are **excluded by default** from regular `pytest` runs via the `addopt
 De wizardtests schrijven een projectbestand, en `generate_self_service_project_yaml` weigert
 dat zonder `PROJECT_REPO_PASSWORD`. De testserver zet die instelling zelf
 (`tests/e2e/testserver.py`), dus een kale pytest-run werkt; staat de variabele in de
-omgeving, dan gaat die voor. Alleen de VORM telt (`plain:` plus een waarde), dus het is
-geen secret.
+omgeving, dan gaat die voor. Alleen de VORM telt, en de waarde staat kaal: de
+startup-guard weigert het `plain:`-voorvoegsel buiten local en de sandbox, en standalone
+draait de testserver op `ENVIRONMENT=production`.
 
 ## Test Structure
 

@@ -64,6 +64,7 @@ def _verzoek(email: str | None, velden: dict[str, str], *, step_up: bool = True,
     user = {"email": email} if email else None
     sessie = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()} if step_up else {}
     return SimpleNamespace(
+        scope={},
         state=SimpleNamespace(user=user),
         session=sessie,
         method="POST",

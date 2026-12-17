@@ -41,7 +41,7 @@ from opi.forms.wizard.session import (
     init_wizard_state,
     save_wizard_state,
 )
-from opi.forms.wizard.state import CLEARED_FIELD
+from opi.forms.wizard.state import CLEARED_FIELD, REVIEW_STEP
 from opi.forms.wizard.write_set import apply_write_paths, flow_write_paths
 from opi.http.auth.auth_decorators import requires_sso
 from opi.http.auth.authz import authorize, authorized_project
@@ -57,7 +57,7 @@ from opi.services.help_text import is_markdown_help, render_service_help
 from opi.services.project_file_handler import merge_staged_attachments
 from opi.services.project_roles import CREATOR_ROLES
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError, validate_project_schema
-from opi.services.project_store import ConflictError
+from opi.services.project_store import ConflictError, get_project_store
 from opi.services.project_utils import add_project_api_account, apply_literal_scalars
 from opi.services.schema_migration import normalize_service_entries
 from opi.services.services import merge_config_advice
@@ -252,7 +252,7 @@ def _build_step_context(
     flow = get_flow(flow_id)
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     yaml_data = state.get_merged_data()
     preset_html = _render_preset_html(
@@ -377,8 +377,11 @@ def _detect_locked_presets(
 @action(Action.WIZARD_USE)
 @requires_sso
 async def wizard_restart(request: Request) -> RedirectResponse:
-    """Clear any existing wizard state and redirect to the start page."""
-    clear_wizard_state(request)
+    """Redirect to the start page, leaving any wizard in progress alone.
+
+    A GET changes nothing, so starting over goes through ``POST /{flow_id}/new``. This route
+    stays for pages that were still open with the old button.
+    """
     return RedirectResponse(url="/forms/wizard/start", status_code=302)
 
 
@@ -416,75 +419,95 @@ def creator_as_member(email: str) -> dict[str, Any]:
     return {"email": email, "roles": sorted(role.value for role in CREATOR_ROLES)}
 
 
+def _start_wizard_state(request: Request, flow: FormFlow) -> WizardState:
+    """Replace any wizard in progress with a fresh state for *flow*, seeded for a new project."""
+    user = get_current_user(request)
+    flow_id = flow.flow_id
+    active_section_ids = resolve_active_section_ids(flow, {})
+    if not active_section_ids:
+        raise HTTPException(status_code=500, detail="Geen stappen gevonden in de wizard")
+
+    state = init_wizard_state(
+        request,
+        flow_id=flow_id,
+        first_step=active_section_ids[0],
+        active_sections=active_section_ids,
+    )
+    state.populate_virt_mappings(flow.sections)
+
+    # The template data (repositories, base config) is the lowest-priority layer.
+    from opi.forms.editables.template import build_new_project_base_data
+
+    state.base_data = build_new_project_base_data()
+
+    user_email = (user or {}).get("email", "")
+
+    # The same peer-project list the edit flow gets. Without it the cross-domain step had
+    # three required fields whose select was empty, so the step could not be saved at all.
+    state.base_data.update(build_cross_domain_context(user_email))
+    if user_email:
+        state.store_step_data("team", {"users": [creator_as_member(user_email)]})
+
+    # One default component. The services checkbox is left unset, so the renderer fills it
+    # with every project-level service on the first render.
+    state.store_step_data(
+        "components",
+        {
+            "components": [
+                # Resources are deliberately NOT seeded here: a seed wins over
+                # ``Editable.default``, so a default changed at the field would have no
+                # effect on this wizard. The outbound ports DO stay, even though their
+                # editable has a default: the step renders no field for them, and a
+                # default only steps in for a rendered field.
+                {
+                    "name": "",
+                    "path": "/",
+                    "ports": {"inbound": [8080], "outbound": [80, 443]},
+                },
+            ],
+        },
+    )
+
+    # One empty deployment entry, so the index-based merge in get_merged_data() has a slot
+    # to land on. NOT "name": that comes from the deployment step, and the index-based
+    # merge would overwrite it.
+    state.store_step_data(
+        "domains",
+        {
+            "deployments": [
+                {},
+            ],
+        },
+    )
+    save_wizard_state(request, state)
+    return state
+
+
+@wizard_router.post("/{flow_id}/new", response_model=None)
+@action(Action.WIZARD_USE)
+@requires_sso
+async def wizard_new(request: Request, flow_id: str) -> RedirectResponse:
+    """Begin a new wizard: discard the state in progress and open the first step."""
+    flow = flow_from_path(flow_id)
+    _start_wizard_state(request, flow)
+    return RedirectResponse(url=f"/forms/wizard/{flow_id}", status_code=303)
+
+
 @wizard_router.get("/{flow_id}", response_class=HTMLResponse)
 @action(Action.WIZARD_USE)
 @requires_sso
-async def wizard_page(request: Request, flow_id: str) -> HTMLResponse:
-    """Render the full wizard page, resuming existing state if available."""
+async def wizard_page(request: Request, flow_id: str) -> Response:
+    """Render the full wizard page, resuming the state of this flow.
+
+    Without a state there is nothing to resume: starting one is a POST, so this GET sends the
+    user to the start page instead of creating it.
+    """
     flow = flow_from_path(flow_id)
     user = get_current_user(request)
 
-    existing_state = get_wizard_state(request)
-    if existing_state and existing_state.flow_id == flow_id:
-        state = existing_state
-    else:
-        active_section_ids = resolve_active_section_ids(flow, {})
-        if not active_section_ids:
-            raise HTTPException(status_code=500, detail="Geen stappen gevonden in de wizard")
-
-        state = init_wizard_state(
-            request,
-            flow_id=flow_id,
-            first_step=active_section_ids[0],
-            active_sections=active_section_ids,
-        )
-        state.populate_virt_mappings(flow.sections)
-
-        # The template data (repositories, base config) is the lowest-priority layer.
-        from opi.forms.editables.template import build_new_project_base_data
-
-        state.base_data = build_new_project_base_data()
-
-        user_email = (user or {}).get("email", "")
-
-        # The same peer-project list the edit flow gets. Without it the cross-domain step had
-        # three required fields whose select was empty, so the step could not be saved at all.
-        state.base_data.update(build_cross_domain_context(user_email))
-        if user_email:
-            state.store_step_data("team", {"users": [creator_as_member(user_email)]})
-
-        # One default component. The services checkbox is left unset, so the renderer fills it
-        # with every project-level service on the first render.
-        state.store_step_data(
-            "components",
-            {
-                "components": [
-                    # Resources are deliberately NOT seeded here: a seed wins over
-                    # ``Editable.default``, so a default changed at the field would have no
-                    # effect on this wizard. The outbound ports DO stay, even though their
-                    # editable has a default: the step renders no field for them, and a
-                    # default only steps in for a rendered field.
-                    {
-                        "name": "",
-                        "path": "/",
-                        "ports": {"inbound": [8080], "outbound": [80, 443]},
-                    },
-                ],
-            },
-        )
-
-        # One empty deployment entry, so the index-based merge in get_merged_data() has a slot
-        # to land on. NOT "name": that comes from the deployment step, and the index-based
-        # merge would overwrite it.
-        state.store_step_data(
-            "domains",
-            {
-                "deployments": [
-                    {},
-                ],
-            },
-        )
-        save_wizard_state(request, state)
+    state = get_wizard_state(request)
+    if not state or state.flow_id != flow_id:
+        return RedirectResponse(url="/forms/wizard/start", status_code=303)
 
     yaml_data = state.get_merged_data()
     section = _get_section_from_flow(flow_id, state.current_step)
@@ -498,7 +521,7 @@ async def wizard_page(request: Request, flow_id: str) -> HTMLResponse:
 
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     return render(
         request,
@@ -522,19 +545,24 @@ async def wizard_page(request: Request, flow_id: str) -> HTMLResponse:
     )
 
 
-@wizard_router.get("/{flow_id}/edit/{project_name}", response_class=HTMLResponse)
+@wizard_router.post("/{flow_id}/edit/{project_name}", response_class=HTMLResponse)
 @action(Action.PROJECT_EDIT)
 @requires_sso
 async def wizard_edit_page(request: Request, flow_id: str, project_name: str) -> HTMLResponse:
-    """Render the wizard page pre-filled from an existing project."""
+    """Render the wizard page pre-filled from an existing project.
+
+    A POST because it REPLACES the wizard in progress with the state of this project.
+    """
     flow = flow_from_path(flow_id)
     user = get_current_user(request)
 
     # This flow shows users and config as editable, so a member who may not change the project
     # file does not belong in it. The gate on the route weighs that.
-    project = authorized_project(request)
+    authorized_project(request)
 
-    project_data = project.data
+    # Data and version from one read, so the save can be applied to the version this page was
+    # built from instead of to whatever git holds by then.
+    project_data, opened_version = await get_project_store().read_for_edit(project_name)
     if not project_data:
         raise HTTPException(status_code=500, detail="Project data niet beschikbaar")
 
@@ -567,6 +595,7 @@ async def wizard_edit_page(request: Request, flow_id: str, project_name: str) ->
         project_name=project_name,
     )
     state.populate_virt_mappings(flow.sections)
+    state.opened_version = opened_version
     state.step_data = step_data
     # Every section that has data counts as completed.
     for section_id in active_section_ids:
@@ -579,7 +608,7 @@ async def wizard_edit_page(request: Request, flow_id: str, project_name: str) ->
 
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     display_name = project_data.get("display-name", project_name)
     return render(
@@ -681,104 +710,83 @@ def _resolve_goto_target(
     return current_section_id
 
 
-async def _navigate_to_step(
+async def _errors_on_load(state: WizardState, section: FormSection) -> dict[str, list[str]] | None:
+    """The validation errors of a step's STORED data, or None.
+
+    Only a step the user explicitly completed is validated on load; a step that merely has
+    saved data from back-navigation should show no errors. Read-only: the stored data goes in
+    as the submission and ``process_json_submission`` writes into a copy of the merged view.
+    """
+    if section.section_id not in state.completed_steps or section.section_id not in state.step_data:
+        return None
+
+    processor = EditableFormProcessor()
+    _, errors = await processor.process_json_submission(
+        state.step_data[section.section_id],
+        section.editables,
+        state.get_merged_data(),
+        edit_mode=state.is_edit,
+    )
+    return errors or None
+
+
+async def _render_step_response(
     request: Request,
     state: WizardState,
     flow_id: str,
-    target_section_id: str,
+    section: FormSection,
 ) -> HTMLResponse:
-    """Save the state and render the target step.
+    """Render the step fragment htmx swaps in. Changes nothing about the state.
 
-    Used by forward navigation, after validation, and by jump and back navigation, which skip
-    it. Validates on load when the target step already has stored data, so its errors show at
-    once.
+    The one render path for navigating: a POST stores the step it navigates to before calling
+    this, and a GET only renders.
     """
-    target_section = _get_section_from_flow(flow_id, target_section_id)
-    state.current_step = target_section_id
-    save_wizard_state(request, state)
-    logger.info(
-        "[navigate] target=%s, active_sections=%s, current_step=%s",
-        target_section_id,
-        state.active_sections,
-        state.current_step,
-    )
-
-    yaml_data = state.get_merged_data()
-    edit_mode = state.is_edit
-
-    # Only a step the user explicitly completed is validated on load; a step that merely has
-    # saved data from back-navigation should show no errors.
-    errors: dict[str, list[str]] | None = None
-    if target_section_id in state.completed_steps and target_section_id in state.step_data:
-        processor = EditableFormProcessor()
-        _, errors = await processor.process_json_submission(
-            state.step_data[target_section_id],
-            target_section.editables,
-            yaml_data,
-            edit_mode=edit_mode,
-        )
-        if not errors:
-            errors = None
+    errors = await _errors_on_load(state, section)
 
     step_html = _render_step_html(
         request,
-        target_section,
-        yaml_data=yaml_data,
+        section,
+        yaml_data=state.get_merged_data(),
         errors=errors,
-        edit_mode=edit_mode,
+        edit_mode=state.is_edit,
         flow_id=flow_id,
     )
     context = _build_step_context(
         request,
         flow_id,
-        target_section,
+        section,
         step_html,
         errors=errors,
     )
     response = _step_response(request, context)
-    response.headers["HX-Push-Url"] = f"/forms/wizard/{flow_id}/step/{target_section_id}"
+    response.headers["HX-Push-Url"] = f"/forms/wizard/{flow_id}/step/{section.section_id}"
     return response
 
 
 @wizard_router.get("/{flow_id}/step/{section_id}", response_class=HTMLResponse)
 @action(Action.WIZARD_USE)
 @requires_sso
-async def load_step(request: Request, flow_id: str, section_id: str) -> HTMLResponse:
+async def load_step(request: Request, flow_id: str, section_id: str) -> Response:
     """Load a wizard step, over HTMX or by direct browser navigation.
 
-    An HTMX request goes through ``_navigate_to_step``, which validates the stored data on
-    load; a direct browser request gets the whole page.
+    Renders only: a GET changes nothing about the state, so which step is on screen comes from
+    the URL and not from the stored ``current_step``. An HTMX request gets the step fragment, a
+    direct browser request the whole page.
     """
     reject_misfired_form_get(request)
     state = get_wizard_state(request)
     if not state or state.flow_id != flow_id:
         # No session: the start page initialises the state.
-        return RedirectResponse(url=f"/forms/wizard/{flow_id}", status_code=302)  # type: ignore[return-value]
-
-    is_htmx = request.headers.get("HX-Request") == "true"
-
-    if is_htmx:
-        return await _navigate_to_step(request, state, flow_id, section_id)
+        return RedirectResponse(url=f"/forms/wizard/{flow_id}", status_code=302)
 
     section = _get_section_from_flow(flow_id, section_id)
-    state.current_step = section_id
-    save_wizard_state(request, state)
 
+    if request.headers.get("HX-Request") == "true":
+        return await _render_step_response(request, state, flow_id, section)
+
+    errors = await _errors_on_load(state, section)
     yaml_data = state.get_merged_data()
     edit_mode = state.is_edit
-
-    # Only a completed step is validated on load, not one merely saved by back-navigation.
-    errors: dict[str, list[str]] | None = None
-    if section_id in state.completed_steps and section_id in state.step_data:
-        processor = EditableFormProcessor()
-        _, errors = await processor.process_json_submission(
-            state.step_data[section_id],
-            section.editables,
-            yaml_data,
-            edit_mode=edit_mode,
-        )
-        if not errors:
-            errors = None
 
     step_html = _render_step_html(
         request,
@@ -793,7 +801,7 @@ async def load_step(request: Request, flow_id: str, section_id: str) -> HTMLResp
     user = get_current_user(request)
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section_id)
 
     preset_html = _render_preset_html(
         request, flow_id, section_id, yaml_data=yaml_data, csrf_token=request.state.csrf_token
@@ -1035,17 +1043,23 @@ async def submit_step(request: Request, flow_id: str, section_id: str) -> HTMLRe
         # summary would show them as unfinished.
         for validated in validation.active_sections:
             state.mark_completed(validated.section_id)
+        state.current_step = REVIEW_STEP
         save_wizard_state(request, state)
         return await _render_review(request, flow_id)
 
     # The last step, with no review: submit.
     if target_section_id is None:
-        save_wizard_state(request, state)
         if flow.show_review:
+            state.current_step = REVIEW_STEP
+            save_wizard_state(request, state)
             return await _render_review(request, flow_id)
+        save_wizard_state(request, state)
         return await _do_submit(request, flow_id)
 
-    return await _navigate_to_step(request, state, flow_id, target_section_id)
+    target_section = _get_section_from_flow(flow_id, target_section_id)
+    state.current_step = target_section_id
+    save_wizard_state(request, state)
+    return await _render_step_response(request, state, flow_id, target_section)
 
 
 @wizard_router.post("/{flow_id}/preset/{section_id}/{preset_id}", response_model=None)
@@ -1461,7 +1475,10 @@ async def _render_review(
     request: Request,
     flow_id: str,
 ) -> HTMLResponse | RedirectResponse:
-    """Build and render the review page."""
+    """Build and render the review page. Changes nothing about the state.
+
+    A caller that NAVIGATES to the summary stores ``REVIEW_STEP`` itself before calling this.
+    """
     state = get_wizard_state(request)
     if not state or state.flow_id != flow_id:
         return RedirectResponse(url=f"/forms/wizard/{flow_id}", status_code=303)
@@ -1470,10 +1487,7 @@ async def _render_review(
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
 
-    state.current_step = "__review__"
-    save_wizard_state(request, state)
-
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, REVIEW_STEP)
     user = get_current_user(request)
 
     yaml_data = state.get_merged_data()
@@ -2325,7 +2339,11 @@ async def _do_submit(
 
         if state.project_name:
             return await _save_existing_project(
-                request, state.project_name, final_data, active_sections=active_sections
+                request,
+                state.project_name,
+                final_data,
+                active_sections=active_sections,
+                base_version=state.opened_version,
             )
         else:
             # Create mode: the staged uploads go into the project-level attachments catalog
@@ -2391,8 +2409,13 @@ async def _save_existing_project(
     data: dict[str, Any],
     *,
     active_sections: list[Any],
+    base_version: str | None = None,
 ) -> HTMLResponse:
-    """Save updated data to an existing project."""
+    """Save updated data to an existing project.
+
+    ``base_version`` is the version the wizard was opened at; the save is applied to it, so a
+    change that landed since is merged in instead of rolled back.
+    """
     from opi.manager.project_manager import ProjectManager
     from opi.web.project_edit_security import refuse_immutable_changes
 
@@ -2413,6 +2436,8 @@ async def _save_existing_project(
         project_name=project_name,
         apply=apply,
         commit_message=f"Update project {project_name} via wizard",
+        base_version=base_version,
+        from_snapshot=True,
     )
     # Closed explicitly, so its temp git clone is cleaned up.
     project_manager = ProjectManager(project_file_relative_path=f"projects/{project_name}.yaml")

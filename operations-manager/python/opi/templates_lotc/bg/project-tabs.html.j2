@@ -105,7 +105,13 @@
         {% endif %}
     </c-stack>
 
-    {% include "bg/_pending-rollout.html.j2" %}
+    {% include "bg/_deletion-in-progress.html.j2" %}
+
+    {# Niet tijdens het verwijderen: een knop "Nu verwerken" vraagt dan om een uitrol van
+       een project dat er straks niet meer is. #}
+    {% if not deletion.project %}
+        {% include "bg/_pending-rollout.html.j2" %}
+    {% endif %}
 
     {# Plain nldd markup instead of <c-tabs>: under the NLDD theme <c-tab> falls back to the
        RVO <li> with an RVO active class that nldd-tab-bar does not style, so the active tab
@@ -138,7 +144,7 @@
            zonder een vraag te beantwoorden. Weg op verzoek. #}
 
         {# ---- Acties (project-details/section-actions.html.j2) ---------------- #}
-        {% if can('project.edit') %}
+        {% if can('project.edit') and not deletion.project %}
             {% call panel("Acties", "gear") %}
                 <c-action-group align="start">
                     {# De ENIGE weg naar modal-edit-identity: zonder deze knop zijn naam en
@@ -364,7 +370,7 @@
         {% endif %}
 
         {# ---- Danger zone (section-danger-zone.html.j2) ----------------------- #}
-        {% if can('project.edit') %}
+        {% if can('project.edit') and not deletion.project %}
             {% call panel("Gevarenzone", "exclamation-triangle", info_text="Verwijderen kan niet ongedaan worden gemaakt: deployments, database en opslag gaan mee.") %}
                 {# De aanroep wordt hierboven opgebouwd en niet in de tag zelf: een
                    genest aanhalingsteken binnen :attrs leest de voorbewerker als het einde
@@ -397,7 +403,7 @@
            titel herhaalt, en helemaal rechts in de kopregel zag het eruit als nog een
            knop. Een van de twee moet daar weg, en het is niet de knop. #}
         {% set team_bewerken = "openEditModal('modal-edit-team', 'Projectleden beheren')" %}
-        {% set team_bewerken_knop %}{% if can('member.manage') %}<c-button type="secondary" size="sm" label="Bewerken" icon="pencil-on-square" show-icon="before" @click="{{ team_bewerken }}" />{% endif %}{% endset %}
+        {% set team_bewerken_knop %}{% if can('member.manage') and not deletion.project %}<c-button type="secondary" size="sm" label="Bewerken" icon="pencil-on-square" show-icon="before" @click="{{ team_bewerken }}" />{% endif %}{% endset %}
         {% call panel("Team", "person-2", aside=team_bewerken_knop, info_text="Een lid kan meer dan een rol hebben. Wat elke rol opent staat op de pagina Rollen en rechten.") %}
             <c-table columns="2fr 1fr">
                 <c-table-head>
@@ -431,9 +437,9 @@
            Componenten zelf, boven de lijst, en las daar als iets dat bij het eerste
            component hoorde. De uitleg erbij is weg: wat een component is hoort in de
            hulptekst en niet boven elke lijst. #}
-        {% if can('project.edit') %}
+        {% if can('project.edit') and not deletion.project %}
             {% call panel("Acties", "gear") %}
-                {% set component_toevoegen = "openEditModal('modal-edit-component-" ~ (project.components | length) ~ "', 'Component toevoegen')" %}
+                {% set component_toevoegen = "openEditModal('modal-add-component-" ~ (project.components | length) ~ "', 'Component toevoegen')" %}
                 <c-cluster gap="sm">
                     <c-button type="secondary" size="sm" label="Component toevoegen" icon="plus" show-icon="before" @click="{{ component_toevoegen }}" />
                 </c-cluster>
@@ -482,8 +488,8 @@
                                        erachter vraagt env-vars.manage, en die opent een component dat op productie
                                        staat alleen voor ops. Een component kan in meerdere deployments zitten, dus
                                        de scope weegt het component (COMPONENT_IN_PRODUCTION), niet een deployment. #}
-                                    {% set mag_bewerken = can('project.edit') %}
-                                    {% set mag_env_vars = can('env-vars.manage', component=component.name) %}
+                                    {% set mag_bewerken = can('project.edit') and not deletion.project %}
+                                    {% set mag_env_vars = can('env-vars.manage', component=component.name) and not deletion.project %}
                                     {% if mag_bewerken or mag_env_vars %}
                                         {# Omgevingsvariabelen staan nergens op de pagina (RC-388): de knop opent het
                                            venster dat eerst een verse step-up vraagt. htmx, geen JS: het antwoord
@@ -776,7 +782,7 @@
            titel herhaalt, en helemaal rechts in de kopregel zag het eruit als nog een
            knop. Een van de twee moet daar weg, en het is niet de knop. #}
         {% set diensten_bewerken = "openEditModal('modal-edit-services', 'Services beheren')" %}
-        {% set diensten_bewerken_knop %}{% if can('project.edit') %}<c-button type="secondary" size="sm" label="Bewerken" icon="pencil-on-square" show-icon="before" @click="{{ diensten_bewerken }}" />{% endif %}{% endset %}
+        {% set diensten_bewerken_knop %}{% if can('project.edit') and not deletion.project %}<c-button type="secondary" size="sm" label="Bewerken" icon="pencil-on-square" show-icon="before" @click="{{ diensten_bewerken }}" />{% endif %}{% endset %}
         {% call panel("Services & Integraties", "cylinder-split", aside=diensten_bewerken_knop, info_text="Services en features worden door het platform geleverd en beheerd. Je hoeft ze voor gebruik alleen te activeren en eventueel configureren.") %}
             {% if project.services %}
                 <c-auto-grid min="280px" gap="md">
@@ -816,7 +822,7 @@
                                 {% if config_hint %}
                                     <c-paragraph size="sm">{{ config_hint }}</c-paragraph>
                                 {% endif %}
-                                {% if can('project.edit') and service.value in service_config_sections %}
+                                {% if can('project.edit') and not deletion.project and service.value in service_config_sections %}
                                     {% set configureer = "openEditModal('" ~ service_config_sections[service.value] ~ "', '" ~ service_def.name ~ " configuratie')" %}
                                     <c-action-group align="start">
                                         <c-button type="tertiary" size="sm" label="Configureer" icon="gear" show-icon="before" @click="{{ configureer }}" />
@@ -892,7 +898,7 @@
         {# Alleen zonder deployments. Zodra er een is staat deze knop in de Acties-kaart,
            naast "Images bewerken"; die kaart rendert niet op een leeg project, en dan zou
            er geen enkele weg naar een eerste deployment zijn. #}
-        {% if can('deployment.write') and not project.deployments %}
+        {% if can('deployment.write') and not project.deployments and not deletion.project %}
             <c-action-group align="start">
                 <c-button type="secondary" size="sm" label="Deployment toevoegen" icon="plus" show-icon="before" @click="{{ deployment_toevoegen }}" />
             </c-action-group>

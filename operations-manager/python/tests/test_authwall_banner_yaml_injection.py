@@ -20,6 +20,7 @@ Green (fixed template): every payload stays a single literal scalar.
 """
 
 from opi.generation.manifests import render_template
+from opi.services.sidecars import declared_sidecar_resources
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
@@ -59,6 +60,7 @@ def _render_container(**overrides) -> str:
         "hostname": "app.example.com",
         "name": "myapp",
         "authorization_wall": aw,
+        "sidecar_resources": declared_sidecar_resources("authorization-wall"),
     }
     ctx.update(overrides)
     return render_template("sidecar-authorization-wall.yaml.jinja", ctx)

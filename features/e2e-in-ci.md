@@ -87,15 +87,16 @@ begon de tweede gang alsnog leeg.
 **De isolatie loopt langs twee wegen, en dat is precies de val bij het vastleggen ervan.**
 De indiening van een gang wist de wizardstaat zelf (`clear_wizard_state` in
 `opi/web/router_wizard.py`), en het openen van een gang wist hem nog eens, doordat
-`open_create_wizard` eerst `/forms/wizard/restart` ophaalt. Een test die de eerste gang
-indient toetst daardoor de restart niet: de staat was bij de indiening al weg, en de test
-blijft groen als je de restart eruit haalt. Wil je die weg pinnen, laat de eerste gang dan
-**niet** indienen -- stop zodra de regel staat -- zodat de restart het enige overgebleven
-mechanisme is. Zo staat het nu in
+`open_create_wizard` de startknop indrukt, die naar
+`POST /forms/wizard/create-project/new` post (sinds RC-609; daarvoor was het een GET naar
+`/forms/wizard/restart`). Een test die de eerste gang indient toetst daardoor die tweede weg
+niet: de staat was bij de indiening al weg, en de test blijft groen als je het beginnen eruit
+haalt. Wil je die weg pinnen, laat de eerste gang dan **niet** indienen -- stop zodra de regel
+staat -- zodat het beginnen het enige overgebleven mechanisme is. Zo staat het nu in
 `test_a_second_wizard_in_the_same_browser_session_starts_without_a_rule`, en de negatieve
-controle bewijst het: met de `goto("/forms/wizard/restart")` uit `open_create_wizard`
-gehaald valt die test om ("Wizard is on step 'Cross-domain toegang', expected
-'Projectgegevens'"), en met de restart erin is hij groen.
+controle bewijst het: zonder dat beginnen in `open_create_wizard` valt die test om ("Wizard is
+on step 'Cross-domain toegang', expected 'Projectgegevens'"), en met het beginnen erin is hij
+groen.
 
 Wat er wel aan de hand was, staat onder punt 1 hierboven: korte vangnetten (10 s) op
 wachtregels die een **volledige** ronde langs de server moeten dekken, plus een vaste

@@ -17,11 +17,13 @@ from opi.web.router_platform_admin import PATH as PLATFORM_PATH
 ADMIN = "beheerder@rijksoverheid.nl"
 
 
-def _request(*, notice: Notice | None, path: str) -> Any:
+def _request(*, notice: Notice | None, path: str, endpoint: Any) -> Any:
     request = SimpleNamespace(
         state=SimpleNamespace(user={"email": ADMIN}, csrf_token="t"),
         session={},
         headers={},
+        method="GET",
+        scope={"endpoint": endpoint},
         url=SimpleNamespace(path=path, query=""),
     )
     if notice is not None:
@@ -36,7 +38,7 @@ def _user_service() -> Any:
 
 
 async def test_the_list_shows_the_notice_once() -> None:
-    request = _request(notice=Notice.USER_DELETED, path="/admin/users")
+    request = _request(notice=Notice.USER_DELETED, path="/admin/users", endpoint=router_user_admin.list_users)
     admin_service = MagicMock(list_users=AsyncMock(return_value=[]))
 
     with (
@@ -55,7 +57,7 @@ async def test_the_list_shows_the_notice_once() -> None:
 
 
 async def test_the_list_without_a_notice_shows_nothing() -> None:
-    request = _request(notice=None, path="/admin/users")
+    request = _request(notice=None, path="/admin/users", endpoint=router_user_admin.list_users)
     admin_service = MagicMock(list_users=AsyncMock(return_value=[]))
 
     with (
@@ -72,7 +74,7 @@ async def test_the_list_without_a_notice_shows_nothing() -> None:
 async def test_the_outage_page_shows_the_notice_once() -> None:
     from opi.web import router_platform_admin
 
-    request = _request(notice=Notice.SSO_OUTAGE_ON, path=PLATFORM_PATH)
+    request = _request(notice=Notice.SSO_OUTAGE_ON, path=PLATFORM_PATH, endpoint=router_platform_admin.platform_actions)
     status = SimpleNamespace(browser_flow="iets", outage_active=True, recognised=True)
     keycloak = MagicMock(get_realm=AsyncMock(return_value={"browserFlow": "iets"}))
 

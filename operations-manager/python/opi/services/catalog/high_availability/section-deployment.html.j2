@@ -1,0 +1,33 @@
+{# Het blok dat de dienst Hoge beschikbaarheid op de deploymentpagina levert: hoeveel
+   instanties elk component van deze deployment hoort te draaien.
+
+   Uit het projectbestand, niet uit het cluster: wat er echt draait staat op de
+   deploymentkaart, en het verschil tussen die twee is wat een lezer moet zien. #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
+{% set ctx = section.context %}
+<nldd-card outline>
+    <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
+        <nldd-icon icon="rectangle-stack" size="32"></nldd-icon>
+        <nldd-title size="5">
+            <h3>Instanties</h3>
+            <span slot="supporting-text">Hoeveel pods elk component hoort te draaien, en waar dat aantal vandaan komt</span>
+        </nldd-title>
+        {{ service_help_button(section.help_template, 'Hoge beschikbaarheid') }}
+    </nldd-container>
+    <nldd-container padding="16">
+        <nldd-table columns="2fr 1fr 3fr" accessible-label="Instanties per component">
+            <nldd-table-row slot="header">
+                <nldd-text-cell text="**Component**"></nldd-text-cell>
+                <nldd-text-cell text="**Instanties**"></nldd-text-cell>
+                <nldd-text-cell text="**Bron**"></nldd-text-cell>
+            </nldd-table-row>
+            {% for row in ctx.components %}
+                <nldd-table-row>
+                    <nldd-text-cell text="{{ row.reference }}"></nldd-text-cell>
+                    <nldd-text-cell text="{{ row.instances }}"></nldd-text-cell>
+                    <nldd-text-cell text="{{ row.source }}"></nldd-text-cell>
+                </nldd-table-row>
+            {% endfor %}
+        </nldd-table>
+    </nldd-container>
+</nldd-card>

@@ -18,7 +18,7 @@ components:
   - ../../../sink/as-upstream
 
 patches:
-  # Op dit cluster draait de gedeelde PostgreSQL in rig-system, niet in
+  # Op dit cluster draaien de gedeelde PostgreSQL en OPI in rig-system, niet in
   # rig-prd-operations. Op naam en niet op index: kustomize voegt env-lijsten samen op
   # het veld `name`, dus deze patch blijft staan als de basis een variabele erbij krijgt.
   - target:
@@ -37,6 +37,8 @@ patches:
                 env:
                   - name: MAIL_DB_HOST
                     value: rig-db-rw.rig-system.svc.cluster.local
+                  - name: MAIL_RELAY_EVENTS_URL
+                    value: http://operations-manager.rig-system.svc.cluster.local:8000/api/internal/events/send-email
   # De Namespace uit de base kan hier niet meedoen: de CMP van deze app heeft rig-ron bij
   # het renderen al nodig, dus GitOps kan hem niet zelf brengen. Op dit clustertype maakt
   # task sandbox:create-sops-age-secret hem daarom aan. (Een losse file-referentie

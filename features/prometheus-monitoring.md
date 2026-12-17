@@ -121,6 +121,8 @@ These custom metrics help identify which internal component is consuming memory.
 | `opi_websocket_connections_global` | Active WebSocket connections |
 | `opi_websocket_connections_users` | Distinct users with WebSocket connections |
 | `opi_rate_limiter_tracked_clients` | Clients tracked by the rate limiter |
+| `opi_rate_limit_refusals_total{area="api\|portal"}` | Requests the coarse limit refused with a 429, per part of the app |
+| `opi_mail_delivery_failures_total{owner="deployment\|platform\|unmatched"}` | Refused recipients per owner (deployment, platform, or unmatched labels) |
 | `opi_gc_objects{generation="0"}` | Python GC gen-0 objects (short-lived) |
 | `opi_gc_objects{generation="1"}` | Python GC gen-1 objects (survived one collection) |
 | `opi_gc_objects{generation="2"}` | Python GC gen-2 objects (long-lived, potential leaks) |

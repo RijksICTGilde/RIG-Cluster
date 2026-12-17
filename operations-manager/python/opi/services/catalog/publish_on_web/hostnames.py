@@ -6,8 +6,9 @@ leans on live in :mod:`opi.utils.naming`.
 """
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from opi.core.cluster_config import get_ingress_postfix
 from opi.services.catalog.publish_on_web.domain_config import (
     DOMAIN_FORMAT_TEMPLATES,
     ROOT_COMPONENT_FORMAT_IDS,
@@ -25,6 +26,9 @@ from opi.utils.naming import (
     generate_root_hostname,
     generate_unique_name,
 )
+
+if TYPE_CHECKING:
+    from opi.services.project_file_handler import ProjectFileHandler
 
 logger = logging.getLogger(__name__)
 
@@ -146,6 +150,40 @@ def apply_domain_approval_fallback(
     return SAFE_FALLBACK_FORMAT, cluster_domain
 
 
+def _compose_component_hostname(
+    component_name: str,
+    deployment_name: str,
+    project_name: str,
+    ingress_postfix: str,
+    subdomain: str | None,
+    base_domain: str | None,
+    domain_format: str | None,
+) -> str:
+    """The hostname a component gets under this shape, with the approval already settled.
+
+    The dispatch only: a named format resolves through its template, a custom domain
+    without one through ``subdomain.base-domain``, and anything else through the cluster
+    domain. Callers that publish pass the shape ``apply_domain_approval_fallback`` returned;
+    the collision guard passes the REQUESTED shape, because a pair of deployments that
+    share a hostname only waiting for approval would otherwise pass unseen.
+    """
+    if domain_format and domain_format in DOMAIN_FORMAT_TEMPLATES:
+        return generate_hostname_from_format(
+            domain_format=domain_format,
+            component_name=component_name,
+            deployment_name=deployment_name,
+            project_name=project_name,
+            subdomain=subdomain,
+            domain=resolve_domain_tail(base_domain, ingress_postfix),
+        )
+
+    if base_domain and subdomain:
+        return generate_external_hostname(subdomain, base_domain)
+
+    ingress_map = generate_ingress_map(component_name, deployment_name, project_name, ingress_postfix, subdomain)
+    return next(iter(ingress_map.values()))
+
+
 def get_component_ingress_map(
     component_name: str,
     deployment_name: str,
@@ -199,10 +237,8 @@ def get_component_ingress_map(
         ... )
         {'poc-frontend': 'poc.moza.rijksapp.dev'}
     """
-    base_name = generate_unique_name(deployment_name, component_name)
-
     # The approval gate runs BEFORE a shape is chosen, so it covers every shape. It used
-    # to sit inside the branch below, which meant a deployment that names no
+    # to sit inside the dispatch below, which meant a deployment that names no
     # domain-format -- a write that only set base-domain and subdomain -- composed its
     # hostname in the legacy dispatch with nobody having checked whether the domain was
     # approved. That published an unapproved domain AND showed it as the component's
@@ -211,29 +247,16 @@ def get_component_ingress_map(
         domain_format, base_domain, subdomain, ingress_postfix, project_data, cluster
     )
 
-    # A named format, or the safe one an unapproved domain fell back to, resolves through
-    # the template.
-    if effective_format and effective_format in DOMAIN_FORMAT_TEMPLATES:
-        domain = resolve_domain_tail(effective_domain, ingress_postfix)
-        hostname = generate_hostname_from_format(
-            domain_format=effective_format,
-            component_name=component_name,
-            deployment_name=deployment_name,
-            project_name=project_name,
-            subdomain=subdomain,
-            domain=domain,
-        )
-        return {base_name: hostname}
-
-    # Legacy dispatch: no domain_format, and the domain it names IS approved.
-
-    # Custom/external domain (base_domain with subdomain)
-    if base_domain and subdomain:
-        hostname = generate_external_hostname(subdomain, base_domain)
-        return {base_name: hostname}
-
-    # Default cluster domain
-    return generate_ingress_map(component_name, deployment_name, project_name, ingress_postfix, subdomain)
+    hostname = _compose_component_hostname(
+        component_name,
+        deployment_name,
+        project_name,
+        ingress_postfix,
+        subdomain,
+        effective_domain,
+        effective_format,
+    )
+    return {generate_unique_name(deployment_name, component_name): hostname}
 
 
 def get_deployment_hostnames(
@@ -309,5 +332,64 @@ def get_deployment_hostnames(
         bare_hostname = generate_bare_domain_hostname(base_domain)
         if bare_hostname not in hostnames:
             hostnames.append(bare_hostname)
+
+    return hostnames
+
+
+def requested_deployment_hostnames(
+    project_data: dict[str, Any],
+    deployment: dict[str, Any],
+    project_name: str,
+    project_file_handler: ProjectFileHandler,
+) -> set[str]:
+    """Every hostname this deployment ASKS for, lowercased, approval left out of it.
+
+    The same addresses :func:`get_deployment_hostnames` yields, but composed from the
+    requested shape instead of the approved one: two deployments on one subdomain that is
+    still awaiting approval both sit on the safe format for now and would collide the
+    moment the approval lands, with nothing checking any more.
+
+    A deployment on a cluster the configuration does not know yields nothing: its
+    hostnames cannot be composed, and this answer feeds a guard, not a publication.
+    """
+    cluster = deployment.get("cluster")
+    if not cluster:
+        return set()
+    try:
+        ingress_postfix = get_ingress_postfix(str(cluster))
+    except ValueError:
+        logger.warning("Cluster '%s' of deployment '%s' is not configured", cluster, deployment.get("name"))
+        return set()
+
+    subdomain = get_domain_setting(deployment, DomainSetting.SUBDOMAIN)
+    base_domain = get_domain_setting(deployment, DomainSetting.BASE_DOMAIN)
+    domain_format = get_domain_setting(deployment, DomainSetting.DOMAIN_FORMAT)
+    root_component = get_domain_setting(deployment, DomainSetting.ROOT_COMPONENT)
+    bare_domain_component = get_domain_setting(deployment, DomainSetting.BARE_DOMAIN_COMPONENT)
+
+    hostnames: set[str] = set()
+    for component in deployment.get("components", []) or []:
+        component_name = component.get("reference") if isinstance(component, dict) else None
+        if not component_name:
+            continue
+        if not project_file_handler.extract_component_publish_on_web(project_data, component_name):
+            continue
+        hostnames.add(
+            _compose_component_hostname(
+                component_name,
+                str(deployment.get("name", "")),
+                project_name,
+                ingress_postfix,
+                subdomain,
+                base_domain,
+                domain_format,
+            ).lower()
+        )
+
+    if domain_format in ROOT_COMPONENT_FORMAT_IDS and root_component and subdomain and base_domain:
+        hostnames.add(generate_root_hostname(subdomain, base_domain).lower())
+
+    if bare_domain_component and base_domain:
+        hostnames.add(generate_bare_domain_hostname(base_domain).lower())
 
     return hostnames

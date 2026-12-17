@@ -30,6 +30,7 @@ _VALUES: dict[str, Any] = {
     "min_limit_headroom_mi": 64,
     "min_observed_mi": 5.0,
     "max_growth_factor": 8.0,
+    "sidecar_changes_per_sweep": 10,
 }
 
 _config: ResourceTuningConfig | None = None

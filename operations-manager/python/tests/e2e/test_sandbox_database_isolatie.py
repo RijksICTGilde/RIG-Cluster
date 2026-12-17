@@ -42,6 +42,7 @@ pytestmark = [
     pytest.mark.sandbox,
     pytest.mark.slow,
     pytest.mark.timeout(2400),
+    pytest.mark.own_project(reason="measures between two projects with their own database"),
 ]
 
 _VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")

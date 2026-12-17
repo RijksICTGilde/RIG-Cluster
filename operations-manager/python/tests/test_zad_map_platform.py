@@ -1,26 +1,32 @@
-"""De platformkaart: het ingecheckte bestand volgt de repo, en de plaat volgt het cluster.
+"""De platformkaart: de generator leest de repo, en de plaat volgt het cluster.
 
-``platform.json`` wordt in de repo gegenereerd omdat ``infrastructure/`` en ``features/``
-niet in het image zitten. Een ingecheckt bestand dat achterloopt op de repo is erger dan
-geen bestand: het beweert iets over een cluster dat er niet meer zo uitziet.
+``platform.json`` staat niet in de repo: elke image-build maakt hem uit de commit die
+gebouwd wordt, omdat ``infrastructure/`` en ``features/`` niet in het image zitten. De
+graaftests draaien daarom op de uitvoer van de generator op deze repo, niet op een bestand.
 """
 
 from __future__ import annotations
 
+import subprocess
+from functools import cache
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from opi.core.config import settings
+from opi.services.zad_map import platform as platform_module
 from opi.services.zad_map.contract import Graph
-from opi.services.zad_map.platform import PLATFORM_JSON, current_cluster_folder, platform_graph
-from opi.tools.zad_map_platform import ROOT, as_text, build
+from opi.services.zad_map.platform import current_cluster_folder, platform_graph
+from opi.tools import zad_map_platform
+from opi.tools.zad_map_platform import ROOT, build, main
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 
-def test_checked_in_file_matches_the_repo() -> None:
-    assert PLATFORM_JSON.read_text() == as_text(build(ROOT)), (
-        "platform.json loopt achter op de repo. Bijwerken: uv run python -m opi.tools.zad_map_platform"
-        " (zie docs/instructions/platform-json.md)"
-    )
+@cache
+def _data() -> dict:
+    return build(ROOT)
 
 
 @pytest.mark.parametrize(
@@ -41,8 +47,24 @@ def test_current_cluster_folder_maps_cluster_manager(
 
 
 def _graph(cluster: str) -> Graph:
-    with patch("opi.services.zad_map.platform.current_cluster_folder", return_value=cluster):
+    with (
+        patch("opi.services.zad_map.platform.current_cluster_folder", return_value=cluster),
+        patch("opi.services.zad_map.platform._platform_data", return_value=_data()),
+    ):
         return platform_graph()
+
+
+def test_a_missing_file_gives_an_empty_map(tmp_path: Path) -> None:
+    """Without the build step the map is empty, not a FileNotFoundError."""
+    with patch.object(platform_module, "PLATFORM_JSON", tmp_path / "platform.json"):
+        platform_module._platform_data.cache_clear()
+        try:
+            graph = platform_graph()
+        finally:
+            platform_module._platform_data.cache_clear()
+
+    assert [node.id for node in graph.nodes] == ["opi"]
+    Graph.model_validate(graph.as_json())
 
 
 @pytest.mark.parametrize(
@@ -83,3 +105,59 @@ def test_band_has_another_title_on_sandbox() -> None:
 
 def test_output_validates_against_contract() -> None:
     Graph.model_validate(_graph("odcn").as_json())
+
+
+def _mini_repo(root: Path) -> None:
+    """Just enough repo for the generator: a cluster, an overlay, a connector import and a doc."""
+    files = {
+        "infrastructure/bootstrap/clusters/odcn/kustomization.yaml": "resources:\n  - ../../infrastructure/minio/\n",
+        "infrastructure/bootstrap/infrastructure/minio/overlays/odcn/kustomization.yaml": "resources: []\n",
+        "features/minio-opslag.md": "# MinIO-opslag\n",
+        "operations-manager/python/opi/manager/minio_manager.py": "from opi.connectors.minio_mc import MinioMc\n",
+    }
+    for relative, text in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(root), "add", "-A"], check=True)
+
+
+def test_a_file_git_does_not_track_leaves_the_output_alone(tmp_path: Path) -> None:
+    """Otherwise whatever happens to sit on disk decides what the map shows."""
+    _mini_repo(tmp_path)
+    expected = build(tmp_path)
+
+    (tmp_path / "features/minio-aantekeningen.md").write_text("# Aantekeningen\n")
+    (tmp_path / "operations-manager/python/opi/manager/klad.py").write_text(
+        "from opi.connectors.minio_mc import MinioMc\n"
+    )
+
+    assert build(tmp_path) == expected
+
+
+def test_main_leaves_an_up_to_date_file_untouched(tmp_path: Path) -> None:
+    """Skaffold dev rebuilds on a changed file in the build context; an unconditional
+    write would make every build trigger the next one."""
+    output = tmp_path / "platform.json"
+    with (
+        patch.object(zad_map_platform, "build", return_value={"clusters": [], "systems": []}),
+        patch.object(zad_map_platform, "OUTPUT", output),
+    ):
+        main()
+        written_at = output.stat().st_mtime_ns
+        main()
+
+    assert output.stat().st_mtime_ns == written_at
+
+
+def test_main_rewrites_a_file_that_is_out_of_date(tmp_path: Path) -> None:
+    output = tmp_path / "platform.json"
+    output.write_text("stale\n")
+    with (
+        patch.object(zad_map_platform, "build", return_value={"clusters": [], "systems": []}),
+        patch.object(zad_map_platform, "OUTPUT", output),
+    ):
+        main()
+
+    assert output.read_text() == zad_map_platform.as_text({"clusters": [], "systems": []})

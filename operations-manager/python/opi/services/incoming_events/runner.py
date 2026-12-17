@@ -1,7 +1,8 @@
 """Taking an incoming event in, merging it per deployment, and restarting once.
 
 The translation belongs to the source; everything here is generic and names no source.
-There is one kind of outcome, a restart, performed by ``deployment_restart``.
+There are two kinds of outcome: a restart, performed by ``deployment_restart``, and a row
+written by the source itself.
 """
 
 from __future__ import annotations
@@ -60,12 +61,17 @@ class IncomingEvents:
         self._timers: set[asyncio.Task[None]] = set()
 
     async def accept(self, source: EventSource, message: str) -> int:
-        """Translate one raw message and queue what it asks for, and say how much that was.
+        """Carry out what one raw message asks for, and say how much that was.
 
         A message this source does not understand yields nothing: another system decides
         what it sends, so a broken message may not take the way in down. The catch list
         covers the shape as well: valid JSON of the wrong shape must not become a 500.
         """
+        if source.record is not None:
+            return await self._record_only(source, message)
+
+        if source.translate is None:  # pragma: no cover -- EventSource refuses this source
+            return 0
         try:
             requests = source.translate(message)
         except (EventTranslationError, ValueError, KeyError, TypeError, AttributeError, IndexError) as broken:
@@ -77,6 +83,20 @@ class IncomingEvents:
         for request in requests:
             self._queue(source.name, request)
         return len(requests)
+
+    async def _record_only(self, source: EventSource, message: str) -> int:
+        """A source whose outcome is a row and not a restart: write it down, count it.
+
+        Same catch list as the translation: a broken message from another system may not
+        take the way in down, and its content never reaches the log.
+        """
+        if source.record is None:  # pragma: no cover -- only called when it is not
+            return 0
+        try:
+            return await source.record(message)
+        except (EventTranslationError, ValueError, KeyError, TypeError, AttributeError, IndexError) as broken:
+            logger.warning("Event from '%s' could not be recorded (%s)", source.name, type(broken).__name__)
+            return 0
 
     def _queue(self, source_name: str, request: RestartRequest) -> None:
         """Merge the request into the pending restart of its deployment, or start one."""

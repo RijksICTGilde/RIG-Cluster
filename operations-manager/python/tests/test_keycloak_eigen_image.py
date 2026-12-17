@@ -762,14 +762,16 @@ class TestDePublicatietaakHeeftDeVormVanDeOperationsManager:
         schoon = _bash(sh, repo)
         # Buiten de bronpaden telt niet mee: dat is precies de wijziging van RC-265.
         (repo / "los.txt").write_text("iets ongecommit\n")
-        assert _bash(sh, repo) == schoon, "een wijziging buiten de bron van dit image maakt de tag niet vuil"
+        assert _without_timestamp(_bash(sh, repo)) == _without_timestamp(schoon), (
+            "een wijziging buiten de bron van dit image maakt de tag niet vuil"
+        )
 
         (repo / _bronpaden(PUBLICEER)[0] / "los.txt").write_text("iets ongecommit\n")
         vuil = _bash(sh, repo)
 
         assert GEPUSHTE_TAG.fullmatch(schoon), schoon
         assert not schoon.endswith("-dirty"), schoon
-        assert vuil == f"{schoon}-dirty", (schoon, vuil)
+        assert _without_timestamp(vuil) == f"{_without_timestamp(schoon)}-dirty", (schoon, vuil)
 
     def test_zonder_inlog_bij_ghcr_weigert_hij_voor_de_bouw(self, tmp_path: Path) -> None:
         """Anders strandt een vergeten inlog pas na de volledige Maven- en kc.sh-ronde.
@@ -931,6 +933,12 @@ def _kopie(tmp_path: Path) -> Path:
     for cmd in (["init", "-q"], ["add", "-A"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "bron"]):
         subprocess.run(["git", *cmd], cwd=repo, check=True, capture_output=True)
     return repo
+
+
+def _without_timestamp(tag: str) -> str:
+    """The tag without its HHMM stamp: two calls across a minute boundary differ there
+    without anything being dirty."""
+    return tag.split("-", 1)[1]
 
 
 def _rendered_deployment(wortel: Path, overlay: str) -> dict:

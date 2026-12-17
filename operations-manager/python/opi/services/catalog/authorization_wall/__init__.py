@@ -17,6 +17,7 @@ from opi.services.catalog.base import (
     ManifestContribution,
     SecretFileSpec,
     Service,
+    SidecarSpec,
     config_path,
 )
 from opi.services.secrets import KeycloakSecret
@@ -70,6 +71,20 @@ class AuthorizationWallService(Service):
     # chaining applies late. The WAF (70) fronts the wall in turn.
     manifest_order = 60
     front_port = 4180
+    # The resources the sidecar runs on without an override, and the floor the resource
+    # tuner stays above. Rendered through ``sidecar_resources``, so the template has no
+    # second copy of them.
+    sidecars = (
+        SidecarSpec(
+            name="authorization-wall",
+            resources={
+                "requests_memory": "32Mi",
+                "requests_cpu": "50m",
+                "limits_memory": "256Mi",
+                "limits_cpu": "50m",
+            },
+        ),
+    )
 
     # auth-wall owns its single project-level field (banner), and the wizard/edit layer
     # sources this section from here. Forms building blocks are imported lazily so the
@@ -172,7 +187,7 @@ class AuthorizationWallService(Service):
             # is whatever sits in front of the app so far, so a WAF in front of the wall
             # still reaches the wall and not the app.
             front_port=self.front_port,
-            sidecars=["authorization-wall"],
+            sidecars=self.sidecar_names,
             # The oauth2-proxy needs a random cookie-signing secret; the shared writer
             # SOPS-encrypts it. Its <deployment>-<component>- prefix survives the prune.
             # A new value on every run logs every user out after each deploy.

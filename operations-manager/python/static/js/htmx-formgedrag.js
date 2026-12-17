@@ -19,6 +19,11 @@
  *    web-componenten van het thema nog niet op hun eindhoogte, dus terugzetten landt dan
  *    op de verkeerde plek.
  *
+ *    ALLEEN BINNEN HETZELFDE SCHERM. Een swap naar een ander scherm, zoals Volgende in de
+ *    wizard, hoort juist bovenaan te beginnen. Welk scherm er staat zegt het fragment zelf
+ *    met `data-scroll-key`; verschilt die sleutel voor en na de swap, dan is het een ander
+ *    scherm en gaat de positie naar nul in plaats van terug.
+ *
  *    Alleen bij een vervanging die de pagina korter of langer maakt heeft dit effect; een
  *    swap die niets aan de hoogte verandert merkt hier niets van.
  *
@@ -36,6 +41,7 @@
     "use strict";
 
     var scrollY = null;
+    var scrollSleutel = null;
 
     function formulierVan(el) {
         if (!el || !el.closest) return null;
@@ -61,8 +67,24 @@
         else window.scrollTo(0, y);
     }
 
-    document.addEventListener("htmx:beforeSwap", function () {
+    /* De sleutel van het scherm dat in dit swapdoel staat, of null voor elk ander
+       formulier in het portaal. Zie de kop, punt 1. */
+    function scrollSleutelIn(doel) {
+        if (!doel || !doel.querySelector) return null;
+        var eigen = doel.hasAttribute && doel.hasAttribute("data-scroll-key");
+        var drager = eigen ? doel : doel.querySelector("[data-scroll-key]");
+        return drager ? drager.getAttribute("data-scroll-key") : null;
+    }
+
+    /* Een swap in de bewerkdialoog scrolt in de dialoog en niet in de pagina; edit_modal.js
+       zet dat gebied bovenaan. */
+    function inDeDialoog(doel) {
+        return !!(doel && doel.closest && doel.closest(".edit-section-modal"));
+    }
+
+    document.addEventListener("htmx:beforeSwap", function (e) {
         scrollY = huidigeScroll();
+        scrollSleutel = scrollSleutelIn(e && e.detail && e.detail.target);
     });
 
     /* De pagina terug op de hoogte waar hij stond. In de volgende frame: de browser heeft
@@ -193,9 +215,11 @@
      *   4. anders -> niets.
      *
      * En het SCROLLEN hoort bij diezelfde beslissing, want ook daar liepen er twee door
-     * elkaar. Standaard gaat de pagina terug naar de hoogte waar hij stond; alleen als we
-     * naar de fout springen blijft dat achterwege, want anders trekt het herstel het beeld
-     * meteen weer terug.
+     * elkaar. Er zijn drie uitkomsten, en de volgorde is de volgorde hierboven: naar de
+     * fout (dan blijft het herstel achterwege, want anders trekt het het beeld meteen weer
+     * terug), naar de bovenkant bij een ander scherm, of terug naar de hoogte waar het
+     * stond. Dat besluit staat in `window.laatsteScrollBesluit`, want edit_modal.js moet
+     * dezelfde keuze maken voor het scrollgebied van de bewerkdialoog.
      *
      * Zoeken-tijdens-typen valt onder 1 (het veld swapt mee bij elke toetsaanslag), een
      * afgekeurde inzending onder 3.
@@ -207,11 +231,18 @@
      * vinden is.
      */
     document.addEventListener("htmx:afterSettle", function (e) {
-        var gebied = e && e.detail && e.detail.target && e.detail.target.querySelector ? e.detail.target : document;
+        var doel = e && e.detail && e.detail.target;
+        var gebied = doel && doel.querySelector ? doel : document;
 
         var cursorTerug = herstelDeCursor();
         var actief = document.activeElement;
         var iemandStaatErgens = actief && actief !== document.body && actief !== document.documentElement;
+
+        /* Een ander scherm, en niet een vervanging binnen hetzelfde: beide kanten van de
+           swap dragen een sleutel en die verschilt. */
+        var sleutelNa = scrollSleutelIn(doel);
+        var anderScherm = !!scrollSleutel && !!sleutelNa && sleutelNa !== scrollSleutel;
+        scrollSleutel = null;
 
         if (!cursorTerug && !iemandStaatErgens && naarDeEersteFout(gebied)) {
             /* We zijn naar de fout gegaan. De oude hoogte NIET terugzetten: dat is precies
@@ -219,10 +250,19 @@
                forceerde in de volgende frame de oude positie terug, en dat won van het
                scrollIntoView dat een tel eerder begon - de cursor stond in het foute veld
                en het beeld sprong terug naar waar je vandaan kwam. */
+            window.laatsteScrollBesluit = "fout";
             scrollY = null;
             return;
         }
 
+        if (anderScherm) {
+            window.laatsteScrollBesluit = "boven";
+            scrollY = null;
+            if (!inDeDialoog(doel)) scrollNaar(0);
+            return;
+        }
+
+        window.laatsteScrollBesluit = "terug";
         herstelDeScroll();
     });
 

@@ -313,8 +313,10 @@ asyncio_mode = "auto"
 filterwarnings = [
     "ignore::UserWarning"
 ]
-log_cli = true
-log_cli_level = "INFO"
+# De logregels van een FALENDE test blijven zichtbaar (log_level vangt ze op INFO); live
+# meeschrijven per test kostte 11,6 MB terminaluitvoer en 44 seconden systeemtijd per run.
+log_cli = false
+log_level = "INFO"
 faulthandler_timeout = 60
 markers = [
    "slow: marks tests as slow",
@@ -326,6 +328,7 @@ markers = [
    "reallife: long-running real-life sandbox suite (5 projects, semi-concurrent UI+API mutations); excluded from the standard sandbox run",
    "punt14: gerichte jacht op punt 14 uit de zad-cli-doorlopen (deployment_not_found); buiten de standaard sandboxrun",
    "serial: tests in this module depend on each other by design and keep their file order, also under pytest-randomly",
+   "own_project: sandbox module that creates its own project instead of sharing one; takes reason=\"...\" (features/e2e-sandbox-tests.md)",
    "upgrade_safety: RC-20 upgrade-safety replay of real production project files (clones the projects repo; needs network)",
    "keycloak_live: meet tegen een echte Keycloak uit de eigen image; draait met `task test-keycloak`",
    "postgres_live: meet tegen een echte PostgreSQL in de gepinde versie; draait met `task test-postgres`",

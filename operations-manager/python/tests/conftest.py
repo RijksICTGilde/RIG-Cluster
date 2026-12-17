@@ -204,6 +204,20 @@ def mock_project_service() -> Any:
         yield mock_service
 
 
+@pytest.fixture(autouse=True)
+def no_open_project_deletion() -> Any:
+    """The default state of every test: no project deletion is on its way.
+
+    ``edit_project_file`` asks the task queue before it accepts a change (RC-598), and
+    without an answer here every API write test would need a task service of its own. A
+    test that measures the guard patches the same name with its own answer.
+    """
+    service = MagicMock()
+    service.has_open_task = AsyncMock(return_value=False)
+    with patch("opi.http.project_edit.get_task_service", return_value=service):
+        yield service
+
+
 @pytest.fixture
 def mock_settings() -> Any:
     """Mock settings for testing."""
@@ -899,6 +913,7 @@ BREDE_BESTANDEN = frozenset(
         "test_v2_flow.py",
         "test_v2_responses.py",
         "test_v2_router.py",
+        "test_vault_wall_config_per_overlay.py",
         "test_voortgang_na_verwijderen.py",
         "test_wizardtoken_eigenaar_en_project.py",
         "test_zad_platform_whitelist_dekt_de_render.py",

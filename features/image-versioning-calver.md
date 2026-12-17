@@ -161,11 +161,21 @@ terechtkomen, de kustomizations volgend die ze opnemen, plus de standaard van `B
 en de zeven sjablonen. Een `latest`-tag of een verwijzing zonder tag is rood. De
 uitzonderingen staan in `UITZONDERINGEN`, met de reden per regel.
 
+### Een placeholder draagt `pin-required`
+
+Staat er in een base of overlay een image dat een andere overlay of component hoort te
+overschrijven, dan draagt die verwijzing de tag `pin-required`. Die tag bestaat nergens, dus
+een pull valt meteen om (`ErrImagePull`, dan `ImagePullBackOff`). De render mag de
+placeholder nooit bevatten: de overlay of component heeft hem altijd overschreven.
+`tests/test_image_layer_guard.py` weigert elke `:latest` in een image-veld onder
+`bootstrap/rig-system`. Een render-test op de operations-manager-overlays eist dat het
+gerenderde image een digest draagt.
+
 ## Wat bewust niet is meegenomen
 
 - **De sandbox.** Die pusht naar de registry naast het cluster met de commit als tag
   (`docs/sandbox/sandbox-kind-registry.md`), en publiceert niet, dus er is geen rollback-probleem.
-- **De overige images** (hello-world, argocd-rig, zad-waker). `docker-build-and-push`
+- **De overige images** (hello-world, argocd-rig). `docker-build-and-push`
   ondersteunt `IMAGE_TAG` en `EXTRA_TAG` voor iedereen, dus dit is per image een kleine stap
   zodra het nodig is.
 - **Automatisch deployen na een publish.** De pin wordt geschreven, niet gecommit en niet

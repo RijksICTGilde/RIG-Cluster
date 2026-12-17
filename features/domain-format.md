@@ -93,3 +93,26 @@ The field appears as a SELECT dropdown in the create wizard's "Webadres" section
 ## Root component behavior
 
 When `domain-format` is set and the template does not include `{component}` (e.g., `deployment-subdomain`), the root component ingress is skipped since all components already share the same hostname. When the template includes `{component}`, root component marking still works as before.
+
+## Eén webadres hoort bij één deployment
+
+Twee deployments van hetzelfde project kunnen geen hostnaam delen: er staan dan twee
+Ingresses op één host, en welke deployment antwoordt hangt af van ingress-nginx. De save
+gate (`validate_project_structure`) weigert dat, voor elke schrijfweg: de wizard, het
+formulier van publish-on-web, de API-upsert en een hand-geschreven bestand.
+
+Dat raakt de vormen zonder `{deployment}` in de hostnaam, want die geven elke deployment
+met hetzelfde subdomein hetzelfde adres: `subdomain`, `component-subdomain`,
+`component.subdomain`, een deployment zonder vorm (`subdomain.base-domain`), het
+root-adres van een gepuncteerde vorm, en het kale domein. Voor per-deployment adressen
+kies dan een vorm met de deploymentnaam erin, zoals `deployment-subdomain`.
+
+Geweigerd wordt alleen een botsing die NIEUW is ten opzichte van de opgeslagen versie. Een
+project dat al twee deployments op één adres heeft, blijft opslaanbaar en verwerkbaar, en
+logt bij elke opslag een WARNING met het project, het adres en de deployments, totdat
+iemand hem oplost.
+
+De toets kijkt naar het GEVRAAGDE adres, niet naar het gepubliceerde: twee deployments met
+hetzelfde subdomein dat nog op goedkeuring wacht staan tijdelijk allebei op het veilige
+format, en zouden anders pas botsen op het moment dat de goedkeuring rond is en niets meer
+toetst.

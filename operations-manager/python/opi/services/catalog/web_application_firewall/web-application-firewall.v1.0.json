@@ -14,7 +14,7 @@
         }
       ],
       "default": null,
-      "description": "CRS rule ids switched off for this component, the way out of a false positive: every hit names its rule id in the audit log. Only the CRS range (900000-999999) and the request-limit rules of the image (200000-200099), because the numbers are rendered into SecRuleRemoveById. A rule id may be sent as a string, and the list as one string separated by commas or spaces.",
+      "description": "CRS rule ids switched off for this component, the way out of a false positive: every hit names its rule id in the audit log. Only the CRS range (900000-999999) and the request-limit rules of the image (200000-200099), because the numbers are rendered into SecRuleRemoveById. The rules that carry the blocking decision or set the CRS up (900000-901999, 949000-949999, 959000-959999, 980000-980999) cannot be switched off: switch off the rule that gave the hit. A rule id may be sent as a string, and the list as one string separated by commas or spaces.",
       "title": "Disabled-Rules"
     },
     "mode": {

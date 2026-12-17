@@ -31,32 +31,13 @@ spec:
         - name: authorization-wall
           image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
           args:
-            - --provider=oidc
-            - --oidc-issuer-url=$(OIDC_ISSUER_URL)
-            - --client-id=$(OIDC_CLIENT_ID)
-            # De inlogstap EERST: oauth2-proxy registreert zijn upstreams in de volgorde
-            # van deze lijst, dus een specifiek pad moet voor de wortel staan. Een pad met
-            # een slash aan het eind is een prefix, zonder slash een exacte match: /zad/vault/
-            # is de knop op de projectpagina, /zad/vault het kale pad dat de uitlegpagina
-            # krijgt, /ui/vault/auth is waar de UI een lid met een verlopen token naartoe
-            # stuurt.
-            - --upstream=http://openbao-login/zad/vault/
-            - --upstream=http://openbao-login/zad/vault
-            - --upstream=http://openbao-login/ui/vault/auth
-            # Zonder namespace: de wall staat in dezelfde namespace als OpenBao, en de
-            # CMP zet die namespace per cluster. Een vaste FQDN zou op ODCN naar
-            # rig-system wijzen, dat daar niet bestaat.
-            - --upstream=http://openbao:8200
-            # Het id-token van Keycloak naar de upstream, als Authorization: Bearer. Dat is
-            # wat de inlogstap bij OpenBao inwisselt. Het gaat naar ELKE upstream, ook naar
-            # OpenBao zelf, en dat kan: de UI stuurt zijn eigen X-Vault-Token mee en die
-            # gaat voor (gemeten op 2.7.2, 09-12-2026).
-            - --pass-authorization-header=true
-            # Blijft aan (het is de standaard, maar de bedoeling moet zichtbaar zijn): zonder
-            # deze vlag kan een client zijn eigen Authorization-header naar de inlogstap
-            # smokkelen in plaats van het token dat de wall uitgeeft.
-            - --skip-auth-strip-headers=true
-            - --http-address=0.0.0.0:4180
+            # De provider, de upstreams en de headers staan in de alpha-config: een exact
+            # / en /ui/ zijn met --upstream niet uit te drukken. Die vlaggen moeten dan
+            # ALLE negen weg (--provider, --oidc-issuer-url, --client-id, --scope,
+            # --insecure-oidc-allow-unverified-email, --upstream, --pass-authorization-header,
+            # --skip-auth-strip-headers en --http-address): een achtergebleven vlag breekt
+            # af op "unknown flag". De vlaggen hieronder werken er wel naast.
+            - --alpha-config=/etc/oauth2-proxy/config/wall-config.yaml
             - --redirect-url=$(WALL_URL)/oauth2/callback
             - --email-domain=*
             - --cookie-secure=true
@@ -80,8 +61,6 @@ spec:
             # manifest, dus de wall start ook als OPI niet draait; zie
             # wall-signin-configmap.yaml en `task render-vault-wall-signin`.
             - --custom-templates-dir=/etc/oauth2-proxy/templates
-            - --insecure-oidc-allow-unverified-email=false
-            - --scope=openid profile email
           env:
             # OPI maakt deze client aan in het realm waar ZAD op inlogt en schrijft dit
             # Secret; zie ensure_platform_setup in opi/manager/vault_manager.py. Dit is het
@@ -91,11 +70,15 @@ spec:
                 secretKeyRef:
                   name: openbao-wall-oidc
                   key: OIDC_CLIENT_ID
+            # Ongebruikt sinds de alpha-config: die leest ${OIDC_CLIENT_ID} hierboven, en de
+            # vlag waar deze naam op mapte bestaat niet meer. Hij blijft staan omdat de
+            # overlays WALL_URL op een INDEX patchen, die verschuift als de env-lijst wijzigt.
             - name: OAUTH2_PROXY_CLIENT_ID
               valueFrom:
                 secretKeyRef:
                   name: openbao-wall-oidc
                   key: OIDC_CLIENT_ID
+            # Gelezen door de alpha-config als ${OAUTH2_PROXY_CLIENT_SECRET}.
             - name: OAUTH2_PROXY_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
@@ -119,6 +102,9 @@ spec:
           volumeMounts:
             - name: oauth2-signin-templates
               mountPath: /etc/oauth2-proxy/templates
+              readOnly: true
+            - name: oauth2-config
+              mountPath: /etc/oauth2-proxy/config
               readOnly: true
           ports:
             - containerPort: 4180
@@ -155,3 +141,8 @@ spec:
         - name: oauth2-signin-templates
           configMap:
             name: openbao-wall-oauth2-signin
+        # Gegenereerd met een configMapGenerator, dus een wijziging in wall-config.yaml
+        # verandert de naam en rolt de wall opnieuw uit.
+        - name: oauth2-config
+          configMap:
+            name: openbao-wall-config

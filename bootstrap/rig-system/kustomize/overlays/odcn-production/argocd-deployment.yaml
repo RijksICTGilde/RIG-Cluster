@@ -163,7 +163,7 @@ spec:
       - name: cmp-server
         command:
           - /var/run/argocd/argocd-cmp-server
-        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/rig-cmp-argo-kustomize-sops:2026.11.15.2327-8a88bab8@sha256:6d4c8763495c6a581c88c49ccfd1a0bdc8ad495e79c6d8c30d3ce792709381e7
+        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/rig-cmp-argo-kustomize-sops:2026.12.15.1518-77036ad7@sha256:d9daef7655a29349be1ca9caf48a3f3cfeeeaa0268c992287d8c5aa1200bb0b5
         imagePullPolicy: IfNotPresent
         env:
           - name: ARGOCD_EXEC_TIMEOUT

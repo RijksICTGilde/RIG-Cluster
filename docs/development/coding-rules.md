@@ -143,6 +143,7 @@ Goede code heeft geen commentaar nodig. Commentaar is een eerlijke bekentenis da
 
 - **Docstrings beschrijven het contract**, niet de reden waarom het object bestaat: wat erin gaat, wat eruit komt, wat hij gooit, wat de aanroeper moet weten. Alleen waar naam en type hints tekortschieten. Een docstring die de naam herhaalt, verdwijnt.
 - **Nooit meer commentaar dan code.** Een functie met meer commentaarregels dan coderegels legt iets uit dat de code zelf had moeten zeggen.
+- De conventiecheck meet dit hoofdstuk op twee punten: de commentaardichtheid per functie, en commentaar dat geschiedenis draagt ("used to", "previously", een taak- of issueverwijzing). Zie "Gates die de regels afdwingen" in hoofdstuk 11.
 - **Geen uitgecommentarieerde code.** Git onthoudt hem.
 - **Geen `TODO` in code.** Open werk is een kaartje op het ZAD-bord.
 - **Geen sectiekoppen** (`# ---- Helpers ----`) in een bestand. Heeft een bestand ze nodig, dan zijn het meerdere bestanden.
@@ -225,13 +226,16 @@ diff staat en op de PR verdedigd wordt.
 | Taal in identifiers | conventiecheck | 10907 regels in 768 bestanden |
 | Taal in commentaar en docstrings | conventiecheck | 16087 regels in 1181 bestanden |
 | Niet meer commentaar dan code | conventiecheck | 80 functies in 65 bestanden |
+| Geen geschiedenis in commentaar | conventiecheck | 2026 regels in 890 bestanden |
 | Lagen, en geen cycli tussen lagen | `import-linter`, het `layers`-contract in `pyproject.toml` | 57 import-paren |
 
 De aantallen zijn de meting van opschoonronde 1, op de import-paren na: die zijn de meting van
-opschoonronde 6, die ze van 183 naar 57 bracht. De ruff-getallen zijn de overtredingen in `opi/`
+opschoonronde 6, die ze van 183 naar 57 bracht. De telling op geschiedenis is de meting
+van RC-655. De ruff-getallen zijn de overtredingen in `opi/`
 zonder `migrations`; de baseline noteert per bestand welke regel, en dat zijn 700 regels in 315
-bestanden. De conventiecheck meet `opi/` en `tests/`, en zijn baseline telt 27074 regels in 1199
-bestanden.
+bestanden. De conventiecheck meet `opi/` en `tests/`, en zijn baseline telt 22549 regels in 1221
+bestanden. `task test-changed` en `task test` draaien hem als eerste stap, zodat
+elke fase van de pijplijn en de merge hem toetsen.
 
 ```bash
 task lint-baseline                  # ruff: een regel die een bestand niet meer overtreedt verdwijnt
@@ -261,6 +265,14 @@ onder `opi/` dat in geen laag staat: `opi.migrations` valt er bewust buiten, maa
 package valt er ook buiten tot iemand het in de lijst zet. Een import die alleen onder
 `TYPE_CHECKING` staat ziet hij ook niet: `exclude_type_checking_imports = true` laat hem buiten
 beschouwing, want hij is geen koppeling op looptijd.
+
+De telling op geschiedenis is een vormenlijst: de zinswendingen "used to", "previously",
+"formerly", "anymore" en "was changed", een taakverwijzing `RC-<getal>` en een issueverwijzing
+`#<2 tot 4 cijfers>`, in een `#`-commentaar en in een docstring. Wat hij NIET meet: een string,
+dus een melding aan de gebruiker mag zeggen dat iets er niet meer is; en een zin die de
+geschiedenis in andere woorden vertelt, want de lijst houdt alleen vormen die zelden iets anders
+betekenen. "The old" en "no longer" staan er bewust niet in: in deze codebase zijn dat het domein
+(de oude sleutel van een rotatie, een bestand dat niet meer bestaat) en zelden geschiedenis.
 
 Wat de ruff-ratchet niet ziet: hij zet een regel per BESTAND stil, dus een tweede `C901` in een
 bestand dat al voor `C901` op de lijst staat valt er niet door. Elke andere regel in dat bestand

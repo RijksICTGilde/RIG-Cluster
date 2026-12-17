@@ -16,19 +16,13 @@ from typing import TYPE_CHECKING, Any
 from opi.manager.service.errors import InvalidProjectNameError, error_from_result
 from opi.manager.service.rollout import RolloutRequest, roll_out
 from opi.services.tasks import progress_steps as steps
-from opi.utils.project_names import validate_project_name
+from opi.utils.project_names import INVALID_PROJECT_NAME, validate_project_name
 
 if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager
     from opi.manager.service.progress import ProgressReporter
 
 logger = logging.getLogger(__name__)
-
-#: What an entrance is told when the project name cannot be one.
-INVALID_PROJECT_NAME = (
-    "Invalid project name format. Must start with lowercase letter, "
-    "then lowercase letters a-z, numbers 0-9, dash -, maximum 20 characters"
-)
 
 
 class ConfigOperation(StrEnum):

@@ -81,6 +81,10 @@ Een masker of een hash komt er niet: een gedeeltelijk adres is niet goed vindbaa
 blijft een persoonsgegeven. Wordt de log breder leesbaar dan OPI zelf (een SIEM of een
 externe partij), dan is een gesleutelde hash op die plekken de volgende stap.
 
+De logs staan een half jaar bij ODCN (Loki). Lezen kunnen de beheerders van ODCN en de
+leden van het ZAD-team met toegang tot de tenant. Doel en termijn staan voor gebruikers in
+`PRIVACY.md`; zie `privacy-pagina.md`.
+
 ## Het redactiefilter
 
 `SecretRedactionFilter` in `opi/core/logging_redact.py` hangt op de stdout-handler en op

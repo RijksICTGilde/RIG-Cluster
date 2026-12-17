@@ -194,7 +194,7 @@ class TestSchrijfguard:
         ):
             result = await manager.upsert_deployment(
                 deployment_name=EIGEN_DEPLOYMENT,
-                components=[SimpleNamespace(reference="web", image="nginx:1")],
+                components=[SimpleNamespace(reference="web", image="nginx:1", env_vars=None)],
             )
 
         assert result["success"] is False

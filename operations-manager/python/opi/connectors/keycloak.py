@@ -3856,12 +3856,20 @@ class KeycloakConnector:
         functional, or whether a first-boot admin-password bootstrap is needed.
         """
         try:
-            self.admin.change_current_realm("master")
-            self.admin.get_realm("master")
+            await self.assert_connection_works()
             return True
         except KeycloakError as e:
             logger.info(f"Keycloak connection check failed: {e}")
             return False
+
+    async def assert_connection_works(self) -> None:
+        """Raise unless this connector can authenticate and reach the master realm.
+
+        Unlike ``connection_works``, the original error stays. The availability wait uses
+        it to tell a refused 401 or 403 from a Keycloak that is not answering yet.
+        """
+        self.admin.change_current_realm("master")
+        self.admin.get_realm("master")
 
     async def ensure_master_service_account_client(self, client_id: str, client_secret: str) -> None:
         """Ensure a confidential service-account client exists in the master realm.

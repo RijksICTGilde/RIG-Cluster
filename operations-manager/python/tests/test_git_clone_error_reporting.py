@@ -2,9 +2,11 @@
 Regression test for clone error reporting.
 
 When every clone strategy fails, ``ensure_repo_cloned`` must report the FIRST
-strategy's error (the clean attempt with the correct branch into an empty dir),
-not the last fallback's noise. The fallbacks clone into the now non-empty working
-dir and only emit "Cloning into '.'...", which hid a real DNS failure in prod.
+strategy's error (the clean attempt with the correct branch), not the last
+fallback's noise: a fallback that fails on a missing branch says less.
+
+An unreachable server no longer reaches the fallbacks at all; that is measured in
+test_git_connector_remote_outage.py.
 """
 
 from unittest.mock import AsyncMock, patch
@@ -21,15 +23,11 @@ async def test_clone_failure_reports_primary_strategy_error(tmp_path):
         working_dir=str(tmp_path),
     )
 
-    # Strategy 1 (correct branch) captures the real reason; the later fallbacks
-    # clone into the now non-empty dir and only emit the progress line.
-    dns_error = (
-        "Cloning into '.'...\n"
-        "fatal: unable to access 'https://github.com/RijksICTGilde/rig-cluster-projects.git/': "
-        "Could not resolve host: github.com"
-    )
+    # Strategy 1 (correct branch) captures the real reason; the later fallbacks only
+    # emit the progress line.
+    branch_error = "Cloning into '.'...\nfatal: Remote branch main not found in upstream origin"
     strategy_results = [
-        ("", dns_error, 128),  # strategy 1: --single-branch --branch main --depth 1
+        ("", branch_error, 128),  # strategy 1: --single-branch --branch main --depth 1
         ("", "Cloning into '.'...", 128),  # strategy 3: --depth 1, no branch
         ("", "Cloning into '.'...", 128),  # strategy 4: no depth
     ]
@@ -43,7 +41,7 @@ async def test_clone_failure_reports_primary_strategy_error(tmp_path):
 
     message = str(exc_info.value)
     # The actionable reason is surfaced...
-    assert "Could not resolve host: github.com" in message
+    assert "Remote branch main not found in upstream origin" in message
     # ...on a single collapsed line, and NOT the useless fallback progress noise.
     assert "\n" not in message
     assert not message.endswith("Cloning into '.'...")

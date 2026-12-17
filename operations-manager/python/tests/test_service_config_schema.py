@@ -101,6 +101,44 @@ class TestLayerFragmentDriftLock:
         assert "subdomain" not in fields(ConfigLayer.PROJECT)
 
 
+class TestHighAvailabilityDeploymentLayer:
+    """The switch on the deployment is its own shape (RC-629): the deployment layer carries
+    ``enabled`` and nothing else, the component layer keeps the instance count, and a config
+    written against 1.0 still validates."""
+
+    def _service(self):
+        return get_service(ServiceType.HIGH_AVAILABILITY)
+
+    def test_the_version_moved_to_one_one(self) -> None:
+        assert self._service().config_schema_version == "1.1"
+
+    def test_the_deployment_fragment_is_committed_for_this_version(self) -> None:
+        paths = layer_fragment_paths(self._service())
+        path = paths[ConfigLayer.DEPLOYMENT]
+        assert path.name == "high-availability.deployment.v1.1.json"
+        assert path.exists()
+
+    def test_the_layers_hold_different_fields(self) -> None:
+        service = self._service()
+        deployment = service.config_model_for(ConfigLayer.DEPLOYMENT)
+        component = service.config_model_for(ConfigLayer.DEPLOYMENT_COMPONENT)
+        assert deployment is not None
+        assert component is not None
+        assert set(deployment.model_fields) == {"enabled"}
+        assert set(component.model_fields) == {"instances"}
+
+    def test_a_ten_config_still_validates_unchanged(self) -> None:
+        service = self._service()
+        validated = service.validate_config({"instances": 2}, from_version="1.0")
+        assert validated.instances == 2
+
+    def test_an_unknown_neighbour_of_enabled_is_refused(self) -> None:
+        model = self._service().config_model_for(ConfigLayer.DEPLOYMENT)
+        assert model is not None
+        with pytest.raises(ValidationError):
+            model.model_validate({"enabled": True, "instances": 2})
+
+
 class TestNamespacePostgresConfigModel:
     def test_defaults_reproduce_default_config(self) -> None:
         # These are exactly DatabaseManager.DEFAULT_CONFIG's values, except for storage:

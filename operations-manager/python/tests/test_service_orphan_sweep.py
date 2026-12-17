@@ -21,6 +21,7 @@ from opi.jobs.service_orphan_sweep import (
     _realm_project_name,
     sweep,
 )
+from opi.jobs.shared_postgres import SharedPostgresServers
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +78,14 @@ class TestClassifyDatabase:
         assert classification == CONFIRMABLE
 
 
-def _pg_server(version: str, names: tuple[str, ...], *, active: int = 0, count_error: Exception | None = None) -> Any:
+def _pg_server(
+    version: str,
+    names: tuple[str, ...],
+    *,
+    active: int = 0,
+    role_connections: int = 0,
+    count_error: Exception | None = None,
+) -> Any:
     """A server whose inventory is both pre-set AND backed by a connector, so it survives
     the ``load_inventory()`` call ``sweep()`` makes on it."""
     from opi.jobs.shared_postgres import SharedPostgresServer
@@ -89,6 +97,7 @@ def _pg_server(version: str, names: tuple[str, ...], *, active: int = 0, count_e
         connector.count_active_connections = AsyncMock(side_effect=count_error)
     else:
         connector.count_active_connections = AsyncMock(return_value=active)
+    connector.count_role_connections = AsyncMock(return_value=role_connections)
     return SharedPostgresServer(version=version, host=f"host-{version}", connector=connector, databases=set(names))
 
 
@@ -141,6 +150,173 @@ class TestSweepDatabaseInventory:
         entry = next(e for e in report["databases"] if e["name"] == "regel_k4c_pr104")
         assert entry["classification"] == "in_use_anomaly"
         assert entry["active_connections"] == 3
+
+
+class TestSweepReadonlyRoleInventory:
+    """The ``_ro`` roles that stayed behind when their owner was purged."""
+
+    @pytest.mark.asyncio
+    async def test_a_role_without_its_owner_is_a_candidate(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("regel_k4c_pr104_ro",))])
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        entry = next(e for e in report["postgresql_roles"] if e["name"] == "regel_k4c_pr104_ro")
+        assert entry["classification"] == CONFIRMABLE
+        assert entry["readonly_of"] == "regel_k4c_pr104"
+        assert entry["active_connections"] == 0
+
+    @pytest.mark.asyncio
+    async def test_a_role_whose_owner_still_exists_is_expected(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("regel_k4c_pr104", "regel_k4c_pr104_ro"))])
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        entry = next(e for e in report["postgresql_roles"] if e["name"] == "regel_k4c_pr104_ro")
+        assert entry["classification"] == "expected"
+
+    @pytest.mark.asyncio
+    async def test_a_deployment_named_ro_is_its_own_user_not_a_companion_role(self) -> None:
+        """``<project>_x_ro`` is the ordinary user of a deployment named ``x-ro``."""
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("regel_k4c_x_ro",))])
+        yamls = [
+            {
+                "name": "regel-k4c",
+                "deployments": [
+                    {
+                        "name": "x-ro",
+                        "cluster": "odcn-production",
+                        "namespace": "regel-k4c",
+                        "services": [{"reference": "database"}],
+                    }
+                ],
+            }
+        ]
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep(yamls, cluster="odcn-production")
+
+        entry = next(e for e in report["postgresql_roles"] if e["name"] == "regel_k4c_x_ro")
+        assert entry["classification"] == "expected"
+
+    @pytest.mark.asyncio
+    async def test_a_role_that_owns_a_database_is_not_a_companion_role(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServer, SharedPostgresServers
+
+        connector = AsyncMock()
+        connector.list_databases = AsyncMock(return_value=[{"name": "regel_k4c_pr104", "owner": "regel_k4c_pr104_ro"}])
+        connector.list_users = AsyncMock(return_value=[{"username": "regel_k4c_pr104_ro"}])
+        connector.count_active_connections = AsyncMock(return_value=0)
+        connector.count_role_connections = AsyncMock(return_value=0)
+        servers = SharedPostgresServers(
+            servers=[SharedPostgresServer(version="17", host="host-17", connector=connector)]
+        )
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        entry = next(e for e in report["postgresql_roles"] if e["name"] == "regel_k4c_pr104_ro")
+        assert entry["classification"] == "unknown"
+
+    @pytest.mark.asyncio
+    async def test_a_role_with_an_open_connection_is_an_anomaly(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("regel_k4c_pr104_ro",), role_connections=1)])
+        with patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        entry = next(e for e in report["postgresql_roles"] if e["name"] == "regel_k4c_pr104_ro")
+        assert entry["classification"] == "in_use_anomaly"
+        assert entry["active_connections"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_mark_on_an_existing_role_is_not_stale(self) -> None:
+        from opi.jobs.shared_postgres import SharedPostgresServers
+
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("regel_k4c_pr104_ro",))])
+        service = AsyncMock()
+        service.get_all_marks = AsyncMock(
+            return_value=[
+                {
+                    "resource_type": "postgresql_user",
+                    "resource_name": "regel_k4c_pr104_ro",
+                    "cluster": "odcn-production",
+                }
+            ]
+        )
+        with (
+            patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=service)),
+        ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert report["stale_marks"] == []
+
+
+class TestSweepStaleMarks:
+    """A mark is only stale when the inventory proves the resource is gone."""
+
+    @staticmethod
+    def _marks() -> AsyncMock:
+        service = AsyncMock()
+        service.get_all_marks = AsyncMock(
+            return_value=[
+                {
+                    "resource_type": "postgresql_database",
+                    "resource_name": "regel_k4c_pr104",
+                    "cluster": "odcn-production",
+                },
+                {
+                    "resource_type": "postgresql_user",
+                    "resource_name": "regel_k4c_pr104",
+                    "cluster": "odcn-production",
+                },
+            ]
+        )
+        return service
+
+    @pytest.mark.asyncio
+    async def test_a_silent_server_makes_no_mark_stale(self) -> None:
+        silent = _pg_server("18", ())
+        silent.connector.list_databases = AsyncMock(side_effect=ConnectionError("geen antwoord"))
+        silent.databases = None
+        servers = SharedPostgresServers(servers=[_pg_server("17", ("waggl_9et_productie",)), silent])
+        with (
+            patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())),
+        ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert report["stale_marks"] == []
+        assert any("geen antwoord" in error for error in report["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_mark_is_stale_only_when_every_server_answered(self) -> None:
+        servers = SharedPostgresServers(
+            servers=[_pg_server("17", ("waggl_9et_productie",)), _pg_server("18", ("other_db",))]
+        )
+        with (
+            patch("opi.jobs.service_orphan_sweep.shared_postgres_servers", MagicMock(return_value=servers)),
+            patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())),
+        ):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert {(mark["type"], mark["name"]) for mark in report["stale_marks"]} == {
+            ("postgresql_database", "regel_k4c_pr104"),
+            ("postgresql_user", "regel_k4c_pr104"),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_failed_inventory_makes_no_mark_stale(self) -> None:
+        with patch("opi.jobs.service_orphan_sweep.MarkedForDeletionService", MagicMock(return_value=self._marks())):
+            report = await sweep([{"name": "regel-k4c", "deployments": []}], cluster="odcn-production")
+
+        assert report["stale_marks"] == []
 
 
 class TestClassifyProjectRealmClient:
@@ -646,6 +822,14 @@ class TestConfirmEndpointSafety:
                 {"name": "waggl_9et_productie", "classification": "expected", "reason": "live"},
                 {"name": "ghost_db", "classification": "in_use_anomaly", "reason": "has connections"},
             ],
+            "postgresql_roles": [
+                {
+                    "name": "regel_k4c_pr104_ro",
+                    "classification": "orphan_candidate",
+                    "reason": "owner is gone",
+                    "readonly_of": "regel_k4c_pr104",
+                },
+            ],
             "minio_buckets": [],
             "keycloak_realms": [
                 {
@@ -665,6 +849,22 @@ class TestConfirmEndpointSafety:
                     "public": True,
                     "classification": "orphan_candidate",
                     "reason": "dead PR",
+                },
+            ],
+            "argocd_applications": [
+                {
+                    "name": "kalis-orb-project",
+                    "project": "kalis-orb",
+                    "path": "odcn-staging/kalis-orb/kalis-orb-project-argocd-application.yaml",
+                    "classification": "orphan_candidate",
+                    "reason": "no live deployment claims it",
+                },
+                {
+                    "name": "leeft-abc-productie",
+                    "project": "leeft-abc",
+                    "path": "odcn-staging/leeft-abc/leeft-abc-productie-argocd-application.yaml",
+                    "classification": "expected",
+                    "reason": "live",
                 },
             ],
         }
@@ -691,10 +891,13 @@ class TestConfirmEndpointSafety:
         mock_request = AsyncMock()
         mock_request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
         mock_request.url = SimpleNamespace(path="/api/v2/admin/orphans/confirm")
+        mock_request.method = "POST"
+        mock_request.scope = {"endpoint": confirm_orphans}
         mock_request.json = AsyncMock(
             return_value={
                 "items": [
                     {"type": "postgresql_database", "name": "regel_k4c_pr104"},
+                    {"type": "postgresql_user", "name": "regel_k4c_pr104_ro"},
                     {"type": "postgresql_database", "name": "waggl_9et_productie"},
                     {"type": "postgresql_database", "name": "ghost_db"},
                     {"type": "postgresql_database", "name": "not_in_report"},
@@ -707,6 +910,8 @@ class TestConfirmEndpointSafety:
                     {"type": "keycloak_realm", "name": "amt-test"},
                     {"type": "keycloak_realm", "name": "waggl-9et-odcn-production"},
                     {"type": "keycloak_realm", "name": "operations-manager"},
+                    {"type": "argocd_application", "name": "kalis-orb-project"},
+                    {"type": "argocd_application", "name": "leeft-abc-productie"},
                 ]
             }
         )
@@ -728,7 +933,13 @@ class TestConfirmEndpointSafety:
         accepted_names = {a["name"] for a in body["accepted"]}
         rejected_names = {r["name"] for r in body["rejected"]}
 
-        assert accepted_names == {"regel_k4c_pr104", "regel-k4c-pr250-public", "regel-k4c-odcn-production"}
+        assert accepted_names == {
+            "regel_k4c_pr104",
+            "regel_k4c_pr104_ro",
+            "regel-k4c-pr250-public",
+            "regel-k4c-odcn-production",
+            "kalis-orb-project",
+        }
         assert rejected_names == {
             "waggl_9et_productie",
             "ghost_db",
@@ -736,8 +947,15 @@ class TestConfirmEndpointSafety:
             "amt-test",
             "waggl-9et-odcn-production",
             "operations-manager",
+            "leeft-abc-productie",
         }
-        assert mock_service.mark_resource.await_count == 3
+        assert mock_service.mark_resource.await_count == 5
+
+        # The read-only role carries its owner, so the purge can order it after that owner.
+        role_call = next(
+            c for c in mock_service.mark_resource.await_args_list if c.kwargs["resource_name"].endswith("_ro")
+        )
+        assert role_call.kwargs["metadata"]["readonly_of"] == "regel_k4c_pr104"
 
         # Keycloak client mark must carry the realm in metadata
         keycloak_call = next(
@@ -751,6 +969,14 @@ class TestConfirmEndpointSafety:
             c for c in mock_service.mark_resource.await_args_list if c.kwargs["resource_type"] == "keycloak_realm"
         )
         assert realm_call.kwargs["project_name"] == "regel-k4c"
+
+        # The Application purge has to find the file, so the mark carries the project whose
+        # argo folder holds it and the path the sweep read it at.
+        application_call = next(
+            c for c in mock_service.mark_resource.await_args_list if c.kwargs["resource_type"] == "argocd_application"
+        )
+        assert application_call.kwargs["project_name"] == "kalis-orb"
+        assert application_call.kwargs["metadata"]["path"].endswith("kalis-orb-project-argocd-application.yaml")
 
 
 class TestGitopsFolderInventory:
@@ -834,3 +1060,99 @@ class TestGitopsFolderInventory:
         repo.sync.assert_awaited()
         assert repo.list_tree.await_args is not None
         assert repo.list_tree.await_args.args[1] == repo.sync.return_value
+
+
+class TestArgocdApplicationInventory:
+    """The Applications INSIDE a project folder have to be weighed too (#600).
+
+    The folder itself is `expected` as long as the project exists, so nothing looked at
+    what was in it: the project application of kalis-orb stayed behind on staging without
+    a deployment on that cluster, pointed at a namespace that was gone, and stood on
+    Unknown forever.
+    """
+
+    @staticmethod
+    def _repo(paths: list[str]) -> AsyncMock:
+        repo = AsyncMock()
+        repo.list_tree = AsyncMock(return_value=paths)
+        return repo
+
+    @staticmethod
+    async def _sweep(repo: AsyncMock, project_yamls: list[dict], cluster: str = "odcn-staging") -> dict:
+        with (
+            patch("opi.jobs.service_orphan_sweep.get_git_repo", MagicMock(return_value=repo)),
+            patch("opi.jobs.service_orphan_sweep.credentials_from_repo_config", MagicMock()),
+        ):
+            return await sweep(project_yamls, cluster=cluster)
+
+    @pytest.mark.asyncio
+    async def test_the_project_application_without_a_deployment_here_is_an_orphan_candidate(self) -> None:
+        repo = self._repo(["odcn-staging/kalis-orb/kalis-orb-project-argocd-application.yaml"])
+
+        report = await self._sweep(repo, [{"name": "kalis-orb", "deployments": []}])
+
+        entry = report["argocd_applications"][0]
+        assert entry["name"] == "kalis-orb-project"
+        assert entry["project"] == "kalis-orb"
+        assert entry["path"] == "odcn-staging/kalis-orb/kalis-orb-project-argocd-application.yaml"
+        assert entry["classification"] == CONFIRMABLE
+        assert report["summary"][CONFIRMABLE] == 1
+
+    @pytest.mark.asyncio
+    async def test_the_project_application_with_a_deployment_here_is_expected(self) -> None:
+        repo = self._repo(
+            [
+                "odcn-staging/kalis-orb/kalis-orb-project-argocd-application.yaml",
+                "odcn-staging/kalis-orb/kalis-orb-test-argocd-application.yaml",
+            ]
+        )
+        project = {"name": "kalis-orb", "deployments": [{"name": "test", "cluster": "odcn-staging"}]}
+
+        report = await self._sweep(repo, [project])
+
+        assert {entry["classification"] for entry in report["argocd_applications"]} == {"expected"}
+
+    @pytest.mark.asyncio
+    async def test_a_left_behind_deployment_application_is_an_orphan_candidate(self) -> None:
+        repo = self._repo(
+            [
+                "odcn-staging/kalis-orb/kalis-orb-project-argocd-application.yaml",
+                "odcn-staging/kalis-orb/kalis-orb-test-argocd-application.yaml",
+                "odcn-staging/kalis-orb/kalis-orb-weg-argocd-application.yaml",
+            ]
+        )
+        project = {"name": "kalis-orb", "deployments": [{"name": "test", "cluster": "odcn-staging"}]}
+
+        report = await self._sweep(repo, [project])
+
+        classifications = {entry["name"]: entry["classification"] for entry in report["argocd_applications"]}
+        assert classifications == {
+            "kalis-orb-project": "expected",
+            "kalis-orb-test": "expected",
+            "kalis-orb-weg": CONFIRMABLE,
+        }
+
+    @pytest.mark.asyncio
+    async def test_the_bootstrap_and_infrastructure_folders_are_left_to_the_folder_section(self) -> None:
+        """Those two have no project file naming their Applications; the folder is the subject."""
+        repo = self._repo(
+            [
+                "odcn-staging/_bootstrap/bootstrap-argocd-application.yaml",
+                "odcn-staging/kalis-orb-infrastructure/kalis-orb-db-argocd-application.yaml",
+            ]
+        )
+
+        report = await self._sweep(repo, [{"name": "kalis-orb", "deployments": []}])
+
+        assert report["argocd_applications"] == []
+
+    @pytest.mark.asyncio
+    async def test_a_failing_tree_reports_an_error_and_no_entries(self) -> None:
+        """An empty list from a broken inventory would call every Application an orphan."""
+        repo = self._repo([])
+        repo.list_tree = AsyncMock(side_effect=ConnectionError("forgejo weg"))
+
+        report = await self._sweep(repo, [{"name": "kalis-orb", "deployments": []}])
+
+        assert report["argocd_applications"] == []
+        assert any("gitops folder inventory failed" in error for error in report["errors"]), report["errors"]

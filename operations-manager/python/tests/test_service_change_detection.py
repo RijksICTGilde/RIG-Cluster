@@ -137,6 +137,7 @@ class TestDatabaseHandleServiceRemoval:
         # The mark records the server the database is actually on, so the manager's bound host
         # has to be there; spec= does not carry an instance attribute.
         mgr._db_host = "rig-db-rw.rig-system.svc.cluster.local"
+        mgr._existing_databases_to_mark = AsyncMock(return_value=["proj_dep"])
         mgr.delete_resources_for_deployment = AsyncMock(
             return_value={"service": "database", "operations": [], "errors": [], "success": True}
         )
@@ -152,7 +153,8 @@ class TestDatabaseHandleServiceRemoval:
             project_data={},
             marked_for_deletion_service=marked_svc,
         )
-        assert marked_svc.mark_resource.call_count == 2
+        # The database, its user and the read-only companion role of that user
+        assert marked_svc.mark_resource.call_count == 3
         resource_types = [c.kwargs["resource_type"] for c in marked_svc.mark_resource.call_args_list]
         assert "postgresql_database" in resource_types
         assert "postgresql_user" in resource_types

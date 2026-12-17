@@ -421,14 +421,6 @@ def project_level_deployment(deployments: list[dict[str, Any]]) -> dict[str, Any
     return min(on_cluster, key=lambda d: str(d["name"]))
 
 
-#: The message for a reserved project name, so the wizard, the API and git all give the
-#: same sentence. See is_reserved_project_name in opi.core.cluster_config.
-RESERVED_PROJECT_NAME_MESSAGE = (
-    "Projectnaam '{name}' is niet beschikbaar: de namespace van dit project zou samenvallen "
-    "met een namespace van het platform zelf. Kies een andere naam."
-)
-
-
 # should_encrypt_user_env_var function removed - all user env vars are now always encrypted
 
 
@@ -438,7 +430,8 @@ def encrypted_repository_password() -> str:
     Encrypted with the PLATFORM key, because that is the key that reads it back
     (``ArgoManager`` and the git connectors decrypt with ``SOPS_AGE_PRIVATE_KEY``). A value
     the environment already supplies as ``base64+age:`` is handed through unchanged. The
-    setting itself may be ``plain:``: the env secret is a SOPS file, the project file is not.
+    setting itself may be ``plain:`` on local and the sandbox only; elsewhere OPI refuses to
+    start with it.
 
     Raises:
         HTTPException: 500 when the setting is missing; without it no project file can be

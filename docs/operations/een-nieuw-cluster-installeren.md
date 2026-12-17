@@ -283,12 +283,12 @@ docker.io mag, moet de fundament-overlay ze zetten, en dan valt het op als je he
 #### l. De odcn-configmap zelf — `bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production/configmap.yaml`
 
 Niet ODCN-*lekkage*, maar de complete lijst van wat een fundament-configmap moet beantwoorden.
-De ODCN-specifieke regels: `OWN_DOMAIN` (`:28`), `ADDITIONAL_DOMAINS` (`:29`),
-`OIDC_DISCOVERY_URL`/`KEYCLOAK_URL` (`:32`,`:34`), `PROMETHEUS_URL`/`PROMETHEUS_EXTERNAL_URL`
-(`:36`,`:37`), `GRAFANA_DATASOURCE_UID=mimir-prd` en
-`GRAFANA_BILLING_DATASOURCE_UID=mimir-billing` (`:47`,`:48`), `ARGOCD_MANAGER` (`:50`),
-`REGISTRY_*` (`:53`-`:56`), `SLEEP_MODE_WAKER_IMAGE` (`:62`), en de
-`GIT_PROJECTS_SERVER_*`/`GIT_ARGO_APPLICATIONS_*`-blokken (`:10`-`:23`) — die laatste bepalen of
+De ODCN-specifieke regels: `OWN_DOMAIN` (`:35`), `ADDITIONAL_DOMAINS` (`:36`),
+`KEYCLOAK_URL` (`:38`), `PROMETHEUS_URL`/`PROMETHEUS_EXTERNAL_URL`
+(`:60`,`:61`), `GRAFANA_DATASOURCE_UID=mimir-prd` en
+`GRAFANA_BILLING_DATASOURCE_UID=mimir-billing` (`:82`,`:83`), `ARGOCD_MANAGER` (`:87`),
+`REGISTRY_*` (`:90`-`:93`), en de
+`GIT_PROJECTS_SERVER_*`/`GIT_ARGO_APPLICATIONS_*`-blokken (`:11`-`:18`), die bepalen of
 fundament de git-repo's deelt met ODCN (vraag 3.8).
 
 **Oordeel: geen wijziging.** Een overlay hoort clusterwaarden te bevatten; dat is het doel. Wel

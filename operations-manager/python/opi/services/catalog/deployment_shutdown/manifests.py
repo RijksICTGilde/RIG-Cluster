@@ -66,8 +66,8 @@ def select_shutdown_component(
 def build_shutdown_deployment_values(pod: ShutdownPod, generated_at: str = "") -> dict[str, Any]:
     """Values for ``deployment.yaml.jinja`` for the switched-off pod.
 
-    The waker's values, with its own name, role label and ConfigMap, and without the wake
-    token: this mode asks ZAD nothing.
+    The waker's values, with its own name, role label and ConfigMap, without the wake
+    token (this mode asks ZAD nothing) and inside the Application's health.
     """
     values = waker_manifests.build_waker_deployment_values(
         app_name=pod.app_name,
@@ -84,6 +84,10 @@ def build_shutdown_deployment_values(pod: ShutdownPod, generated_at: str = "") -
             "object_name": shutdown_object_name(pod.app_name),
             "extra_selector_labels": SHUTDOWN_ROLE_LABEL,
             "env_from_configmaps": [shutdown_config_name(pod.app_name)],
+            # The waker is kept out of the Application's health because it stays behind
+            # next to a running app. This pod IS the deployment while it is switched off,
+            # so its health is the one the Application has to show.
+            "object_annotations": {},
         }
     )
     return values

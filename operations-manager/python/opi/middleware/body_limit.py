@@ -1,7 +1,8 @@
-"""An upper bound on an upload's body, before it is fully in.
+"""An upper bound on a request body, before it is fully in.
 
-For the image push this middleware also weighs the role before FastAPI reads the body,
-so a refusal costs no temp disk.
+A form body gets an app-wide ceiling so nothing reads it unbounded. For the image push
+this middleware also weighs the role before FastAPI reads the body, so a refusal costs no
+temp disk.
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from opi.http.rate_limiter import (
 from opi.middleware.audit import queue_audit_rows
 from opi.services.catalog.attachments.catalog_model import MAX_ATTACHMENT_BYTES
 from opi.services.incoming_events.declaration import MAX_MESSAGE_BYTES
+from opi.services.incoming_events.sources import find_source
+from opi.utils.csrf import SAFE_METHODS
 from opi.utils.uploads import SLOT_HELD_IN_SCOPE, upload_slot
 
 if TYPE_CHECKING:
@@ -46,6 +49,13 @@ INCOMING_EVENT_PATH_SEGMENT = "/api/internal/events/"
 
 _METHODS_WITH_BODY = frozenset({"POST", "PUT", "PATCH"})
 
+#: The app-wide ceiling for a form body: 1 MB, the same order as the attachment ceiling.
+#: A text form is kilobytes; a route that needs more gets its own limit in ``body_limit_for``.
+FORM_BODY_LIMIT_BYTES = 1024 * 1024
+
+#: Content types whose body a form parser reads.
+FORM_CONTENT_TYPE_PREFIXES = ("application/x-www-form-urlencoded", "multipart/form-data")
+
 
 def attachment_body_limit() -> int:
     return MAX_ATTACHMENT_BYTES * settings.ATTACHMENT_BODY_LIMIT_FACTOR
@@ -62,6 +72,16 @@ def image_push_project(path: str) -> str | None:
     return path[: -len(IMAGE_PUSH_PATH_SEGMENT)].rsplit("/", 1)[-1] or None
 
 
+def incoming_event_body_limit(path: str) -> int:
+    """The limit of the event source in ``path``: its own when it declares one.
+
+    A sender that bundles events into one POST needs more than the one-notification
+    ceiling, and the source is the only thing that knows it does.
+    """
+    source = find_source(path[len(INCOMING_EVENT_PATH_SEGMENT) :].split("/")[0])
+    return source.body_limit if source is not None else MAX_MESSAGE_BYTES
+
+
 def body_limit_for(path: str) -> int | None:
     """The limit that applies to ``path``, or ``None`` when this middleware does nothing there."""
     if ATTACHMENT_PATH_SEGMENT in path:
@@ -69,7 +89,7 @@ def body_limit_for(path: str) -> int | None:
     if path.endswith(IMAGE_PUSH_PATH_SEGMENT):
         return image_push_body_limit()
     if path.startswith(INCOMING_EVENT_PATH_SEGMENT):
-        return MAX_MESSAGE_BYTES
+        return incoming_event_body_limit(path)
     return None
 
 
@@ -185,9 +205,17 @@ class BodyLimitMiddleware:
             await self._refuse(scope, receive, send, max_bytes)
 
     def _limit(self, scope: Scope) -> int | None:
-        if scope["type"] != "http" or scope.get("method", "") not in _METHODS_WITH_BODY:
+        if scope["type"] != "http":
             return None
-        return body_limit_for(scope.get("path", ""))
+        method = scope.get("method", "")
+        if method in _METHODS_WITH_BODY:
+            route_limit = body_limit_for(scope.get("path", ""))
+            if route_limit is not None:
+                return route_limit
+        # CSRF reads the body of every method outside SAFE_METHODS, DELETE included.
+        if method not in SAFE_METHODS and _is_form_body(scope):
+            return FORM_BODY_LIMIT_BYTES
+        return None
 
     async def _refuse(self, scope: Scope, receive: Receive, send: Send, max_bytes: int) -> None:
         await self._respond(scope, receive, send, 413, _too_large_detail(max_bytes))
@@ -215,6 +243,16 @@ def _header(scope: Scope, name: bytes) -> str | None:
         if key == name:
             return value.decode("latin-1")
     return None
+
+
+def _is_form_body(scope: Scope) -> bool:
+    """Whether ``scope`` carries a form body, judged by its content type.
+
+    Case-insensitive, because the form parser matches the content type that way: a
+    mixed-case header is still a form the parser would read unbounded.
+    """
+    content_type = (_header(scope, b"content-type") or "").lower()
+    return content_type.startswith(FORM_CONTENT_TYPE_PREFIXES)
 
 
 def _declared_length(scope: Scope) -> int | None:

@@ -67,6 +67,7 @@ from opi.services.catalog.send_email import (
     deployment_messages_per_day,
 )
 from opi.services.catalog.send_email.config_model import MAX_MESSAGES_PER_DAY, SendEmailConfig
+from opi.services.catalog.send_email.editables import SEND_EMAIL_FROM_NAME_EDITABLE
 from opi.services.project_validation import ProjectIntegrityError, validate_approval_decisions
 from opi.services.registry import get_service
 from opi.services.secrets import SendEmailSecret
@@ -120,16 +121,15 @@ def _project(
     }
 
 
-def _kubectl(stored: dict[str, str] | None = None, exists: bool | None = False) -> SimpleNamespace:
+def _kubectl(stored: dict[str, str] | None = None, leesfout: BaseException | None = None) -> SimpleNamespace:
     """Een kubectl die het send-email-secret van een deployment wel of niet heeft.
 
     Sinds RC-401 LEEST de manager het wachtwoord hier, en het verschil tussen "bestaat
-    aantoonbaar niet" (nieuw wachtwoord) en "niet te lezen" (fout, geen rotatie) is precies
-    wat ``secret_exists`` apart houdt. Vandaar twee knoppen in plaats van een.
+    aantoonbaar niet" (nieuw wachtwoord) en "niet te lezen" (fout, geen rotatie) zit sinds
+    RC-583 in ``get_secret`` zelf: ``None`` is afwezigheid, een mislukte lezing gooit.
     """
     return SimpleNamespace(
-        get_secret=AsyncMock(return_value=stored),
-        secret_exists=AsyncMock(return_value=exists),
+        get_secret=AsyncMock(return_value=stored) if leesfout is None else AsyncMock(side_effect=leesfout),
     )
 
 
@@ -328,6 +328,48 @@ class TestTheNetworkPolicy:
         peer = rendered["spec"]["egress"][0]["to"][0]
         assert peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "rig-ron"
         assert peer["podSelector"]["matchLabels"] == {"app": "rig-mail-relay"}
+
+
+class TestTheNetworkPolicyOfAHelmRelease:
+    """The chart picks a helm release's pod labels, so its rule covers the namespace."""
+
+    def _ctx(self, project: dict) -> DeploymentManifestContext:
+        return DeploymentManifestContext(
+            project_name="myproject",
+            project_data=project,
+            deployment=project["deployments"][0],
+            cluster="sandboxed-local",
+            namespace="rig-myproject",
+        )
+
+    @staticmethod
+    def _helmfile_project(services: list[str], approval: str = "approved") -> dict:
+        project = _project(approval=approval)
+        project["components"] = []
+        project["helmfile"] = [{"name": "docs", "services": services}]
+        project["deployments"][0].pop("components")
+        project["deployments"][0]["helmfile"] = [{"reference": "docs"}]
+        return project
+
+    def test_a_helmfile_using_the_service_gets_one_namespace_wide_rule(self) -> None:
+        from opi.generation.manifests import render_template
+
+        specs = SERVICE.contribute_deployment_manifests(
+            self._ctx(self._helmfile_project([ServiceType.SEND_EMAIL.value]))
+        )
+
+        assert [spec.filename for spec in specs] == [f"prod-{ServiceType.SEND_EMAIL.value}-helm-release-network-policy"]
+        rendered = YAML().load(render_template(specs[0].template_path, specs[0].values))
+        assert rendered["spec"]["podSelector"] == {}
+        assert rendered["spec"]["policyTypes"] == ["Egress"]
+        assert rendered["spec"]["egress"][0]["ports"] == [{"protocol": "TCP", "port": RELAY_POD_PORT}]
+
+    def test_a_helmfile_without_the_service_gets_nothing(self) -> None:
+        assert SERVICE.contribute_deployment_manifests(self._ctx(self._helmfile_project(["redis"]))) == []
+
+    def test_without_approval_a_helmfile_gets_nothing(self) -> None:
+        project = self._helmfile_project([ServiceType.SEND_EMAIL.value], approval="requested")
+        assert SERVICE.contribute_deployment_manifests(self._ctx(project)) == []
 
 
 class TestTheOneAccountPath:
@@ -691,7 +733,7 @@ class TestHetWachtwoordKomtUitHetSecret:
     async def test_een_ontbrekend_secret_levert_een_nieuw_wachtwoord(self, monkeypatch) -> None:
         """Toets 4, eerste helft: aantoonbaar afwezig is een nieuw wachtwoord."""
         secrets: list[tuple] = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets)
         connector = await self._verwerk(manager, self._project(), monkeypatch)
 
         wachtwoord = connector.update_principal.await_args.kwargs["password"]
@@ -700,13 +742,13 @@ class TestHetWachtwoordKomtUitHetSecret:
 
     @pytest.mark.asyncio
     async def test_een_onleesbaar_secret_roteert_niets(self, monkeypatch) -> None:
-        """Toets 4, tweede helft: ``None`` uit ``secret_exists`` is GEEN afwezigheid.
+        """Toets 4, tweede helft: een mislukte lezing is GEEN afwezigheid.
 
         Zonder dat onderscheid zet een kubectl die even niet antwoordt een draaiende
         applicatie uit haar eigen mailaccount: het secret overschreven, de relay gereset,
         en niets dat het tegenhoudt.
         """
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=None))
+        manager = _mail_manager(kubectl=_kubectl(leesfout=KubectlExecutionError("API-server weg")))
         connector = _fake_connector()
         monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
         project = self._project()
@@ -721,7 +763,7 @@ class TestHetWachtwoordKomtUitHetSecret:
     async def test_het_projectbestand_houdt_geen_accountgegevens(self, monkeypatch) -> None:
         """Toets 5: na verwerking staat er geen ``accounts`` en geen wachtwoord in."""
         saved: list = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), saved=saved)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), saved=saved)
         project = self._project()
         await self._verwerk(manager, project, monkeypatch)
 
@@ -756,7 +798,7 @@ class TestElkeDeploymentHeeftEenEigenAccount:
     @pytest.mark.asyncio
     async def test_twee_deployments_krijgen_twee_accounts_met_twee_secrets(self, monkeypatch) -> None:
         secrets: list[tuple] = []
-        manager = _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets)
+        manager = _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets)
         connector = _fake_connector()
         monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
         project = self._project_met_twee()
@@ -903,10 +945,10 @@ class TestHetPlatformaccountIsEenGewoonAccount:
 class TestEenOnleesbareSecretRoteertNiets:
     """Rework r3: "niet gevonden" en "niet kunnen kijken" zijn niet hetzelfde.
 
-    ``get_secret`` antwoordt ``None`` op een ontbrekende Secret ÉN op elke mislukte
-    kubectl-aanroep (geen rechten, API-server weg, timeout). De opstartweg maakt van een
-    ``None`` een NIEUW wachtwoord, dus één onleesbaar moment zou de Secret overschrijven en
-    ZAD uit zijn eigen mailaccount roteren. Daarom bevestigt de lezer de afwezigheid.
+    De opstartweg maakt van een ``None`` een NIEUW wachtwoord, dus één onleesbaar moment
+    zou de Secret overschrijven en ZAD uit zijn eigen mailaccount roteren. Sinds RC-583
+    garandeert ``get_secret`` zelf dat ``None`` alleen afwezigheid betekent en gooit het bij
+    een mislukte lezing, dus deze toetsen nepen die fout op de connector.
     """
 
     @pytest.fixture(autouse=True)
@@ -920,9 +962,10 @@ class TestEenOnleesbareSecretRoteertNiets:
     async def test_an_unreadable_secret_refuses_instead_of_generating(self, monkeypatch) -> None:
         from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError
 
-        monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        # Bestaan onbekend: kubectl gaf een fout die geen NotFound is.
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=None))
+        # Niet te lezen: kubectl gaf een fout die geen NotFound is.
+        monkeypatch.setattr(
+            KubectlConnector, "get_secret", AsyncMock(side_effect=KubectlExecutionError("API-server weg"))
+        )
         write = AsyncMock()
         monkeypatch.setattr(MailManager, "_write_platform_secret", write)
         ensured = AsyncMock()
@@ -939,11 +982,12 @@ class TestEenOnleesbareSecretRoteertNiets:
     async def test_the_startup_task_survives_that_refusal(self, monkeypatch) -> None:
         """En het blijft non-critical: de taak vangt ``KubectlExecutionError`` al, dus de
         boot gaat door en de volgende opstart leest de Secret gewoon terug."""
-        from opi.connectors.kubectl import KubectlConnector
+        from opi.connectors.kubectl import KubectlConnector, KubectlExecutionError
         from opi.runtime.startup import startup
 
-        monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=None))
+        monkeypatch.setattr(
+            KubectlConnector, "get_secret", AsyncMock(side_effect=KubectlExecutionError("API-server weg"))
+        )
 
         assert await startup.ensure_platform_mail_account() is False
 
@@ -953,7 +997,6 @@ class TestEenOnleesbareSecretRoteertNiets:
         from opi.connectors.kubectl import KubectlConnector
 
         monkeypatch.setattr(KubectlConnector, "get_secret", AsyncMock(return_value=None))
-        monkeypatch.setattr(KubectlConnector, "secret_exists", AsyncMock(return_value=False))
         write = AsyncMock()
         monkeypatch.setattr(MailManager, "_write_platform_secret", write)
         monkeypatch.setattr(MailManager, "ensure_account", AsyncMock(return_value=None))
@@ -2477,7 +2520,7 @@ class TestDeAfzenderverwerkingIsHerhaalbaar:
         }
 
         secrets: list[tuple] = []
-        kubectl = _kubectl(stored=None, exists=False)
+        kubectl = _kubectl(stored=None)
         saved: list = []
         manager = _mail_manager(kubectl=kubectl, secrets=secrets, saved=saved)
 
@@ -2809,6 +2852,32 @@ class TestDeWeergavenaamStaatOpDeRelay:
         assert gewijzigd is False
         assert geschreven == []
         assert herladen == []
+
+    @pytest.mark.asyncio
+    async def test_existing_keycloak_account_gets_the_new_sender_name(self, monkeypatch) -> None:
+        """A cluster whose relay still holds the old name gets the new one on the next boot.
+
+        This is why RC-628 needs no migration: ``set_sender`` writes on a DIFFERENCE.
+        """
+        account = settings.MAIL_KEYCLOAK_ACCOUNT
+        written: list[dict] = []
+        reloaded: list[int] = []
+        stored = {f"{MAIL_SENDER_NAME_PREFIX}.{account}": "Rijksapps"}
+        connector, server = await self._connector(written, reloaded, stored)
+        connector.get_principal = AsyncMock(return_value={"name": account})  # type: ignore[method-assign]
+        connector.update_principal = AsyncMock()  # type: ignore[method-assign]
+        connector.set_rate_limit = AsyncMock(return_value=False)  # type: ignore[method-assign]
+        monkeypatch.setattr(settings, "MAIL_RELAY_API_URL", "http://relay")
+        monkeypatch.setattr(settings, "CLUSTER_MANAGER", "sandboxed-local")
+        monkeypatch.setattr(MailManager, "_read_keycloak_secret", AsyncMock(return_value="uit-de-bootstrap"))
+        monkeypatch.setattr("opi.manager.mail_manager.create_mail_connector", AsyncMock(return_value=connector))
+        try:
+            await MailManager.ensure_keycloak_account()
+        finally:
+            await server.close()
+
+        assert stored[f"{MAIL_SENDER_NAME_PREFIX}.{account}"] == "Gebruikerstoegang ZAD Applicaties"
+        assert reloaded == [1], "one write action, so one rebuild of the relay"
 
     @pytest.mark.asyncio
     async def test_zonder_naam_verdwijnt_de_sleutel_en_de_regel(self) -> None:
@@ -3266,7 +3335,7 @@ class TestWatDeDeploymentEnDeRelayTeZienKrijgen:
     """
 
     def _manager(self, secrets: list[tuple]) -> MailManager:
-        return _mail_manager(kubectl=_kubectl(stored=None, exists=False), secrets=secrets, project_name="ai1-uit")
+        return _mail_manager(kubectl=_kubectl(stored=None), secrets=secrets, project_name="ai1-uit")
 
     def _account(self) -> str:
         return generate_deployment_mail_account_name("ai1-uit", "prod")
@@ -3385,11 +3454,13 @@ class TestHetAfzenderadresPerAccount:
 
     def test_een_account_met_een_adres_krijgt_beide_toekenningen(self) -> None:
         tabel = render_sender_table(
-            {"zad-keycloak": "Rijksapps"}, {"zad-keycloak": "noreply-inloggen@rijksoverheid.nl"}
+            {"zad-keycloak": "Gebruikerstoegang ZAD Applicaties"},
+            {"zad-keycloak": "noreply-inloggen@rijksoverheid.nl"},
         )
         assert (
             'if string :is "${env.authenticated_as}" "zad-keycloak" '
-            '{ set "naam" "Rijksapps"; set "afzender" "noreply-inloggen@rijksoverheid.nl"; }'
+            '{ set "naam" "Gebruikerstoegang ZAD Applicaties"; '
+            'set "afzender" "noreply-inloggen@rijksoverheid.nl"; }'
         ) in tabel
 
     def test_een_account_zonder_adres_krijgt_geen_afzenderregel(self) -> None:
@@ -3687,6 +3758,24 @@ class TestHetKeycloakAccountKomtUitDeBootstrap:
         assert kwargs["from_address"] == kwargs["sender_address"]
         assert kwargs["bounce_address"] == kwargs["sender_address"]
         assert kwargs["from_name"] == settings.MAIL_KEYCLOAK_FROM_NAME
+
+    @pytest.mark.asyncio
+    async def test_login_mail_sender_name_is_gebruikerstoegang_zad_applicaties(self, monkeypatch) -> None:
+        """The literal name recipients see, pinned here because it is a WORDING decision."""
+        monkeypatch.setattr(MailManager, "_read_keycloak_secret", AsyncMock(return_value="w"))
+        ensured = self._record_relay(monkeypatch)
+
+        await MailManager.ensure_keycloak_account()
+
+        assert ensured.await_args.kwargs["from_name"] == "Gebruikerstoegang ZAD Applicaties"
+
+    def test_the_sender_name_passes_every_validator(self) -> None:
+        """The name travels through the same layers as a project's own, so it has to pass
+        them: the relay's script guard and the form validator."""
+        name = settings.MAIL_KEYCLOAK_FROM_NAME
+
+        render_sender_table({settings.MAIL_KEYCLOAK_ACCOUNT: name})
+        assert SEND_EMAIL_FROM_NAME_EDITABLE.validator.validate(name) == []
 
     @pytest.mark.asyncio
     async def test_de_drie_plekken_noemen_hetzelfde_afzenderadres(self, monkeypatch) -> None:

@@ -13,6 +13,7 @@ De shell uit de Taskfile wordt echt gedraaid in een tijdelijke git-repo.
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -335,6 +336,43 @@ class TestConfigureOverlay:
     def test_dev_mode_configures_the_operations_manager_image(self, taskfile: dict) -> None:
         assert CONFIGURE_TASK in _called_tasks(taskfile, CONFIGURE_ALL_TASK)
         assert "operations-manager:latest" not in _cmds(taskfile, CONFIGURE_ALL_TASK)
+
+
+def _argo_sed(taskfile: dict) -> str:
+    """The sed that replaces the CMP placeholder in the sandbox overlay, as written."""
+    for line in _cmds(taskfile, CONFIGURE_ALL_TASK).splitlines():
+        stripped = line.strip()
+        if stripped.startswith("sed") and "rig-cmp-argo-kustomize-sops" in stripped and "$ARGO_DEPLOY" in stripped:
+            return stripped
+    raise AssertionError("sandbox:configure-local-images no longer rewrites the CMP placeholder in $ARGO_DEPLOY")
+
+
+class TestConfigureLocalImages:
+    """The dev-mode sed must hit the placeholder still in the file, or it silently does nothing."""
+
+    ARGO_DEPLOY = "bootstrap/rig-system/kustomize/overlays/sandboxed-local/argocd-deployment.yaml"
+
+    def test_the_cmp_placeholder_is_rewritten_to_the_local_image(self, taskfile: dict, tmp_path: Path) -> None:
+        source = REPO_ROOT / self.ARGO_DEPLOY
+        target = tmp_path / source.name
+        shutil.copy(source, target)
+
+        command = _argo_sed(taskfile)
+        match = re.search(r"s\|(.+?)\|(.+?)\|", command)
+        assert match, command
+        search, replacement = match.groups()
+        assert search in target.read_text(), "the sed no longer matches the placeholder in the file"
+
+        subprocess.run(
+            ["bash", "-c", command.replace('"$ARGO_DEPLOY"', shlex.quote(str(target)))],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+
+        after = target.read_text()
+        assert replacement in after
+        assert search not in after
 
 
 class TestBuildPushes:

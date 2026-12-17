@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from opi.core.actor import ActorKind, scheduler_actor
 from opi.core.db import session_scope
@@ -125,9 +125,28 @@ async def test_een_tweede_ronde_raakt_een_al_gepseudonimiseerde_rij_niet_meer(or
 
 
 async def test_de_scheduler_draait_een_ronde(orm_db: None) -> None:
+    """One round does the audit passes and then every service with a term of its own."""
     await _leg_neer(91, "oud")
 
-    assert await AuditRetentionScheduler().run_once() == {"pseudonymized": 1, "deleted": 0}
+    assert await AuditRetentionScheduler().run_once() == {
+        "pseudonymized": 1,
+        "deleted": 0,
+        "send-email:failures": 0,
+        "send-email:days": 0,
+    }
+
+
+async def test_the_scheduler_runs_the_hook_of_every_service_that_has_one(orm_db: None) -> None:
+    """The scheduler names no service: it collects the hook and logs the counts."""
+    service = MagicMock()
+    service.service_type.value = "demo"
+    service.retention = AsyncMock(return_value={"rows": 3})
+
+    with patch("opi.runtime.periodic.audit_retention_scheduler.retention_services", return_value=[service]):
+        outcome = await AuditRetentionScheduler().run_once()
+
+    service.retention.assert_awaited_once_with()
+    assert outcome["demo:rows"] == 3
 
 
 async def test_een_step_up_rij_zonder_project_wordt_net_zo_gezweept(orm_db: None) -> None:
@@ -179,3 +198,51 @@ async def test_de_lus_raakt_alleen_de_auditsoorten(orm_db: None) -> None:
     assert rijen["audit-oud"].actor is None
     assert rijen["andere-soort"].actor == "ops@rijksoverheid.nl", "een andere soort houdt zijn actor"
     assert uitkomst == {"pseudonymized": 1, "deleted": 1}
+
+
+async def _insert_notification(name: str, days_old: int = 0, *, read_days_ago: int | None = None) -> None:
+    """Insert a notification event with one delivery for ``ops@rijksoverheid.nl``."""
+    from opi.services import notifications
+    from opi.services.persistence.notification_deliveries import NotificationDelivery
+
+    async with session_scope() as db:
+        event = NotificationEvent(
+            source=notifications.event_source(),
+            type=notifications.ROLLOUT_FAILED,
+            subject="demo",
+            time=datetime.now(UTC) - timedelta(days=days_old),
+            category=notifications.CATEGORY_ROLLOUT,
+            severity=notifications.SEVERITY_OUTAGE,
+            cluster="local",
+            project="demo",
+            actor="ops@rijksoverheid.nl",
+            actor_kind=ActorKind.USER.value,
+            summary=f"demo: {name}",
+            dedup_key=f"task:{name}",
+            data={"task_type": "rollout_project"},
+        )
+        db.add(event)
+        await db.flush()
+        db.add(
+            NotificationDelivery(
+                event_id=event.id,
+                recipient="ops@rijksoverheid.nl",
+                reason=notifications.REASON_PROJECT_MEMBER,
+                read_at=None if read_days_ago is None else datetime.now(UTC) - timedelta(days=read_days_ago),
+            )
+        )
+
+
+async def test_the_nightly_run_also_sweeps_notifications(orm_db: None) -> None:
+    """After the audit the scheduler also runs notification retention."""
+    from opi.services.persistence.notification_deliveries import NotificationDelivery
+
+    await _insert_notification("read-gone", read_days_ago=91)
+    await _insert_notification("unread-stays")
+
+    await AuditRetentionScheduler().run_once()
+
+    async with session_scope() as db:
+        remaining = list((await db.execute(select(NotificationDelivery))).scalars())
+    assert [row.recipient for row in remaining] == ["ops@rijksoverheid.nl"], "the unread delivery stays"
+    assert remaining[0].read_at is None

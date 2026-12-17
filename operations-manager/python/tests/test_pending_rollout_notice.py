@@ -96,6 +96,23 @@ def test_without_a_running_rollout_the_warning_stays() -> None:
     assert "op dit moment uitgerold" not in html
 
 
+def test_a_failed_rollout_says_the_rollout_went_wrong() -> None:
+    """RC-585: "nog niet uitgerold" reads as a choice, and a failed rollout was not one."""
+    html = _render({"count": 1, "failed": 1, "since": None, "task_types": ["rollout_project"]})
+
+    assert "Uitrollen mislukt" in html
+    assert "niet in het cluster aangekomen" in html
+    assert 'Met "Nu verwerken" probeer je de uitrol opnieuw.' in html
+    assert "er zijn nog geen manifesten gegenereerd" not in html
+
+
+def test_a_deferred_change_keeps_its_own_text() -> None:
+    html = _render({"count": 1, "failed": 0, "since": None, "task_types": ["add_component"]})
+
+    assert "Uitrollen mislukt" not in html
+    assert "er is niets naar het cluster gegaan" in html
+
+
 def test_the_notice_is_rendered_above_the_tabs() -> None:
     """Drift is about the whole project; it must not hide behind the right tab."""
     page = (_TEMPLATE_DIR / "bg" / "project-tabs.html.j2").read_text()

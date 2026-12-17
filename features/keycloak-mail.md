@@ -229,13 +229,23 @@ zijn eigen configuratie. Daarom ligt het vast in een toets
 
 ### De weergavenaam
 
-`Rijksapps`, en dat blijft zo. De naam in de `From:` beantwoordt de vraag **van wie** een
-bericht komt; het onderwerp beantwoordt waar het over gaat. `Rijksapps` sluit aan bij het adres
-en bij wat de ontvanger ziet op de plek waar hij zojuist inlogde. Nu het adres samenvalt met dat
-van de portal, is deze naam ook het enige dat inlogpost nog van portalpost onderscheidt.
+`Gebruikerstoegang ZAD Applicaties` (RC-628). De naam in de `From:` beantwoordt de vraag **van
+wie** een bericht komt; het onderwerp beantwoordt waar het over gaat. Deze naam herkennen
+gebruikers van de inlogplek, en daarin staat geen domein: ons is `rijksapp.nl` en `rijksapps.nl`
+is van ODC-Noord, dus een naam die naar het tweede verwijst leest als een andere afzender. Nu het
+adres samenvalt met dat van de portal, is deze naam ook het enige dat inlogpost nog van portalpost
+onderscheidt.
+
+De naam staat op EEN plek, de default van `MAIL_KEYCLOAK_FROM_NAME` in `opi/core/config.py`. Geen
+override per cluster: sandbox, staging en productie horen dezelfde afzender te tonen, en een
+override is een tweede bron die kan afwijken. Een bestaand cluster krijgt de naam vanzelf bij de
+eerste start van een nieuwe OPI, want `ensure_keycloak_account` draait bij elke start en
+`set_sender` schrijft alleen bij een verschil.
 
 Afgewezen, met de reden:
 
+- **`Rijksapps`** - de naam tot RC-628. Leest als `rijksapps.nl`, het domein van ODC-Noord, en
+  dus als een andere afzender dan wij.
 - **`Keycloak`** - onze productnaam. Zegt een ontvanger niets en lekt onnodig welke techniek
   eronder ligt.
 - **`Toegangsbeheer`** - beschrijft wat wij doen, in beheerdersjargon, niet wat de ontvanger

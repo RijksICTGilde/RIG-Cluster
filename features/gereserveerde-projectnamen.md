@@ -56,6 +56,24 @@ zijn eigen naam is geen verbetering.
 | `POST /api/projects/self-service` | `opi/api/router.py` |
 | een projectbestand dat rechtstreeks in zad-projects wordt gecommit | `ProjectManager.process_project_from_git`, als het bestand er nog niet was |
 
+Op alle vier de plekken staat één aanroep: `invalid_new_project_name(naam)` geeft de reden
+terug waarom deze naam niet mag worden geïntroduceerd, of `None`. Die toets dekt de
+gereserveerde namen en de vorm van een nieuwe naam (hieronder) samen, zodat geen van de vier
+ingangen er een van beide kan vergeten.
+
+## De vorm van een nieuwe naam
+
+Sinds RC-605 is de vorm van een naam die wordt geïntroduceerd strenger dan de vorm van een
+naam die een project al draagt (issue #382). Een nieuwe naam mag geen dubbel koppelteken
+bevatten en niet op een koppelteken eindigen: `rig-prd-abc-` is geen geldig DNS-label en
+faalde pas bij het aanmaken van de namespace. De lengtegrens is 20 tekens, en die staat nu
+op één plek (`PROJECT_NAME_MAX_LENGTH`): de code, `properties/name/maxLength` in
+`project_v2.json` en het v1-model lezen alle drie dat getal.
+
+Een bestaand project wordt op de oude vorm getoetst (`validate_project_name`) en blijft dus
+leesbaar, bewerkbaar en herverwerkbaar, ook als zijn naam vandaag niet meer zou mogen worden
+aangemaakt. Dat is dezelfde afspraak als bij een gereserveerde naam.
+
 De wizard en `POST /api/v2/projects` leiden de technische naam af van de weergavenaam en
 zetten er altijd een postfix achter (`ensure_unique_project_name`), dus daar kan zo'n naam
 niet uit komen. De weigering staat er voor de wegen waar de naam wel wordt meegegeven.
@@ -76,5 +94,6 @@ blijft:
 | onderdeel | bestand |
 |---|---|
 | `get_platform_namespaces`, `is_platform_namespace`, `is_reserved_project_name` | `opi/core/cluster_config.py` |
-| de melding | `RESERVED_PROJECT_NAME_MESSAGE`, `opi/services/project_utils.py` |
-| de vormtoets op de naam | `validate_project_name`, `opi/utils/project_names.py` |
+| de meldingen | `RESERVED_PROJECT_NAME_MESSAGE` en `INVALID_NEW_PROJECT_NAME`, `opi/utils/project_names.py` |
+| de toets op een nieuwe naam | `invalid_new_project_name`, `opi/utils/project_names.py` |
+| de vormtoets op een bestaande naam | `validate_project_name`, `opi/utils/project_names.py` |

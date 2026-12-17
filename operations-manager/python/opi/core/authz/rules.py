@@ -48,7 +48,7 @@ PLATFORM = "Platformbeheer"
 # developer-ci reads as viewer (INCLUDES). ops-ci reads only what a pipeline asks for
 # after a deploy: the task outcome, the deployment's URLs and whether changes are still
 # waiting for a rollout; it is the role that reaches production.
-_CI_READS = frozenset({Action.PROJECT_READ, Action.DEPLOYMENT_READ, Action.TASK_READ})
+_CI_READS = frozenset({Action.PROJECT_READ, Action.DEPLOYMENT_READ, Action.TASK_READ, Action.PROJECT_NOTIFICATION_READ})
 
 for _action, _label, _section in (
     (Action.PROJECT_READ, "Project bekijken", PROJECT),
@@ -63,11 +63,24 @@ for _action, _label, _section in (
     (Action.SUBDOMAIN_READ, "Subdomein bekijken", OBSERVATION),
     (Action.CLUSTER_READ, "Clustergegevens bekijken", OBSERVATION),
     (Action.TASK_READ, "Taken bekijken", TASKS),
+    (Action.PROJECT_NOTIFICATION_READ, "Meldingen van het project bekijken", TASKS),
     (Action.SLEEP_READ, "Slaapstand bekijken", TASKS),
     (Action.TOKEN_READ, "Tokens bekijken", MEMBERS),
 ):
     _ci = [Grant(Role.OPS_CI)] if _action in _CI_READS else []
     rule(_action, label=_label, section=_section, read=True, grants=[Grant(Role.VIEWER), *_ci])
+
+
+# A pipeline reads notifications back but never marks them: read state is a person's. The
+# action is a read in the matrix (marking changes no project data and gets no audit row), but
+# ``HUMAN_ONLY`` keeps a service account out with ``principal-kind-not-allowed``.
+rule(
+    Action.PROJECT_NOTIFICATION_MARK_READ,
+    label="Meldingen van het project als gelezen markeren",
+    section=TASKS,
+    read=True,
+    grants=[Grant(Role.VIEWER, requires=HUMAN_ONLY)],
+)
 
 
 # Rows 2 through 7. A developer builds on everything that is not production; ops does the
@@ -328,6 +341,13 @@ rule(
     grants=[Grant(Role.VIEWER, requires=HUMAN_ONLY)],
 )
 rule(Action.TOOLS_USE, label="Het versleutelgereedschap gebruiken", section=PORTAL, audience=Audience.SIGNED_IN)
+rule(Action.NOTIFICATION_READ, label="Je eigen meldingen lezen", section=PORTAL, read=True, audience=Audience.SIGNED_IN)
+rule(
+    Action.NOTIFICATION_MARK_READ,
+    label="Je eigen meldingen als gelezen markeren",
+    section=PORTAL,
+    audience=Audience.SIGNED_IN,
+)
 
 
 # A platform administrator only, enforced by ``require_platform_admin`` or by the platform

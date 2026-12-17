@@ -27,12 +27,11 @@ voor de volledige lijst en de afweging per stuk.
 ## Draaien
 
 ```bash
-cd operations-manager/python
-uv run pyright          # hoort 0 fouten te geven
+task typecheck          # hoort 0 fouten te geven
+task typecheck BATCH=80 # grotere batches: sneller, meer geheugen
 ```
 
-Dit hoort bij de post-development validatie die al gold (`ruff check . --fix`,
-`ruff format .`, `pyright`).
+Dit hoort bij de post-development validatie (`ruff check . --fix`, `ruff format .`, `task typecheck`).
 
 ## Wat te doen als pyright je aanroep afwijst
 

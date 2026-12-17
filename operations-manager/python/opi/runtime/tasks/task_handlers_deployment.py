@@ -7,11 +7,18 @@ the same information whether they use the sync path or poll an async task.
 import logging
 from typing import TYPE_CHECKING, Any
 
+from opi.runtime.tasks.platform_rounds import (
+    RETRY_WINDOW_SECONDS,
+    round_catching_outage,
+    rounds_until_the_platform_answers,
+    steps_failed_since,
+)
 from opi.services.oom_watcher import reset_oom_tune_attempts
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.task_rollout import note_rollout_skipped, rollout_requested, skipped_processing
 
 if TYPE_CHECKING:
+    from opi.manager.project_manager import ProjectManager
     from opi.runtime.tasks.persistent_task_progress import PersistentTaskProgressManager
 
 logger = logging.getLogger(__name__)
@@ -86,6 +93,10 @@ async def handle_update_image(payload: dict, progress: PersistentTaskProgressMan
 async def handle_delete_deployment(payload: dict, progress: PersistentTaskProgressManager) -> dict:
     """Delete a deployment and all the resources that belong to it.
 
+    A round that failed on a platform outage is tried again, so a git server that is away
+    for a minute does not end the delete (RC-608). The removal is idempotent, so a second
+    round asks for exactly the same removal.
+
     The payload holds ``project_name`` and ``deployment_name``.
     """
     project_name: str = payload["project_name"]
@@ -93,6 +104,32 @@ async def handle_delete_deployment(payload: dict, progress: PersistentTaskProgre
 
     logger.info(f"Task: deleting deployment {project_name}/{deployment_name}")
 
+    try:
+        result, outage = await rounds_until_the_platform_answers(
+            lambda: _one_delete_round(project_name, deployment_name, progress),
+            progress,
+            "deleting the deployment",
+            window_seconds=RETRY_WINDOW_SECONDS,
+        )
+    except Exception as exc:
+        progress.fail_project(f"Failed to delete deployment: {exc}")
+        raise
+    if outage is not None:
+        # Only now, so a round that still had an attempt left does not leave a project
+        # failure behind that the worker turns into a permanent one.
+        progress.fail_project(f"Failed to delete deployment: {outage}")
+        raise outage
+    return result
+
+
+async def _one_delete_round(
+    project_name: str, deployment_name: str, progress: PersistentTaskProgressManager
+) -> tuple[dict, BaseException | None]:
+    """One removal round with its own ProjectManager, plus the outage that broke it.
+
+    A fresh manager per round, so an attempt does not carry on with what the failed one had
+    half built up.
+    """
     init_task = progress.add_task(steps.PROJECT_DATA_FETCH)
 
     from opi.manager.project_manager import create_project_manager
@@ -104,44 +141,62 @@ async def handle_delete_deployment(payload: dict, progress: PersistentTaskProgre
     progress.complete_task(init_task)
 
     try:
-        result = await project_manager.delete_deployment(project_name, deployment_name, force=True)
-
-        if not result.success:
-            # Fail the TASK (not just the sub-task) when the removal left errors behind: a
-            # partially-failed delete that reports success leaves stale deployments behind.
-            # The removal is idempotent, so the caller and the nightly cleaner safely retry
-            # until it converges.
-            raise RuntimeError(
-                f"Deployment '{deployment_name}' in project '{project_name}' not fully deleted: {result.error_detail}"
-            )
-
-        # A deleted deployment leaves no OOM tune state behind. Tidiness, not a leak: a
-        # deployment that comes back runs past handle_create_project or
-        # handle_upsert_deployment, which both reset anyway.
-        reset_oom_tune_attempts(project_name, deployment_name)
-
-        # Both outcomes are success, and the answer says which one it was: in a script
-        # "deleted" and "was not there" read the same otherwise (RC-66, bevinding 6).
-        message = (
-            f"Deployment '{deployment_name}' bestond niet (meer) in project '{project_name}'; er is niets verwijderd"
-            if result.already_absent
-            else f"Deployment '{deployment_name}' in project '{project_name}' deleted successfully"
+        return await round_catching_outage(
+            lambda: _delete_deployment_once(project_manager, project_name, deployment_name, progress),
+            project_manager.get_processing_exception,
         )
-        logger.info(f"Task: deployment deletion completed successfully for {project_name}/{deployment_name}")
-
-        return {
-            "status": "completed",
-            "message": message,
-            "deleted": not result.already_absent,
-            "already_absent": result.already_absent,
-            "project": project_name,
-            "deployment": deployment_name,
-            "deletion_results": result.details,
-            "warning": "This deletion is permanent and cannot be undone",
-        }
-    except Exception as exc:
-        error_msg = f"Failed to delete deployment: {exc}"
-        progress.fail_project(error_msg)
-        raise
     finally:
         await project_manager.close()
+
+
+async def _delete_deployment_once(
+    project_manager: ProjectManager,
+    project_name: str,
+    deployment_name: str,
+    progress: PersistentTaskProgressManager,
+) -> dict:
+    """Remove the deployment, or raise what is left after the removal."""
+    failed_before = set(progress.failed_steps)
+    result = await project_manager.delete_deployment(project_name, deployment_name, force=True)
+
+    if not result.success:
+        # Fail the TASK (not just the sub-task) when the removal left errors behind: a
+        # partially-failed delete that reports success leaves stale deployments behind.
+        # The removal is idempotent, so the caller and the nightly cleaner safely retry
+        # until it converges.
+        raise RuntimeError(
+            f"Deployment '{deployment_name}' in project '{project_name}' not fully deleted: {result.error_detail}"
+        )
+
+    failed_steps = steps_failed_since(progress, failed_before)
+    if failed_steps:
+        # A step that failed while the removal reported success still fails the task,
+        # with the step names in the message.
+        raise RuntimeError(
+            f"Deployment '{deployment_name}' in project '{project_name}' not fully deleted: " + "; ".join(failed_steps)
+        )
+
+    # A deleted deployment leaves no OOM tune state behind. Tidiness, not a leak: a
+    # deployment that comes back runs past handle_create_project or
+    # handle_upsert_deployment, which both reset anyway.
+    reset_oom_tune_attempts(project_name, deployment_name)
+
+    # Both outcomes are success, and the answer says which one it was: in a script
+    # "deleted" and "was not there" read the same otherwise (RC-66, bevinding 6).
+    message = (
+        f"Deployment '{deployment_name}' bestond niet (meer) in project '{project_name}'; er is niets verwijderd"
+        if result.already_absent
+        else f"Deployment '{deployment_name}' in project '{project_name}' deleted successfully"
+    )
+    logger.info(f"Task: deployment deletion completed successfully for {project_name}/{deployment_name}")
+
+    return {
+        "status": "completed",
+        "message": message,
+        "deleted": not result.already_absent,
+        "already_absent": result.already_absent,
+        "project": project_name,
+        "deployment": deployment_name,
+        "deletion_results": result.details,
+        "warning": "This deletion is permanent and cannot be undone",
+    }

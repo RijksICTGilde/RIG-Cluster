@@ -75,14 +75,21 @@
     });
 
     // afterSettle en niet afterSwap: op afterSwap staat de nieuwe inhoud er wel, maar is er
-    // nog niet opgemaakt en gemeten.
-    document.addEventListener('htmx:afterSettle', function (evt) {
+    // nog niet opgemaakt en gemeten. window.laatsteScrollBesluit zet het scrollgebied van
+    // de dialoog naar nul ('boven'), of laat het rusten ('fout').
+    document.addEventListener('htmx:afterSettle', function () {
         if (savedModalScroll === null) return;
         var gewenst = savedModalScroll;
         savedModalScroll = null;
-        if (gewenst <= 0) return;
+        var besluit = window.laatsteScrollBesluit;
+        if (besluit === 'fout') return;
         var modal = document.querySelector('.edit-section-modal.is-open');
         if (!modal) return;
+        if (besluit === 'boven') {
+            modal.scrollTop = 0;
+            return;
+        }
+        if (gewenst <= 0) return;
         // Ongeveer 600 ms aan frames.
         herstelScroll(modal, gewenst, 36);
     });
@@ -193,9 +200,15 @@
     }
 
     window.closeEditModal = function () {
+        // A progress view in the modal means something was already saved, so the list behind
+        // it is stale: reload, as the finish buttons do.
+        var hadProgress = !!document.querySelector('.edit-section-modal.is-open .edit-progress-view');
         window.isEditSubmitting = false;
         window.isEditDirty = false;
         closeAnyOpenModals();
+        if (hadProgress) {
+            window.location.reload();
+        }
     };
 
     window.closeEditModalAndReload = function () {

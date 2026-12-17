@@ -18,6 +18,8 @@ point at real files and symbols, and delete a claim rather than let it rot.
 | [sops-sleutel-in-het-cluster.md](sops-sleutel-in-het-cluster.md) | `sops-age-key`: een naam in veel namespaces met per namespace een andere inhoud, en wat dat betekent als je de platformsleutel vervangt |
 | [SECURITY.md](../../SECURITY.md) | Het beveiligingsbeleid: hoe je een kwetsbaarheid meldt en wat je dan van ons mag verwachten |
 | [PRIVACY.md](../../PRIVACY.md) | De privacyverklaring: welke persoonsgegevens ZAD vastlegt en hoe lang |
+| [CONTRIBUTING.md](../../CONTRIBUTING.md) | Hoe je bijdraagt: eerst een issue, dan pas een PR, met de afspraken en de lokale toetsen op een rij |
+| [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md) | De gedragscode: welke omgangsvormen gelden en waar je een incident meldt |
 
 ## Which folder for what
 

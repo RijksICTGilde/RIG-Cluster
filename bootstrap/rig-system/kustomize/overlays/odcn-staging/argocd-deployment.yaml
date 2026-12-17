@@ -276,7 +276,8 @@ spec:
       - name: cmp-server
         command:
           - /var/run/argocd/argocd-cmp-server
-        image: rig-cmp-argo-kustomize-sops:latest
+        # Placeholder: the cmp-odcn component overrides this image, and a pull failure means a missing pin.
+        image: rig-cmp-argo-kustomize-sops:pin-required
         imagePullPolicy: IfNotPresent
         env:
           - name: ARGOCD_EXEC_TIMEOUT

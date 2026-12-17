@@ -2,8 +2,25 @@ import random
 import re
 import string
 
+from opi.core.cluster_config import is_reserved_project_name
 from opi.core.config import settings
-from opi.utils.patterns import PROJECT_NAME, PROJECT_NAME_MAX_LENGTH
+from opi.utils.patterns import NEW_PROJECT_NAME, PROJECT_NAME, PROJECT_NAME_MAX_LENGTH
+
+#: What an entrance is told when the project name cannot be one.
+INVALID_PROJECT_NAME = (
+    "Invalid project name format. Must start with lowercase letter, "
+    f"then lowercase letters a-z, numbers 0-9, dash -, maximum {PROJECT_NAME_MAX_LENGTH} characters"
+)
+
+#: The same for a name that is being introduced, which carries the two extra rules.
+INVALID_NEW_PROJECT_NAME = f"{INVALID_PROJECT_NAME}, no double dash and not ending on a dash"
+
+#: The message for a reserved project name, so the wizard, the API and git all give the
+#: same sentence. See is_reserved_project_name in opi.core.cluster_config.
+RESERVED_PROJECT_NAME_MESSAGE = (
+    "Projectnaam '{name}' is niet beschikbaar: de namespace van dit project zou samenvallen "
+    "met een namespace van het platform zelf. Kies een andere naam."
+)
 
 
 def generate_project_name(display_name: str) -> tuple[str, str]:
@@ -66,6 +83,20 @@ def validate_project_name(name: str) -> bool:
     return re.match(PROJECT_NAME, name) is not None
 
 
+def invalid_new_project_name(name: str) -> str | None:
+    """Why this name cannot be given to a NEW project, or None when it can.
+
+    Stricter than :func:`validate_project_name`, which judges the name a project already
+    carries: a name that is being introduced also has to be a DNS label once the cluster
+    prefix is in front of it, and may not be a namespace of the platform itself.
+    """
+    if not name or len(name) > PROJECT_NAME_MAX_LENGTH or re.match(NEW_PROJECT_NAME, name) is None:
+        return INVALID_NEW_PROJECT_NAME
+    if is_reserved_project_name(name):
+        return RESERVED_PROJECT_NAME_MESSAGE.format(name=name)
+    return None
+
+
 def ensure_unique_project_name(display_name: str, existing_names: set[str] | None = None) -> tuple[str, str]:
     """Build a project name that is none of ``existing_names``, and return it with the name.
 
@@ -80,14 +111,14 @@ def ensure_unique_project_name(display_name: str, existing_names: set[str] | Non
     for _attempt in range(max_attempts):
         technical_name, display = generate_project_name(display_name)
 
-        if technical_name not in existing_names and validate_project_name(technical_name):
+        if technical_name not in existing_names and invalid_new_project_name(technical_name) is None:
             return technical_name, display
 
     # No unique name out of the regenerations: number the last character instead.
     base_technical, display = generate_project_name(display_name)
     for i in range(1, 100):
         technical_name = f"{base_technical[:-1]}{i % 10}"
-        if technical_name not in existing_names and validate_project_name(technical_name):
+        if technical_name not in existing_names and invalid_new_project_name(technical_name) is None:
             return technical_name, display
 
     raise ValueError(f"Could not generate unique project name for '{display_name}' after {max_attempts} attempts")

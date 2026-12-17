@@ -186,7 +186,8 @@ spec:
       - name: cmp-server
         command:
           - /var/run/argocd/argocd-cmp-server
-        image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:latest
+        # Placeholder: the sops-plugin component overrides this image, and a pull failure means a missing pin.
+        image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:pin-required
         imagePullPolicy: Always
         env:
           - name: ARGOCD_EXEC_TIMEOUT

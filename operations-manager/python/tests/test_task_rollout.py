@@ -589,3 +589,46 @@ class TestUpdateImageManagerSplit:
             await pm.update_image_and_regenerate("productie", "web", "ghcr.io/example/web:2.0")
 
         pm.save_and_commit_project.assert_awaited_once()
+
+
+class TestTheProcessingBlockCarriesWhatWentWrong:
+    """A round that succeeded while a component stayed unhealthy has to say why.
+
+    One place (``roll_out``) and not per handler: the write that reaches the cluster
+    through the generic rollout task -- a service-config write, for instance -- otherwise
+    answered a bare "completed" and the reason (a replica refused by a full quota) only
+    reached the log.
+    """
+
+    @pytest.mark.asyncio
+    async def test_a_completed_round_reports_the_component_failures(self):
+        from opi.manager.service.rollout import RolloutRequest, roll_out
+
+        rows = [{"component": "web", "failure_type": "unplaceable_replica", "title": "Quotum van de tenant is vol"}]
+        manager = MagicMock()
+        manager.process_project_from_git = AsyncMock(return_value=True)
+        manager.get_component_failures.return_value = rows
+
+        processing = await roll_out(
+            RolloutRequest(project_name="p", deployment_names=["prod"], changed=True, requested=True),
+            manager,
+            _make_progress(),
+        )
+
+        assert processing == {"status": "completed", "component_failures": rows}
+
+    @pytest.mark.asyncio
+    async def test_a_healthy_round_reports_nothing_extra(self):
+        from opi.manager.service.rollout import RolloutRequest, roll_out
+
+        manager = MagicMock()
+        manager.process_project_from_git = AsyncMock(return_value=True)
+        manager.get_component_failures.return_value = None
+
+        processing = await roll_out(
+            RolloutRequest(project_name="p", deployment_names=["prod"], changed=True, requested=True),
+            manager,
+            _make_progress(),
+        )
+
+        assert processing == {"status": "completed"}

@@ -46,7 +46,7 @@ alleen door zijn weergavenaam onderscheidt:
     MAIL_RELAY_PASSWORD=<geheim> uv run python scripts/mail_identity_check.py \\
         --user zad-keycloak \\
         --verwacht-adres noreply-rijksapp@rijksoverheid.nl \\
-        --verwacht-naam "Rijksapps"
+        --verwacht-naam "Gebruikerstoegang ZAD Applicaties"
 
 Het wachtwoord komt uit de omgevingsvariabele MAIL_RELAY_PASSWORD, of anders uit een
 prompt. Er is met opzet GEEN --password: een wachtwoord op de opdrachtregel staat in de

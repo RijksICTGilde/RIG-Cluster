@@ -1,0 +1,10 @@
+{
+  "$comment": "v2.22 -> 2.23 (RC-602) voegde deployments[].components[].sidecar-resources toe: per sidecar de resources die de resource-tuner voor die container heeft gemeten. Een 2.22-bestand kent dat veld niet, en omdat een deployment-component een gesloten object is wordt het daar geweigerd.",
+  "$defs": {
+    "deployment-component": {
+      "properties": {
+        "sidecar-resources": null
+      }
+    }
+  }
+}

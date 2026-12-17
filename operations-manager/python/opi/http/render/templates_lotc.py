@@ -5,6 +5,7 @@ the visual theme, or the input fields do not resolve.
 """
 
 import logging
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -168,14 +169,18 @@ def resolve_lotc_static(rel: str) -> Path | None:
     A request for ``/static/lotc/<rest>`` lands on ``<root>/lotc/<rest>``, first hit wins.
     The ``is_relative_to`` check keeps path traversal out: ``rel`` comes out of the URL and
     may not point outside its root.
+
+    The containment check is lexical (``normpath``, which drops ``..`` without touching the
+    filesystem): an installed package is a symlink into the uv cache, and resolving the
+    candidate then puts every file of that package outside its own root.
     """
-    # A null byte is no filename, and resolve()/is_file() raise a ValueError that
-    # turns the request into a 500.
+    # A null byte is no filename, and is_file() raises a ValueError that turns the
+    # request into a 500.
     if "\x00" in rel:
         return None
 
     for root in LOTC_STATIC_ROOTS:
-        candidate = (root / "lotc" / rel).resolve()
+        candidate = Path(os.path.normpath(root / "lotc" / rel))
         if candidate.is_relative_to(root) and candidate.is_file():
             return candidate
     return None
