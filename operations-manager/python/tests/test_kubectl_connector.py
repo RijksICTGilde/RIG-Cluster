@@ -4,6 +4,7 @@ Tests for the kubectl connector.
 
 import asyncio
 import json
+import logging
 import os
 import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -157,6 +158,39 @@ async def test_resource_exists_none_on_an_unexpected_error(connector):
         mock_run_cmd.return_value = ("", "Error from server (Forbidden): roles is forbidden", 1)
 
         assert await connector.resource_exists("role", "cmp-sops-key-reader", "rig-demo") is None
+
+
+def _kubectl_process(returncode: int, stderr: bytes) -> MagicMock:
+    process = MagicMock()
+    process.communicate = AsyncMock(return_value=(b"", stderr))
+    process.returncode = returncode
+    return process
+
+
+async def test_resource_exists_notfound_logs_no_warning(connector, caplog):
+    """Issue #597: a missing ConfigMap is an answer, not a warning."""
+    stderr = b'Error from server (NotFound): configmaps "zad-routing" not found'
+    process = _kubectl_process(1, stderr)
+    KubectlConnector.is_connected = True
+    with (
+        patch("opi.connectors.kubectl.asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)),
+        caplog.at_level(logging.WARNING, logger="opi.connectors.kubectl"),
+    ):
+        assert await connector.resource_exists("configmap", "zad-routing", "rig-prd-operations") is False
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
+async def test_resource_exists_forbidden_still_logs_a_warning(connector, caplog):
+    """Issue #597: a real error keeps its WARNING."""
+    stderr = b'Error from server (Forbidden): configmaps "zad-routing" is forbidden'
+    process = _kubectl_process(1, stderr)
+    KubectlConnector.is_connected = True
+    with (
+        patch("opi.connectors.kubectl.asyncio.create_subprocess_exec", new=AsyncMock(return_value=process)),
+        caplog.at_level(logging.WARNING, logger="opi.connectors.kubectl"),
+    ):
+        assert await connector.resource_exists("configmap", "zad-routing", "rig-prd-operations") is None
+    assert any(record.levelno == logging.WARNING for record in caplog.records)
 
 
 def _pod_json(*init_container_statuses: dict) -> str:

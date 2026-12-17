@@ -41,6 +41,9 @@ _CONNECTION_PROBE_SECONDS = 30.0
 #: What a failed label or restart says when trying again will not help.
 _PERMANENT_FAILURE_MARKERS = ("not found", "unable to recognize", "no matches for kind")
 
+#: stderr shapes the API server uses for a missing resource.
+_NOT_FOUND_MARKERS = ("notfound", "not found")
+
 #: Budget for the Capsule webhook of a namespace that was just created: its admin
 #: RoleBinding takes about a second to propagate and denies the apply until it has.
 _LABEL_RETRY_SECONDS = 3.0
@@ -265,8 +268,13 @@ class KubectlConnector:
         env: dict[str, str] | None = None,
         stdin_input: str | None = None,
         timeout: int = 60,
+        expected_not_found: bool = False,
     ) -> tuple[str, str, int]:
         """One kubectl command; returns (stdout, stderr, exit code). A timeout yields exit 1.
+
+        ``expected_not_found`` is for an existence check: a NotFound stderr is then a
+        normal answer and is logged at DEBUG instead of WARNING. Any other failure
+        keeps its WARNING.
 
         Raises:
             KubectlConnectionError: the connection is unavailable, or kubectl was refused.
@@ -311,7 +319,11 @@ class KubectlConnector:
         stderr_str = stderr.decode("utf-8").strip()
 
         if process.returncode != 0:
-            logger.warning(f"Failed (code {process.returncode}): {safe_cmd} :: {stderr_str}")
+            stderr_lower = stderr_str.lower().replace(" ", "")
+            if expected_not_found and any(marker in stderr_lower for marker in _NOT_FOUND_MARKERS):
+                logger.debug(f"Not found (expected): {safe_cmd} :: {stderr_str}")
+            else:
+                logger.warning(f"Failed (code {process.returncode}): {safe_cmd} :: {stderr_str}")
 
             if "connection refused" in stderr_str.lower():
                 self._handle_connection_failure(stderr_str)
@@ -380,7 +392,7 @@ class KubectlConnector:
 
         # Get the secret from Kubernetes in JSON format
         args = ["get", "secret", secret_name, "-n", namespace, "-o", "json"]
-        stdout, stderr, code = await self._run_kubectl_command(args)
+        stdout, stderr, code = await self._run_kubectl_command(args, expected_not_found=True)
 
         if code != 0:
             if "NotFound" in stderr:
@@ -431,7 +443,8 @@ class KubectlConnector:
         exists, False on a definitive NotFound, and None when the check itself failed.
         """
         stdout, stderr, code = await self._run_kubectl_command(
-            ["get", resource_type, resource_name, "-n", namespace, "-o", "name"]
+            ["get", resource_type, resource_name, "-n", namespace, "-o", "name"],
+            expected_not_found=True,
         )
         if code == 0:
             return True
@@ -518,7 +531,9 @@ class KubectlConnector:
 
     async def namespace_absent(self, namespace: str) -> bool | None:
         """Is the namespace gone (True), present (False), or unknown (None)?"""
-        stdout, stderr, code = await self._run_kubectl_command(["get", "namespace", namespace, "-o", "name"])
+        stdout, stderr, code = await self._run_kubectl_command(
+            ["get", "namespace", namespace, "-o", "name"], expected_not_found=True
+        )
         if code == 0:
             return False
         if "notfound" in stderr.lower().replace(" ", ""):
@@ -692,7 +707,7 @@ class KubectlConnector:
         """
         namespace = namespace or get_argo_namespace(settings.CLUSTER_MANAGER)
         stdout, stderr, code = await self._run_kubectl_command(
-            ["get", "application", app_name, "-n", namespace, "-o", "name"]
+            ["get", "application", app_name, "-n", namespace, "-o", "name"], expected_not_found=True
         )
         if code == 0:
             return True
@@ -714,7 +729,7 @@ class KubectlConnector:
         """
         namespace = namespace or get_argo_namespace(settings.CLUSTER_MANAGER)
         stdout, stderr, code = await self._run_kubectl_command(
-            ["get", "application", app_name, "-n", namespace, "-o", "json"]
+            ["get", "application", app_name, "-n", namespace, "-o", "json"], expected_not_found=True
         )
         if code != 0:
             if "notfound" in stderr.lower().replace(" ", ""):
@@ -1712,7 +1727,7 @@ class KubectlConnector:
             if namespace:
                 args.extend(["-n", namespace])
 
-            stdout, stderr, code = await self._run_kubectl_command(args)
+            stdout, stderr, code = await self._run_kubectl_command(args, expected_not_found=True)
 
             if code != 0:
                 if "NotFound" in stderr:
@@ -1741,7 +1756,7 @@ class KubectlConnector:
         """
         try:
             args = ["get", "verticalpodautoscaler", workload_name, "-n", namespace, "-o", "json"]
-            stdout, stderr, code = await self._run_kubectl_command(args)
+            stdout, stderr, code = await self._run_kubectl_command(args, expected_not_found=True)
 
             if code != 0:
                 if "NotFound" in stderr:
@@ -1766,7 +1781,7 @@ class KubectlConnector:
         both when it is absent and when it could not be read; the log line below says which.
         """
         stdout, stderr, code = await self._run_kubectl_command(
-            ["get", resource_type, resource_name, "-n", namespace, "-o", "json"]
+            ["get", resource_type, resource_name, "-n", namespace, "-o", "json"], expected_not_found=True
         )
         if code != 0:
             if "notfound" in stderr.lower().replace(" ", ""):
