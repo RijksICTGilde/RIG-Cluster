@@ -353,11 +353,6 @@
       "enabled": false
     },
     {
-      "description": "Mermaid blijft op 10: de gevendorde build is de UMD-bundel, en 11 levert die niet meer in dezelfde vorm. Zie static/HERKOMST.md",
-      "matchPackageNames": ["mermaid"],
-      "allowedVersions": "^10"
-    },
-    {
       "description": "Lokale sandboxverwijzingen: geen registry om een versie bij op te zoeken",
       "matchPackageNames": [
         "localhost:5001/**",
