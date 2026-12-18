@@ -172,6 +172,9 @@ startup:
     where: lifespan
     dependencies:
       mail: {status: planned, phase: later}
+  - step: can_switch_routing
+    where: lifespan
+    dependencies: {}
   - step: RoutingModeWatcher
     where: lifespan
     dependencies:

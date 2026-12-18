@@ -34,6 +34,7 @@ from opi.api.v2.notifications_router import notifications_router
 from opi.api.v2.router import v2_router
 from opi.connectors.prometheus import close_metrics_connector
 from opi.core.authz.actions import Action, action
+from opi.core.cluster_config import can_switch_routing
 from opi.core.config import PROJECT_DESCRIPTION, PROJECT_NAME, SECURITY_PROOF_HEADER, VERSION, settings
 from opi.core.database_pools import close_database_pools
 
@@ -289,7 +290,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # Follow the routing stand of this cluster. Only with a task service: the switch queues a
     # reprocess of every project, and without a worker there is nothing to queue it on.
     _routing_task_service = getattr(app.state, "task_service", None)
-    if _routing_task_service is not None:
+    if _routing_task_service is not None and can_switch_routing(settings.CLUSTER_MANAGER):
         try:
             from opi.runtime.periodic.routing_mode_watcher import RoutingModeWatcher
 

@@ -46,6 +46,10 @@ routing-stand van een cluster brengt hem zelf mee, dus een wissel in git bereikt
 nieuw image. Bestaat hij **definitief niet**, dan geldt `CLUSTER_CONFIG`, en daar verandert
 op ODCN dus niets.
 
+De watcher draait alleen op een cluster met een `gateway`-blok in `CLUSTER_CONFIG`
+(`can_switch_routing`), want zonder dat blok valt er niets te wisselen. Nu heeft alleen de
+sandbox er een.
+
 `RoutingModeWatcher` (`opi/runtime/periodic/routing_mode_watcher.py`) leest hem elke minuut:
 
 - de watcher vergelijkt met de stand waarvoor de wissel is **afgerond**: de tabel

@@ -876,6 +876,11 @@ def get_declared_gateway_config(cluster_name: str) -> dict:
     return gateway
 
 
+def can_switch_routing(cluster_name: str) -> bool:
+    """Whether this cluster declares a gateway block, the only place a routing switch can happen."""
+    return bool(get_ingress_config(cluster_name).get("gateway"))
+
+
 def get_gateway_config(cluster_name: str) -> dict:
     """The shared Gateway of this cluster: name, namespace, both listeners and the proxies.
 
