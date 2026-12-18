@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from opi.forms.editables.converters import IntegerConverter
+from opi.forms.editables.converters import ConfigSettingIntegerConverter
 from opi.forms.editables.editable import Editable, WidgetType
 from opi.forms.editables.validators import ConfigSettingValidator
 from opi.forms.visualizers.visualizer import EditableVisualizer
@@ -63,7 +63,7 @@ def setting_field(
     editable = Editable(
         yaml_path=setting.yaml_path(service, layer),
         validator=ConfigSettingValidator(setting),
-        converter=IntegerConverter() if isinstance(setting, IntegerSetting) else None,
+        converter=ConfigSettingIntegerConverter(setting) if isinstance(setting, IntegerSetting) else None,
         default=None if inherits else setting.default,
         remove_when_none=inherits,
         values_provider=values_provider,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from opi.forms.editables.converters import BooleanConverter
-from opi.forms.editables.editable import SERVICE_VIRTUALIZE, Editable
+from opi.forms.editables.editable import SERVICE_VIRTUALIZE, Editable, WidgetType
 from opi.forms.visualizers.config_setting_fields import setting_field
 from opi.services.catalog.base import ConfigLayer, config_path
 from opi.services.catalog.high_availability.instances import INSTANCES
@@ -13,10 +13,14 @@ from opi.services.services_enums import ServiceType
 #: that was never set follows the deployment's switch instead of getting a stored 1.
 #: ``virtualize=None``: the ``services`` of a deployment-component is a real map keyed by
 #: service name, so the path resolves by plain traversal.
+#: A select, because the whole declared range fits in a list; the numbers come from
+#: ``INSTANCES`` through the provider, so a raised maximum lengthens the list by itself.
 DEPLOYMENT_COMPONENT_INSTANCES = setting_field(
     INSTANCES,
     ServiceType.HIGH_AVAILABILITY,
     ConfigLayer.DEPLOYMENT_COMPONENT,
+    widget=WidgetType.SELECT,
+    values_provider="InstancesOptionsProvider",
     inherits=True,
     virtualize=None,
 )

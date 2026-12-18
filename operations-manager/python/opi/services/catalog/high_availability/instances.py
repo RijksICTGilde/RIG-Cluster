@@ -90,3 +90,8 @@ def deployment_component_instances(deployment: dict[str, Any], deployment_compon
     if deployment_high_availability(deployment):
         return int(resolve_setting(INSTANCES, {ConfigLayer.DEPLOYMENT_COMPONENT: SWITCHED_ON_INSTANCES}))
     return int(INSTANCES.default)
+
+
+def instances_phrase(instances: int) -> str:
+    """A count with its noun, for a sentence that names one component's instances."""
+    return "1 instantie" if instances == 1 else f"{instances} instanties"

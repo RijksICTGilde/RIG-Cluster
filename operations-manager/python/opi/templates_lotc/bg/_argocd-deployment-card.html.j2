@@ -56,7 +56,9 @@
    deployment hierna ook parkeert komen op dezelfde manier binnen. #}
 {% set deployment_state = (deployment_states | default({})).get(deployment.name) %}
 {% set state_badges = deployment_state.replacing_badges if deployment_state else [] %}
-{% set accompanying_badges = deployment_state.accompanying_badges if deployment_state else [] %}
+{# De feiten waarvan het woord NAAST het verdict staat. Hun zin hangt als hover aan de tag
+   en krijgt geen eigen blok, want het woord en de zin zeggen hetzelfde. #}
+{% set accompanying_facts = deployment_state.accompanying_facts if deployment_state else [] %}
 {% set expects_no_pods = deployment_state.expects_no_application_pods if deployment_state else false %}
 {# Een statusbadge neemt de plaats in van precies een verdict: de groene Healthy die nul
    replicas oplevert. Elk ander verdict - Degraded, Progressing, Unknown - is iets dat ArgoCD
@@ -75,14 +77,14 @@
         {# De badges die naast het verdict staan: er wordt nog verkeer afgehandeld, dus de
            gezondheidsbadge blijft en dit zegt wat er daarnaast waar is. Een vervangende
            badge hoort hier alleen als er geen badgerij onder staat om hem te dragen. #}
-        {% if accompanying_badges or (not shows_argocd_status and state_badges) %}
+        {% if accompanying_facts or (not shows_argocd_status and state_badges) %}
             <c-cluster gap="sm" align="center">
-                {% for badge in accompanying_badges %}
-                    <c-tag type="info" label="{{ badge }}" />
+                {% for fact in accompanying_facts %}
+                    <nldd-tag color="accent" text="{{ fact.badge }}" title="{{ fact.summary }}"></nldd-tag>
                 {% endfor %}
                 {% if not shows_argocd_status %}
                     {% for badge in state_badges %}
-                        <c-tag type="info" label="{{ badge }}" />
+                        <nldd-tag color="accent" text="{{ badge }}"></nldd-tag>
                     {% endfor %}
                 {% endif %}
             </c-cluster>
@@ -129,7 +131,7 @@
            echte toestand onzichtbaar maken. #}
         {% set facts = (deployment_states | default({})).get(deployment.name) %}
         {% for fact in (facts.facts if facts else []) %}
-            {% if not (disabled_components and fact.superseded_by_component_details) %}
+            {% if not (disabled_components and fact.superseded_by_component_details) and fact not in accompanying_facts %}
                 <c-cluster gap="md" align="center">
                     <c-icon icon="info-circle" size="lg" />
                     <c-stack gap="xs">

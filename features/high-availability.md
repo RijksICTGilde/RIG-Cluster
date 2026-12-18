@@ -12,9 +12,9 @@ Een PodDisruptionBudget op een enkele pod start geen tweede pod, en ODCN weigert
 
 1. Kies de dienst **Hoge beschikbaarheid** op projectniveau. Dat is een eenmalige keuze; er is geen vinkje per component, want de keuze per component is het aantal zelf.
 2. Zet in **Deployment bewerken** de schakelaar **Hoge beschikbaarheid** aan. Typisch alleen op de productie-deployment. Elk component van die deployment dat het kan draait dan twee instanties.
-3. Wil je een component anders, zet dan bij dat component **Aantal instanties** op 1 of 2. Leeg volgt de deployment, een waarde wint.
+3. Wil je een component anders, kies dan bij dat component bij **Aantal instanties** een waarde uit de lijst. De lijst biedt de waarden die de declaratie toestaat, nu 1 en 2, plus **Volgt de deployment** als lege keuze; een waarde wint van de schakelaar.
 
-De schakelaar staat in het projectbestand op `deployments[*].services[high-availability].config.enabled`, het aantal per component op `deployments[*].components[*].services.high-availability.config.instances`. Dat aantal is begrensd op 1 tot 2. Die grens zit op het type (`IntegerSetting` in `opi/services/catalog/high_availability/instances.py`), dus elke schrijfweg weigert een andere waarde: de wizard, de modal, de config-API en een projectbestand dat via de projects-repo binnenkomt. Beide velden zijn ook via de config-API te zetten, op de deploymentlaag en op de deployment-componentlaag.
+De schakelaar staat in het projectbestand op `deployments[*].services[high-availability].config.enabled`, het aantal per component op `deployments[*].components[*].services.high-availability.config.instances`. Dat aantal is begrensd op 1 tot 2. Die grens zit op het type (`IntegerSetting` in `opi/services/catalog/high_availability/instances.py`), dus elke schrijfweg weigert een andere waarde: de wizard, de modal, de config-API en een projectbestand dat via de projects-repo binnenkomt. De keuzelijst in het formulier komt uit diezelfde declaratie (`InstancesOptionsProvider`), dus een hogere bovengrens verlengt de lijst vanzelf. Beide velden zijn ook via de config-API te zetten, op de deploymentlaag en op de deployment-componentlaag.
 
 Een schakelaar die je niet aanraakt of uitzet schrijft niets: geen `enabled: false` en geen leeg entry in elke deployment bij elke save.
 
@@ -36,7 +36,7 @@ Bestaande projectbestanden met een 2 op een component werken precies zoals ze de
 ## Wat de deploymentpagina laat zien
 
 - De kaart **Instanties** noemt per component het aantal dat echt rendert, met de bron erbij: `deployment` (het volgt de schakelaar), `eigen waarde`, of de reden waarom het component op een blijft.
-- De deploymentkaart krijgt de tag **HA** zodra minstens een component van die deployment echt meer dan een instantie draait. Staat de schakelaar aan terwijl alles door opslag op een blijft, dan is er geen tag: die zou het tegenovergestelde zeggen van wat er draait.
+- De deploymentkaart krijgt de tag **HA** zodra minstens een component van die deployment echt meer dan een instantie draait. De tag draagt als hover het aantal per component (`web: 2 instanties, worker: 1 instantie`); een eigen infoblok eronder is er niet, want dat zou hetzelfde twee keer zeggen. Staat de schakelaar aan terwijl alles door opslag op een blijft, dan is er geen tag: die zou het tegenovergestelde zeggen van wat er draait.
 
 ## Wat er in de manifesten verandert
 

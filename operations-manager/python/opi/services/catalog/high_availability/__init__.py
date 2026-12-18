@@ -41,6 +41,7 @@ from opi.services.catalog.high_availability.instances import (
     INSTANCES,
     component_instances_override,
     deployment_component_instances,
+    instances_phrase,
 )
 from opi.services.services import ServiceDefinition
 from opi.services.services_enums import ServiceType, UIEvent
@@ -204,20 +205,18 @@ class HighAvailabilityService(Service):
 
     @on(UIEvent.DEPLOYMENT_STATE)
     def report_high_availability(self, ctx: DeploymentStateContext) -> list[DeploymentStateFact]:
-        """Report that something in this deployment really runs more than one instance.
+        """Report what this deployment really runs, per component, once anything runs two.
 
-        Not "the switch is on": a deployment whose every component stays on one pod because
-        of its storage would then carry a word that says the opposite of what runs.
+        Not "the switch is on": storage that keeps a component on one pod should not read
+        as covered. The summary lists every component, so the reader sees which ones are.
         """
-        above_one = [row for row in self._instance_rows(ctx.project_data, ctx.deployment) if row["instances"] > 1]
-        if not above_one:
+        rows = self._instance_rows(ctx.project_data, ctx.deployment)
+        if not any(row["instances"] > 1 for row in rows):
             return []
-        count = len(above_one)
-        noun = "component draait" if count == 1 else "componenten draaien"
         return [
             DeploymentStateFact(
                 service=self.service_type.value,
-                summary=f"{count} {noun} twee instanties, verdeeld over nodes.",
+                summary=", ".join(f"{row['reference']}: {instances_phrase(row['instances'])}" for row in rows),
                 badge="HA",
             )
         ]

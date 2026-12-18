@@ -149,7 +149,10 @@ class TestHighAvailabilityReportsWhatReallyRuns:
         assert state.accompanying_badges == ["HA"]
         assert state.replacing_badges == []
         assert state.expects_no_application_pods is False
-        assert "twee instanties" in state.summaries[0]
+        # The summary names every component with its count: the card hangs it on the tag as
+        # a hover, so the reader sees which component is covered without opening the page.
+        assert state.summaries[0] == "web: 2 instanties"
+        assert state.accompanying_facts[0].summary == state.summaries[0]
 
     def test_without_the_switch_there_is_no_badge(self) -> None:
         assert collect_deployment_state(self._project(), "productie").facts == []

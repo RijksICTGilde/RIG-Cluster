@@ -12,6 +12,7 @@ from opi.core.config import settings
 from opi.forms.editables.service_path import smart_get_value
 from opi.services.catalog.base import ConfigLayer, config_path, offers_component_checkbox
 from opi.services.catalog.cross_domain_access.config_model import WILDCARD_PROJECT
+from opi.services.catalog.high_availability.instances import INSTANCES
 from opi.services.catalog.image_registries.resolution import component_registry_name
 from opi.services.catalog.image_registries.rules import normalize_image, normalize_prefix
 from opi.services.catalog.keycloak.account_link import account_link_mode
@@ -514,16 +515,34 @@ class IntegerStepOptionsProvider:
         default = self.setting.default
         return "Geen grens" if default is None else f"Standaard van het platform ({default})"
 
+    def option_steps(self) -> tuple[int, ...]:
+        """The values the select offers. The declaration still decides what validates."""
+        return self.steps
+
     def get_options(self) -> list[dict[str, Any]]:
-        steps = list(self.steps)
+        offered = self.option_steps()
+        steps = list(offered)
         custom = int(self.current_value) if self.current_value and self.current_value.isdigit() else None
         if custom is not None and custom not in steps:
             steps = sorted([*steps, custom])
         options = [{"value": "", "label": self.empty_label()}]
         for step in steps:
-            label = str(step) if step in self.steps else f"{step} (eigen waarde)"
+            label = str(step) if step in offered else f"{step} (eigen waarde)"
             options.append({"value": str(step), "label": label})
         return options
+
+
+class IntegerRangeOptionsProvider(IntegerStepOptionsProvider):
+    """Every value an ``IntegerSetting`` allows, for a range short enough to list.
+
+    The numbers come from the declaration and nowhere else, so raising the maximum there
+    lengthens the list by itself.
+    """
+
+    steps: ClassVar[tuple[int, ...]] = ()
+
+    def option_steps(self) -> tuple[int, ...]:
+        return tuple(range(self.setting.minimum, self.setting.maximum + 1))
 
 
 class ConnectionLimitOptionsProvider(IntegerStepOptionsProvider):
@@ -663,6 +682,15 @@ class SeaweedfsDeploymentMaxNoncurrentVersionsOptionsProvider(DeploymentMaxNoncu
 
 class SeaweedfsDeploymentNoncurrentExpireDaysOptionsProvider(DeploymentNoncurrentExpireDaysOptionsProvider):
     service: ClassVar[ServiceType] = ServiceType.SEAWEEDFS_STORAGE
+
+
+class InstancesOptionsProvider(IntegerRangeOptionsProvider):
+    """How many instances of a component one deployment runs, as the declared range."""
+
+    setting: ClassVar[IntegerSetting] = INSTANCES
+
+    def empty_label(self) -> str:
+        return "Volgt de deployment"
 
 
 class KeycloakTemplateOptionsProvider:
@@ -2386,6 +2414,7 @@ PROVIDER_REGISTRY: dict[str, type[OptionsProvider]] = {
     "MinioDeploymentNoncurrentExpireDaysOptionsProvider": MinioDeploymentNoncurrentExpireDaysOptionsProvider,
     "SeaweedfsDeploymentMaxNoncurrentVersionsOptionsProvider": SeaweedfsDeploymentMaxNoncurrentVersionsOptionsProvider,
     "SeaweedfsDeploymentNoncurrentExpireDaysOptionsProvider": SeaweedfsDeploymentNoncurrentExpireDaysOptionsProvider,
+    "InstancesOptionsProvider": InstancesOptionsProvider,
     "KeycloakTemplateOptionsProvider": KeycloakTemplateOptionsProvider,
     "KeycloakAccountLinkOptionsProvider": KeycloakAccountLinkOptionsProvider,
     "PullPolicyOptionsProvider": PullPolicyOptionsProvider,

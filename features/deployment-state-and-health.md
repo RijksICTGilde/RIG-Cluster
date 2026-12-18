@@ -78,7 +78,7 @@ Samen met `expects_no_application_pods` bepaalt de badge waar het woord terechtk
 | Feit | Waar het woord staat |
 |---|---|
 | badge + `expects_no_application_pods=True` | **In plaats van** de groene `Healthy` die nul replicas oplevert |
-| badge, `expects_no_application_pods=False` | **Naast** de gezondheidsbadge |
+| badge, `expects_no_application_pods=False` | **Naast** de gezondheidsbadge, met de `summary` als hover op de tag |
 | geen badge | Niet op de kaart; alleen de `summary` in het toestandsblok |
 
 Alleen de groene `Healthy` wordt ooit vervangen. `Degraded`, `Progressing` en `Unknown`
@@ -95,10 +95,16 @@ Wat waar staat, ligt daarmee vast: de **badge** benoemt de situatie, het **blok*
 draagt de zin die niet op een badge past (waarom het zo is, en wat het beëindigt). Geen van
 beide is een verkorte versie van de ander.
 
+Een feit waarvan het woord **naast** het verdict staat krijgt geen blok: daar draait de
+deployment nog, er is niets te wachten of aan te zetten, en de zin zegt hetzelfde als het
+woord. Die zin hangt als hover aan de tag (`accompanying_facts`). Een vervangende badge
+houdt zijn blok: daar is de zin juist wat de lezer vertelt wat er van hem verwacht wordt.
+
 ```python
 state = collect_deployment_state(project_data, deployment_name)
 state.replacing_badges     # woorden die de plaats van Healthy innemen
 state.accompanying_badges  # woorden die ernaast staan
+state.accompanying_facts   # de feiten daarachter, voor de hover op die tag
 ```
 
 ### Iets vraagt de toestand op
