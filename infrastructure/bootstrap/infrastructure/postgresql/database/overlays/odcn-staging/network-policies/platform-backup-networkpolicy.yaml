@@ -1,0 +1,42 @@
+# De pod van de nachtelijke platform-back-up. In de overlay en niet in de base: de
+# back-upbestemming is per cluster een andere namespace.
+# podSelector plus policyTypes is deny-by-default, en er komt niets binnen.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-platform-backup-egress
+  namespace: rig-staging-operations
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: rig-db-platform-backup
+  policyTypes: [Ingress, Egress]
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # De platformdatabase, waar pg_dump de dump vandaan haalt (PGHOST=rig-db-rw).
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: rig-db
+      ports:
+        - protocol: TCP
+          port: 5432
+    # De back-up-MinIO, de bestemming uit BACKUP_S3_ENDPOINT. allow-minio-access in rig-staging-backup
+    # laat deze pod daar al binnen op 9000.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: rig-staging-backup
+      ports:
+        - protocol: TCP
+          port: 9000

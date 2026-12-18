@@ -4,6 +4,7 @@ namespace: rig-system
 resources:
 - ../../base
 - network-policies/postgresql-networkpolicy.yaml
+- network-policies/platform-backup-networkpolicy.yaml
 
 patches:
   - target:

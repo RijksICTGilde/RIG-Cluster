@@ -172,6 +172,24 @@ endpoints:
     namespace: rig-prd-ron
     labels: {app: rig-mail-relay}
 
+  # De vault en de drie workloads eromheen (RC-528): OpenBao zelf, de wall voor de UI, de
+  # inlogstap erachter en de bootstrap-stap die de platforminstellingen zet.
+  openbao:
+    namespace: rig-prd-operations
+    labels: {app: openbao}
+
+  openbao-wall:
+    namespace: rig-prd-operations
+    labels: {app: openbao-wall}
+
+  openbao-login:
+    namespace: rig-prd-operations
+    labels: {app: openbao-login}
+
+  openbao-bootstrap:
+    namespace: rig-prd-operations
+    labels: {app: openbao-bootstrap}
+
   kube-dns:
     namespace: kube-system
     labels: {k8s-app: kube-dns}
@@ -270,6 +288,27 @@ flows:
     poort: 9000
     verwacht: open
     waarom: de nachtelijke back-up van de platformdatabase draait in rig-prd-operations, smal op het podlabel
+
+  # De andere kant van dezelfde ronde: pg_dump haalt de dump uit de platformdatabase, en
+  # allow-platform-backup-egress is sinds RC-661 wat de pod die uitgang geeft.
+  - van: rig-db-platform-backup
+    naar: rig-db
+    poort: 5432
+    verwacht: open
+    waarom: PGHOST=rig-db-rw in de CronJob; allow-postgres-access laat de eigen namespace binnen op 5432
+
+  - van: rig-db-platform-backup
+    naar: kube-dns
+    poort: 53
+    verwacht: open
+    waarom: DNS
+
+  - van: rig-db-platform-backup
+    naar: internet-v4
+    poort: 443
+    verwacht: open
+    zonder_allow_all: dicht
+    waarom: de ronde praat alleen met de database en de bucket, dus zijn eigen policy kent geen uitgang naar buiten
 
   - van: rig-db
     naar: backup-minio
@@ -383,6 +422,98 @@ flows:
     poort: 19333
     verwacht: open
     waarom: de master-gRPC die weed shell met -master aanroept; zonder master hangt hij
+
+  - van: seaweedfs-lifecycle
+    naar: kube-dns
+    poort: 53
+    verwacht: open
+    waarom: DNS
+
+  # allow-seaweedfs-lifecycle-egress geeft de pod sinds RC-661 alleen die drie poorten en
+  # DNS; daarvoor leunde hij op de allow-all over de namespace.
+  - van: seaweedfs-lifecycle
+    naar: internet-v4
+    poort: 443
+    verwacht: open
+    zonder_allow_all: dicht
+    waarom: de ronde praat alleen met het eigen component, dus zijn eigen policy kent geen uitgang naar buiten
+
+  # ---------------------------------------------------------------------------- de vault
+  - van: router
+    naar: openbao-wall
+    poort: 4180
+    verwacht: open
+    waarom: allow-openbao-wall-router; de ingress van OpenBao wijst elk pad naar de wall
+
+  - van: tenant-app
+    naar: openbao-wall
+    poort: 4180
+    verwacht: dicht
+    waarom: de UI is er voor mensen achter de router; de ops-egress van de baseline noemt de wall niet
+
+  - van: openbao-wall
+    naar: openbao-login
+    poort: 8080
+    verwacht: open
+    waarom: de upstream achter /zad/vault; allow-openbao-login-access laat alleen de wall binnen
+
+  - van: openbao-wall
+    naar: openbao
+    poort: 8200
+    verwacht: open
+    waarom: de upstream achter / uit wall-config.yaml
+
+  - van: openbao-wall
+    naar: kube-dns
+    poort: 53
+    verwacht: open
+    waarom: DNS
+
+  - van: openbao-wall
+    naar: internet-v4
+    poort: 443
+    verwacht: open
+    waarom: de OIDC-discovery en de token-calls naar Keycloak op zijn publieke hostnaam
+
+  - van: openbao-wall
+    naar: rig-db
+    poort: 5432
+    verwacht: open
+    zonder_allow_all: dicht
+    waarom: de wall praat met drie bestemmingen en de database hoort daar niet bij
+
+  - van: openbao-login
+    naar: openbao
+    poort: 8200
+    verwacht: open
+    waarom: het inwisselen van het id-token, de enige uitgang van de inlogstap
+
+  - van: openbao-bootstrap
+    naar: openbao
+    poort: 8200
+    verwacht: open
+    waarom: apply.sh doet alles via `bao` op BAO_ADDR=http://openbao:8200
+
+  - van: openbao-bootstrap
+    naar: kube-dns
+    poort: 53
+    verwacht: open
+    waarom: DNS
+
+  - van: openbao-bootstrap
+    naar: internet-v4
+    poort: 443
+    verwacht: open
+    zonder_allow_all: dicht
+    waarom: de bootstrap-stap praat alleen met OpenBao; de JWKS haalt OpenBao zelf op
+
+  # allow-openbao-access laat tenant-namespaces wel binnen op 8200, maar de ops-egress van
+  # de baseline noemt OpenBao niet: die uitgang komt per deployment van de dienst zelf.
+  - van: tenant-app
+    naar: openbao
+    poort: 8200
+    verwacht: dicht
+    waarom: de ingress-kant staat open, de egress van een tenant zonder de vault-dienst niet
 
   - van: opi
     naar: argocd
