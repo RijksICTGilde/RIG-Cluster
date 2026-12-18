@@ -31,7 +31,7 @@ spec:
       # container weigert en de pod start niet. Hetzelfde image, dus geen tweede pull.
       initContainers:
       - name: eis-admin-identiteit
-        image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+        image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
         command:
         - sh
         - -c
@@ -66,7 +66,7 @@ spec:
         # Op een digest gepind: de eisentabel hangt aan precies deze build en upstream beweegt
         # door. Gaat deze omhoog, dan gaat SEAWEEDFS_IMAGE in tests/e2e/helpers/seaweedfs.py mee;
         # test_stap1_pod_is_ready van de eisensuite toetst dat de draaiende pod op die digest staat.
-        image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+        image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
         # Het entrypoint van het image doet als root een chown, dus de binary direct aanroepen;
         # `weed mini` zou WebDAV en een Admin UI aanzetten. De IAM-API staat uit omdat het
         # beheer over de filer-gRPC loopt en de S3-poort de enige is die tenants bereiken.

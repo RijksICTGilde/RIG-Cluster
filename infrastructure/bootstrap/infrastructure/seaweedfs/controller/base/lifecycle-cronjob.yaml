@@ -46,7 +46,7 @@ spec:
           - name: run-shard
             # Hetzelfde image op dezelfde digest als de pod en als de weed-stage van de
             # OPI-Dockerfile; die drie gaan samen omhoog.
-            image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
+            image: chrislusf/seaweedfs:4.57@sha256:ac75168c58bd25cb9a01ae7e41647373c53a20894ed5696f3aa2d17f12a29e6f
             # 16 shards omdat SeaweedFS de buckets over precies dat aantal verdeelt; met een
             # kleiner bereik blijft een deel van de buckets ongemoeid. `-refresh 0` is wat
             # er een enkele pass van maakt: zonder die vlag blijft het commando draaien
