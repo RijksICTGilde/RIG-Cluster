@@ -339,6 +339,7 @@ markers = [
    "startup_live: meet het hele opstarten van OPI tegen alle echte afhankelijkheden; draait met `task test-startup`",
    "tasks_live: meet elk TaskType van begin tot eind tegen alle echte afhankelijkheden; draait met `task test-taken`",
    "keycloak_harness: de uitlogketen in een echte Keycloak met de shim (docker + maven + chromium); buiten elke standaardrun",
+   "contract_deviation: pins behaviour that deviates from docs/development/wanneer-een-wijziging-live-is.md; takes the deviation id, e.g. \"D1\"",
    "own_kubectl: start zelf een kubectl-stub op PATH en meet wat het proces zag; de grendel van tests/kubectl_probe.py laat die door"
 ]
 pythonpath = "."

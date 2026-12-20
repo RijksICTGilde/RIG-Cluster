@@ -216,3 +216,8 @@ nog in de rij kan staan en zelf verwerkt.
   eigen mechanisme. Dat samenvoegen met deze vlag raakt de wizard-opslagstap, die op dit
   moment door RC-43 en RC-44 wordt verbouwd; het is bewust buiten deze wijziging
   gehouden.
+
+## Zie ook
+
+- `docs/development/wanneer-een-wijziging-live-is.md` - het contract voor wanneer een
+  wijziging live is, mislukt, nog bezig of overgenomen.

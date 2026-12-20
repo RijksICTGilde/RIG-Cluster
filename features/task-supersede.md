@@ -187,3 +187,5 @@ eindigen normaal. De real-life sandbox-suite herkent de `superseded`-uitkomst al
   overlap-grendel die voorkomt dat twee taken op één project elkaar in de weg lopen.
 - `features/argocd-token-cache.md` - de andere ingreep op ArgoCD-wachttijd.
 - `features/e2e-reallife-tests.md` - de suite die dit gedrag onder gelijktijdige belasting uitoefent.
+- `docs/development/wanneer-een-wijziging-live-is.md` - het contract voor wanneer een
+  wijziging live is, mislukt, nog bezig of overgenomen.

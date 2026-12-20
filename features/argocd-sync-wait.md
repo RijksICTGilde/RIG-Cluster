@@ -143,3 +143,8 @@ als `health_warning`, net als CrashLoopBackOff.
 De substap van de deployment eindigt met "niet gereed binnen 300s" en houdt als onderwerp de
 laatste reden die de wachtlus per component meldde. Er wordt geen sync-operation afgebroken,
 want er loopt niets.
+
+## Zie ook
+
+- `docs/development/wanneer-een-wijziging-live-is.md` - het contract voor wanneer een
+  wijziging live is, mislukt, nog bezig of overgenomen.

@@ -146,6 +146,9 @@ Wat dat in de praktijk verandert:
 
 ## Wanneer een component beoordeeld wordt
 
+Het contract waar dit deel van is, wanneer een wijziging klaar, mislukt, nog bezig of
+overgenomen is, staat in `docs/development/wanneer-een-wijziging-live-is.md`.
+
 Een oordeel over de pods zegt alleen iets over deze uitrol als de nieuwe spec er ook
 staat. Daarom wordt een component pas beoordeeld als drie dingen gelden (RC-584):
 

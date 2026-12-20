@@ -38,6 +38,7 @@ def _failure(**overrides: object) -> ComponentFailure:
 
 
 @pytest.mark.asyncio
+@pytest.mark.contract_deviation("D8")
 async def test_a_not_yet_built_image_is_a_warning_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A PR image that has not been built yet must not fail the task or page anyone."""
     failure = _failure(message="manifest unknown")
@@ -90,6 +91,7 @@ async def test_an_auth_failure_fails_the_task(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.contract_deviation("D8")
 async def test_a_crashing_app_is_a_warning_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """CrashLoopBackOff is the tenant's app crashing at runtime, not a deploy/sync
     failure; OPI synced the manifests fine, so the task must still succeed."""

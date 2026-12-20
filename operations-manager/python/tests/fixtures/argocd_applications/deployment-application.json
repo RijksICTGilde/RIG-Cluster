@@ -1,0 +1,299 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Application",
+  "metadata": {
+    "annotations": {
+      "argocd.argoproj.io/hydrate": "hard",
+      "argocd.argoproj.io/manifest-generate-paths": ".",
+      "argocd.argoproj.io/sync-wave": "1"
+    },
+    "creationTimestamp": "2026-12-13T21:25:51Z",
+    "finalizers": [
+      "resources-finalizer.argocd.argoproj.io"
+    ],
+    "generation": 2214,
+    "labels": {
+      "app.kubernetes.io/instance": "user-applications",
+      "project": "rc550-yr0"
+    },
+    "name": "rc550-yr0-productie",
+    "namespace": "rig-system",
+    "resourceVersion": "36780888",
+    "uid": "bd7bccf4-22ff-41e8-a41d-d8f1d049daaa"
+  },
+  "spec": {
+    "destination": {
+      "namespace": "rig-rc550-yr0",
+      "server": "https://kubernetes.default.svc"
+    },
+    "project": "rc550-yr0-rc550-yr0",
+    "revisionHistoryLimit": 3,
+    "source": {
+      "path": "./sandboxed-local/rc550-yr0/productie",
+      "plugin": {
+        "name": "kustomize-sops-v1.0"
+      },
+      "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+      "targetRevision": "main"
+    },
+    "syncPolicy": {
+      "automated": {
+        "allowEmpty": false,
+        "prune": true,
+        "selfHeal": true
+      },
+      "retry": {
+        "backoff": {
+          "duration": "5s",
+          "factor": 2,
+          "maxDuration": "30s"
+        },
+        "limit": 4
+      },
+      "syncOptions": [
+        "CreateNamespace=false",
+        "PrunePropagationPolicy=foreground",
+        "PruneLast=true",
+        "SkipDryRunOnMissingResource=true"
+      ]
+    }
+  },
+  "status": {
+    "controllerNamespace": "rig-system",
+    "health": {
+      "lastTransitionTime": "2026-12-14T00:09:30Z",
+      "status": "Healthy"
+    },
+    "history": [
+      {
+        "deployStartedAt": "2026-12-13T21:25:54Z",
+        "deployedAt": "2026-12-13T21:25:58Z",
+        "id": 0,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revision": "4a3db0b2947cb2fca6806fce0730ed485de5922e",
+        "source": {
+          "path": "./sandboxed-local/rc550-yr0/productie",
+          "plugin": {
+            "name": "kustomize-sops-v1.0"
+          },
+          "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+          "targetRevision": "main"
+        }
+      },
+      {
+        "deployStartedAt": "2026-12-14T00:05:37Z",
+        "deployedAt": "2026-12-14T00:05:42Z",
+        "id": 1,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revision": "131596cd55fa622de51f18e25d3b8ff986e6e748",
+        "source": {
+          "path": "./sandboxed-local/rc550-yr0/productie",
+          "plugin": {
+            "name": "kustomize-sops-v1.0"
+          },
+          "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+          "targetRevision": "main"
+        }
+      }
+    ],
+    "operationState": {
+      "finishedAt": "2026-12-14T00:05:42Z",
+      "message": "successfully synced (all tasks run)",
+      "operation": {
+        "initiatedBy": {
+          "automated": true
+        },
+        "retry": {
+          "backoff": {
+            "duration": "5s",
+            "factor": 2,
+            "maxDuration": "30s"
+          },
+          "limit": 4
+        },
+        "sync": {
+          "prune": true,
+          "revision": "131596cd55fa622de51f18e25d3b8ff986e6e748",
+          "source": {
+            "path": "./sandboxed-local/rc550-yr0/productie",
+            "plugin": {
+              "name": "kustomize-sops-v1.0"
+            },
+            "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+            "targetRevision": "main"
+          },
+          "syncOptions": [
+            "CreateNamespace=false",
+            "PrunePropagationPolicy=foreground",
+            "PruneLast=true",
+            "SkipDryRunOnMissingResource=true"
+          ]
+        }
+      },
+      "phase": "Succeeded",
+      "startedAt": "2026-12-14T00:05:37Z",
+      "syncResult": {
+        "resources": [
+          {
+            "group": "",
+            "hookPhase": "Succeeded",
+            "kind": "Secret",
+            "message": "secret/productie-web-platform replaced",
+            "name": "productie-web-platform",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "",
+            "hookPhase": "Succeeded",
+            "kind": "Secret",
+            "message": "secret/productie-database replaced",
+            "name": "productie-database",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "networking.k8s.io",
+            "hookPhase": "Running",
+            "kind": "NetworkPolicy",
+            "message": "networkpolicy.networking.k8s.io/productie-tenant-baseline-network-policy unchanged",
+            "name": "productie-tenant-baseline-network-policy",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "",
+            "hookPhase": "Running",
+            "kind": "Service",
+            "message": "service/productie-web unchanged",
+            "name": "productie-web",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "apps",
+            "hookPhase": "Running",
+            "kind": "Deployment",
+            "message": "deployment.apps/productie-web configured",
+            "name": "productie-web",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "networking.k8s.io",
+            "hookPhase": "Running",
+            "kind": "Ingress",
+            "message": "ingress.networking.k8s.io/productie-web unchanged",
+            "name": "productie-web",
+            "namespace": "rig-rc550-yr0",
+            "status": "Synced",
+            "syncPhase": "Sync",
+            "version": "v1"
+          }
+        ],
+        "revision": "131596cd55fa622de51f18e25d3b8ff986e6e748",
+        "source": {
+          "path": "./sandboxed-local/rc550-yr0/productie",
+          "plugin": {
+            "name": "kustomize-sops-v1.0"
+          },
+          "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+          "targetRevision": "main"
+        }
+      }
+    },
+    "reconciledAt": "2026-12-18T22:04:28Z",
+    "resourceHealthSource": "appTree",
+    "resources": [
+      {
+        "kind": "Secret",
+        "name": "productie-database",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Secret",
+        "name": "productie-web-platform",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Service",
+        "name": "productie-web",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "version": "v1"
+      },
+      {
+        "group": "apps",
+        "kind": "Deployment",
+        "name": "productie-web",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "version": "v1"
+      },
+      {
+        "group": "networking.k8s.io",
+        "kind": "Ingress",
+        "name": "productie-web",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "version": "v1"
+      },
+      {
+        "group": "networking.k8s.io",
+        "kind": "NetworkPolicy",
+        "name": "productie-tenant-baseline-network-policy",
+        "namespace": "rig-rc550-yr0",
+        "status": "Synced",
+        "version": "v1"
+      }
+    ],
+    "sourceHydrator": {},
+    "sourceType": "Plugin",
+    "summary": {
+      "externalURLs": [
+        "http://web-productie-rc550-yr0.sandbox.rijksapp.dev/"
+      ],
+      "images": [
+        "ghcr.io/minbzk/base-images/e2e-allservices:latest"
+      ]
+    },
+    "sync": {
+      "comparedTo": {
+        "destination": {
+          "namespace": "rig-rc550-yr0",
+          "server": "https://kubernetes.default.svc"
+        },
+        "source": {
+          "path": "./sandboxed-local/rc550-yr0/productie",
+          "plugin": {
+            "name": "kustomize-sops-v1.0"
+          },
+          "repoURL": "https://forgejo.sandbox.rijksapp.dev/rig-admin/zad-deployments.git",
+          "targetRevision": "main"
+        }
+      },
+      "revision": "2bea68e85334bdae84038fdd0866de6560fbe519",
+      "status": "Synced"
+    }
+  }
+}
