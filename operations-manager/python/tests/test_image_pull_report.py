@@ -16,6 +16,7 @@ import opi
 import pytest
 from opi.core.config import settings
 from opi.services import image_pull_report
+from opi.services.deployment_diagnostics import describe_image_pull_failures
 from opi.services.image_pull_report import (
     ImagePullObserver,
     image_pull_failure_count,
@@ -499,6 +500,27 @@ class TestWatDeKaartKrijgt:
 
         assert gevonden.image == "ghcr.io/org/app:bad-tag"
         assert "rcr.rijksapps.nl" not in (gevonden.image or "")
+
+    def test_the_card_gets_the_container_along(self) -> None:
+        """A sidecar that cannot pull is a different message from the application itself.
+
+        On ``etvs-jds/productie-mono`` that was the difference between "push a valid image"
+        and "there is nothing here for you to do".
+        """
+        image_pull_report._snapshot = (read_image_pull_failure(_pod(container="web-application-firewall")),)
+
+        (found,) = describe_image_pull_failures(self._deployment())
+
+        assert found.container == "web-application-firewall"
+        assert found.from_platform is True
+
+    def test_the_application_itself_is_not_a_platform_container(self) -> None:
+        image_pull_report._snapshot = (read_image_pull_failure(_pod()),)
+
+        (found,) = describe_image_pull_failures(self._deployment())
+
+        assert found.container == "app"
+        assert found.from_platform is False
 
     def test_een_uitgeschakeld_component_blijft_erbuiten(self) -> None:
         """Nul replicas is daar de bedoelde eindstand, en de kaart noemt hem al apart.

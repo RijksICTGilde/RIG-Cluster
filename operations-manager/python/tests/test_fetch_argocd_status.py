@@ -396,3 +396,78 @@ async def test_a_component_that_cannot_pull_reaches_the_card():
         image_pull_report._snapshot = ()
 
     assert [f.reference for f in result["image_pull_failures"]] == ["web"]
+
+
+@pytest.mark.asyncio
+async def test_a_readiness_failure_on_a_sidecar_reaches_the_card_with_its_container():
+    """The whole road, from the kubelet event to what the card renders.
+
+    ``productie-mono`` on 15 December 2026: the pod was Running 2/2, the application's own
+    health check kept failing and the user saw nothing. The gate on the events is
+    ``app_health == "Degraded" or errors``, and a Progressing Deployment carries a message,
+    so the gate opens; what hid the second container was the deduplication on reason plus
+    pod. Both containers must come out, each with its own.
+    """
+    status_data = {
+        "status": {
+            "health": {"status": "Progressing"},
+            "sync": {"status": "Synced"},
+            "resources": [
+                {
+                    "kind": "Deployment",
+                    "name": "productie-mono",
+                    "health": {
+                        "status": "Progressing",
+                        "message": "Waiting for rollout to finish: 0 of 1 updated replicas are available...",
+                    },
+                }
+            ],
+        }
+    }
+    pod = "productie-mono-849d475c4-4qp6p"
+    argo = MagicMock()
+    argo.get_application_status = AsyncMock(return_value=status_data)
+    # The pod as the resource tree carries it: running but not ready is Progressing, which
+    # is what lets its events past the tree check.
+    argo.get_application_resource_tree = AsyncMock(
+        return_value=[{"kind": "Pod", "name": pod, "health": {"status": "Progressing"}}]
+    )
+    kubectl = MagicMock()
+    kubectl.get_namespace_events = AsyncMock(
+        return_value=[
+            {
+                "type": "Warning",
+                "reason": "Unhealthy",
+                "object": pod,
+                "kind": "Pod",
+                "container": "app",
+                "message": 'Readiness probe failed: Get "http://10.42.0.9:8000/ready": context deadline exceeded',
+                "time": "2026-12-15T11:30:00Z",
+            },
+            {
+                "type": "Warning",
+                "reason": "Unhealthy",
+                "object": pod,
+                "kind": "Pod",
+                "container": "web-application-firewall",
+                "message": "Readiness probe failed: dial tcp 10.42.0.9:8081: connect: connection refused",
+                "time": "2026-12-15T11:30:00Z",
+            },
+        ]
+    )
+    kubectl.get_application_pods = AsyncMock(return_value=[])
+
+    deployment = {
+        "name": "productie",
+        "namespace": "etvs-jds",
+        "cluster": "local",
+        "components": [{"reference": "mono"}],
+    }
+    result = await _fetch_argocd_deployment_status("etvs-jds", deployment, argo, kubectl)
+
+    kubectl.get_namespace_events.assert_called_once()
+    by_container = {e.get("container"): e for e in result["errors"] if e.get("container")}
+    assert set(by_container) == {"app", "web-application-firewall"}
+    assert "container 'app' op poort 8000" in by_container["app"]["suggestion"]
+    assert "sidecar 'web-application-firewall' op poort 8081" in by_container["web-application-firewall"]["suggestion"]
+    assert "komt van het platform" in by_container["web-application-firewall"]["suggestion"]

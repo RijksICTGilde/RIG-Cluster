@@ -61,6 +61,31 @@ Het onderscheid werkt beide kanten op:
   readiness-probe het *gevolg*, en hij blijft daarom een symptoom dat onder de
   crashmelding verdwijnt.
 
+## Welke container, en van wie
+
+Sinds RC-662 noemt elke probe-melding de container, en niet alleen de poort. De connector
+leest de containernaam uit `involvedObject.fieldPath` van het event
+(`spec.containers{web-application-firewall}`), en die reist mee tot in de melding op de
+kaart. Dat verandert drie dingen:
+
+- **Twee containers zijn twee meldingen.** De dedupe-sleutel (`_dedupe_key`) en de
+  onderdrukking (`_suppress_symptoms`) nemen de container mee, dus een startup-probe op
+  `app` en een readiness-probe op een sidecar in dezelfde pod worden niet meer één regel
+  met `(2x)`. Een oorzaak op `app` onderdrukt alleen het symptoom van `app`; voor een
+  melding zonder container (ArgoCD zegt die over de hele pod) geldt hij nog voor het hele
+  component. Dezelfde regel geldt voor het samenvoegen van de twee bronnen
+  (`_dedupe_cross_source`): een melding zonder container valt samen met elke container van
+  hetzelfde component, en van zo'n paar blijft de regel over die de container wel noemt.
+- **Een readiness-probe noemt nu ook container en poort.** De titel blijft
+  "Health-check gefaald", want hij moet een symptoom blijven, maar de toelichting zegt
+  welke container geen antwoord geeft en op welke poort.
+- **Een sidecar is van het platform.** Is de container niet `app`, dan zegt de melding dat
+  de container van het platform komt en dat de gebruiker er zelf niets aan hoeft te doen,
+  met de vraag het bij het platformteam te melden als het aanhoudt. De melding is dan
+  INFORMATIONAL in plaats van ACTIONABLE. De beslisregel staat op één plek,
+  `is_platform_container` in `opi/services/catalog/base.py`, en de kaart en de uitroltaak
+  gebruiken dezelfde.
+
 ## Hadden we dit bij het opslaan kunnen zien?
 
 **Ja, en het is klein werk.** De health-check-poort wordt nergens getoetst tegen de

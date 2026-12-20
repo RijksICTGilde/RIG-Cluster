@@ -72,6 +72,7 @@ def _failure(
     message: str = "ImagePullBackOff: manifest unknown",
     reason_class: str = IMAGE_PULL_ABSENT,
     since: str = "2026-10-03T08:00:00Z",
+    container: str = "app",
 ) -> ComponentImagePullFailure:
     return ComponentImagePullFailure(
         reference=reference,
@@ -79,6 +80,7 @@ def _failure(
         registry_message=message,
         reason_class=reason_class,
         since=since,
+        container=container,
     )
 
 
@@ -167,3 +169,24 @@ def test_een_component_zonder_image_in_de_verwijzing_valt_niet_om() -> None:
     assert "par-dpia-form/experiment/backend" in html
     assert "github.io/test/niet" in html
     assert "2 componenten kunnen hun image niet ophalen" in html
+
+
+def test_a_platform_sidecar_stands_apart_and_sends_nobody_to_their_own_image() -> None:
+    """As on ``etvs-jds/productie-mono``, 15 December 2026: the WAF sidecar could not pull
+    its image while the application was running. The advice of class ``absent`` sends the
+    reader to an image they do not own."""
+    html = _render(_project(), [_failure(container="web-application-firewall")])
+
+    assert "web-application-firewall" in html
+    assert "image van het platform niet ophalen" in html
+    assert "Die image is van het platform" in html
+    assert "Push een geldige image" not in html
+
+
+def test_the_component_itself_keeps_its_own_advice() -> None:
+    """The counter-proof: a row for ``app`` does not change."""
+    html = _render(_project(), [_failure()])
+
+    assert "Push een geldige image" in html
+    assert "Die image is van het platform" not in html
+    assert "container app" in html

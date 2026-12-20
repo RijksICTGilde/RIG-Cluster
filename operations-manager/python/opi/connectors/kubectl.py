@@ -143,6 +143,29 @@ def _kubectl_failure_is_transient(error: BaseException) -> bool:
     return not any(marker in message for marker in _PERMANENT_FAILURE_MARKERS)
 
 
+def _pod_is_ready(pod_status: dict[str, Any]) -> bool:
+    """Whether the pod reports condition ``Ready``, the condition a Service routes on."""
+    return any(
+        condition.get("type") == "Ready" and condition.get("status") == "True"
+        for condition in pod_status.get("conditions", []) or []
+    )
+
+
+#: How the kubelet names the container an event is about: ``spec.containers{app}``, and
+#: ``spec.initContainers{...}`` for an init container.
+_EVENT_FIELD_PATH_RE = re.compile(r"^spec\.(?:containers|initContainers)\{(?P<name>[^}]+)}$")
+
+
+def _event_container(event: dict[str, Any]) -> str:
+    """Which container of the pod the event is about, or ``""`` when it names none.
+
+    An event on the Deployment or the ReplicaSet carries no ``fieldPath``, and neither does
+    a pod-level event such as FailedScheduling.
+    """
+    match = _EVENT_FIELD_PATH_RE.match((event.get("involvedObject", {}) or {}).get("fieldPath", "") or "")
+    return match.group("name") if match else ""
+
+
 def _event_last_seen(event: dict[str, Any]) -> str:
     """When an event last occurred, as an ISO timestamp.
 
@@ -1377,7 +1400,7 @@ class KubectlConnector:
         event_type: str | None = "Warning",
         max_age_hours: float = 2,
     ) -> list[dict[str, str]]:
-        """The recent events of a namespace, as {type, reason, object, kind, message, time}.
+        """The recent events of a namespace, as {type, reason, object, kind, container, message, time}.
 
         ``event_type`` None keeps every type; ``max_age_hours`` drops anything older.
         """
@@ -1425,6 +1448,7 @@ class KubectlConnector:
                         "reason": reason,
                         "object": obj_name,
                         "kind": event.get("involvedObject", {}).get("kind", ""),
+                        "container": _event_container(event),
                         "message": event.get("message", ""),
                         "time": timestamp,
                     }
@@ -1507,8 +1531,8 @@ class KubectlConnector:
 
         One dict per pod with ``name``, ``app`` (the component's unique name),
         ``pod_template_hash``, ``deleting``, ``containers`` (every container of the pod, in
-        spec order) and from the ``app`` container's status ``ready``, ``image``,
-        ``restart_count``, ``started_at`` and ``has_previous_attempt``.
+        spec order), ``ready`` from the pod condition, and from the ``app`` container's
+        status ``image``, ``restart_count``, ``started_at`` and ``has_previous_attempt``.
         Best-effort like the rest of this connector: a failing command or unparsable output
         logs and yields an empty list, never raises.
         """
@@ -1546,6 +1570,7 @@ class KubectlConnector:
         for item in items:
             metadata = item.get("metadata", {}) or {}
             labels = metadata.get("labels", {}) or {}
+            item_status = item.get("status", {}) or {}
             pod: dict[str, Any] = {
                 "name": metadata.get("name", ""),
                 "app": labels.get("app", ""),
@@ -1556,16 +1581,17 @@ class KubectlConnector:
                     for spec_container in (item.get("spec", {}) or {}).get("containers", []) or []
                     if spec_container.get("name")
                 ],
-                "ready": False,
+                # The pod condition, not the readiness of ``container``: a pod is only Ready,
+                # and only gets traffic from its Service, once EVERY container is ready.
+                "ready": _pod_is_ready(item_status),
                 "image": "",
                 "restart_count": 0,
                 "started_at": None,
                 "has_previous_attempt": False,
             }
-            for status in (item.get("status", {}) or {}).get("containerStatuses", []) or []:
+            for status in item_status.get("containerStatuses", []) or []:
                 if status.get("name") != container:
                     continue
-                pod["ready"] = bool(status.get("ready"))
                 pod["image"] = status.get("image", "") or ""
                 pod["restart_count"] = int(status.get("restartCount") or 0)
                 # The container's own start, not ``status.startTime`` of the pod: after a

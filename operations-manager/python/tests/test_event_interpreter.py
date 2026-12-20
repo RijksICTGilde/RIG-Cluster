@@ -910,3 +910,239 @@ class TestCrashMessageWhenPreviousVersionKeepsServing:
         )
 
         assert [e["message"] for e in result] == ["Health-check faalt, de container wordt herstart"]
+
+
+class TestTheContainerBehindTheMessage:
+    """Which container of the pod a message is about, and whose container it is.
+
+    The measure is ``etvs-jds/productie-mono`` on 15 December 2026: the WAF sidecar hung on
+    its image while the application was fine, and later the application's own health check
+    failed while the WAF was fine. Both times the card named neither container, and the
+    advice sent the reader to an image they do not own.
+    """
+
+    POD = "productie-mono-849d475c4-4qp6p"
+    #: A second replica of the same component, so a message can land on another pod.
+    OTHER_POD = "productie-mono-849d475c4-9t87d"
+
+    def _interpret(self, raw_events: list[dict[str, str]]) -> list[dict[str, str]]:
+        errors = [
+            {
+                "resource": f"Event/{e['object']}",
+                "message": f"[{e['reason']}] {e['message']}",
+                **({"container": e["container"]} if e.get("container") else {}),
+            }
+            for e in raw_events
+        ]
+        return interpret_argocd_errors(errors, deployment_name="productie", component_names=["mono"])
+
+    def test_two_containers_of_one_pod_are_two_messages(self):
+        """Same reason, same pod, another container: one row each, not one row with (2x)."""
+        result = self._interpret(
+            [
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "app",
+                    "message": "Startup probe failed: dial tcp 10.42.0.9:8000: connect: connection refused",
+                },
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "web-application-firewall",
+                    "message": "Readiness probe failed: dial tcp 10.42.0.9:8081: connect: connection refused",
+                },
+            ]
+        )
+
+        assert len(result) == 2
+        assert {e["container"] for e in result} == {"app", "web-application-firewall"}
+        joined = " ".join(e["suggestion"] for e in result)
+        assert "container 'app' op poort 8000" in joined
+        assert "sidecar 'web-application-firewall' op poort 8081" in joined
+
+    def test_a_readiness_failure_on_a_sidecar_says_it_is_the_platforms(self):
+        result = self._interpret(
+            [
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "web-application-firewall",
+                    "message": "Readiness probe failed: dial tcp 10.42.0.9:8081: connect: connection refused",
+                }
+            ]
+        )
+
+        assert len(result) == 1
+        suggestion = result[0]["suggestion"]
+        assert "sidecar 'web-application-firewall'" in suggestion
+        assert "komt van het platform" in suggestion
+        assert "Controleer of de applicatie" not in suggestion
+        assert result[0]["severity"] == EventSeverity.INFORMATIONAL.value
+
+    def test_a_readiness_failure_on_the_application_names_container_and_port(self):
+        result = self._interpret(
+            [
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "app",
+                    "message": 'Readiness probe failed: Get "http://10.42.0.9:8000/ready": context deadline exceeded',
+                }
+            ]
+        )
+
+        assert "container 'app' op poort 8000" in result[0]["suggestion"]
+        assert "komt van het platform" not in result[0]["suggestion"]
+
+    def test_a_pull_failure_on_a_sidecar_does_not_send_the_user_to_their_own_image(self):
+        result = self._interpret(
+            [
+                {
+                    "reason": "Failed",
+                    "object": self.POD,
+                    "container": "web-application-firewall",
+                    "message": (
+                        "Failed to pull image "
+                        '"ghcr.io/minbzk/base-images/web-application-firewall:2026.12.01": '
+                        "manifest unknown: manifest unknown"
+                    ),
+                }
+            ]
+        )
+
+        assert len(result) == 1
+        suggestion = result[0]["suggestion"]
+        assert "sidecar 'web-application-firewall'" in suggestion
+        assert "komt van het platform" in suggestion
+        assert "docker pull" not in suggestion
+        assert result[0]["severity"] == EventSeverity.INFORMATIONAL.value
+
+    def test_a_cause_on_the_application_does_not_silence_a_sidecar(self):
+        """The suppression is per container: a startup probe on ``app`` is not about the WAF."""
+        result = self._interpret(
+            [
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "app",
+                    "message": "Startup probe failed: dial tcp 10.42.0.9:8000: connect: connection refused",
+                },
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "web-application-firewall",
+                    "message": "Readiness probe failed: dial tcp 10.42.0.9:8081: connect: connection refused",
+                },
+            ]
+        )
+
+        assert "web-application-firewall" in {e["container"] for e in result}
+
+    def test_a_cause_on_the_application_still_silences_its_own_symptom(self):
+        """And the rule it had: one container's cause displaces that container's symptom."""
+        result = self._interpret(
+            [
+                {
+                    "reason": "Unhealthy",
+                    "object": self.POD,
+                    "container": "app",
+                    "message": "Liveness probe failed: dial tcp 10.42.0.9:8000: connect: connection refused",
+                },
+                {
+                    "reason": "Unhealthy",
+                    "object": self.OTHER_POD,
+                    "container": "app",
+                    "message": "Readiness probe failed: dial tcp 10.42.0.9:8000: connect: connection refused",
+                },
+            ]
+        )
+
+        assert [e["message"] for e in result] == ["Health-check faalt, de container wordt herstart"]
+
+    def test_the_two_sources_of_one_start_failure_stay_one_message(self):
+        """ArgoCD names the pod, the kubelet names the container: one row, with the container."""
+        result = interpret_argocd_errors(
+            [
+                {
+                    "resource": f"Pod/{self.POD}",
+                    "message": "runc create failed: unable to start container process",
+                },
+                {
+                    "resource": f"Event/{self.POD}",
+                    "message": "[Failed] Error: runc create failed: unable to start container process",
+                    "container": "app",
+                },
+            ],
+            deployment_name="productie",
+            component_names=["mono"],
+        )
+
+        assert [e["message"] for e in result] == ["Container kan niet starten"]
+        assert result[0]["container"] == "app"
+
+    def test_two_pull_failures_in_one_pod_are_two_messages(self):
+        """Two containers of one pod, each with its own absent image: two rows, not one."""
+        result = interpret_argocd_errors(
+            [
+                {
+                    "resource": f"Event/{self.POD}",
+                    "message": (
+                        "[Failed] Failed to pull image "
+                        '"ghcr.io/rijksictgilde/algoritmeregister/backend:bad": '
+                        "manifest unknown: manifest unknown"
+                    ),
+                    "container": "app",
+                },
+                {
+                    "resource": f"Event/{self.POD}",
+                    "message": (
+                        "[Failed] Failed to pull image "
+                        '"ghcr.io/minbzk/base-images/web-application-firewall:bad": '
+                        "manifest unknown: manifest unknown"
+                    ),
+                    "container": "web-application-firewall",
+                },
+            ],
+            deployment_name="productie",
+            component_names=["mono"],
+        )
+
+        assert len(result) == 2
+        assert {e["container"] for e in result} == {"app", "web-application-firewall"}
+        by_container = {e["container"]: e for e in result}
+        assert "docker pull" in by_container["app"]["suggestion"]
+        assert "komt van het platform" in by_container["web-application-firewall"]["suggestion"]
+        assert "docker pull" not in by_container["web-application-firewall"]["suggestion"]
+
+    def test_the_kubelet_container_survives_the_argocd_pull_message(self):
+        """The incident pair: ArgoCD's back-off line must not displace the sidecar's own row."""
+        result = interpret_argocd_errors(
+            [
+                {
+                    "resource": f"Pod/{self.POD}",
+                    "message": (
+                        "Back-off pulling image "
+                        '"rcr.rijksapps.nl/zad/web-application-firewall:2026.12.01": '
+                        "manifest unknown: manifest unknown"
+                    ),
+                },
+                {
+                    "resource": f"Event/{self.POD}",
+                    "message": (
+                        "[Failed] Failed to pull image "
+                        '"ghcr.io/minbzk/base-images/web-application-firewall:2026.12.01": '
+                        "manifest unknown: manifest unknown"
+                    ),
+                    "container": "web-application-firewall",
+                },
+            ],
+            deployment_name="productie",
+            component_names=["mono"],
+        )
+
+        assert len(result) == 1
+        assert result[0]["container"] == "web-application-firewall"
+        assert "sidecar 'web-application-firewall'" in result[0]["suggestion"]
+        assert "docker pull" not in result[0]["suggestion"]
+        assert result[0]["severity"] == EventSeverity.INFORMATIONAL.value

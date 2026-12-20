@@ -18,6 +18,7 @@ from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, deployment_pod
 
 #: De twee pods zoals ``kubectl get pods -o json`` ze teruggaf. Alleen de velden die deze
 #: functie leest staan erin; de rest van een echte pod is ruis voor deze meting.
+#: The Ready condition is one of them: ``ready`` reads from there, not from the container.
 PR_114_PODS = {
     "items": [
         {
@@ -33,6 +34,7 @@ PR_114_PODS = {
             },
             "status": {
                 "startTime": "2026-08-18T11:58:00Z",
+                "conditions": [{"type": "Ready", "status": "True"}],
                 "containerStatuses": [
                     {
                         "name": "app",
@@ -57,6 +59,7 @@ PR_114_PODS = {
             },
             "status": {
                 "startTime": "2026-08-21T06:20:00Z",
+                "conditions": [{"type": "Ready", "status": "False"}],
                 "containerStatuses": [
                     {
                         "name": "app",
@@ -279,3 +282,42 @@ async def test_a_pod_without_a_spec_yields_an_empty_container_list():
     there, only come back empty."""
     pods = await _run(json.dumps(PR_114_PODS))
     assert pods[0]["containers"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_pod_with_a_healthy_app_and_a_sick_sidecar_is_not_serving():
+    """``ready`` follows the pod condition, not the readiness of ``app`` alone.
+
+    A Service only sends traffic to a pod once ALL of its containers are ready. On
+    ``etvs-jds/productie-mono`` such a pod stood on the card as "running since" while
+    nothing got through it.
+    """
+    pod = {
+        "metadata": {"name": "productie-mono-849d475c4-4qp6p", "labels": {"app": "productie-mono"}},
+        "status": {
+            "conditions": [{"type": "Ready", "status": "False"}],
+            "containerStatuses": [
+                {"name": "app", "ready": True, "state": {"running": {"startedAt": "2026-12-15T11:20:00Z"}}},
+                {"name": "web-application-firewall", "ready": False, "state": {"waiting": {"reason": "ErrImagePull"}}},
+            ],
+        },
+    }
+
+    (found,) = await _run(json.dumps({"items": [pod]}))
+
+    assert found["ready"] is False
+    # Image and start time stay those of the container that was asked for.
+    assert found["started_at"] == "2026-12-15T11:20:00Z"
+
+
+@pytest.mark.asyncio
+async def test_a_pod_without_conditions_is_not_serving():
+    """A pod that is still being created does not carry the condition yet, which is not Ready."""
+    pod = {
+        "metadata": {"name": "productie-mono-849d475c4-4qp6p", "labels": {"app": "productie-mono"}},
+        "status": {"containerStatuses": [{"name": "app", "ready": True}]},
+    }
+
+    (found,) = await _run(json.dumps({"items": [pod]}))
+
+    assert found["ready"] is False

@@ -21,6 +21,7 @@ from opi.manager.argo_manager import (
     ExpectedRevision,
 )
 from opi.services.argocd_operation import describe_sync_waiting
+from opi.services.catalog.base import is_platform_container
 from opi.services.deployment_diagnostics import gather_excluded_resources
 from opi.services.deployment_state import collect_deployment_state
 from opi.services.event_interpreter import (
@@ -746,9 +747,6 @@ def _report_image_pull_failures(
     anything else is the platform's and must not send them looking for an image that is
     fine.
     """
-    # oom_watcher reaches back to ProjectManager through resource_tuning_service: a cycle.
-    from opi.services.oom_watcher import MAIN_CONTAINER_NAME
-
     for f in image_pull_failures:
         image = f" [image {f.image}]" if f.image else ""
         reason = " ".join(f.message.split()) if f.message else ""
@@ -762,7 +760,7 @@ def _report_image_pull_failures(
             if dep_name not in tally.unhealthy_deployments:
                 tally.unhealthy_deployments.append(dep_name)
             continue
-        if f.container_name and f.container_name != MAIN_CONTAINER_NAME:
+        if is_platform_container(f.container_name or ""):
             target = f"sidecar '{f.container_name}' in component '{f.component_name}'"
         else:
             target = f"component '{f.component_name}'"

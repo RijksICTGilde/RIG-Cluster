@@ -293,6 +293,17 @@ def application_pod_selector(app_name: str) -> str:
 APPLICATION_CONTAINER_NAME = "app"
 
 
+def is_platform_container(container: str) -> bool:
+    """Whether a container of an application pod belongs to the platform, not to the tenant.
+
+    ``manifests/deployment.yaml.jinja`` renders ``app`` and after it only the sidecars of
+    services, so every other container in the pod is one the project cannot fix. The one
+    place that decides this: the deployment card, the event messages and the rollout task
+    must not word the same pod differently.
+    """
+    return bool(container) and container != APPLICATION_CONTAINER_NAME
+
+
 def deployment_pod_selector(deployment_name: str) -> str:
     """Label selector for the application pods of a whole deployment, across its components.
 

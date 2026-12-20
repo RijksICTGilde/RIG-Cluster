@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any
 
+from opi.services.catalog.base import is_platform_container
 from opi.services.catalog.image_registries.resolution import display_image
 from opi.services.project_file_handler import image_is_confirmed_absent
 from opi.utils.git_signing import get_git_signing_identity
@@ -39,6 +40,8 @@ class InterpretedEvent:
     age: str = ""
     timestamp: str = ""
     count: int = 1
+    #: Which container of the pod the event is about, or "" when it names none.
+    container: str = ""
 
 
 #: The message for a container that stops by itself and is started again. A constant, so the
@@ -51,6 +54,9 @@ _CRASH_TITLE = "Applicatie crasht herhaaldelijk"
 #: sentence that misleads the reader there.
 _CRASH_WITH_SERVING_TITLE = "Nieuwe versie start niet op"
 _START_FAILURE_TITLE = "Container kan niet starten"
+#: A readiness probe that fails. A symptom, so the title is a constant: the suppression
+#: table below and the translation both have to name exactly this one.
+_READINESS_TITLE = "Health-check gefaald"
 _UNTRANSLATED_TITLE = "Melding van Kubernetes"
 
 _EVENT_TRANSLATIONS: dict[str, tuple[str, str, EventSeverity]] = {
@@ -104,7 +110,7 @@ _EVENT_TRANSLATIONS: dict[str, tuple[str, str, EventSeverity]] = {
     # is a cause of its own and is caught earlier (see _LIVENESS_PROBE_RE and
     # _probe_kill_translation).
     "Unhealthy": (
-        "Health-check gefaald",
+        _READINESS_TITLE,
         "De applicatie reageert niet op health-checks. Controleer of de applicatie correct opstart en luistert op de juiste poort.",
         EventSeverity.ACTIONABLE,
     ),
@@ -292,6 +298,21 @@ def _image_pull_suggestion(message: str, project_data: dict[str, Any] | None = N
     )
 
 
+#: Sidecars come from services, so the project owning the pod cannot fix one. Every
+#: message about a platform container repeats this note.
+_PLATFORM_CONTAINER_NOTE = (
+    "Die container komt van het platform, daar hoef je zelf niets aan te doen. "
+    "Houdt het langer dan een paar minuten aan, meld het dan bij het platformteam."
+)
+
+
+def _container_label(container: str) -> str:
+    """How a message names this container: ``sidecar 'x'`` for one of the platform's."""
+    if is_platform_container(container):
+        return f"sidecar '{container}'"
+    return f"container '{container}'"
+
+
 # One pod's image-pull failure is one problem, whichever source reports it. The two
 # titles differ only in whether the registry answered, so they must dedupe together:
 # ArgoCD's resource tree carries the registry's own words while the matching K8s event
@@ -302,13 +323,24 @@ IMAGE_PULL_TITLE_ABSENT = "Container image kan niet worden opgehaald"
 _IMAGE_PULL_TITLES = (IMAGE_PULL_TITLE_NO_ANSWER, IMAGE_PULL_TITLE_ABSENT)
 
 
-def _image_pull_translation(message: str, project_data: dict[str, Any] | None = None) -> tuple[str, str, EventSeverity]:
+def _image_pull_translation(
+    message: str, project_data: dict[str, Any] | None = None, container: str = ""
+) -> tuple[str, str, EventSeverity]:
     """Title, suggestion and severity for an image-pull failure.
 
     A registry that could not answer is INFORMATIONAL: the user cannot fix it and the
     pull retries by itself, so presenting it as something to act on sends them looking
     for a broken image that is fine. A missing or refused image stays ACTIONABLE.
+
+    A sidecar of the platform is INFORMATIONAL for the same reason, even when the registry
+    says the image is not there: that image is not the tenant's to push.
     """
+    if is_platform_container(container):
+        return (
+            IMAGE_PULL_TITLE_NO_ANSWER if not image_is_confirmed_absent(message) else IMAGE_PULL_TITLE_ABSENT,
+            f"De image van {_container_label(container)} kon niet worden opgehaald. {_PLATFORM_CONTAINER_NOTE}",
+            EventSeverity.INFORMATIONAL,
+        )
     if not image_is_confirmed_absent(message):
         return (
             IMAGE_PULL_TITLE_NO_ANSWER,
@@ -349,15 +381,56 @@ def _probe_port(message: str) -> str | None:
     return None
 
 
-def _probe_kill_translation(message: str) -> tuple[str, str, EventSeverity]:
-    """Translation for a container killed on a failing liveness or startup probe."""
+def _probe_where(message: str, container: str) -> str:
+    """Build "De health-check van container 'x' op poort 8000", as far as the message says.
+
+    Both halves can be missing: a probe error does not always name a port, and an event on
+    the pod rather than on one of its containers names no container.
+    """
+    subject = f"De health-check van {_container_label(container)}" if container else "De health-check"
     port = _probe_port(message)
-    where = f"De health-check op poort {port} krijgt geen antwoord" if port else "De health-check krijgt geen antwoord"
+    return f"{subject} op poort {port}" if port else subject
+
+
+def _probe_kill_translation(message: str, container: str = "") -> tuple[str, str, EventSeverity]:
+    """Translation for a container killed on a failing liveness or startup probe."""
+    if is_platform_container(container):
+        return (
+            _PROBE_KILL_TITLE,
+            f"{_probe_where(message, container)} krijgt geen antwoord, daarom herstart Kubernetes die "
+            f"container. {_PLATFORM_CONTAINER_NOTE}",
+            EventSeverity.INFORMATIONAL,
+        )
     return (
         _PROBE_KILL_TITLE,
-        f"{where}, daarom herstart Kubernetes de container. De applicatie zelf draait wel. "
+        f"{_probe_where(message, container)} krijgt geen antwoord, daarom herstart Kubernetes de container. "
+        "De applicatie zelf draait wel. "
         "Controleer of de health-check op de poort en het pad staat waar je component echt "
         "luistert - niet of je applicatie crasht.",
+        EventSeverity.ACTIONABLE,
+    )
+
+
+# A readiness probe that fails does NOT restart the container: it takes the pod out of the
+# Service, so the pod stops getting traffic while it keeps running. A symptom and not a
+# cause, so the title stays the one ``_SYMPTOM_TITLES`` suppresses next to a cause for the
+# same container.
+_READINESS_PROBE_RE = re.compile(r"\breadiness probe failed", re.IGNORECASE)
+
+
+def _readiness_translation(message: str, container: str = "") -> tuple[str, str, EventSeverity]:
+    """Translation for a readiness probe that fails, naming the container and the port."""
+    if is_platform_container(container):
+        return (
+            _READINESS_TITLE,
+            f"{_probe_where(message, container)} krijgt geen antwoord, dus de pod krijgt geen verkeer. "
+            f"{_PLATFORM_CONTAINER_NOTE}",
+            EventSeverity.INFORMATIONAL,
+        )
+    return (
+        _READINESS_TITLE,
+        f"{_probe_where(message, container)} krijgt geen antwoord, dus de pod krijgt geen verkeer. "
+        "Controleer of de applicatie correct opstart en luistert op de juiste poort.",
         EventSeverity.ACTIONABLE,
     )
 
@@ -399,15 +472,20 @@ def condense_render_error(message: str) -> str:
 
 
 def _interpret_by_reason(
-    reason: str, message: str, project_data: dict[str, Any] | None = None
+    reason: str, message: str, project_data: dict[str, Any] | None = None, container: str = ""
 ) -> tuple[str, str, EventSeverity] | None:
-    """Look up translation by event reason, then fall back to message patterns."""
+    """Look up translation by event reason, then fall back to message patterns.
+
+    ``container`` is the container of the pod the event is about, when the kubelet named
+    one: the messages about a container say which, and a sidecar of the platform says that
+    the reader has nothing to do.
+    """
     if reason in _NOISE_REASONS:
         return None
 
     # Image-pull failures get a dynamic, solution-oriented suggestion.
     if reason in _IMAGE_PULL_REASONS or _IMAGE_PULL_RE.search(message):
-        return _image_pull_translation(message, project_data)
+        return _image_pull_translation(message, project_data, container)
 
     # Before the reason table: the Unhealthy event would otherwise land as the generic
     # "Health-check gefaald", which is a SYMPTOM that gets filtered out further on as soon as
@@ -415,7 +493,13 @@ def _interpret_by_reason(
     # liveness and startup: those kill the container, a failing readiness probe does not and
     # so stays a symptom.
     if _LIVENESS_PROBE_RE.search(message):
-        return _probe_kill_translation(message)
+        return _probe_kill_translation(message, container)
+
+    # Also before the reason table, which has only the generic sentence for Unhealthy: a
+    # readiness probe names its container and its port like the two above, and keeps the
+    # title that makes it a symptom.
+    if _READINESS_PROBE_RE.search(message):
+        return _readiness_translation(message, container)
 
     # Checked before the reason table: a FailedScheduling on an unbound PVC would
     # otherwise be mistranslated as a cluster resource shortage.
@@ -453,7 +537,7 @@ def _extract_base_name(name: str) -> str:
 # Titles that are symptoms — suppressed when a root cause exists for the same component.
 _SYMPTOM_TITLES: set[str] = {
     "Deployment duurt te lang",
-    "Health-check gefaald",
+    _READINESS_TITLE,
 }
 
 # Titles considered root causes that suppress symptoms.
@@ -478,6 +562,28 @@ def _resource_base_name(resource: str) -> str:
     return _extract_base_name(name)
 
 
+def _containers_by_component(errors: list[dict[str, str]], titles: set[str]) -> dict[str, set[str]]:
+    """``{component: {container, ...}}`` for the entries carrying one of these titles.
+
+    A container of ``""`` means the entry named none, which covers the whole component.
+    """
+    found: dict[str, set[str]] = {}
+    for error in errors:
+        if error.get("message", "") not in titles:
+            continue
+        component = _resource_base_name(error.get("resource", ""))
+        found.setdefault(component, set()).add(error.get("container", ""))
+    return found
+
+
+def _covers(found: dict[str, set[str]], component: str, container: str) -> bool:
+    """Whether ``found`` holds an entry for this component that speaks for this container."""
+    containers = found.get(component)
+    if containers is None:
+        return False
+    return not container or "" in containers or container in containers
+
+
 def _suppress_symptoms(
     errors: list[dict[str, str]], serving_components: set[str] | None = None
 ) -> list[dict[str, str]]:
@@ -498,26 +604,26 @@ def _suppress_symptoms(
 
     A start failure displaces the crash message the same way as a probe kill: the container
     never ran, so the backoff is not a crash.
-    """
-    root_cause_components: set[str] = set()
-    crash_displacing_components: set[str] = set()
-    for error in errors:
-        title = error.get("message", "")
-        if title in _ROOT_CAUSE_TITLES:
-            root_cause_components.add(_resource_base_name(error.get("resource", "")))
-        if title in (_PROBE_KILL_TITLE, _START_FAILURE_TITLE):
-            crash_displacing_components.add(_resource_base_name(error.get("resource", "")))
 
-    if not root_cause_components:
+    All of it is per CONTAINER as well as per component: a failing probe on the application
+    says nothing about a sidecar in the same pod, so it must not take that sidecar's message
+    away. A cause that names no container (ArgoCD says it about the whole pod) still covers
+    every container of the component, and so does a symptom that names none.
+    """
+    root_causes = _containers_by_component(errors, _ROOT_CAUSE_TITLES)
+    crash_displacing = _containers_by_component(errors, {_PROBE_KILL_TITLE, _START_FAILURE_TITLE})
+
+    if not root_causes:
         return errors
 
     result: list[dict[str, str]] = []
     for error in errors:
         title = error.get("message", "")
         component = _resource_base_name(error.get("resource", ""))
-        if title in _SYMPTOM_TITLES and component in root_cause_components:
+        container = error.get("container", "")
+        if title in _SYMPTOM_TITLES and _covers(root_causes, component, container):
             continue
-        if title == _CRASH_TITLE and component in crash_displacing_components:
+        if title == _CRASH_TITLE and _covers(crash_displacing, component, container):
             continue
         result.append(error)
     return _restate_crash_with_serving_pod(result, serving_components)
@@ -551,33 +657,68 @@ def _restate_crash_with_serving_pod(
 def _dedupe_cross_source(errors: list[dict[str, str]]) -> list[dict[str, str]]:
     """Deduplicate errors with the same translated message for the same component.
 
-    The same issue often appears from both ArgoCD resource tree (Pod/x) and
-    K8s events (x) — keep only the first occurrence. Image-pull failures collapse on
-    the pod alone, because the two sources word the same failure differently.
+    The same issue often appears from both ArgoCD resource tree (Pod/x) and K8s events (x),
+    and only the kubelet event names a container. So the container follows the rule
+    ``_covers`` already has: an entry naming none speaks for every container of the
+    component, and two entries naming DIFFERENT containers are two problems. Of a pair that
+    meets, the one naming the container survives, with its own suggestion and severity.
+
+    Image-pull failures collapse the two pull titles onto one key as well, because the two
+    sources word the same failure differently.
     """
-    position_of: dict[str, int] = {}
+    positions: dict[str, list[int]] = {}
     result: list[dict[str, str]] = []
     for error in errors:
         base = _resource_base_name(error.get("resource", ""))
         title = error.get("message", "")
         key = f"{base}:image-pull" if title in _IMAGE_PULL_TITLES else f"{base}:{title}"
-        position = position_of.get(key)
+        group = positions.setdefault(key, [])
+        position = _position_speaking_for(result, group, error.get("container", ""))
         if position is None:
-            position_of[key] = len(result)
+            group.append(len(result))
             result.append(error)
             continue
-        # Of two reports of one pull failure, the one quoting the registry's answer
-        # wins: the other only means that source never saw what the registry said.
-        if title == IMAGE_PULL_TITLE_ABSENT and result[position].get("message") == IMAGE_PULL_TITLE_NO_ANSWER:
-            result[position] = error
+        result[position] = _preferred_report(result[position], error)
     return result
 
 
+def _position_speaking_for(result: list[dict[str, str]], group: list[int], container: str) -> int | None:
+    """Position in ``group`` whose entry speaks for this container, if there is one."""
+    for position in group:
+        kept = result[position].get("container", "")
+        if not kept or not container or kept == container:
+            return position
+    return None
+
+
+def _preferred_report(kept: dict[str, str], incoming: dict[str, str]) -> dict[str, str]:
+    """Which of two reports of one problem the reader gets to see.
+
+    Naming the container beats not naming it. Between two that name the same container
+    (or neither), the one quoting the registry's answer wins: the other only means that
+    source never saw what the registry said.
+    """
+    kept_container = kept.get("container", "")
+    incoming_container = incoming.get("container", "")
+    if kept_container and not incoming_container:
+        return kept
+    if incoming_container and not kept_container:
+        return incoming
+    if kept.get("message") == IMAGE_PULL_TITLE_NO_ANSWER and incoming.get("message") == IMAGE_PULL_TITLE_ABSENT:
+        return incoming
+    return kept
+
+
 def _dedupe_key(event: dict[str, str]) -> str:
-    """Generate a key for deduplication: same reason + same object base name."""
+    """Key for deduplication: same reason, same object base name, same container.
+
+    The container is part of it because two containers of one pod are two problems: a
+    startup probe on the application and a readiness probe on a sidecar are both an
+    ``Unhealthy`` on the same pod, and collapsing them hides one of the two.
+    """
     reason = event.get("reason", "")
     obj = event.get("object", event.get("resource", ""))
-    return f"{reason}:{_extract_base_name(obj)}"
+    return f"{reason}:{_extract_base_name(obj)}:{event.get('container', '')}"
 
 
 def interpret_events(
@@ -594,8 +735,9 @@ def interpret_events(
         reason = event.get("reason", "")
         message = event.get("message", "")
         obj = event.get("object", "unknown")
+        container = event.get("container", "")
 
-        translation = _interpret_by_reason(reason, message, project_data)
+        translation = _interpret_by_reason(reason, message, project_data, container)
         if translation is None:
             if reason in _NOISE_REASONS or not message:
                 continue
@@ -618,6 +760,7 @@ def interpret_events(
             severity=severity,
             suggestion=suggestion,
             timestamp=event.get("time", ""),
+            container=container,
         )
         seen[key] = interpreted
 
@@ -709,6 +852,7 @@ def interpret_argocd_errors(
                     "reason": reason,
                     "message": msg_body,
                     "object": resource.removeprefix("Event/"),
+                    "container": error.get("container", ""),
                     "time": error.get("timestamp", ""),
                 }
             )
@@ -728,6 +872,8 @@ def interpret_argocd_errors(
         }
         if event.description and event.description != event.title:
             entry["original_message"] = event.description
+        if event.container:
+            entry["container"] = event.container
         if event.count > 1:
             entry["count"] = str(event.count)
         if event.timestamp:

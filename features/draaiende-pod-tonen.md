@@ -68,6 +68,16 @@ De kaart leidt dat niet af uit de strategie maar uit de pods zelf: is er een pod
 bedient, dan is het het eerste geval, en anders het tweede. Dat is dezelfde vraag maar dan
 aan het cluster gesteld, en die blijft kloppen als de strategie ooit anders gekozen wordt.
 
+### Sinds RC-662: "draait" betekent dat de hele pod Ready is
+
+`get_application_pods` leest de pod-conditie `Ready`, niet alleen de readiness van de
+`app`-container. Een pod staat pas als "draait sinds" op de kaart als alle containers Ready
+zijn: `app` en elke sidecar van een service. Pas dan stuurt de Service er verkeer naartoe.
+
+Een component waarvan `app` Ready is maar een sidecar (authorization-wall of
+web-application-firewall) niet, staat dus niet als draaiend op de kaart. Op die plek staat
+een probe-melding voor de sidecar, met de zin dat het een container van het platform is.
+
 ### De crashmelding wordt bijgesteld
 
 Staat er voor hetzelfde component een bedienende pod, dan is "Applicatie crasht

@@ -26,6 +26,7 @@ from opi.services.argocd_operation import (
     read_sync_operation,
 )
 from opi.services.argocd_resync import get_resync_backoff
+from opi.services.catalog.base import is_platform_container
 from opi.services.catalog.image_registries.resolution import display_image
 from opi.services.event_interpreter import _friendly_resource_name
 from opi.services.image_pull_report import image_pull_failures_for
@@ -298,6 +299,9 @@ async def gather_deployment_errors(
                 "resource": f"Event/{obj}",
                 "message": f"[{event.get('reason', '')}] {msg}",
             }
+            container = event.get("container", "")
+            if container:
+                entry["container"] = container
             event_time = event.get("time")
             if event_time:
                 entry["timestamp"] = event_time
@@ -500,9 +504,9 @@ def summarize_component_pods(
         generate_unique_name(deployment_name, comp["reference"]): comp["reference"] for comp in components
     }
 
-    # The serving pod: not being deleted, and its ``app`` container reports ready. A pod
-    # that is terminating still carries the label and would otherwise look like the answer
-    # during the seconds a rollout takes to hand over.
+    # The serving pod: not being deleted, and the pod reports condition ``Ready``, the one a
+    # Service routes on. A pod that is terminating still carries the label and would
+    # otherwise look like the answer during the seconds a rollout takes to hand over.
     serving_by_reference: dict[str, dict[str, Any]] = {}
     for pod in pods:
         reference = reference_by_unique_name.get(pod.get("app", ""))
@@ -563,6 +567,13 @@ class ComponentImagePullFailure:
     #: When the pod was created, so "since when" is answerable. The container never
     #: started, so there is no start time to use instead.
     since: str
+    #: Which container of the pod cannot pull: ``app`` or a service's sidecar.
+    container: str = ""
+
+    @property
+    def from_platform(self) -> bool:
+        """Whether the failing container is a sidecar of the platform, not the tenant's own."""
+        return is_platform_container(self.container)
 
 
 def describe_image_pull_failures(
@@ -597,6 +608,7 @@ def describe_image_pull_failures(
             registry_message=observed.message,
             reason_class=observed.reason_class,
             since=observed.since,
+            container=observed.container,
         )
         for observed in image_pull_failures_for(namespace, set(reference_by_app))
     ]
