@@ -50,8 +50,9 @@ data:
             regex: 'kubelet_volume_stats_.*'
             action: keep
 
-      # Scrape pods with prometheus.io/scrape annotation
-      # Pods need: prometheus.io/scrape: "true" and optionally prometheus.io/port: "8080"
+      # Scrape ZAD pods with the prometheus.io/scrape annotation
+      # Pods need: prometheus.io/scrape: "true", the namespace and label the keep rule below
+      # demands, and optionally prometheus.io/port: "8080"
       # Sends Authorization: Bearer <token> header so apps can validate scrape requests
       - job_name: 'kubernetes-pods'
         authorization:
@@ -60,6 +61,11 @@ data:
         kubernetes_sd_configs:
           - role: pod
         relabel_configs:
+          # Only pods ZAD deployed: the operations namespace, or a project namespace
+          # with component=application. Anything else does not get the scrape token.
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_component]
+            action: keep
+            regex: rig-system;.*|rig-.+;application
           # Only scrape pods with prometheus.io/scrape=true
           - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
             action: keep
@@ -95,8 +101,7 @@ data:
         kubernetes_sd_configs:
           - role: pod
             namespaces:
-              names:
-                - rig-system
+              own_namespace: true
         relabel_configs:
           # Only scrape CNPG pods by label
           - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
@@ -140,8 +145,7 @@ data:
         kubernetes_sd_configs:
           - role: pod
             namespaces:
-              names:
-                - rig-system
+              own_namespace: true
         relabel_configs:
           # Only scrape Keycloak pods by label
           - source_labels: [__meta_kubernetes_pod_label_app]

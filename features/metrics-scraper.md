@@ -62,6 +62,10 @@ These annotations tell Prometheus to:
 2. Scrape metrics on the specified port and path
 3. Use the pod's IP address as the scrape endpoint
 
+### Which pods Prometheus accepts
+
+The annotations alone are not enough. Since RC-663 the `kubernetes-pods` job keeps only pods in the operations namespace plus pods in a project namespace carrying the label `component: application`, which ZAD puts on every deployment it renders. Reason: that job sends the platform scrape token as `Authorization: Bearer`, and before the filter it sent it to every annotated pod on the cluster, including pods of other tenants. A pod you deploy into a project namespace yourself, outside ZAD, is therefore not scraped even with the annotations.
+
 ## Examples
 
 ### Simple Web Application
@@ -150,7 +154,7 @@ app.get('/metrics', (req, res) => {
    Should return metrics in Prometheus text format.
 
 3. **Check Prometheus configuration**:
-   - Verify Prometheus is configured to scrape pods with annotations
+   - Verify the pod carries the label `component: application`; without it the `kubernetes-pods` job drops the target (see "Which pods Prometheus accepts")
    - Check Prometheus targets page in the UI to see if your pod is discovered
 
 ### 404 Responses
