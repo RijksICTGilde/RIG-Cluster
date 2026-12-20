@@ -62,11 +62,6 @@
     <link rel="stylesheet" href="{{ static_url('css/base.css') }}">
     <script nonce="{{ csp_nonce }}" src="{{ static_url('js/json-enc.js') }}"></script>
     <script nonce="{{ csp_nonce }}" src="{{ static_url('js/edit_modal.js') }}"></script>
-    {# copyToClipboard(): de kopieerknoppen van de DIENSTBLOKKEN (keycloak, invite, de
-       OTP-code). Onder "Configuratie & Secrets" hangt hij niet meer: die waarden staan in
-       een <c-secret-field>, dat zijn eigen kopieerknop meebrengt. Stond inline op de
-       bestaande pagina; sinds deze omzetting in een eigen bestand. #}
-    <script nonce="{{ csp_nonce }}" src="{{ static_url('js/copy_to_clipboard.js') }}"></script>
     {# De uitklappende rijen in een componentkaart (services, aliassen).
        <nldd-list-item> tekent het uitklappen, dit zet alleen de stand om. #}
     <script nonce="{{ csp_nonce }}" src="{{ static_url('js/uitklap.js') }}"></script>
@@ -313,8 +308,7 @@
            Hier stond een losse knop met een inline copyToClipboard() erop, die vanaf de
            knop de dichtstbijzijnde .config-item zocht en daarbinnen de .config-code;
            daarom moesten die twee klassen letterlijk overgenomen worden. Dat is niet meer
-           nodig - de knop en de klassen zijn weg, het kopieren zit in het veld. De functie
-           zelf blijft bestaan voor de dienstblokken, in /static/js/copy_to_clipboard.js.
+           nodig - de knop en de klassen zijn weg, het kopieren zit in het veld.
 
            Alleen voor platformbeheerders, niet meer voor iedereen met project.edit: de
            sleutels hieronder zijn beheerinformatie, en de oude API key draagt de rollen van

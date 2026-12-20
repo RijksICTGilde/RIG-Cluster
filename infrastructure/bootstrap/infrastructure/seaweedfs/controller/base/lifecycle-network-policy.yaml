@@ -1,0 +1,39 @@
+# De pod van de lifecycle-CronJob. In de base naast zijn CronJob: de ronde praat alleen met
+# het eigen component, en dat is op elk cluster hetzelfde.
+# podSelector plus policyTypes is deny-by-default, en er komt niets binnen.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-seaweedfs-lifecycle-egress
+  namespace: rig-system
+spec:
+  podSelector:
+    matchLabels:
+      app: seaweedfs-lifecycle
+  policyTypes: [Ingress, Egress]
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Precies de drie poorten die allow-seaweedfs-access deze pod binnenlaat: de filer- en
+    # master-gRPC die `weed shell` nodig heeft, en het S3-adres uit de -s3-vlag. 8888 en
+    # 9333 staan er niet bij, want de ingress-kant laat ze niet toe en de ronde draait.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: seaweedfs
+      ports:
+        - protocol: TCP
+          port: 18333
+        - protocol: TCP
+          port: 18888
+        - protocol: TCP
+          port: 19333

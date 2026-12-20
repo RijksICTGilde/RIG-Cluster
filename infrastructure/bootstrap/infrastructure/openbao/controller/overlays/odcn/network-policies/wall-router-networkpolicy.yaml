@@ -1,0 +1,25 @@
+# De inkomende kant van de wall, los van zijn base-policy omdat de router per cluster een
+# andere selector heeft. Zelfde vorm als de routerregel in de Keycloak-policy hiernaast.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-wall-router
+  namespace: rig-prd-operations
+spec:
+  podSelector:
+    matchLabels:
+      app: openbao-wall
+  policyTypes: [Ingress]
+  ingress:
+    # De OpenShift-router, de enige weg naar binnen: de ingress van OpenBao wijst elk pad
+    # naar de wall. 4180 is de podpoort achter de Service op 80.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-ingress
+          podSelector:
+            matchLabels:
+              ingresscontroller.operator.openshift.io/deployment-ingresscontroller: rig
+      ports:
+        - protocol: TCP
+          port: 4180

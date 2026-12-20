@@ -4,6 +4,7 @@ namespace: rig-system
 resources:
   - ../../base
   - network-policies/openbao-networkpolicy.yaml
+  - network-policies/wall-router-networkpolicy.yaml
 
 patches:
   - target:

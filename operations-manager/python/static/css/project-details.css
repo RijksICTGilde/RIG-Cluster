@@ -35,9 +35,9 @@
      tekent geen grafieken.
    - De SKELETONS (.argocd-skeleton*). Een laadplaatshouder in de vorm van de kaart die
      komt; <c-activity-indicator> is een molentje en zegt niets over die vorm.
-   - .config-item, .config-code, .copy-btn, .deployment-actions, .component-item en
-     .is-hidden. Die ZIEN eruit als opmaak en zijn het niet: er hangt JavaScript aan (zie
-     de waarschuwing in de opdracht van RC-74; ze zijn in RC-70 al eens bijna gesneuveld).
+   - .deployment-actions, .component-item en .is-hidden. Die ZIEN eruit als opmaak en zijn
+     het niet: er hangt JavaScript aan (zie de waarschuwing in de opdracht van RC-74; ze
+     zijn in RC-70 al eens bijna gesneuveld).
    - .usage-bar__fill--cpu/--memory. Het thema heeft <c-progress-bar>, maar dat is EEN balk
      met EEN vordering; hier staan twee gekleurde balken naast elkaar waarvan het script de
      breedte zet.
@@ -325,19 +325,6 @@
     gap: var(--rvo-space-lg);
 }
 
-.config-item {
-    display: flex;
-    flex-direction: column;
-    gap: var(--rvo-space-sm);
-    padding: var(--rvo-space-md);
-    border: 1px solid var(--rvo-color-grijs-200);
-    border-radius: 4px;
-    /* Gedempt vlak uit het thema. Hier stond een vaste #F8FAFC omdat grijs-25 niet in
-       lotc-app.css staat; die volgde de licht/donker-stand niet, terwijl de tekst
-       erop dat wel doet (RC-134). */
-    background: var(--semantics-surfaces-tinted-background-color, #F8FAFC);
-}
-
 .config-label {
     display: flex;
     align-items: center;
@@ -350,33 +337,11 @@
     margin-left: var(--rvo-space-xl);
 }
 
-.config-code {
-    background: var(--rvo-color-grijs-100);
-    padding: var(--rvo-space-sm);
-    border-radius: 4px;
-    font-family: monospace;
-    font-size: 0.875rem;
-    word-break: break-all;
-}
-
 .config-value--inline {
     display: flex;
     align-items: center;
     gap: var(--rvo-space-md);
     flex-wrap: wrap;
-}
-
-.config-value--inline .config-code {
-    display: inline-block;
-}
-
-/* Copy button copied state */
-.copy-btn.is-copied {
-    color: var(--rvo-color-groen) !important;
-}
-
-.copy-btn.is-copied .rvo-icon {
-    color: var(--rvo-color-groen) !important;
 }
 
 /* Environment Variables Section */

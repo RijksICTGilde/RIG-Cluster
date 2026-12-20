@@ -6,4 +6,5 @@ resources:
   - service.yaml
   - pvc.yaml
   - network-policy.yaml
+  - lifecycle-network-policy.yaml
   - lifecycle-cronjob.yaml

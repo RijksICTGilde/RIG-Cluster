@@ -627,6 +627,10 @@ de overlay van zijn component:
 | Keycloak | `infrastructure/bootstrap/infrastructure/keycloak/controller/overlays/odcn/network-policies/` |
 | Prometheus, kube-state-metrics | `infrastructure/bootstrap/infrastructure/prometheus/controller/overlays/odcn/network-policies/` |
 | external-dns | `infrastructure/bootstrap/infrastructure/external-dns/controller/overlays/odcn/network-policies/` |
+| openbao-wall | `infrastructure/bootstrap/infrastructure/openbao/controller/base/wall-networkpolicy.yaml`, met de router per overlay in `network-policies/wall-router-networkpolicy.yaml` |
+| openbao-bootstrap | `infrastructure/bootstrap/infrastructure/openbao/controller/base/bootstrap-networkpolicy.yaml` |
+| seaweedfs-lifecycle | `infrastructure/bootstrap/infrastructure/seaweedfs/controller/base/lifecycle-network-policy.yaml` |
+| rig-db-platform-backup | `infrastructure/bootstrap/infrastructure/postgresql/database/overlays/odcn/network-policies/platform-backup-networkpolicy.yaml` |
 
 `emergency-restore-allow-all.yaml` selecteert niet langer elke pod, maar alleen de pods die
 nog niet zijn overgezet: een `matchExpressions`-regel met `NotIn` per labelsleutel. `NotIn`
@@ -644,9 +648,19 @@ uitgerold via ArgoCD, met daarna een dag waarnemen op de bestaande signalen:
 | e | ArgoCD | de sync- en health-status van elke Application |
 | f | OPI | de readiness van de pod, de portal zelf, en het waker-endpoint van sleep-mode |
 | g | rig-db | de readiness van het CNPG-cluster en de logs van OPI en Keycloak |
+| h | openbao-wall, openbao-bootstrap, seaweedfs-lifecycle, rig-db-platform-backup (policy gelegd, RC-661) | de vault-UI, de readiness van de bootstrap-pod, en of beide CronJobs 's nachts slagen |
 
-Na (g) selecteert de allow-all niets bekends meer en mag het bestand weg, in een eigen PR,
+Na (h) selecteert de allow-all niets bekends meer en mag het bestand weg, in een eigen PR,
 na een week zonder afwijking. Terugdraaien is de regel weer uit de uitsluitlijst halen.
+
+**Een pod zonder policy heeft op ODCN geen netwerk.** Gemeten op 17 december 2026, toen
+`emergency-restore-allow-all` van staging af ging (commit `93ff32189`): de vier workloads
+hierboven droegen nog geen eigen policy en verloren hun verkeer in beide richtingen. Dat
+wijkt af van de Kubernetes-semantiek, waar een pod die door geen enkele policy wordt
+geselecteerd juist open staat; de regel die dat doet is met onze rechten niet zichtbaar
+(geen AdminNetworkPolicy, BaselineAdminNetworkPolicy of Calico GlobalNetworkPolicy). Een
+allow-all terugzetten haalt bestaande pods niet terug: dat vraagt een policy die de pod
+selecteert plus een nieuwe pod.
 
 Twee dingen die bij deze volgorde horen:
 - De operations-namespace draagt opzettelijk niet het label `created-by: operations-manager`

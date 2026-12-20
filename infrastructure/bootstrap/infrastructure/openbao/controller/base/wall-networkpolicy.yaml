@@ -1,0 +1,49 @@
+# De Authorization Wall voor de UI. In de base en niet in een overlay: deze egress is op
+# elk cluster dezelfde. De inkomende router verschilt per cluster en staat in de overlay.
+# podSelector plus policyTypes is deny-by-default; alleen de regels hieronder laten iets toe.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-wall-access
+  namespace: rig-system
+spec:
+  podSelector:
+    matchLabels:
+      app: openbao-wall
+  policyTypes: [Ingress, Egress]
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # De inlogstap, de upstream achter /zad/vault en /ui/vault/auth. 8080 en niet 80: dat
+    # is de podpoort achter de Service, en een NetworkPolicy kijkt naar de poort van de pod.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao-login
+      ports:
+        - protocol: TCP
+          port: 8080
+    # OpenBao zelf, de upstream achter /.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200
+    # Keycloak op zijn publieke hostnaam, voor de OIDC-discovery en het inwisselen van de
+    # code (OIDC_ISSUER_URL in het Secret openbao-wall-oidc). Geen `to`: de router is geen
+    # pod, dus een namespaceSelector dekt hem niet, en `to: []` wordt weggelaten door de
+    # API-server. Zelfde vorm als de egress van OPI.
+    - ports:
+        - protocol: TCP
+          port: 443
