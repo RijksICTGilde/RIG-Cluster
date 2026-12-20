@@ -15,7 +15,7 @@ resources:
 # bouw-eerst en geen tag.
 images:
   - name: ghcr.io/rijksictgilde/zad/keycloak-zad
-    newTag: "2026.12.11.1413-cda6c464"
+    newTag: "2026.12.20.1945-8a77db06"
 
 patches:
   - target:
