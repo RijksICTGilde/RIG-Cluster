@@ -583,6 +583,10 @@ class Settings(BaseSettings):
     CAPACITY_WATCH_ENABLED: bool = False
     CAPACITY_WATCH_TENANT: str = ""  # Capsule tenant, e.g. rig-prd
 
+    # Watch on certificates that do not come round (opi/runtime/periodic/certificate_watcher.py);
+    # reports through the ntfy topic of the log_watcher.
+    CERTIFICATE_WATCH_ENABLED: bool = False
+
     # ZAD's own account on the relay. It is an ORDINARY account on the relay, made by the
     # same connector call a project account is made by; only the caller differs (the boot
     # instead of a project run). So there is no password setting here: the password does

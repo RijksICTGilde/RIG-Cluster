@@ -103,3 +103,11 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, list]
+  # Read only: the certificate watcher lists Certificates and Challenges across namespaces.
+  # On ODCN the admin role that Capsule binds per tenant namespace already grants this.
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list]
+  - apiGroups: [acme.cert-manager.io]
+    resources: [challenges]
+    verbs: [get, list]

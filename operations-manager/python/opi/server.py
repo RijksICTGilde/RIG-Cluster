@@ -321,6 +321,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
             logger.error("Failed to start capacity watcher: %s", e)
 
+    # Without an ntfy topic a stuck certificate has nowhere to be reported.
+    if settings.CERTIFICATE_WATCH_ENABLED and settings.LOGWATCHER_NTFY_TOPIC:
+        try:
+            from opi.runtime.periodic.certificate_watcher import CertificateWatcher
+
+            _certificate_watcher = CertificateWatcher()
+            await _certificate_watcher.start()
+            app.state.certificate_watcher = _certificate_watcher
+        except Exception as e:  # noqa: BLE001  # the app lifecycle must not stop on one component
+            logger.error("Failed to start certificate watcher: %s", e)
+
     # Start the cluster-wide OOM pod watch if this cluster runs it
     from opi.core.cluster_config import watches_pods_for_oom
 
@@ -465,6 +476,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     capacity_watcher = getattr(app.state, "capacity_watcher", None)
     if capacity_watcher is not None:
         await capacity_watcher.stop()
+
+    certificate_watcher = getattr(app.state, "certificate_watcher", None)
+    if certificate_watcher is not None:
+        await certificate_watcher.stop()
 
     # Stop the metrics connector: its recovery task and its HTTP client
     await close_metrics_connector()

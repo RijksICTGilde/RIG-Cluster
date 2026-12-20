@@ -307,6 +307,7 @@ Ontwerpen voor werk dat nog niet gebouwd is, staan niet hier: die horen een kaar
 
 - [Auto Resource Tuning](auto-resource-tuning.md)
 - [Capsule Proxy Prometheus Discovery](capsule-proxy-prometheus-discovery.md)
+- [Certificaten die blijven hangen: de certificate watch](certificate-watch.md)
 - [Een handmatig gezette resource-waarde wint van de auto-tuner](handmatig-gezette-resources.md)
 - [Log watcher](log-watcher.md)
 - [Metriekbackends: transport in de connector, queries in de domeinlaag](metriekbackends-en-queries.md)

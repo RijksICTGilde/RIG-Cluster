@@ -35,6 +35,9 @@ spec:
             - --log-format=text
             - --interval=1m
             - --policy=sync
+            # A cert-manager http01 solver ingress carries no external-dns target, so for a
+            # host that already has one external-dns cannot determine a value and drops the record.
+            - --label-filter=acme.cert-manager.io/http01-solver!=true
           env:
             - name: TRANSIP_ACCOUNT_NAME
               valueFrom:
