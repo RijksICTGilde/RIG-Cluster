@@ -39,6 +39,7 @@ from tests.e2e import test_sandbox_speelruimte as speelruimte
 from tests.e2e.conftest import _houd_sandboxmodules_bij_elkaar
 from tests.e2e.conftest import pytest_collection_modifyitems as ordeningshook
 from tests.e2e.helpers import cluster, forgejo, lifecycle, sandbox_api, seaweedfs, sweep, weesprojecten, wizard, zad_cli
+from tests.programma import echt_programma
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -2273,7 +2274,7 @@ class TestTheSweepTask:
     @classmethod
     def _commando(cls, *arguments: str) -> str:
         result = subprocess.run(
-            ["task", "--dry", "-v", cls.task_name, *arguments],
+            [echt_programma("task"), "--dry", "-v", cls.task_name, *arguments],
             cwd=_PYTHON_WORTEL.parents[1],
             capture_output=True,
             text=True,
