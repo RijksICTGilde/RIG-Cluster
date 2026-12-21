@@ -573,7 +573,14 @@ Het netwerkbeleid van de relay staat in de dev-overlays op precies deze sink dic
 
 Een applicatie die post aanbiedt krijgt `250 OK` van de relay en hoort daarna niets meer van
 wat de ontvangende mailserver met het bericht deed. ZAD zet daarom elke definitieve weigering
-bij de deployment.
+die onze relay zelf ziet bij de deployment.
+
+**Wat het nu wel en niet ziet.** Op ODCN levert onze relay alles af bij `rmrmail.rijksweb.nl`,
+en ziet hij alleen een weigering die `rmrmail` meteen geeft. Sinds 19 november 2026 neemt
+`rmrmail` alle post aan en bounct hij pas achteraf, naar het envelope-adres van de afzender
+(`noreply-rijksapp+<label>@rijksoverheid.nl`), en die bounces komen niet bij ons terug. Een adres
+of domein dat niet bestaat staat daarom op productie nu niet in het blok. Een eigen
+bounce-domein lost dat op; zie RijksICTGilde/RIG-Cluster#665.
 
 **Waar je het ziet.** Op de pagina van de deployment, in het blok *Geweigerde en
 niet-afgeleverde mail* bij de mailservice. Er staat hoeveel berichten in de afgelopen 30 dagen
