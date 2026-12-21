@@ -575,7 +575,7 @@ Een applicatie die post aanbiedt krijgt `250 OK` van de relay en hoort daarna ni
 wat de ontvangende mailserver met het bericht deed. ZAD zet daarom elke definitieve weigering
 die onze relay zelf ziet bij de deployment.
 
-**Wat het nu wel en niet ziet.** Op ODCN levert onze relay alles af bij `rmrmail.rijksweb.nl`,
+**Wat het nu wel en niet ziet.** Op ODCN levert onze relay alles af bij `rmrmail.rijksweb.nl` van SSC-ICT,
 en ziet hij alleen een weigering die `rmrmail` meteen geeft. Sinds 19 november 2026 neemt
 `rmrmail` alle post aan en bounct hij pas achteraf, naar het envelope-adres van de afzender
 (`noreply-rijksapp+<label>@rijksoverheid.nl`), en die bounces komen niet bij ons terug. Een adres
