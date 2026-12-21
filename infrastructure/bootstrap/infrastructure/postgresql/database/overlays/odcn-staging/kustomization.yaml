@@ -73,9 +73,11 @@ patches:
       - op: replace
         path: /spec/postgresql/parameters/max_connections
         value: "500"
+      # Staging is a small test environment: shared_buffers well below production,
+      # and CNPG requires the memory request to be at least this value.
       - op: add
         path: /spec/postgresql/parameters/shared_buffers
-        value: 1GB
+        value: 256MB
       # Zonder dit start de database niet meer zodra zijn pod opnieuw wordt
       # aangemaakt. ODCN herschrijft imageName bij admission van
       # ghcr.io/cloudnative-pg/postgresql:17.11 naar
