@@ -13,8 +13,7 @@ Het is een **bouwsel van de image-build** en staat niet in git. De bronnen (`inf
 - **Nooit committen.** Het pad staat in `.gitignore`, en een guard in `tests/test_image_layer_guard.py` controleert dat het buiten git blijft. Komt het in een merge terug als modify/delete-conflict, dan is de oplossing altijd: het bestand weg laten.
 - **Nooit met de hand bewerken.** Lokaal maken:
   ```bash
-  cd operations-manager/python
-  uv run python -m opi.tools.zad_map_platform    # of, vanaf de wortel: task zad-map
+  python3 scripts/zad_map_platform.py    # vanaf de root; of: task zad-map
   ```
 - **Vergeten faalt luid.** De Dockerfile controleert met `RUN test -s` dat het bestand er is, dus een bouwplek zonder de generatiestap breekt in plaats van een lege kaart te leveren. Welke bouwplekken dat zijn bewaakt `tests/test_image_layer_guard.py::TestPlatformMap`.
 - **`docker-compose.dev.yaml` heeft zelf geen generatiestap.** `task dev-full` roept hem wel aan; roep je compose rechtstreeks aan, maak het bestand dan eerst met het commando hierboven, anders breekt de build op de controle.
@@ -22,7 +21,7 @@ Het is een **bouwsel van de image-build** en staat niet in git. De bronnen (`inf
 
 ## Waar de inhoud vandaan komt
 
-De generator is `opi/tools/zad_map_platform.py`. Vier bronnen lezen het automatisch:
+De generator is `scripts/zad_map_platform.py` in de repo-root. Vier bronnen lezen het automatisch:
 
 | Bron | Wat eruit komt | Wat het bestand dus verandert |
 |---|---|---|

@@ -1,8 +1,8 @@
 """Generate the platform data for the map out of the repo.
 
-``opi/services/zad_map/platform.json`` describes per system what it is, which cluster it
-runs in, which OPI connector talks to it, which catalog services lean on it and where to
-read further. The file is NOT in the repo: every image build generates it from the commit
+``operations-manager/python/opi/services/zad_map/platform.json`` describes per system
+what it is, which cluster it runs in, which OPI connector talks to it, which catalog
+services lean on it and where to read further. The file is NOT in the repo: every image build generates it from the commit
 it builds, because the sources (``infrastructure/``, ``features/``) are not copied into the
 image (see the Dockerfile).
 
@@ -15,23 +15,24 @@ Sources:
 - ``opi/services/catalog/*/help.md``: the title of a catalog service;
 - ``features/*.md``: further reading per system, by filename prefix.
 
+Stdlib only: CI runs it with a bare ``python3`` before the image build.
+
 Usage::
 
-    uv run python -m opi.tools.zad_map_platform           # write platform.json
+    python3 scripts/zad_map_platform.py           # write platform.json
 """
 
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from opi.core.subprocess_env import child_env
+from secret_scan import tracked_files
 
-ROOT = Path(__file__).resolve().parents[4]
-OUTPUT = Path(__file__).resolve().parents[1] / "services" / "zad_map" / "platform.json"
+ROOT = Path(__file__).resolve().parents[1]
+OUTPUT = ROOT / "operations-manager" / "python" / "opi" / "services" / "zad_map" / "platform.json"
 
 #: The clusters a state is recorded for, keyed by their directory name in ``clusters/``.
 CLUSTERS = {
@@ -175,13 +176,9 @@ DOC_PREFIX = {
 _RESOURCE = re.compile(r"\s*(#)?\s*-\s*\.\./\.\./infrastructure/([a-z-]+)/")
 
 
-def tracked_files(root: Path) -> frozenset[str]:
+def tracked_paths(root: Path) -> frozenset[str]:
     """The repo-relative paths git tracks. A file git ignores is no source for the map."""
-    argv = ["git", "-C", str(root), "ls-files", "-z"]  # git comes from the PATH
-    listing = subprocess.run(  # noqa: S603  # no shell
-        argv, capture_output=True, text=True, check=True, env=child_env()
-    ).stdout
-    return frozenset(path for path in listing.split("\0") if path)
+    return frozenset(path.relative_to(root).as_posix() for path in tracked_files(root))
 
 
 def tracked_under(tracked: frozenset[str], prefix: str, suffix: str) -> list[str]:
@@ -248,7 +245,7 @@ def doc_title(path: Path) -> str:
 
 
 def build(root: Path) -> dict:
-    tracked = tracked_files(root)
+    tracked = tracked_paths(root)
     status = cluster_status(root, tracked)
     usage = connector_usage(root, tracked)
     catalog = "operations-manager/python/opi/services/catalog/"

@@ -8,8 +8,9 @@ graaftests draaien daarom op de uitvoer van de generator op deze repo, niet op e
 from __future__ import annotations
 
 import subprocess
+import sys
 from functools import cache
-from typing import TYPE_CHECKING
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -17,11 +18,13 @@ from opi.core.config import settings
 from opi.services.zad_map import platform as platform_module
 from opi.services.zad_map.contract import Graph
 from opi.services.zad_map.platform import current_cluster_folder, platform_graph
-from opi.tools import zad_map_platform
-from opi.tools.zad_map_platform import ROOT, build, main
 
-if TYPE_CHECKING:
-    from pathlib import Path
+_SCRIPTS_DIR = Path(__file__).resolve().parents[3] / "scripts"
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+import zad_map_platform  # noqa: E402
+from zad_map_platform import ROOT, build, main  # noqa: E402
 
 
 @cache

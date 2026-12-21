@@ -1,8 +1,8 @@
 """The platform map: the Operations Manager and the systems around it, for THIS cluster.
 
 The data comes from ``platform.json``, which every image build generates
-(:mod:`opi.tools.zad_map_platform`). ``infrastructure/`` and ``features/`` are not in the
-image, so at run time there is nothing else to read. The file is not in the repo, so a
+(``scripts/zad_map_platform.py`` in the repo root). ``infrastructure/`` and ``features/``
+are not in the image, so at run time there is nothing else to read. The file is not in the repo, so a
 checkout without that step (``docker-compose.dev.yaml`` mounts ``opi`` over the image) has
 an empty map until you generate it.
 
@@ -59,7 +59,7 @@ def _platform_data() -> dict[str, Any]:
     if not PLATFORM_JSON.exists():
         logger.warning(
             "platform.json is missing, the platform map stays empty."
-            " Generate it with: uv run python -m opi.tools.zad_map_platform"
+            " Generate it from the repo root with: python3 scripts/zad_map_platform.py"
         )
         return EMPTY_PLATFORM
     return json.loads(PLATFORM_JSON.read_text(encoding="utf-8"))

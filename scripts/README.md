@@ -283,6 +283,7 @@ samen: twee modules kunnen dezelfde oude naam naar een andere nieuwe hebben geze
 | `project_decrypt.py` | schrijft een projectbestand uit met alles ontsleuteld, om te kunnen nagaan hoe een project is ingericht |
 | `generate_probe_spec.py` | genereert de probe-spec die `test_probe_spec_drift.py` vastpint |
 | `orphan_deployments.py` | vindt deployments zonder project |
+| `zad_map_platform.py` | schrijft `platform.json` voor de platformkaart uit de bestanden die git volgt, vóór elke image-build (`task zad-map`). Alleen de standaardbibliotheek, want CI draait hem als `python3`. Zie `docs/instructions/platform-json.md` |
 | `build-preflight.sh` | weigert een bouw te starten met te weinig vrij geheugen |
 | `bron-tag.sh` | de image-tag voor gegeven paden: de korte commit, met `-dirty-<hash>` bij ongecommit werk. Vult `SANDBOX_OM_TAG` in `Taskfile.yaml` |
 | `calver-tag.sh` | de CalVer-tag voor gegeven paden: `{YYYY}.{MM}.{DD}.{HHMM}-{commit}` met `-dirty` bij ongecommit werk in die paden. Vult `IMAGE_VERSION` van `image-version`, `publish-operations-manager` en `publish-keycloak-image` |

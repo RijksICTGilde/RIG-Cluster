@@ -22,8 +22,8 @@ build:
     # zonder deze stap weigert de Dockerfile te bouwen.
     hooks:
       before:
-      - command: ["uv", "run", "python", "-m", "opi.tools.zad_map_platform"]
-        dir: operations-manager/python
+      - command: ["python3", "scripts/zad_map_platform.py"]
+        dir: .
     sync:
       manual:
       - src: 'operations-manager/python/opi/**/*.py'

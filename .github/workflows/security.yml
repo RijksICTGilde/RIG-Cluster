@@ -244,8 +244,7 @@ jobs:
       # Zie de stap met dezelfde naam in docker.yml. Alleen deze image heeft hem nodig.
       - name: Genereer platform.json
         if: ${{ matrix.image.name == 'operations-manager' }}
-        working-directory: operations-manager/python
-        run: python3 -m opi.tools.zad_map_platform
+        run: python3 scripts/zad_map_platform.py
 
       - name: Build image for scanning
         if: ${{ !matrix.image.pin }}
@@ -645,8 +644,7 @@ jobs:
 
       # Zie de stap met dezelfde naam in docker.yml.
       - name: Genereer platform.json
-        working-directory: operations-manager/python
-        run: python3 -m opi.tools.zad_map_platform
+        run: python3 scripts/zad_map_platform.py
 
       - name: Build image for SBOM
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

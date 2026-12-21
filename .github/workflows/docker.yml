@@ -109,8 +109,7 @@ jobs:
       # platform.json staat niet in git: de build maakt hem uit deze commit, en de
       # Dockerfile weigert zonder. CI heeft geen go-task, de generator is stdlib.
       - name: Genereer platform.json
-        working-directory: operations-manager/python
-        run: python3 -m opi.tools.zad_map_platform
+        run: python3 scripts/zad_map_platform.py
 
       - name: Log in to GitHub Container Registry
         if: github.ref == 'refs/heads/main'

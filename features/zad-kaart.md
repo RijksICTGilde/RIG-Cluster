@@ -146,8 +146,7 @@ elke image-build maakt hem uit de commit die gebouwd wordt, omdat de bronnen
 lokaal maakt:
 
 ```bash
-cd operations-manager/python
-uv run python -m opi.tools.zad_map_platform    # of, vanaf de wortel: task zad-map
+python3 scripts/zad_map_platform.py    # vanaf de root; of: task zad-map
 ```
 
 Drie tabellen in de generator zijn met de hand ingevuld (connector naar systeem,
@@ -172,5 +171,5 @@ Vier dingen, en niets anders in OPI hangt ervan af:
    `"Platform"` in `opi/http/render/menu.py` plus `opi/http/render/navigation_lotc.py`;
 2. de routes `/projects/{p}/kaart(.json)` en `/platform(.json)` in `opi/web/router.py`,
    de tak in `bg/project-tabs.html.j2` en `bg/platform.html.j2`;
-3. het pakket `opi/services/zad_map/` en `opi/tools/zad_map_platform.py`;
+3. het pakket `opi/services/zad_map/` en `scripts/zad_map_platform.py` in de repo-root;
 4. `static/js/zad-map.js`, `static/css/zad-map.css` en `operations-manager/zad-map/`.

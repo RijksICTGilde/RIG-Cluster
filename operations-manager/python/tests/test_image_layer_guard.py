@@ -1102,7 +1102,7 @@ class TestPlatformImages:
 
 #: What every build spot has to call first; the Taskfile task is named after it.
 PLATFORM_MAP_JSON = "opi/services/zad_map/platform.json"
-PLATFORM_MAP_MODULE = "opi.tools.zad_map_platform"
+PLATFORM_MAP_SCRIPT = "scripts/zad_map_platform.py"
 SKAFFOLD_CONFIGS = sorted((REPO_ROOT / "operations-manager").glob("skaffold-*.yaml"))
 
 
@@ -1153,12 +1153,12 @@ class TestPlatformMap:
                 continue
             hooks = yaml.safe_dump(artifact.get("hooks", {}))
 
-            assert PLATFORM_MAP_MODULE in hooks, config.name
+            assert PLATFORM_MAP_SCRIPT in hooks, config.name
 
     def test_every_workflow_that_builds_the_image_generates_the_map(self) -> None:
         workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
         building = [path for path in workflows if "operations-manager/Dockerfile" in path.read_text()]
         assert building
 
-        missing = [path.name for path in building if PLATFORM_MAP_MODULE not in path.read_text()]
+        missing = [path.name for path in building if PLATFORM_MAP_SCRIPT not in path.read_text()]
         assert missing == []

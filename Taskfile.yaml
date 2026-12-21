@@ -6369,9 +6369,8 @@ tasks:
 
   zad-map:
     desc: "Write opi/services/zad_map/platform.json from this commit (feeds the platform map)"
-    dir: operations-manager/python
     cmds:
-      - uv run python -m opi.tools.zad_map_platform
+      - python3 scripts/zad_map_platform.py
 
   version:generate:
     desc: "Write opi/version.json from git (feeds the /version endpoint and footer)"
