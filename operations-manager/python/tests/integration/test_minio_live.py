@@ -216,6 +216,22 @@ async def test_mirror_bucket_cross_alias_copies_every_object(connector: MinioCon
     assert readback.read(OTHER_BUCKET, "een.txt") == "een"
 
 
+async def test_remove_prefix_removes_only_that_prefix(connector: MinioConnector, alias: str) -> None:
+    """The offsite bucket holds every project's prefix; a neighbour that shares the name stays."""
+    await connector.create_bucket(alias, BUCKET)
+    readback = admin_mc()
+    for name in ("project/een.txt", "project/map/twee.txt", "project-other/drie.txt", "los.txt"):
+        readback.ok("pipe", f"{readback.alias}/{BUCKET}/{name}", stdin=name)
+
+    assert (await connector.remove_prefix(alias, BUCKET, "project"))["status"] == "removed"
+
+    remaining = {
+        entry["key"] for entry in readback.json_lines("ls", "--recursive", "--json", f"{readback.alias}/{BUCKET}")
+    }
+    assert remaining == {"project-other/drie.txt", "los.txt"}
+    assert (await connector.remove_prefix(alias, BUCKET, "project"))["status"] in ("removed", "not_found")
+
+
 async def test_deleting_the_bucket_and_the_user_leaves_nothing_behind(connector: MinioConnector, alias: str) -> None:
     await connector.create_user(alias, USER, USER_SECRET)
     await connector.create_bucket(alias, BUCKET)

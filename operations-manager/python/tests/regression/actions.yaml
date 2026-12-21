@@ -163,6 +163,10 @@ startup:
     where: lifespan
     dependencies:
       metrics: {status: planned, phase: later}
+  - step: CertificateWatcher
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
   - step: DbConsoleReaper
     where: lifespan
     dependencies:
