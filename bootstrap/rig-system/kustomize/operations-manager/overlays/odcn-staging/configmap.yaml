@@ -91,6 +91,8 @@ data:
     CAPACITY_WATCH_ENABLED=true
     CAPACITY_WATCH_TENANT=rig-staging
     CERTIFICATE_WATCH_ENABLED=true
+    # The log watcher scans this namespace in Loki; the default is the production one.
+    LOGWATCHER_NAMESPACE=rig-staging-operations
 
     # Geen REGISTRY_*: de registry-organisatie rig/zad is die van productie. Zonder
     # REGISTRY_URL staat de image-upload uit.
