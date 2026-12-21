@@ -1,4 +1,4 @@
-From e14c081b44c9347774aa636c456cf711918a5875 Mon Sep 17 00:00:00 2001
+From 2d23d1860aea9d42da92266c867f438a1744292c Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Tue, 17 Nov 2026 10:29:43 +0100
 Subject: [PATCH 9/9] fix: stop the watches of a removed namespace after a full
