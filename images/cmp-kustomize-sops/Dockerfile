@@ -170,7 +170,7 @@ RUN echo "=== Downloaded tools verification ===" && \
     echo "=== Downloader verification complete ==="
 
 # Final image based on ArgoCD
-FROM quay.io/argoproj/argocd:v3.5.13
+FROM ghcr.io/minbzk/base-images/argocd-rig:v3.5.13-rig2
 
 # Switch to root to install packages and setup tools
 USER root
