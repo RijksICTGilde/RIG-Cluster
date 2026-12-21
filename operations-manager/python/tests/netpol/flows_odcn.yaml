@@ -81,6 +81,11 @@ endpoints:
     namespace: quattro-cloudnative-db-operator
     labels: {app.kubernetes.io/name: cloudnative-pg}
 
+  # Grafana of ODCN, in the namespace rig-system that ODCN manages for us.
+  grafana:
+    namespace: rig-system
+    labels: {app: grafana}
+
   rig-db:
     namespace: rig-prd-operations
     labels: {cnpg.io/cluster: rig-db}
@@ -1006,6 +1011,12 @@ flows:
     poort: 8000
     verwacht: open
     waarom: zonder de operator erbij komt het cluster nooit Ready
+
+  - van: opi
+    naar: grafana
+    poort: 3000
+    verwacht: open
+    waarom: METRICS_BACKEND=grafana en de log watcher lezen Mimir en Loki via Grafana; zonder deze stroom toonde staging "Resourcegebruik niet beschikbaar"
 
   - van: cnpg-operator
     naar: rig-db
