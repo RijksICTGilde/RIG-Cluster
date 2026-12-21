@@ -1,7 +1,7 @@
-From 9d2c28f8773f47433d97978eece1614afe0d1879 Mon Sep 17 00:00:00 2001
+From 481b47d9c2ab7cec74c379782e10b8076e6f212d Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Thu, 13 Aug 2026 23:27:10 +0200
-Subject: [PATCH 3/7] fix: refresh app health from cluster cache on tree-only
+Subject: [PATCH 3/9] fix: refresh app health from cluster cache on tree-only
  refresh
 
 The ComparisonWithNothing refresh path, taken for cluster events on child
@@ -23,7 +23,7 @@ ignore annotations, Lua overrides, self-referencing apps).
  3 files changed, 154 insertions(+)
 
 diff --git a/controller/appcontroller.go b/controller/appcontroller.go
-index bd4657b4f..4b1700678 100644
+index e6198f8c6..1f055bcf3 100644
 --- a/controller/appcontroller.go
 +++ b/controller/appcontroller.go
 @@ -144,6 +144,7 @@ type ApplicationController struct {
@@ -42,7 +42,7 @@ index bd4657b4f..4b1700678 100644
  		metricsClusterLabels:              metricsClusterLabels,
  	}
  	if hydratorEnabled {
-@@ -1948,6 +1950,12 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
+@@ -1980,6 +1982,12 @@ func (ctrl *ApplicationController) processAppRefreshQueueItem() (processNext boo
  						logCtx.WithError(err).Error("Failed to cache resources tree")
  						return processNext
  					}
@@ -56,10 +56,10 @@ index bd4657b4f..4b1700678 100644
  
  				patchDuration = ctrl.persistReconciliationStatus(origApp, &app.Status)
 diff --git a/controller/appcontroller_test.go b/controller/appcontroller_test.go
-index 49b96eb24..2a993c7b9 100644
+index 00739a5ee..aef5f1aea 100644
 --- a/controller/appcontroller_test.go
 +++ b/controller/appcontroller_test.go
-@@ -1964,6 +1964,90 @@ func TestNormalizeApplication(t *testing.T) {
+@@ -2225,6 +2225,90 @@ func TestNormalizeApplication(t *testing.T) {
  	}
  }
  

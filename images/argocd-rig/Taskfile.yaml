@@ -1,6 +1,6 @@
 version: '3'
 
-# Eigen Argo CD image voor RIG: upstream v3.5.6 + namespace-sync fixes + snellere
+# Eigen Argo CD image voor RIG: upstream v3.5.13 + namespace-sync fixes + snellere
 # health-updates in de Application CR. Zie README.md voor de inhoud van de patches.
 #
 # Standaard flow (lokaal testen):
@@ -20,15 +20,15 @@ vars:
   # Waar de argo-cd sources staan. ARGOCD_SRC is de build-worktree (branch met de
   # patches), ARGOCD_REPO is de gewone argo-cd checkout waar die worktree uit komt.
   ARGOCD_REPO: '{{default (printf "%s/../../../argo-cd" .ROOT_DIR) .ARGOCD_REPO}}'
-  ARGOCD_SRC: '{{default (printf "%s/../../../argo-cd-rig-3.5.6" .ROOT_DIR) .ARGOCD_SRC}}'
-  BRANCH: '{{default "rig/ns-sync-3.5.6" .BRANCH}}'
+  ARGOCD_SRC: '{{default (printf "%s/../../../argo-cd-rig-3.5.13" .ROOT_DIR) .ARGOCD_SRC}}'
+  BRANCH: '{{default "rig/ns-sync-3.5.13" .BRANCH}}'
   # De upstream-tag waarop de patchtak staat. Een nieuwe upstream vraagt een nieuwe tak,
   # dus deze komt alleen op het dashboard (dependencyDashboardApproval in renovate.json).
   # renovate: datasource=github-tags depName=argoproj/argo-cd
-  BASE_TAG: '{{default "v3.5.6" .BASE_TAG}}'
+  BASE_TAG: '{{default "v3.5.13" .BASE_TAG}}'
 
   IMAGE_NAME: '{{default "argocd-rig" .IMAGE_NAME}}'
-  IMAGE_TAG: '{{default "v3.5.6-rig3" .IMAGE_TAG}}'
+  IMAGE_TAG: '{{default "v3.5.13-rig1" .IMAGE_TAG}}'
   REGISTRY_IMAGE: '{{default "ghcr.io/minbzk/base-images/argocd-rig" .REGISTRY_IMAGE}}'
 
   # Lokaal bouwen we voor de host-arch (kind draait op dezelfde arch als de Mac),

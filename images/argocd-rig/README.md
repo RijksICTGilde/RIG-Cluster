@@ -1,6 +1,6 @@
 # argocd-rig — eigen Argo CD image met namespace-sync en health-fixes
 
-Upstream Argo CD **v3.5.6** (sinds `v3.5.6-rig1`; daarvoor v3.5.1) plus patches, in vier groepen:
+Upstream Argo CD **v3.5.13** (sinds `v3.5.13-rig1`; daarvoor v3.5.6 en v3.5.1) plus patches, in vier groepen:
 - **correctheid**: de cluster-cache loopt niet stuk (en verliest geen namespaces) als één
   namespace weggaat of RBAC-restricted is (0001/0002);
 - **verse status**: `status.health` in de Application CR wordt direct bijgewerkt bij
@@ -25,24 +25,24 @@ we draaien in **namespace-mode**, precies het pad dat de cache-bug raakt.
 
 | Patch | Herkomst |
 |---|---|
-| `0001-cherry-pick-PR-27528.patch` | Upstream PR [argoproj/argo-cd#27528](https://github.com/argoproj/argo-cd/pull/27528) — cluster sync blijft leven als een namespace verdwijnt of RBAC-restricted is. Nog steeds niet gemerged upstream (ook niet in release-3.5); paste schoon toe op v3.5.6. |
+| `0001-cherry-pick-PR-27528.patch` | Upstream PR [argoproj/argo-cd#27528](https://github.com/argoproj/argo-cd/pull/27528) — cluster sync blijft leven als een namespace verdwijnt of RBAC-restricted is. Nog steeds niet gemerged upstream (ook niet in release-3.5); paste schoon toe op v3.5.13. |
 | `0002-fix-drop-stranded-GVK-on-error-and-cap-sync-warnings.patch` | Twee fixes uit onze review op die PR, met regressietests (groen onder `-race`): (1) GVK wordt uit `apisMeta` verwijderd bij een error in `startMissingWatches`, anders blijft die tot de volgende full resync ongewatcht; (2) cap op sync-warnings (max 50 + "... and N more"), anders groeit `ConnectionState.Message` bij 47 namespaces naar honderden KB's. |
 | `0003-fix-refresh-app-health-from-cluster-cache-on-tree-on.patch` | Eigen fix: het tree-only refreshpad van de application-controller (cluster-events op child-resources, zoals pods die Ready worden) herberekent nu ook `status.health`, via dezelfde `setApplicationHealth` als het volledige vergelijkingspad. Daarvoor bleef de health in de CR — wat de API serveert — achterlopen op de resource tree die de UI toont, tot de volgende volledige comparison. Met regressietest (`TestTreeOnlyRefreshUpdatesHealth`). Kandidaat om te upstreamen (issue nodig). |
 | `0004-test-adapt-carried-cache-tests-to-release-3.5-base.patch` | Aanpassing van de meegenomen tests aan de v3.5-basis (kubetest-importpad, `strings`-import in `cluster_test.go`). |
 | `0005-cherry-pick-PR-25229-incremental-namespace-sync.patch` | Upstream PR [argoproj/argo-cd#25229](https://github.com/argoproj/argo-cd/pull/25229) (incremental namespace sync; nog open en upstream conflicterend), gesquasht en zelf verzoend met onze 27528-carry — het wachten op de auteur ("rebaset op 27528") duurde sinds juli en de minutenhang bij elke projectaanmaak was het bestaansrecht van deze image. Verzoening: één per-namespace-SSAR-helper (`checkNamespacePermission`, mét API-group) en het incrementele pad volgt exact dezelfde skip/warn-semantiek als de volledige sync (`handleNamespacedListError`). Bevat ook twee eigen fixes: een lock op de `namespaceCancels`-write en initialisatie van `watchCtx`/`namespaceCancels` in `startMissingWatches` (upstream zou panieken bij een incrementele add voor een ná de full sync verschenen CRD). |
 | `0006-chore-enable-incremental-namespace-sync-by-default.patch` | Zet de feature default aan; `ARGOCD_ENABLE_INCREMENTAL_NAMESPACE_SYNC=false` blijft werken als nooduitknop. |
 | `0007-test-pass-incremental-namespace-sync-flag-at-release.patch` | Vijf `NewApplicationController`-callsites die alleen op release-3.5 bestaan krijgen het nieuwe ctor-argument. |
-| `0008-chore-bump-golang.org-x-net-to-v0.62.0-and-drop-pebb.patch` | `golang.org/x/net` van v0.59.0 naar v0.62.0 voor de CVE's die Trivy meldt; `go mod tidy` schuift de rest van de `x/`-familie mee. Daarnaast weg: `/usr/bin/pebble`, dat buiten dpkg om in de Ubuntu-basis staat, door niets wordt gebruikt en eigen Go-CVE's heeft. Vervalt zodra upstream een release met x/net v0.62.0 heeft. |
+| `0008-chore-bump-golang.org-x-net-to-v0.62.0-and-drop-pebb.patch` | `golang.org/x/net` van v0.59.0 naar v0.62.0 voor de CVE's die Trivy meldt; `go mod tidy` schuift de rest van de `x/`-familie mee. Daarnaast weg: `/usr/bin/pebble`, dat buiten dpkg om in de Ubuntu-basis staat, door niets wordt gebruikt en eigen Go-CVE's heeft. Vervalt zodra upstream een release met x/net v0.62.0 heeft (v3.5.13 zit nog op v0.59.0; bij de rebase op v3.5.13 conflicteerde alleen `go.mod`, omdat upstream zelf otel en `x/crypto` had opgehoogd). |
 | `0009-fix-stop-the-watches-of-a-removed-namespace-after-a-.patch` | Eigen fix op de 25229-carry, gemeten in productie op 17 november 2026: `RemoveNamespace` stopte alleen watches die via de incrementele add waren gestart, want alleen dat pad registreerde een per-namespace cancel. Na een volledige sync (dus na elke resync) bleven de watches van een verwijderd project draaien, kregen 403 zodra de namespace weg was, en probeerden dat elke seconde opnieuw per API-type. Dat verzadigde de client-side limiter (QPS 50), waardoor de incrementele add van een nieuw project meer dan 19 minuten duurde en OPI opgaf. Nu registreren `sync()` en `startMissingWatches` ook een cancel per namespace, stopt een watch zelf als zijn namespace niet meer beheerd wordt, en logt `RemoveNamespace` "Stop syncing namespace". Het gat zit ook in upstream PR 25229. |
 
 De patches zijn de bron van waarheid: `task src:verify` bewijst dat de build-worktree exact
-`v3.5.6` + deze patches is.
+`v3.5.13` + deze patches is.
 
 ## Gebruik
 
 De image wordt gebouwd uit een **git worktree** van de argo-cd checkout, standaard
-`../../../argo-cd-rig-3.5.6` naast deze repo, op branch `rig/ns-sync-3.5.6`. Bestaat die branch niet
-(bijv. op een andere machine), dan bouwt `task src:prepare` hem op uit tag `v3.5.6` + `patches/`.
+`../../../argo-cd-rig-3.5.13` naast deze repo, op branch `rig/ns-sync-3.5.13`. Bestaat die branch niet
+(bijv. op een andere machine), dan bouwt `task src:prepare` hem op uit tag `v3.5.13` + `patches/`.
 
 ```bash
 cd images/argocd-rig
