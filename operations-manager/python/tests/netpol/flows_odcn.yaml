@@ -1006,3 +1006,9 @@ flows:
     poort: 8000
     verwacht: open
     waarom: zonder de operator erbij komt het cluster nooit Ready
+
+  - van: cnpg-operator
+    naar: rig-db
+    poort: 8000
+    verwacht: open
+    waarom: de platformdatabase ook; zonder deze stroom meldde rig-db op staging "Instance Status Extraction Error" en rolde CNPG geen wijziging uit

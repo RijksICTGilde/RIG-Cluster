@@ -38,6 +38,13 @@ spec:
       ports:
         - protocol: TCP
           port: 5432
+    # The CloudNativePG operator reads the instance status from the pods. Without this
+    # the cluster reports "Instance Status Extraction Error" and rolls out no changes.
+    # No port, like the generated database policy (dedicated-database-network-policy).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: quattro-cloudnative-db-operator
   egress:
     # DNS.
     - to:
