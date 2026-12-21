@@ -31,6 +31,17 @@ patches:
         path: /spec/template/spec/containers/0/securityContext/runAsUser
       - op: remove
         path: /spec/template/spec/containers/0/securityContext/runAsGroup
+  # Requests follow measured staging usage.
+  - target:
+      kind: Deployment
+      name: seaweedfs
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: seaweedfs
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 320Mi
   # Dezelfde reden voor de pod van de lifecycle-ronde.
   - target:
       kind: CronJob

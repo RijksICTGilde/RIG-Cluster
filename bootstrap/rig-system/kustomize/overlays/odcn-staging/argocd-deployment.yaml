@@ -45,14 +45,12 @@ spec:
     resources:
       limits:
         cpu: "1"
-        # Was 512Mi met een request van 128Mi, en daarop is de server vier keer OOMKilled
-        # (exit 137). Steady state is ~375Mi, dus de request lag een factor 3 te laag en de
-        # limit liet geen ruimte voor een piek. De request dekt nu het gemeten gebruik, de
-        # limit geeft daarboven dezelfde marge nog een keer.
+        # Was 512Mi with a 128Mi request, and the server was OOMKilled four times at that
+        # limit (exit 137). The limit keeps room for a peak above the request.
         memory: 1Gi
       requests:
-        cpu: 250m
-        memory: 384Mi
+        cpu: 20m
+        memory: 256Mi
     # TLS met certificaat uit het secret argocd-server-tls (gevuld door OpenShift service-CA).
     insecure: false
     route:
@@ -203,8 +201,8 @@ spec:
         cpu: 100m
         memory: 512Mi
       requests:
-        cpu: 50m
-        memory: 256Mi
+        cpu: 10m
+        memory: 64Mi
   # Least privilege per rol (RC-345). Welke RBAC-actie elke aanroep van OPI vraagt:
   #
   #   GET  /api/v1/applications                         applications, get
@@ -253,8 +251,8 @@ spec:
           cpu: 100m
           memory: 256Mi
         requests:
-          cpu: 50m
-          memory: 64Mi
+          cpu: 10m
+          memory: 192Mi
     provider: dex
   repo:
     env:
@@ -343,7 +341,7 @@ spec:
         cpu: "500m"
         memory: 256Mi
       requests:
-        cpu: "250m"
+        cpu: 20m
         memory: 64Mi
   controller:
     extraCommandArgs:
@@ -365,8 +363,8 @@ spec:
         cpu: "4"
         memory: 8Gi
       requests:
-        cpu: "1"
-        memory: 4Gi
+        cpu: 100m
+        memory: 2Gi
     # Sharding disabled - not needed for current cluster size.
     # Enable when managing 100+ applications for better performance.
     # sharding:

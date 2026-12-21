@@ -32,12 +32,13 @@ patches:
       - op: replace
         path: /spec/resources/limits/cpu
         value: "1"
+      # Requests follow measured staging usage.
       - op: replace
         path: /spec/resources/requests/memory
-        value: 512Mi
+        value: 192Mi
       - op: replace
         path: /spec/resources/requests/cpu
-        value: 250m
+        value: 50m
       # Zonder dit start de database niet meer zodra haar pod opnieuw wordt aangemaakt:
       # ODCN herschrijft imageName bij admission naar het rcr-pad, en die proxy vraagt
       # authenticatie. Dezelfde twee secrets die de operations-manager gebruikt. De les

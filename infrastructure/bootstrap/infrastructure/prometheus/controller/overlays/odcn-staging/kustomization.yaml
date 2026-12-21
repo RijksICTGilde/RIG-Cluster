@@ -62,6 +62,17 @@ patches:
         path: /spec/template/spec/imagePullSecrets
         value:
           - name: dockerhub-rig-robot-pull-secret
+  # Requests follow measured staging usage.
+  - target:
+      kind: Deployment
+      name: prometheus
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: prometheus
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 384Mi
 
 # ODCN kan de upstream-registries niet bereiken en haalt alles via de rcr-proxy. Staat dat
 # pad hier niet in git, dan herschrijft admission het image wel, maar wijkt wat er draait af

@@ -21,15 +21,14 @@ spec:
         # grafieken blijft het een vlakke lijn van ongeveer 300Mi terwijl de zelfgemeten
         # hoogwaterlijn opi_peak_memory_bytes op 990Mi stond, 97% van de oude limiet.
         #
-        # Requests op 512Mi: dat is wat hij werkelijk continu gebruikt, en daarmee
-        # reserveert de scheduler niet een halve gigabyte die stil blijft liggen.
+        # Requests follow measured staging usage.
         resources:
           limits:
             cpu: "3"
             memory: 2Gi
           requests:
-            cpu: "500m"
-            memory: 512Mi
+            cpu: 100m
+            memory: 768Mi
         env:
         # OPI's eigen confidential master-client (client-credentials), zodat het
         # gedeelde admin-wachtwoord geen dagelijkse sleutel meer is en het menselijke
