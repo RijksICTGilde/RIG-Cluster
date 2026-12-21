@@ -1,7 +1,7 @@
-From 042e4546c749bdc168d2c51031ae13f2943c1a4e Mon Sep 17 00:00:00 2001
+From b995970737cbeb148db8768e6feee9dc674c61c9 Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Tue, 18 Aug 2026 00:06:06 +0200
-Subject: [PATCH 6/7] chore: enable incremental namespace sync by default
+Subject: [PATCH 6/9] chore: enable incremental namespace sync by default
 
 The whole point of this image on a namespace-mode cluster with ~47
 namespaces; the env var stays available as an emergency off switch.

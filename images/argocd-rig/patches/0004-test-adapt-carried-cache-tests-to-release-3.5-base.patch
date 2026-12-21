@@ -1,7 +1,7 @@
-From f9a7cd0ebca84d41eca5c964250aa77e5802c783 Mon Sep 17 00:00:00 2001
+From 770b53c6fd50122840985a414612c7d778fa4ba8 Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Thu, 13 Aug 2026 23:39:32 +0200
-Subject: [PATCH 4/7] test: adapt carried cache tests to release-3.5 base
+Subject: [PATCH 4/9] test: adapt carried cache tests to release-3.5 base
 
 The kubetest helper moved under the vendored gitops-engine module path,
 and the carried cluster tests use strings.Join while the release-3.5
@@ -12,7 +12,7 @@ version of cluster_test.go no longer imports strings.
  2 files changed, 2 insertions(+), 1 deletion(-)
 
 diff --git a/gitops-engine/pkg/cache/cluster_test.go b/gitops-engine/pkg/cache/cluster_test.go
-index f7a995a77..793d862fd 100644
+index 8ec2d2c64..277c2dc25 100644
 --- a/gitops-engine/pkg/cache/cluster_test.go
 +++ b/gitops-engine/pkg/cache/cluster_test.go
 @@ -5,6 +5,7 @@ import (

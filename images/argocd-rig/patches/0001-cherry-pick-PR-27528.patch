@@ -1,7 +1,7 @@
-From b7b7b77d2d244af062121d180ed99debdbf02850 Mon Sep 17 00:00:00 2001
+From 8daa21221fcdd923d6d286e848bb8c235d7c19bd Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Thu, 23 Jul 2026 18:09:17 +0200
-Subject: [PATCH 1/7] cherry-pick PR 27528
+Subject: [PATCH 1/9] cherry-pick PR 27528
 
 ---
  controller/clusterinfoupdater.go          |   4 +
@@ -82,10 +82,10 @@ index 56e91dee8..9e0e280a5 100644
  	shouldNotBeInvoked := func(_ context.Context, _ *v1alpha1.Cluster) (*v1alpha1.Cluster, error) {
  		shouldNotHappen := errors.New("if an error happens here, something's wrong")
 diff --git a/docs/operator-manual/declarative-setup.md b/docs/operator-manual/declarative-setup.md
-index d3247bd87..df985c046 100644
+index fc8b3f3c1..ec5bf6758 100644
 --- a/docs/operator-manual/declarative-setup.md
 +++ b/docs/operator-manual/declarative-setup.md
-@@ -602,6 +602,13 @@ disableCompression: boolean
+@@ -631,6 +631,13 @@ disableCompression: boolean
  > To resolve this issue, you can increase the `ARGOCD_K8S_CLIENT_MAX_IDLE_CONNECTIONS` environment variable in the
  > Application controller.
  
@@ -100,7 +100,7 @@ index d3247bd87..df985c046 100644
  > Note that if you specify a command to run under `execProviderConfig`, that command must be available in the Argo CD image. See [BYOI (Build Your Own Image)](custom_tools.md#byoi-build-your-own-image).
  
 diff --git a/gitops-engine/pkg/cache/cluster.go b/gitops-engine/pkg/cache/cluster.go
-index 9ddfce2fb..a6f8c7599 100644
+index 04ff6b0c5..f05891f5e 100644
 --- a/gitops-engine/pkg/cache/cluster.go
 +++ b/gitops-engine/pkg/cache/cluster.go
 @@ -26,6 +26,7 @@ package cache
@@ -335,7 +335,7 @@ index 9ddfce2fb..a6f8c7599 100644
  	if err != nil {
  		c.log.Error(err, "Failed to sync cluster")
  		return fmt.Errorf("failed to sync cluster %s: %w", c.config.Host, err)
-@@ -1746,9 +1837,13 @@ var ignoredRefreshResources = map[string]bool{
+@@ -1748,9 +1839,13 @@ var ignoredRefreshResources = map[string]bool{
  func (c *clusterCache) GetClusterInfo() ClusterInfo {
  	c.lock.RLock()
  	defer c.lock.RUnlock()
@@ -350,7 +350,7 @@ index 9ddfce2fb..a6f8c7599 100644
  	return ClusterInfo{
  		APIsCount:         len(c.apisMeta),
  		K8SVersion:        c.serverVersion,
-@@ -1757,6 +1852,7 @@ func (c *clusterCache) GetClusterInfo() ClusterInfo {
+@@ -1759,6 +1854,7 @@ func (c *clusterCache) GetClusterInfo() ClusterInfo {
  		LastCacheSyncTime: c.syncStatus.syncTime,
  		SyncError:         c.syncStatus.syncError,
  		APIResources:      c.apiResources,
@@ -359,7 +359,7 @@ index 9ddfce2fb..a6f8c7599 100644
  }
  
 diff --git a/gitops-engine/pkg/cache/cluster_test.go b/gitops-engine/pkg/cache/cluster_test.go
-index 63660c91b..f7a995a77 100644
+index ff482e1f7..8ec2d2c64 100644
 --- a/gitops-engine/pkg/cache/cluster_test.go
 +++ b/gitops-engine/pkg/cache/cluster_test.go
 @@ -16,9 +16,11 @@ import (
@@ -401,7 +401,7 @@ index 63660c91b..f7a995a77 100644
  	return cache
  }
  
-@@ -2782,3 +2787,564 @@ func BenchmarkIncrementalIndexBuild(b *testing.B) {
+@@ -2857,3 +2862,564 @@ func BenchmarkIncrementalIndexBuild(b *testing.B) {
  		})
  	}
  }
