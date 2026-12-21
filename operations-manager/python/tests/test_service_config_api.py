@@ -178,6 +178,28 @@ class TestSetServiceConfigDeploymentLayers:
         entry = next(e for e in dep["services"] if service_entry_name(e) == "minio-storage")
         assert entry["reference"] == "minio-storage"
 
+    def test_removing_a_deployment_config_without_platform_fields_drops_the_entry(self) -> None:
+        """RC-629: ``_entry_is_its_config`` now says True for every service on the
+        deployment layer, not only ``high-availability``: ``$defs/deployment-service`` in
+        the project schema requires an object, so demoting to a bare string there would be
+        schema-invalid for ANY service, not just the one this task touched."""
+        data = _project()
+        ServiceAdapter.set_service_config(
+            data,
+            ServiceType.MINIO_STORAGE.value,
+            ConfigLayer.DEPLOYMENT,
+            {"foo": "bar"},
+            deployment_name="deployment-1",
+        )
+
+        changed = ServiceAdapter.remove_service_config(
+            data, ServiceType.MINIO_STORAGE.value, ConfigLayer.DEPLOYMENT, deployment_name="deployment-1"
+        )
+
+        assert changed is True
+        dep = next(d for d in data["deployments"] if d["name"] == "deployment-1")
+        assert not dep.get("services")
+
     def test_deployment_component_layer_writes_a_record_per_volume(self) -> None:
         """``services`` is a MAP on this layer, and the storage pair keeps a record per
         volume under its key, which is where the PVC generation already lives."""
@@ -326,6 +348,30 @@ class TestRoundTripThroughValidationChokepoint:
             ConfigLayer.DEPLOYMENT,
             {"outbound": [{"name": "naar-api", "to": {"deployment": "dev"}}]},
             deployment_name="deployment-1",
+        )
+        validate_service_configs(data)  # must not raise
+
+    def test_a_firewall_rule_that_carries_the_blockade_is_rejected(self) -> None:
+        # Switching 949110 off would leave the component on block without blocking anything.
+        data = _project()
+        ServiceAdapter.set_service_config(
+            data,
+            ServiceType.WEB_APPLICATION_FIREWALL.value,
+            ConfigLayer.COMPONENT,
+            {"disabled-rules": [949110]},
+            component_name="backend",
+        )
+        with pytest.raises(ProjectIntegrityError, match="949110"):
+            validate_service_configs(data)
+
+    def test_a_firewall_detection_rule_passes_validation(self) -> None:
+        data = _project()
+        ServiceAdapter.set_service_config(
+            data,
+            ServiceType.WEB_APPLICATION_FIREWALL.value,
+            ConfigLayer.COMPONENT,
+            {"disabled-rules": [941100]},
+            component_name="backend",
         )
         validate_service_configs(data)  # must not raise
 
@@ -1116,6 +1162,9 @@ EXPECTED_API_TARGETS: dict[str, list[str]] = {
     "deployment-shutdown": [],
     "health-check": ["component"],
     "invite": ["project"],
+    # RC-587: the instance count is per component per deployment. RC-629 added the switch
+    # on the deployment, which decides for every component that sets no count of its own.
+    "high-availability": ["deployment", "deployment-component"],
     "keycloak": ["project"],
     "metrics-scraper": ["component"],
     "minio-storage": ["project", "deployment"],
@@ -1217,6 +1266,27 @@ class TestApiConfigCoverage:
                 f"'{service_type.value}': routes {sorted(routed[service_type.value])} do not match the "
                 f"advertised targets {sorted(advertised)}"
             )
+
+
+class TestHighAvailabilityDeploymentRoute:
+    """RC-629: the switch per deployment is written through the standard deployment route,
+    which exists because the service has a model on that layer. No route of its own."""
+
+    def test_the_deployment_route_is_generated(self) -> None:
+        from opi.server import app
+
+        paths = {getattr(route, "path", "") for route in app.routes}
+        assert "/api/v2/projects/{project_name}/services/high-availability/config/deployment/{deployment_name}" in paths
+
+    def test_the_body_takes_enabled_and_refuses_anything_else(self) -> None:
+        from opi.services.registry import get_service
+        from pydantic import ValidationError
+
+        model = get_service(ServiceType.HIGH_AVAILABILITY).config_api_body_model(ConfigLayer.DEPLOYMENT)
+        assert model is not None
+        assert model.model_validate({"enabled": True}).enabled is True
+        with pytest.raises(ValidationError):
+            model.model_validate({"enable": True})
 
 
 #: One invitation, in the shape the file stores it.

@@ -8,7 +8,7 @@
     _uitleg      -> kop plus alinea's, ongewijzigd
     _stappen     -> de zes stappen; stonden in een handgemaakte rvo-alert met een eigen
                     <div> per stap, nu een c-alert met per stap een kop en een uitleg
-    _startknop   -> c-button met href, in plaats van een <a> met een knop erin
+    _startknop   -> c-button in een formulier dat post, in plaats van een <a> met een knop erin
 
   De teksten blijven letterlijk wat ze waren, met een uitzondering: "Wat kunt u
   verwachten?" wordt "Wat kun je verwachten?". De rest van de bouwlijn spreekt de lezer
@@ -82,8 +82,12 @@
         </c-stack>
     </c-alert>
 
-    <c-action-group align="start">
-        <c-button type="primary" label="Start de wizard" href="/forms/wizard/create-project" />
-    </c-action-group>
+    {# Een POST: beginnen wist de wizard die nog openstond, en dat hoort niet achter een link. #}
+    <form method="post" action="/forms/wizard/create-project/new">
+        <input type="hidden" name="csrf_token" value="{{ request.state.csrf_token }}" />
+        <c-action-group align="start">
+            <c-button type="primary" label="Start de wizard" html-type="submit" />
+        </c-action-group>
+    </form>
 </c-stack>
 {% endblock %}

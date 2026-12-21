@@ -7,6 +7,7 @@ pair of functions, and a caller picks the pair that matches its file:
 - a file that is read and written back: ``load_yaml_round_trip`` plus one of the
   ``dump_yaml_for_go`` writers, which Helm, kustomize and kubectl read
 - read-only parsing: ``load_yaml_safe`` and ``load_yaml_documents_safe``
+- text whose scalars must stay as written: ``load_yaml_untyped``
 """
 
 import functools
@@ -129,6 +130,12 @@ def _create_plain_yaml() -> YAML:
 def _create_safe_loader() -> YAML:
     """Create the loader for read-only parsing: no custom tags, no round-trip types."""
     return YAML(typ="safe")
+
+
+def _create_untyped_loader() -> YAML:
+    """Create the loader that leaves every scalar as the text it was written as."""
+    # The base loader builds no Python objects, only str, list and dict.
+    return YAML(typ="base")  # nosemgrep: python.lang.security.deserialization.avoid-unsafe-ruamel.avoid-unsafe-ruamel
 
 
 def load_yaml_from_path(file_path: str) -> dict[str, Any] | None:
@@ -309,6 +316,18 @@ def load_yaml_safe(yaml_string: str) -> Any:  # noqa: ANN401  # a YAML tree, any
         YAMLError: when the text does not parse.
     """
     return _create_safe_loader().load(StringIO(yaml_string))
+
+
+def load_yaml_untyped(yaml_string: str) -> Any:  # noqa: ANN401  # a YAML tree, any scalar or mapping
+    """Parse YAML without resolving scalar types: every scalar comes back as its source text.
+
+    ``010`` stays ``"010"`` and ``true`` stays ``"true"``, so a value survives verbatim.
+    Quotes around a scalar are still consumed, and an empty value becomes an empty string.
+
+    Raises:
+        YAMLError: when the text does not parse.
+    """
+    return _create_untyped_loader().load(StringIO(yaml_string))
 
 
 def load_yaml_documents_safe(yaml_string: str) -> list[Any]:

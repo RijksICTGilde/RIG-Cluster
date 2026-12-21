@@ -1534,6 +1534,8 @@ async def test_the_portal_wizard_refuses_an_unfinished_submit(world: World, forg
     restarted = await asyncio.to_thread(routes.get, "/forms/wizard/restart")
     assert restarted.status_code == 302, f"the restart gave {restarted.status_code}"
     assert restarted.headers.get("Location") == "/forms/wizard/start"
+    started = await asyncio.to_thread(routes.post, "/forms/wizard/create-project/new")
+    assert started.status_code == 303, f"the start gave {started.status_code}"
     assert (await asyncio.to_thread(routes.get, "/forms/wizard/create-project")).status_code == 200
 
     submitted = await asyncio.to_thread(routes.post_json, "/forms/wizard/create-project/submit", {})
@@ -1559,6 +1561,8 @@ async def test_the_portal_wizard_creates_a_project(
         restarted = await asyncio.to_thread(routes.get, "/forms/wizard/restart")
         assert restarted.status_code == 302, f"the restart gave {restarted.status_code}"
         assert restarted.headers.get("Location") == "/forms/wizard/start"
+        started = await asyncio.to_thread(routes.post, "/forms/wizard/create-project/new")
+        assert started.status_code == 303, f"the start gave {started.status_code}"
         assert (await asyncio.to_thread(routes.get, "/forms/wizard/create-project")).status_code == 200
 
         for section_id, data in WIZARD_STEPS:

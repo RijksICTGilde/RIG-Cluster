@@ -22,7 +22,7 @@ spec:
               )
               + clamp_min(
                   sum by (namespace, pod) (
-                    container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", namespace=~"rig-prd-.*", container!="", image!="", prometheus!="openshift-monitoring/k8s"}
+                    container_memory_working_set_bytes{job="kubelet", metrics_path="/metrics/cadvisor", namespace=~"rig-prd-.*", container=""}
                   )
                   - sum by (namespace, pod) (
                       kube_pod_resource_request{job="scheduler", namespace=~"rig-prd-.*", resource="memory"}

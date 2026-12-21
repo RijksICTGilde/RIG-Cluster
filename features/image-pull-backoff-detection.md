@@ -71,6 +71,20 @@ Dat staat naast, en nadrukkelijk niet in, de lijst met uitgeschakelde componente
 crash loops schakelen nog wel uit, en die componenten zijn weg tot er een uitrol komt.
 Deze staan aan en proberen het zelf opnieuw.
 
+Sinds RC-662 staat de **container** er ook bij, want een pod kan er meer hebben dan de
+applicatie. Een container die niet `app` heet is een sidecar van een dienst, en die image
+beheert de gebruiker niet: zo'n regel staat daarom in een eigen groep op de kaart, met de
+zin dat de image van het platform is en de gebruiker er zelf niets aan hoeft te doen, en
+zonder het advies "Push een geldige image" dat bij klasse `absent` hoort. De beslisregel
+staat op één plek, `is_platform_container` in `opi/services/catalog/base.py`; de uitroltaak
+(`_report_image_pull_failures`) gebruikt dezelfde, zodat de kaart en de taak niet
+uiteenlopen.
+
+De melding blijft staan zolang de pull faalt. Na de eerste fout wisselt kubelet alleen nog
+tussen `ErrImagePull` en `ImagePullBackOff`, en die staan allebei in `IMAGE_PULL_REASONS`;
+`ContainerCreating` komt alleen voor de eerste fout. Gemeten op de sandbox (RC-662, zeven
+minuten per 15 seconden, een tag die niet bestaat en een registry-adres dat niet routeert).
+
 De gegevens komen uit de telling hieronder, dus de kaart kost er geen clusteraanroep voor.
 
 ### Als metriek en alarm

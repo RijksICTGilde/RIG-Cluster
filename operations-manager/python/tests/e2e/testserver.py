@@ -15,6 +15,7 @@ Usage:
 """
 
 import copy
+import hashlib
 import inspect
 import logging
 import os
@@ -40,9 +41,9 @@ logger = logging.getLogger(__name__)
 
 SECRET_KEY = "e2e-test-secret-key-padded-to-32-chars-minimum"
 
-#: De PAT-vorm die het schrijven van een projectbestand nodig heeft, uit de omgeving als
-#: die er staat. Zie de patch in create_test_app.
-PROJECT_REPO_PASSWORD = os.environ.get("PROJECT_REPO_PASSWORD") or "plain:repo-secret"
+#: The PAT shape that writing a project file needs, from the environment when it is set.
+#: Bare: standalone this server runs on production, where the startup guard refuses ``plain:``.
+PROJECT_REPO_PASSWORD = os.environ.get("PROJECT_REPO_PASSWORD") or "repo-secret"
 
 
 @cache
@@ -635,6 +636,24 @@ def _load_fixture_projects() -> list[dict]:
     return projects
 
 
+# Version token per project, so a save can read its base back by token.
+_edit_versions: dict[str, str] = {}
+
+
+async def _fake_store_read_for_edit(self, name: str) -> tuple[dict, str]:
+    """In-memory stand-in for GitProjectStore.read_for_edit: the cached project and a token for it."""
+    version = hashlib.sha256(name.encode()).hexdigest()[:40]
+    _edit_versions[version] = name
+    project = self.get(name)
+    return copy.deepcopy(project.data if project and project.data else {}), version
+
+
+async def _fake_store_read_version(self, version: str) -> dict | None:
+    """In-memory stand-in for GitProjectStore.read_version: the cached project behind the token."""
+    project = self.get(_edit_versions[version]) if version in _edit_versions else None
+    return copy.deepcopy(project.data) if project and project.data else None
+
+
 def _seed_projects(projects: list[dict]) -> None:
     """Register fixture projects into ProjectService and UserService."""
     from opi.services.project_service import get_project_service, initialize_project_service
@@ -703,8 +722,10 @@ def create_test_app():
             # "Missing public age key for encryption". The matching public key is
             # already defined above but was never wired to settings.
             patch("opi.core.config.settings.SOPS_AGE_PUBLIC_KEY", test_age_keypair()[1]),
-            # HTTP 500 zonder deze; wizards hangen op domains. Vorm telt (plain: + waarde).
+            # HTTP 500 without it; wizards hang on domains. Only the shape matters.
             patch("opi.core.config.settings.PROJECT_REPO_PASSWORD", PROJECT_REPO_PASSWORD),
+            # The metrics-scraper card only shows when this OPI has a scrape token.
+            patch("opi.core.config.settings.PROMETHEUS_METRICS_AUTH_TOKEN", "e2e-scrape-token"),
             patch(
                 "opi.connectors.prometheus.get_metrics_connector",
                 return_value=SimpleNamespace(is_connected=False),
@@ -715,13 +736,8 @@ def create_test_app():
             ),
             patch("opi.services.project_store.GitProjectStore.save", _fake_store_save),
             patch("opi.services.project_store.GitProjectStore.mutate", _fake_store_mutate),
-            # version_of() clones the real repo, hier niet beschikbaar. Stand-in: een vaste
-            # geldige blob-SHA (40 hex per _BLOB_SHA_RE); de nagemaakte save negeert hem.
-            patch(
-                "opi.services.project_store.GitProjectStore.version_of",
-                new_callable=AsyncMock,
-                return_value="0" * 40,
-            ),
+            patch("opi.services.project_store.GitProjectStore.read_for_edit", _fake_store_read_for_edit),
+            patch("opi.services.project_store.GitProjectStore.read_version", _fake_store_read_version),
             patch("opi.web.router_user_admin._get_service", _mock_get_service),
             _otp_stubs(),
             # De server-side sessies (RC-390): de middleware vraagt per request om de

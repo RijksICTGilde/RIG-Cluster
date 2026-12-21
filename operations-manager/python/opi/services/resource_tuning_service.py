@@ -27,13 +27,16 @@ from opi.core.cluster_config import (
 )
 from opi.core.config import settings
 from opi.manager.project_manager import ProjectManager, create_project_manager
+from opi.services.catalog.base import APPLICATION_CONTAINER_NAME, SidecarSpec
 from opi.services.catalog.resource_tuning.config import resource_tuning_config
 from opi.services.deployment_state import collect_deployment_state
 from opi.services.project import Project
 from opi.services.project_file_handler import (
+    SIDECAR_RESOURCES_KEY,
     ProjectFileHandler,
     ResourceFloor,
     UserResourceIntent,
+    container_resources_block,
     is_oom_disable_reason,
 )
 from opi.services.project_store import get_project_store
@@ -45,6 +48,7 @@ from opi.services.resource_analyzer import (
     compute_memory_recommendation,
     passes_deviation_gate,
 )
+from opi.services.sidecars import component_sidecars
 from opi.utils.naming import generate_unique_name
 
 if TYPE_CHECKING:
@@ -171,6 +175,92 @@ async def trigger_reprocessing(
         await project_manager.close()
 
 
+@dataclass(frozen=True)
+class TuningTarget:
+    """One container a tune sizes, and where its resources are read and written.
+
+    The application container reads the resources declared on the catalog component and
+    writes its deployment override. A sidecar has no catalog component of its own: it
+    falls back to the resources its service declares (``SidecarSpec``) and writes its
+    entry in ``sidecar-resources`` of the same deployment component. Everything else --
+    thresholds, buffer, cluster bounds, VPA, the OOM rules -- is the same for both.
+    """
+
+    component_ref: str
+    sidecar: SidecarSpec | None = None
+
+    @property
+    def container(self) -> str:
+        """The container name Prometheus and the VPA know this target by."""
+        return self.sidecar.name if self.sidecar is not None else APPLICATION_CONTAINER_NAME
+
+    @property
+    def sidecar_name(self) -> str | None:
+        """The sidecar key the project file holds this target's resources under, or None."""
+        return self.sidecar.name if self.sidecar is not None else None
+
+    def declared_resources(self, file_handler: ProjectFileHandler, project_data: dict[str, Any]) -> dict[str, str]:
+        """The resources this target is tuned relative to: its growth anchor and its floor."""
+        if self.sidecar is not None:
+            return dict(self.sidecar.resources)
+        return file_handler.extract_component_resources(project_data, self.component_ref)
+
+    @property
+    def label(self) -> str:
+        """How a result names this target: the component, and the sidecar if it is one."""
+        if self.sidecar is None:
+            return self.component_ref
+        return f"{self.component_ref} ({self.sidecar.name})"
+
+    def describe(self, dep_name: str) -> str:
+        """How a log line names this target."""
+        if self.sidecar is None:
+            return f"{self.component_ref} in {dep_name}"
+        return f"sidecar {self.sidecar.name} of {self.component_ref} in {dep_name}"
+
+
+def deployment_component_targets(project_data: dict[str, Any], component_ref: str) -> list[TuningTarget]:
+    """Every container of one component's pod that the tuner sizes: the app and its sidecars.
+
+    The sidecars come from the services that are on for the component, through the same
+    reader the manifest build uses, so a new service with a sidecar is tuned without
+    being named here.
+    """
+    return [TuningTarget(component_ref)] + [
+        TuningTarget(component_ref, spec) for spec in component_sidecars(project_data, component_ref)
+    ]
+
+
+@dataclass
+class SidecarChangeBudget:
+    """How many more deployments may get a sidecar change in this sweep.
+
+    The first sweeps after the rollout give every sidecar its first override, and each
+    one rolls a deployment's pods. Spreading that over nights keeps the fleet from
+    bouncing at once; an OOM increase is exempt, because it must not wait a night.
+    """
+
+    remaining: int
+    deferred: int = 0
+    #: Deployments that already carry a sidecar change this sweep, as ``project/deployment``.
+    changed: set[str] = field(default_factory=set)
+
+    def allows(self, deployment_key: str) -> bool:
+        """Whether this deployment may still get a sidecar change.
+
+        A deployment that already has one costs nothing extra: its next sidecar change
+        rides along in the same commit and the same rollout as the first.
+        """
+        if deployment_key in self.changed:
+            return True
+        if self.remaining > 0:
+            self.remaining -= 1
+            self.changed.add(deployment_key)
+            return True
+        self.deferred += 1
+        return False
+
+
 @dataclass
 class _ComponentAnalysis:
     """Internal result of analyzing a single component's resource usage."""
@@ -228,6 +318,7 @@ def _unanswered_oom_window_minutes(
     deployment_name: str,
     component_reference: str,
     window_hours: int,
+    sidecar: str | None = None,
 ) -> int:
     """How far the OOM query may look back: to the previous OOM that was already answered.
 
@@ -243,9 +334,11 @@ def _unanswered_oom_window_minutes(
     night would therefore force another increase every following round, up to the growth
     ceiling.
 
-    The limit is therefore the moment the watcher last did something to THIS component in
-    THIS deployment. Everything before that is answered; everything after it is new. Without
-    such a moment the full window applies, because then nothing has been answered.
+    The limit is therefore the moment the watcher last did something to THIS container of
+    THIS component in THIS deployment. Everything before that is answered; everything after
+    it is new. Without such a moment the full window applies, because then nothing has been
+    answered. Per container, so an OOM of a sidecar is not marked answered by a tune of the
+    application container.
     """
     full_window = window_hours * 60
 
@@ -253,7 +346,7 @@ def _unanswered_oom_window_minutes(
     component = Project.locate((deployment or {}).get("components") or [], reference=component_reference)
 
     newest: datetime | None = None
-    for entry in ((component or {}).get("resources") or {}).get("history") or []:
+    for entry in (container_resources_block(component, sidecar) or {}).get("history") or []:
         if entry.get("source") != "oom-watcher":
             continue
         try:
@@ -367,6 +460,36 @@ def _honour_user_intent(
     return new_limit, new_request, new_cpu_limit, new_cpu_request
 
 
+def _hold_above_declared_requests(
+    declared: dict[str, str],
+    new_request: str,
+    new_cpu_request: str | None,
+    target: TuningTarget,
+    dep_name: str,
+) -> tuple[str, str | None]:
+    """Raise the requests back to what the target declares as its minimum.
+
+    The declared request of a sidecar is the floor the tuner stays above; the limit is
+    handled by the caller, which has the cluster ceiling at hand.
+    """
+    memory = new_request
+    if _k8s_memory_to_mb(memory) < _k8s_memory_to_mb(declared["requests_memory"]):
+        logger.info(
+            f"Request {memory} for {target.describe(dep_name)} sits below the declared "
+            f"{declared['requests_memory']}, holding it there"
+        )
+        memory = declared["requests_memory"]
+
+    cpu = new_cpu_request
+    if cpu is not None and parse_k8s_cpu_to_m(cpu) < parse_k8s_cpu_to_m(declared["requests_cpu"]):
+        logger.info(
+            f"CPU request {cpu} for {target.describe(dep_name)} sits below the declared "
+            f"{declared['requests_cpu']}, holding it there"
+        )
+        cpu = declared["requests_cpu"]
+    return memory, cpu
+
+
 def _component_pod_regex(unique_name: str) -> str:
     """Prometheus pod regex for exactly this component's Deployment ("{name}-{rs}-{pod}").
 
@@ -408,25 +531,31 @@ async def _analyze_component_resources(
     cluster: str,
     kubectl: KubectlConnector | None = None,
     oom_triggered: bool = False,
+    sidecar: SidecarSpec | None = None,
 ) -> _ComponentAnalysis | None:
     """
-    Query Prometheus and compute a memory recommendation for a single component.
+    Query Prometheus and compute a memory recommendation for one container of a component.
 
     Args:
         oom_triggered: True when this analysis was triggered by a detected OOM for
-            this component. Skips the availability guard below: a component that just
+            this container. Skips the availability guard below: a component that just
             OOM'd is Available=False by definition, so the guard would otherwise block
             exactly the path that must raise its limit.
+        sidecar: Size this sidecar instead of the application container. Everything the
+            function does is the same for both; the target says which container is
+            measured and where its resources are read and written.
 
     Returns:
         _ComponentAnalysis with current state and recommendation, or None
         if no recommendation (no data, within threshold, or deployment unhealthy).
     """
     unique_name = generate_unique_name(dep_name, component_ref)
+    target = TuningTarget(component_ref, sidecar)
 
-    # Respect the opt-out flag (auto-tuning is on by default)
+    # Respect the opt-out flag (auto-tuning is on by default). It sits on the component, so
+    # it covers its sidecars too: the whole pod is left alone.
     if not file_handler.extract_auto_tune_enabled(project_data, dep_name, component_ref):
-        logger.debug(f"Auto-tuning disabled for {component_ref} in {dep_name}, skipping")
+        logger.debug(f"Auto-tuning disabled for {target.describe(dep_name)}, skipping")
         return None
 
     cfg = resource_tuning_config()
@@ -435,9 +564,11 @@ async def _analyze_component_resources(
     increase_threshold = cfg.increase_threshold
     decrease_threshold = cfg.decrease_threshold
 
-    root_resources = file_handler.extract_component_resources(project_data, component_ref)
+    root_resources = target.declared_resources(file_handler, project_data)
     current_resources = dict(root_resources)
-    deployment_overrides = file_handler.extract_deployment_component_resources(project_data, dep_name, component_ref)
+    deployment_overrides = file_handler.extract_deployment_component_resources(
+        project_data, dep_name, component_ref, sidecar=target.sidecar_name
+    )
     if deployment_overrides:
         current_resources.update(deployment_overrides)
 
@@ -497,7 +628,7 @@ async def _analyze_component_resources(
         logger.info(f"Skipping {unique_name}: no application pods of its own, memory data would be misleading")
         return None
 
-    # Query Prometheus for max and average memory usage (app container only)
+    # Query Prometheus for max and average memory usage of this target's container only
     max_observed_mb = 0.0
     avg_observed_mb = 0.0
     try:
@@ -505,7 +636,7 @@ async def _analyze_component_resources(
             f"max_over_time(container_memory_working_set_bytes{{"
             f'namespace="{namespace}", '
             f'pod=~"{_component_pod_regex(unique_name)}", '
-            f'container="app"}}'
+            f'container="{target.container}"}}'
             f"[{window_hours}h])"
         )
         max_results = await connector.query(max_query)
@@ -518,7 +649,7 @@ async def _analyze_component_resources(
             f"avg_over_time(container_memory_working_set_bytes{{"
             f'namespace="{namespace}", '
             f'pod=~"{_component_pod_regex(unique_name)}", '
-            f'container="app"}}'
+            f'container="{target.container}"}}'
             f"[{window_hours}h])"
         )
         avg_results = await connector.query(avg_query)
@@ -543,12 +674,17 @@ async def _analyze_component_resources(
     # round. Written out at _unanswered_oom_window_minutes.
     has_oom_kills = oom_triggered
     try:
-        oom_window_minutes = _unanswered_oom_window_minutes(project_data, dep_name, component_ref, window_hours)
+        oom_window_minutes = _unanswered_oom_window_minutes(
+            project_data, dep_name, component_ref, window_hours, sidecar=target.sidecar_name
+        )
+        # On the container, not on the pod: a sidecar that hits its limit must raise the
+        # sidecar, never the application container it sits next to.
         oom_query = (
             f"max_over_time(kube_pod_container_status_last_terminated_reason{{"
             f'reason="OOMKilled", '
             f'namespace="{namespace}", '
-            f'pod=~"{_component_pod_regex(unique_name)}"}}'
+            f'pod=~"{_component_pod_regex(unique_name)}", '
+            f'container="{target.container}"}}'
             f"[{oom_window_minutes}m])"
         )
         oom_results = await connector.query(oom_query)
@@ -565,7 +701,7 @@ async def _analyze_component_resources(
     vpa_rec = None
     if supports_vpa(cluster) and kubectl is not None and KubectlConnector.is_connected:
         try:
-            vpa_rec = await kubectl.get_vpa_recommendation(namespace, unique_name)
+            vpa_rec = await kubectl.get_vpa_recommendation(namespace, unique_name, target.container)
         except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
             logger.warning(f"Failed to read VPA recommendation for {unique_name}: {e}")
     # The recommender never advises below its built-in floor (VPA_MEMORY_FLOOR_MI),
@@ -610,7 +746,9 @@ async def _analyze_component_resources(
 
     # Check OOM floor from resource history; a stale floor (old OOM, since
     # then observed running well below it) no longer counts
-    oom_floor = file_handler.get_resource_history_floor(project_data, dep_name, component_ref)
+    oom_floor = file_handler.get_resource_history_floor(
+        project_data, dep_name, component_ref, sidecar=target.sidecar_name
+    )
     if oom_floor is not None and _floor_is_expired(oom_floor, max_observed_mb, has_oom_kills):
         logger.info(
             f"OOM floor {oom_floor.floor_mb:.0f}Mi for {component_ref} in {dep_name} expired "
@@ -819,11 +957,34 @@ async def _analyze_component_resources(
             new_request = current_resources["requests_memory"]
             floor_blocked = False
 
+    # A sidecar never goes below the request its service declares: that is the value it was
+    # measured to need at startup, and the measurement window can miss exactly that peak.
+    # The limit keeps its headroom above the raised request.
+    if target.sidecar is not None:
+        new_request, new_cpu_request = _hold_above_declared_requests(
+            root_resources, new_request, new_cpu_request, target, dep_name
+        )
+        request_mb = _k8s_memory_to_mb(new_request)
+        if _k8s_memory_to_mb(new_limit) < request_mb + margin_mb:
+            new_limit = _mb_to_k8s_memory(min(request_mb + margin_mb, float(get_max_memory_limit_mi(cluster))))
+        if (
+            new_cpu_request is not None
+            and new_cpu_limit is not None
+            and parse_k8s_cpu_to_m(new_cpu_limit) < parse_k8s_cpu_to_m(new_cpu_request)
+        ):
+            new_cpu_limit = _m_to_k8s_cpu(min(parse_k8s_cpu_to_m(new_cpu_request), float(get_max_cpu_limit_m(cluster))))
+
     # A value the user set by hand wins over the tuner for exactly the fields they set,
     # until they release it (RC-141, RC-518). Applied here, at the end: everything above
     # may compute freely, this puts the pinned fields back before anything is written.
     # The one exception is an active OOM on the memory limit; see _live_intent_fields.
-    intent = file_handler.get_user_resource_intent(project_data, dep_name, component_ref)
+    # Only for the application container: no route lets a user set a sidecar's resources,
+    # so there is no wish of theirs to honour.
+    intent = (
+        None
+        if target.sidecar is not None
+        else file_handler.get_user_resource_intent(project_data, dep_name, component_ref)
+    )
     if intent is not None:
         live = _live_intent_fields(intent, has_oom_kills, component_ref, dep_name)
         if live:
@@ -870,12 +1031,79 @@ async def _analyze_component_resources(
 OOM_OBSERVATION_WINDOW_HOURS = 24
 
 
+def container_oom_label(component: str, container: str) -> str:
+    """How a screen names one container of a component: the sidecar in brackets, the app bare."""
+    if container == APPLICATION_CONTAINER_NAME:
+        return component
+    return f"{component} ({container})"
+
+
+@dataclass(frozen=True)
+class ResourceTune:
+    """The newest adjustment the platform made to one container of a deployment."""
+
+    component: str
+    timestamp: str | None
+    source: str
+    requests: dict[str, str]
+    limits: dict[str, str]
+    oom_count: int
+
+
+def latest_resource_tunes(deployment: dict[str, Any]) -> list[ResourceTune]:
+    """Per container of a deployment the newest adjustment, from either source.
+
+    A lowering and a CPU change carry no OOM, so filtering on ``oom-watcher`` left
+    everything the nightly round did invisible. The history is newest first, so the
+    first entry is the last act; ``oom_count`` counts the increases after a shortage.
+    """
+    tunes: list[ResourceTune] = []
+    for comp in deployment.get("components") or []:
+        reference = comp.get("reference")
+        if not reference:
+            continue
+        # The app container and every tuned sidecar: a sidecar keeps its own history under
+        # sidecar-resources, and without it its adjustment is nowhere on the screen.
+        histories: list[tuple[str, Any]] = [(APPLICATION_CONTAINER_NAME, comp.get("resources"))]
+        histories += sorted((comp.get(SIDECAR_RESOURCES_KEY) or {}).items())
+        for container, resources in histories:
+            history = resources.get("history") if isinstance(resources, dict) else None
+            entries = [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
+            if not entries:
+                continue
+            newest = entries[0]
+            requests = newest.get("requests")
+            limits = newest.get("limits")
+            tunes.append(
+                ResourceTune(
+                    component=container_oom_label(reference, container),
+                    timestamp=newest.get("timestamp"),
+                    source=newest.get("source") or "",
+                    requests=requests if isinstance(requests, dict) else {},
+                    limits=limits if isinstance(limits, dict) else {},
+                    oom_count=sum(1 for entry in entries if entry.get("source") == "oom-watcher"),
+                )
+            )
+    return sorted(tunes, key=lambda tune: tune.component)
+
+
 @dataclass(frozen=True)
 class OomObservation:
-    """A component that stopped within the window for lack of memory."""
+    """A container that stopped within the window for lack of memory.
+
+    Per container and not per pod: a sidecar that hits its own limit says nothing about
+    the application container next to it, and reporting it as the component's own OOM is
+    what sent the increase to the wrong container.
+    """
 
     component: str
     pod: str
+    container: str = APPLICATION_CONTAINER_NAME
+
+    @property
+    def label(self) -> str:
+        """How a screen names this observation: the component, and the sidecar if it is one."""
+        return container_oom_label(self.component, self.container)
 
 
 async def observe_recent_oom_kills(
@@ -897,6 +1125,9 @@ async def observe_recent_oom_kills(
 
     Deployment and component names are DNS-1123 labels (a-z, 0-9, hyphen), so they cannot
     stretch the selector below.
+
+    One observation per container that was killed, so a component whose application
+    container and whose WAF both fell over is reported as the two facts it is.
     """
     deployment = Project(project_data).find("deployments", name=deployment_name)
     if not deployment:
@@ -936,16 +1167,21 @@ async def observe_recent_oom_kills(
     # Pod back to component, on the same regex the query filters on: only a pod of exactly
     # this component's Deployment counts, so neither a sleep-mode waker nor a component whose
     # name extends this one ("web" vs "web-api") is reported as this component.
-    observed: dict[str, str] = {}
+    observed: dict[tuple[str, str], str] = {}
     for result in results:
-        pod = (result.get("metric") or {}).get("pod", "")
+        metric = result.get("metric") or {}
+        pod = metric.get("pod", "")
         if not pod:
             continue
+        container = metric.get("container") or APPLICATION_CONTAINER_NAME
         match = next((ref for ref, name in unique_names.items() if re.fullmatch(_component_pod_regex(name), pod)), None)
-        if match and match not in observed:
-            observed[match] = pod
+        if match and (match, container) not in observed:
+            observed[(match, container)] = pod
 
-    return [OomObservation(component=ref, pod=observed[ref]) for ref in sorted(observed)]
+    return [
+        OomObservation(component=ref, pod=observed[(ref, container)], container=container)
+        for ref, container in sorted(observed)
+    ]
 
 
 def describe_growth_ceiling_block(
@@ -990,17 +1226,217 @@ def describe_growth_ceiling_block(
     )
 
 
+async def _tune_target(
+    connector: MetricsBackend,
+    kubectl: KubectlConnector,
+    file_handler: ProjectFileHandler,
+    project_data: dict[str, Any],
+    dep_name: str,
+    target: TuningTarget,
+    namespace: str,
+    cluster: str,
+    *,
+    oom_triggered: bool,
+    sidecar_budget: SidecarChangeBudget | None = None,
+    deployment_key: str = "",
+) -> dict[str, str] | None:
+    """Size one container and write what changed into ``project_data``, or return None.
+
+    One body for the application container and for a sidecar: they differ only in the
+    target, which says which container is measured and where its resources, its history
+    and its OOM floor live.
+    """
+    component_ref = target.component_ref
+    analysis = await _analyze_component_resources(
+        connector,
+        file_handler,
+        project_data,
+        dep_name,
+        component_ref,
+        namespace,
+        cluster,
+        kubectl=kubectl,
+        oom_triggered=oom_triggered,
+        sidecar=target.sidecar,
+    )
+    if analysis is None:
+        return None
+
+    # Determine what actually changed (memory and/or CPU).
+    mem_changed = (
+        analysis.new_limit != analysis.current_resources["limits_memory"]
+        or analysis.new_request != analysis.current_resources["requests_memory"]
+    )
+    # A None CPU recommendation means "leave CPU untouched"; the
+    # is-not-None guard also narrows the values to str for downstream use.
+    cpu_changed = False
+    cpu_new_limit = ""
+    cpu_new_request = ""
+    if (
+        analysis.new_cpu_limit is not None
+        and analysis.new_cpu_request is not None
+        and (
+            analysis.new_cpu_limit != analysis.current_resources["limits_cpu"]
+            or analysis.new_cpu_request != analysis.current_resources["requests_cpu"]
+        )
+    ):
+        cpu_changed = True
+        cpu_new_limit = analysis.new_cpu_limit
+        cpu_new_request = analysis.new_cpu_request
+    if not mem_changed and not cpu_changed:
+        logger.info(f"Skipping {target.describe(dep_name)}: recommendation matches current")
+        return None
+
+    # The per-sweep limit on sidecar changes is asked here, where there IS a change: a
+    # deployment that needs nothing must not spend a slot. An OOM increase passes it by.
+    if (
+        target.sidecar is not None
+        and sidecar_budget is not None
+        and not analysis.has_oom_kills
+        and not sidecar_budget.allows(deployment_key)
+    ):
+        logger.info(f"Deferring the change for {target.describe(dep_name)} to a later sweep: the limit is spent")
+        return None
+
+    # Collect only the resource keys that changed.
+    resource_update: dict[str, str] = {}
+    if mem_changed:
+        resource_update["limits_memory"] = analysis.new_limit
+        resource_update["requests_memory"] = analysis.new_request
+    if cpu_changed:
+        resource_update["limits_cpu"] = cpu_new_limit
+        resource_update["requests_cpu"] = cpu_new_request
+
+    # Apply the change at deployment-component level only. The root component
+    # is the value the user declared, not shared state the tuner ratchets: what
+    # one deployment needs is too deployment-specific to write back to the root.
+    # Writing it there was a last-writer-wins race that pulled asses-k2n/api from
+    # 75Mi to 45Mi in six seconds. A new deployment inherits the declared root;
+    # if that is too tight it OOMs once and the watcher raises its own override.
+    file_handler.set_deployment_component_resources(
+        project_data, dep_name, component_ref, resource_update, sidecar=target.sidecar_name
+    )
+
+    # A repair removes the cause of an OOM disable, so the disable goes with it.
+    # Leaving it would make the repair invisible and permanent: with the
+    # component scaled to zero there are no pods, so no OOM metric, so nothing
+    # that would ever switch it back on. Same shape as the image-pull disable,
+    # which clears once the image changes.
+    # Only for the application container: a disable is component-wide, and a sidecar repair
+    # says nothing about the application container that earned it.
+    if analysis.root_repair and target.sidecar is None:
+        is_disabled, disabled_reason = file_handler.extract_deployment_component_disabled(
+            project_data, dep_name, component_ref
+        )
+        if is_disabled and is_oom_disable_reason(disabled_reason):
+            file_handler.set_deployment_component_disabled(project_data, dep_name, component_ref, False, "")
+            logger.info(
+                f"Re-enabled {component_ref} in {dep_name}: it was disabled for "
+                f"'{disabled_reason}' and its memory has been restored to the declared root"
+            )
+
+    # Write resource history at deployment level. Both limits and requests are
+    # recorded: a change that only moves the request otherwise reads as a no-op
+    # (identical limits entry). The OOM floor still reads limits.memory only.
+    source = "oom-watcher" if analysis.has_oom_kills else "auto-tune"
+    now = datetime.now(UTC).isoformat()
+    history_limits: dict[str, str] = {}
+    history_requests: dict[str, str] = {}
+    if mem_changed:
+        history_limits["memory"] = analysis.new_limit
+        history_requests["memory"] = analysis.new_request
+    if cpu_changed:
+        history_limits["cpu"] = cpu_new_limit
+        history_requests["cpu"] = cpu_new_request
+    history_reason = analysis.reason
+    if cpu_changed and analysis.cpu_reason:
+        history_reason = f"{analysis.reason} {analysis.cpu_reason}"
+    deployment_history_entry: dict[str, Any] = {
+        "timestamp": now,
+        "limits": history_limits,
+        "requests": history_requests,
+        "source": source,
+        "reason": history_reason,
+    }
+    file_handler.append_deployment_component_resource_history(
+        project_data, dep_name, component_ref, deployment_history_entry, sidecar=target.sidecar_name
+    )
+
+    change_record: dict[str, str] = {
+        "component": component_ref,
+        "container": target.container,
+        "deployment": dep_name,
+        "source": analysis.source,
+        "previous_limits_memory": analysis.current_resources["limits_memory"],
+        "new_limits_memory": analysis.new_limit,
+        "previous_requests_memory": analysis.current_resources["requests_memory"],
+        "new_requests_memory": analysis.new_request,
+        "max_observed_memory_mb": f"{analysis.max_observed_mb:.0f}",
+        "avg_observed_memory_mb": f"{analysis.avg_observed_mb:.0f}",
+        "has_oom_kills": str(analysis.has_oom_kills),
+        "reason": analysis.reason,
+    }
+    if cpu_changed:
+        change_record["previous_limits_cpu"] = analysis.current_resources["limits_cpu"]
+        change_record["new_limits_cpu"] = cpu_new_limit
+        change_record["previous_requests_cpu"] = analysis.current_resources["requests_cpu"]
+        change_record["new_requests_cpu"] = cpu_new_request
+        change_record["cpu_reason"] = analysis.cpu_reason or ""
+    return change_record
+
+
+def _oom_targets(
+    targets: list[TuningTarget],
+    component_ref: str,
+    oom_containers: dict[str, list[str]] | None,
+    dep_name: str,
+) -> list[TuningTarget]:
+    """The targets an OOM tune may touch: exactly the containers that were killed.
+
+    Without a container list the application container is meant, which is what every
+    caller before per-container detection reported. A container that is neither the
+    application nor a known sidecar (an init container, say) is named in the log and
+    tuned by nothing: raising the application container for it is the misattribution
+    this path exists to prevent.
+    """
+    wanted = set(oom_containers.get(component_ref, []) if oom_containers else []) or {APPLICATION_CONTAINER_NAME}
+    known = {target.container for target in targets}
+    for unknown in sorted(wanted - known):
+        logger.warning(
+            "OOM for container '%s' of %s in %s is neither the application container nor one of its "
+            "sidecars (%s); nothing is tuned for it",
+            unknown,
+            component_ref,
+            dep_name,
+            ", ".join(sorted(known)),
+        )
+    return [target for target in targets if target.container in wanted]
+
+
 async def apply_resource_tuning(
     project_data: dict[str, Any],
     file_handler: ProjectFileHandler,
     deployment_name: str | None = None,
     oom_components: list[str] | None = None,
+    oom_containers: dict[str, list[str]] | None = None,
+    sidecar_budget: SidecarChangeBudget | None = None,
 ) -> tuple[list[dict[str, str]], list[str]]:
     """Analyse deployments and mutate ``project_data`` in place; no git read, no commit.
 
     The pure tuning core, split out so it can run either standalone (``tune_deployment_resources``
     reads git and commits around it) or from the after-sync observation hook (which already holds
     ``project_data`` and commits once for all hooks together). Returns ``(changes, unchanged)``.
+
+    Every container of a component's pod is sized, the application container and each
+    sidecar its services add, each against its own measurement and its own stored
+    resources.
+
+    Args:
+        oom_containers: Per component reference, the containers that were OOM-killed.
+            Only meaningful together with ``oom_components``; a component without an
+            entry means its application container.
+        sidecar_budget: How many more deployments may get a sidecar change, for the
+            nightly sweep. An OOM increase ignores it: it must not wait a night.
 
     Raises:
         RuntimeError: If the metrics backend is unavailable.
@@ -1010,6 +1446,7 @@ async def apply_resource_tuning(
         raise RuntimeError("Metrics backend unavailable")
 
     kubectl = KubectlConnector()
+    project_name = str(project_data.get("name", ""))
     changes: list[dict[str, str]] = []
     unchanged: list[str] = []
 
@@ -1034,127 +1471,34 @@ async def apply_resource_tuning(
             if oom_components is not None and component_ref not in oom_components:
                 continue
 
-            analysis = await _analyze_component_resources(
-                connector,
-                file_handler,
-                project_data,
-                dep_name,
-                component_ref,
-                namespace,
-                cluster,
-                kubectl=kubectl,
-                oom_triggered=oom_components is not None,
-            )
-            if analysis is None:
-                unchanged.append(component_ref)
-                continue
+            targets = deployment_component_targets(project_data, component_ref)
+            if oom_components is not None:
+                targets = _oom_targets(targets, component_ref, oom_containers, dep_name)
 
-            # Determine what actually changed (memory and/or CPU).
-            mem_changed = (
-                analysis.new_limit != analysis.current_resources["limits_memory"]
-                or analysis.new_request != analysis.current_resources["requests_memory"]
-            )
-            # A None CPU recommendation means "leave CPU untouched"; the
-            # is-not-None guard also narrows the values to str for downstream use.
-            cpu_changed = False
-            cpu_new_limit = ""
-            cpu_new_request = ""
-            if (
-                analysis.new_cpu_limit is not None
-                and analysis.new_cpu_request is not None
-                and (
-                    analysis.new_cpu_limit != analysis.current_resources["limits_cpu"]
-                    or analysis.new_cpu_request != analysis.current_resources["requests_cpu"]
+            for target in targets:
+                change_record = await _tune_target(
+                    connector,
+                    kubectl,
+                    file_handler,
+                    project_data,
+                    dep_name,
+                    target,
+                    namespace,
+                    cluster,
+                    oom_triggered=oom_components is not None,
+                    sidecar_budget=sidecar_budget,
+                    deployment_key=f"{project_name}/{dep_name}",
                 )
-            ):
-                cpu_changed = True
-                cpu_new_limit = analysis.new_cpu_limit
-                cpu_new_request = analysis.new_cpu_request
-            if not mem_changed and not cpu_changed:
-                logger.info(f"Skipping {component_ref} in {dep_name}: recommendation matches current")
-                unchanged.append(component_ref)
-                continue
+                if change_record is None:
+                    unchanged.append(target.label)
+                    continue
+                changes.append(change_record)
 
-            # Collect only the resource keys that changed.
-            resource_update: dict[str, str] = {}
-            if mem_changed:
-                resource_update["limits_memory"] = analysis.new_limit
-                resource_update["requests_memory"] = analysis.new_request
-            if cpu_changed:
-                resource_update["limits_cpu"] = cpu_new_limit
-                resource_update["requests_cpu"] = cpu_new_request
-
-            # Apply the change at deployment-component level only. The root component
-            # is the value the user declared, not shared state the tuner ratchets: what
-            # one deployment needs is too deployment-specific to write back to the root.
-            # Writing it there was a last-writer-wins race that pulled asses-k2n/api from
-            # 75Mi to 45Mi in six seconds. A new deployment inherits the declared root;
-            # if that is too tight it OOMs once and the watcher raises its own override.
-            file_handler.set_deployment_component_resources(project_data, dep_name, component_ref, resource_update)
-
-            # A repair removes the cause of an OOM disable, so the disable goes with it.
-            # Leaving it would make the repair invisible and permanent: with the
-            # component scaled to zero there are no pods, so no OOM metric, so nothing
-            # that would ever switch it back on. Same shape as the image-pull disable,
-            # which clears once the image changes.
-            if analysis.root_repair:
-                is_disabled, disabled_reason = file_handler.extract_deployment_component_disabled(
-                    project_data, dep_name, component_ref
-                )
-                if is_disabled and is_oom_disable_reason(disabled_reason):
-                    file_handler.set_deployment_component_disabled(project_data, dep_name, component_ref, False, "")
-                    logger.info(
-                        f"Re-enabled {component_ref} in {dep_name}: it was disabled for "
-                        f"'{disabled_reason}' and its memory has been restored to the declared root"
-                    )
-
-            # Write resource history at deployment level. Both limits and requests are
-            # recorded: a change that only moves the request otherwise reads as a no-op
-            # (identical limits entry). The OOM floor still reads limits.memory only.
-            source = "oom-watcher" if analysis.has_oom_kills else "auto-tune"
-            now = datetime.now(UTC).isoformat()
-            history_limits: dict[str, str] = {}
-            history_requests: dict[str, str] = {}
-            if mem_changed:
-                history_limits["memory"] = analysis.new_limit
-                history_requests["memory"] = analysis.new_request
-            if cpu_changed:
-                history_limits["cpu"] = cpu_new_limit
-                history_requests["cpu"] = cpu_new_request
-            history_reason = analysis.reason
-            if cpu_changed and analysis.cpu_reason:
-                history_reason = f"{analysis.reason} {analysis.cpu_reason}"
-            deployment_history_entry: dict[str, Any] = {
-                "timestamp": now,
-                "limits": history_limits,
-                "requests": history_requests,
-                "source": source,
-                "reason": history_reason,
-            }
-            file_handler.append_deployment_component_resource_history(
-                project_data, dep_name, component_ref, deployment_history_entry
-            )
-
-            change_record: dict[str, str] = {
-                "component": component_ref,
-                "deployment": dep_name,
-                "source": analysis.source,
-                "previous_limits_memory": analysis.current_resources["limits_memory"],
-                "new_limits_memory": analysis.new_limit,
-                "previous_requests_memory": analysis.current_resources["requests_memory"],
-                "new_requests_memory": analysis.new_request,
-                "max_observed_memory_mb": f"{analysis.max_observed_mb:.0f}",
-                "avg_observed_memory_mb": f"{analysis.avg_observed_mb:.0f}",
-                "has_oom_kills": str(analysis.has_oom_kills),
-                "reason": analysis.reason,
-            }
-            if cpu_changed:
-                change_record["previous_limits_cpu"] = analysis.current_resources["limits_cpu"]
-                change_record["new_limits_cpu"] = cpu_new_limit
-                change_record["previous_requests_cpu"] = analysis.current_resources["requests_cpu"]
-                change_record["new_requests_cpu"] = cpu_new_request
-                change_record["cpu_reason"] = analysis.cpu_reason or ""
-            changes.append(change_record)
+    if sidecar_budget is not None and sidecar_budget.deferred:
+        logger.info(
+            "Sidecar tuning deferred for %d deployment(s) this sweep: the per-sweep limit is spent",
+            sidecar_budget.deferred,
+        )
 
     return changes, unchanged
 
@@ -1164,6 +1508,7 @@ async def tune_deployment_resources(
     deployment_name: str | None = None,
     skip_reprocessing: bool = False,
     oom_components: list[str] | None = None,
+    sidecar_budget: SidecarChangeBudget | None = None,
 ) -> TuneResult:
     """
     Query Prometheus, compute recommendations, commit YAML, trigger reprocess.
@@ -1179,6 +1524,9 @@ async def tune_deployment_resources(
             (``oom_triggered=True``), bypassing the availability guard. Other
             components are skipped entirely, saving the Prometheus queries a
             broad sweep would otherwise waste on healthy components.
+        sidecar_budget: How many more deployments may get a sidecar change, shared by
+            every project in one nightly sweep. None means no limit, which is what the
+            on-demand route and the OOM path want.
 
     Returns:
         TuneResult with changes, unchanged components, and whether refresh was triggered
@@ -1195,7 +1543,9 @@ async def tune_deployment_resources(
     # itself, so no caller can hold -- or close -- it.
     project_manager = ProjectManager(project_file_relative_path=f"projects/{filename}")
 
-    changes, unchanged = await apply_resource_tuning(project_data, file_handler, deployment_name, oom_components)
+    changes, unchanged = await apply_resource_tuning(
+        project_data, file_handler, deployment_name, oom_components, sidecar_budget=sidecar_budget
+    )
 
     # If changes were made, commit and optionally reprocess
     deployment_refresh_triggered = False

@@ -2,7 +2,7 @@
 
 **Status**: Implemented (on-demand + nightly, VPA-driven memory + CPU)
 **Created**: 2026-02-10
-**Updated**: 2026-08-20
+**Updated**: 2026-12-13
 
 ## Overview
 
@@ -14,6 +14,11 @@ Recommendations come from one of two sources:
 - **Prometheus** (fallback on non-VPA clusters, for components whose VPA has no recommendation yet, **and whenever the VPA memory target is at the floor**): the historical memory-usage window described below. Memory only.
 
 Because the VPA target already carries its own percentile + safety margin, the tuner adds **no buffer of its own on top of a VPA memory target**. The percentage buffer and the flat 25Mi headroom apply **only to raw Prometheus measurements**.
+
+**Every container of a pod is tuned, not just the application.** A component that sits
+behind a service with a sidecar (the web application firewall, the authorization wall)
+has its sidecars measured and adjusted the same way, each against its own measurement.
+See Sidecars below.
 
 Available both as an on-demand API endpoint (`POST /api/resources/{project_name}/tune`) and as a nightly background sweep that tunes the whole estate (see Nightly Auto-Tuning).
 
@@ -56,6 +61,36 @@ For each component in the target deployment(s):
    component at its creation value with request == limit and no burst headroom.
 8. Write changed values to the **deployment-level override only**. The base (root) component is left exactly as the user declared it: it is not ratcheted by the tuner (see Root Component below). The override may sit **below** that declared value: the tuner tunes everything except what the user pinned.
 9. Commit once per project, then reprocess so ArgoCD redeploys.
+
+### Sidecars
+
+A sidecar that a service adds to a component's pod is a tuning target of its own: the same
+thresholds, buffer, cluster bounds, VPA route and OOM rules apply to it, against its own
+container's measurement.
+
+- **Which sidecars a component has** comes from the services that are on for it, read
+  through the same `collect_manifest_contributions` selection the manifest build uses
+  (`component_sidecars`). No list of sidecar names exists in the tuner, so a new service
+  with a sidecar is tuned without anything being added here.
+- **The container name is the sidecar name.** Prometheus, the VPA and the pod watcher
+  all address it by that name; a guard test fixes it
+  (`tests/test_sidecar_resource_tuning.py`).
+- **Its resources live under `sidecar-resources`** in the same `deployments[].components[]`
+  entry, keyed by sidecar name and shaped like the resources next to it. Only the tuner
+  writes it; schema 2.23 added the field and a file without it is unchanged.
+- **The service's declaration is the default and the floor.** Each sidecar is declared with
+  its resources on its service (`SidecarSpec`, e.g.
+  `opi/services/catalog/web_application_firewall/__init__.py`). Without an override that is
+  what renders; the declared request is also the floor the tuner never goes below, because
+  the measurement window can miss the boot peak. The declared limit is the anchor of the
+  growth ceiling, exactly as the catalog component is for the application container.
+- **The opt-out is about the pod.** `auto-tune-resources: false` on a component switches
+  off the tuning of its sidecars too.
+- **Limited per sweep.** A nightly sweep gives at most `sidecar_changes_per_sweep` (10)
+  deployments a sidecar change, because each one rolls that deployment's pods; the rest
+  follows on the nights after. A second sidecar change for a deployment that already has
+  one is free: it rides along in the same commit and the same rollout. An OOM increase
+  ignores the limit.
 
 ### Recommendation Algorithm (Memory)
 
@@ -181,9 +216,18 @@ only. It reads two sources, which can occur independently:
   pod still exists, so it reads empty precisely after the tuner replaced the pod.
   Measured against `mimir-prd` on 1 September 2026: the instant query returned
   nothing while the 24h range returned both killed pods.
-- The `resources.history` entries with `source: oom-watcher` from the project file.
-  Free (the file is already loaded) and durable: this outlives the metrics window,
-  the events and the pod.
+- The `resources.history` entries from the project file, plus the same entries per
+  sidecar under `sidecar-resources.<name>.history`. Free (the file is already loaded)
+  and durable: this outlives the metrics window, the events and the pod. Both sources
+  name a sidecar as `component (sidecar)`, so a solved sidecar OOM does not read as
+  unanswered.
+
+  `latest_resource_tunes` gives the newest entry per container from **both** sources,
+  so the block "Automatisch bijgestelde resources" also shows what the nightly round
+  did: a lowering, or a CPU change that carried no OOM. It shows the new value, the
+  date and the source in plain language, and no previous value: the project file does
+  not record one, and deriving it from an older entry is wrong because the history is
+  pruned to five entries and folded.
 
 It sits on the deployment panel as its own lazy fragment, not inside the ArgoCD
 card, so an unreachable metrics backend cannot hold up the ArgoCD status. There is
@@ -357,6 +401,7 @@ vars in practice, and a system service owns its own config. Change a value in
 | `min_delta_m` | `10` | Ignore CPU changes smaller than this in millicores (absolute deadband) |
 | `min_limit_headroom_mi` | `64` | Minimum absolute headroom the memory limit keeps above the request (so limit never equals request) |
 | `min_observed_mi` | `5.0` | Below this observed max a measurement is implausible; above 0 it is sized on the cluster minimum, at 0 it counts as "no data" |
+| `sidecar_changes_per_sweep` | `10` | How many deployments may get a sidecar resource change in one nightly sweep (an OOM increase does not count towards it) |
 | `max_growth_factor` | `8.0` | The automatic path may raise a deployment override to at most this multiple of the declared limit (see Growth Ceiling) |
 | `scheduler_enabled` | `true` | Run the nightly fleet-wide tuner |
 | `hour` | `1` | Hour (Europe/Amsterdam) of the nightly sweep (off-peak, before backups) |
@@ -391,7 +436,7 @@ OOM-driven increases bypass the deadband entirely, at both checks. The deadband 
 
 ### Opt-Out
 
-Auto-tuning is **on by default**. A component opts out with `auto-tune-resources: false`, settable at the component-definition level or overridden per deployment-component (deployment override wins).
+Auto-tuning is **on by default**. A component opts out with `auto-tune-resources: false`, settable at the component-definition level or overridden per deployment-component (deployment override wins). The flag covers the whole pod: the sidecars of that component are left alone as well.
 
 ## Key Files
 
@@ -404,7 +449,9 @@ Auto-tuning is **on by default**. A component opts out with `auto-tune-resources
 | `opi/runtime/periodic/resource_tuning_scheduler.py` | Nightly fleet-wide tuner (off-peak sweep + rollout pacing) |
 | `opi/connectors/vpa.py` | Parse VPA `.status.recommendation` (CPU→m, memory→Mi) |
 | `opi/api/resource_router.py` | On-demand API endpoint |
-| `opi/services/project_file_handler.py` | YAML manipulation: read/write resources, opt-out flag |
+| `opi/services/project_file_handler.py` | YAML manipulation: read/write resources per container (`sidecar` argument), opt-out flag |
+| `opi/services/sidecars.py` | Which services contribute to a component, and which sidecars that puts in its pod (`component_sidecars`) |
+| `manifests/sidecar-*.yaml.jinja` | One per sidecar; takes its resources from `sidecar_resources[<name>]` |
 | `manifests/vpa.yaml.jinja` | Off-mode VPA generated per component on VPA-capable clusters |
 | `opi/connectors/prometheus.py` / `grafana_prometheus.py` | Prometheus connectors (fallback source) |
 
@@ -422,6 +469,8 @@ All changes flow through git commits. The tuner reads recommendations (from the 
 
 | Mechanism | Purpose |
 |-----------|---------|
+| **Per container, never per pod** | Every memory and OOM query names the container it is about, and the pod watcher reports which container was killed. A sidecar hitting its own limit raises that sidecar and never the application container next to it (and the other way round) |
+| **Sidecar floor** | A sidecar is never tuned below the request its service declares, so a missed boot peak cannot starve it |
 | **Only the component's own pods** | Every Prometheus pod filter is `{unique_name}-[a-z0-9]+-[a-z0-9]+`, so neither a sleep-mode waker (`{unique_name}-waker-...`) nor a component whose name extends this one (`web` vs `web-api`) is measured, OOM-detected or reported as this component |
 | **Sleeping deployment skipped** | A deployment whose application pods are meant to be absent is never measured, on every entry (nightly sweep, API, OOM-triggered); only the starved-component repair, which needs no measurement, still runs |
 | **Cluster minimum** | Never set memory below 25Mi |
@@ -446,6 +495,7 @@ All changes flow through git commits. The tuner reads recommendations (from the 
 1. Enumerates every project with a deployment on this OPI's cluster.
 2. Calls `tune_deployment_resources(project)` for each. The deadband decides what actually changes; converged projects produce no change and cost only the (cheap, read-only) analysis.
 3. Paces `RESOURCE_TUNING_PACE_SECONDS` after each project that changed, so a convergence night spreads its pod rollouts instead of bouncing the whole fleet at once.
+4. Holds one `SidecarChangeBudget` for the whole sweep, so at most `sidecar_changes_per_sweep` deployments get a sidecar change in one night. The log line at the end of the sweep says how many were deferred.
 
 Why a nightly full sweep rather than a paced/capped/cooldown schedule: **checking is cheap** (VPA `.status` reads + a few Prometheus queries, no writes); the real cost — commit, reprocess, ArgoCD sync, rollout — is only paid when a project drifts past the deadband. So cost scales with how many projects *drift*, not how many are checked, and the deadband (not a cooldown) is what prevents night-to-night churn. Urgent under-provisioning between sweeps is handled out-of-band by the reactive OOM watcher.
 

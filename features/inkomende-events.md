@@ -2,11 +2,12 @@
 
 ## Wat het is
 
-Een systeem buiten ZAD (de vault, straks een registry of Keycloak) meldt zelf dat er iets
-veranderd is. Een dienst vertaalt dat ruwe bericht naar wat ZAD moet doen, en de generieke
-laag voert dat uit. Er is nu één soort uitkomst: een deployment, of een deel van zijn
-componenten, herstarten met de operatie uit
-[deployment-herstarten.md](deployment-herstarten.md).
+Een systeem buiten ZAD (de vault, de mailrelay, straks een registry of Keycloak) meldt zelf
+dat er iets veranderd is. Een dienst vertaalt dat ruwe bericht naar wat ZAD moet doen, en de
+generieke laag voert dat uit. Er zijn twee soorten uitkomst: een deployment, of een deel van
+zijn componenten, herstarten met de operatie uit
+[deployment-herstarten.md](deployment-herstarten.md), of een rij die de dienst zelf
+wegschrijft (`record`), voor een melding die niets hoeft te herstarten.
 
 ## Waarvoor
 
@@ -26,9 +27,15 @@ haken (zie `docs/development/services.md`). Een `EventSource` noemt:
 |---|---|
 | `name` | de naam in het pad van de HTTP-ingang |
 | `translate` | de handler: een ruw bericht in, een lijst `RestartRequest` uit |
+| `record` | de andere uitkomst: schrijft het bericht weg en zegt hoeveel rijen dat waren |
 | `service_accounts` | de service accounts die de HTTP-ingang mogen gebruiken, als `namespace/naam` |
+| `signature_key` | de gedeelde sleutel van de handtekening-guard, als de bron die gebruikt |
 | `socket_port` | de poort van de socket-ingang, als die er is |
 | `socket_sender` | de pod-labels van de enige toegestane afzender op die socket |
+| `max_message_bytes` | een eigen bodylimiet, voor een afzender die events bundelt |
+
+Een bron declareert precies één van `translate` en `record`: de declaratie weigert een bron
+die er twee of geen noemt.
 
 Een `RestartRequest` noemt het project, de deployment, eventueel de componenten, en een
 oorzaak in gewone taal ("key gewijzigd in de vault"). Hij bevat nooit een waarde uit het
@@ -63,6 +70,17 @@ die regel in de cluster-role van OPI; op odcn dekt Capsule hem niet (een TokenRe
 cluster-scoped), dus daar moet hij los worden gegeven voordat de HTTP-ingang in gebruik
 gaat.
 
+**HTTP met een handtekening**: dezelfde ingang, voor een afzender die geen eigen
+service-accounttoken heeft. De bron noemt dan een `signature_key` en de kopregel waarin de
+afzender hem zet (`signature_header`; de mailbron noemt `X-Signature`). De guard is
+`base64(HMAC-SHA256(body))` in die kopregel, vergeleken met `hmac.compare_digest`. De
+generieke laag leest de naam van de kopregel van de bron en noemt dus geen afzender. Geen
+of een foute handtekening is 401 en telt af in dezelfde twee foutemmers; de sleutel wordt
+per bericht gelezen, zodat een rotatie landt zonder herstart.
+De mailrelay gebruikt deze weg: hij draait met `automountServiceAccountToken: false` en
+deelt het beheerderswachtwoord al met OPI, dus er komt geen nieuw geheim bij en het
+wachtwoord zelf gaat niet over de lijn.
+
 **Socket**: een TCP-listener op de poort die de bron declareert, één bericht per regel, voor
 een systeem dat alleen regels over een socket schrijft (het audit device van OpenBao). Een
 raw socket heeft geen authenticatie, dus de guard is een NetworkPolicy op OPI die alleen de
@@ -76,6 +94,7 @@ in de log.
 | bron | wie meldt | langs welke weg |
 |---|---|---|
 | `vault` | het socket-audit-device van OpenBao, bij elke schrijfactie op een secret van een project | de socket, alleen voor de pods van OpenBao |
+| `send-email` | de mailrelay, bij elke definitief geweigerde ontvanger | HTTP, met de handtekening als guard; de uitkomst is een rij, zie [send-email.md](send-email.md) |
 
 De vault is de eerste bron, en zijn vertaling staat in zijn eigen pakket
 (`opi/services/catalog/vault/events.py`): hij leest het pad, de namespace en de operatie van
@@ -125,5 +144,6 @@ dan moet de afzender gewoon door blijven werken en bij een volgende regel opnieu
 - De HTTP-ingang: `opi/api/internal_events_router.py`, met de TokenReview in
   `KubectlConnector.review_token`
 - De vertaling van de vault-bron: `opi/services/catalog/vault/events.py`
+- De verwerking van de mailbron: `opi/services/catalog/send_email/delivery_failures.py`
 - Toetsen: `tests/test_incoming_events.py` (de generieke laag) en `tests/test_vault_events.py`
   (de vault-bron)

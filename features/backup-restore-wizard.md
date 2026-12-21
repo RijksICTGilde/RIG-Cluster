@@ -121,7 +121,7 @@ while the API did let them back up a non-production deployment.
 - **Template context via yaml_data**: `TemplatePartial` rendering was extended to pass `yaml_data` as template context, enabling dynamic data (deployments, backup runs) in wizard partials
 - **Custom post_save_action**: New action types `trigger_backup` and `trigger_restore` are handled in `_modal_do_submit()`, which creates background tasks instead of saving project files
 - **Async context building**: Backup run data is gathered asynchronously during wizard initialization
-- **HTMX deployment selection**: Changing the deployment dropdown triggers an HTMX GET to re-render the wizard step with updated resource type checkboxes for the selected deployment
+- **HTMX mode selection**: Choosing the restore mode (existing or new deployment) triggers an HTMX POST to `select-restore-mode`, which re-renders the step for the chosen mode. A POST because it stores the choice in the wizard session; the backup step had such a route for its deployment dropdown too, but nothing called it any more and RC-609 removed it
 - **Backupable service registry**: Services declare backup support via `backup_label` on their `ServiceDefinition`. The wizard dynamically discovers backupable services from `ServiceAdapter.get_backupable_labels()` - no hardcoded service type checks in the wizard code. Adding backup support for a new service type only requires setting `backup_label` on its definition.
 - **Empty service filtering**: Dict service entries with `None` or empty values (e.g. `{"persistent-storage": null}`) are skipped during backup detection - these are unconfigured placeholders left by the form system, not active services. The wizard submission also strips these entries to keep project files clean.
 - **v1/v2 compatibility**: Service detection works with both v2 (`services` key) and v1 (`uses-services` key) project file formats.
@@ -131,7 +131,7 @@ while the API did let them back up a non-production deployment.
 
 ```
 Button click → openEditModal()
-  → GET /modal-wizard/{flow_id}
+  → GET /modal-wizard/{flow_id}   (opens the dialog; the only GET here that makes a state)
     → _build_backup_restore_context_async() (populates deployment/backup data)
     → Render wizard step with TemplatePartial (data available via yaml_data)
   → POST /step/{section_id} (raw form data stored directly, no editable validation)

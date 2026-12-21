@@ -293,6 +293,17 @@ def application_pod_selector(app_name: str) -> str:
 APPLICATION_CONTAINER_NAME = "app"
 
 
+def is_platform_container(container: str) -> bool:
+    """Whether a container of an application pod belongs to the platform, not to the tenant.
+
+    ``manifests/deployment.yaml.jinja`` renders ``app`` and after it only the sidecars of
+    services, so every other container in the pod is one the project cannot fix. The one
+    place that decides this: the deployment card, the event messages and the rollout task
+    must not word the same pod differently.
+    """
+    return bool(container) and container != APPLICATION_CONTAINER_NAME
+
+
 def deployment_pod_selector(deployment_name: str) -> str:
     """Label selector for the application pods of a whole deployment, across its components.
 
@@ -384,6 +395,20 @@ class VolumeMountSpec:
     sub_path: str | None = None
 
 
+@dataclass(frozen=True)
+class SidecarSpec:
+    """One sidecar a service puts in the pod, and the resources it runs on by default.
+
+    ``name`` is both the template name (``sidecar-<name>.yaml.jinja``) and the container
+    name, so the resource tuner can address the container it measures. ``resources`` are
+    the flat keys of ``project_file_handler`` and are the default the manifest renders
+    without an override, as well as the floor the tuner stays above.
+    """
+
+    name: str
+    resources: dict[str, str]
+
+
 @dataclass
 class ManifestContribution:
     """What a provider adds to a component's manifests.
@@ -442,6 +467,10 @@ class ComponentHealth:
     """
 
     oom_detected: bool = False
+    #: The containers that were OOM-killed: the application container, a sidecar, or
+    #: both. Empty means the application container, which is what every caller reported
+    #: before the detection became per container.
+    oom_containers: list[str] = field(default_factory=list)
     crash_loop: bool = False
     image_pull_error: str | None = None
     #: pod-template-hash of the pod the OOM was seen on; None when unknown. The OOM
@@ -562,6 +591,100 @@ class DeploymentStateFact:
         raw ``ServiceType`` value for a service that is not in the registry: a display name
         is not worth failing a page over.
         """
+        from opi.services.services import ServiceAdapter
+        from opi.services.services_enums import ServiceType
+
+        try:
+            definition = ServiceAdapter.SERVICE_DEFINITIONS.get(ServiceType(self.service))
+        except ValueError:
+            return self.service
+        return definition.name if definition is not None else self.service
+
+
+@dataclass
+class PodShapeContext:
+    """Inputs a service needs to answer what shape one component's pods take.
+
+    Answer from the PROJECT FILE: the hook is synchronous, gets no connector, and runs
+    both while the manifests are built and while a save is judged, so it has to be as
+    cheap in the second place as in the first.
+    """
+
+    project_data: dict[str, Any]
+    #: The deployment being rolled out.
+    deployment: dict[str, Any]
+    #: The component's entry in that deployment (``deployments[*]/components[*]``).
+    deployment_component: dict[str, Any]
+    #: The component DEFINITION the entry refers to, or ``{}`` for a dangling reference.
+    component: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def deployment_name(self) -> str:
+        return self.deployment.get("name", "")
+
+    @property
+    def component_reference(self) -> str:
+        return self.deployment_component.get("reference", "")
+
+    @property
+    def cluster(self) -> str:
+        return self.deployment.get("cluster", "")
+
+
+@dataclass(frozen=True)
+class PodShapeAnswer:
+    """What one service asks of a component's pods: a minimum count, or a single pod.
+
+    Exactly one of the two: ``at_least`` says this service needs at least that many pods
+    running, ``single_pod`` says the option this service manages does not tolerate a second
+    one and carries the reason a user reads.
+
+    The two together on one component are a conflict, refused at save time
+    (``pod_shape_conflicts``). A project file that already holds one renders with the
+    single pod, because two pods on an RWO volume wedge on multi-attach anyway.
+
+    ``preferably`` is a minimum that YIELDS to a single pod instead of conflicting with it:
+    a blanket wish for every component of a deployment, where a component that cannot have
+    a second pod is an answer and not a mistake. It renders with the single pod, silently
+    and without refusing the save.
+    """
+
+    #: ``ServiceType.value`` of the service that asks this.
+    service: str
+    #: The minimum number of pods, or None when this answer is a ``single_pod``.
+    minimum: int | None = None
+    #: Why a second pod does not work, or None when this answer is an ``at_least``.
+    single_pod_reason: str | None = None
+    #: True when this minimum steps aside for a ``single_pod`` instead of conflicting with it.
+    yields_to_single_pod: bool = False
+
+    def __post_init__(self) -> None:
+        if (self.minimum is None) == (self.single_pod_reason is None):
+            raise ValueError(
+                f"Dienst '{self.service}' moet precies een van beide antwoorden geven: "
+                f"een minimumaantal pods of een reden waarom er maar een pod kan zijn"
+            )
+        if self.minimum is not None and self.minimum < 1:
+            raise ValueError(f"Dienst '{self.service}' vraagt {self.minimum} pods; dat is er minder dan een")
+
+    @classmethod
+    def at_least(cls, service: ServiceType, minimum: int) -> PodShapeAnswer:
+        """This service needs at least ``minimum`` pods of the component."""
+        return cls(service=service.value, minimum=minimum)
+
+    @classmethod
+    def preferably(cls, service: ServiceType, minimum: int) -> PodShapeAnswer:
+        """This service would like ``minimum`` pods, unless another service allows only one."""
+        return cls(service=service.value, minimum=minimum, yields_to_single_pod=True)
+
+    @classmethod
+    def single_pod(cls, service: ServiceType, reason: str) -> PodShapeAnswer:
+        """This service's option does not tolerate a second pod, for ``reason``."""
+        return cls(service=service.value, single_pod_reason=reason)
+
+    @property
+    def service_name(self) -> str:
+        """The asking service's display name, for the refusal that names both sides."""
         from opi.services.services import ServiceAdapter
         from opi.services.services_enums import ServiceType
 
@@ -894,6 +1017,11 @@ class Service(ABC):
     #: the pod. Read by ``component_fronting_services`` so a caller holding only the project
     #: file knows which port a component is reached on.
     front_port: ClassVar[int | None] = None
+    #: The sidecars this service adds to a component's pod, with the resources they run
+    #: on by default. The single declaration: ``contribute_manifest_context`` names them
+    #: through ``sidecar_names``, the manifest renders their resources, and the resource
+    #: tuner measures and tunes each one as a container of its own.
+    sidecars: ClassVar[tuple[SidecarSpec, ...]] = ()
     #: Service types that activate this provider's manifest contribution. Empty means
     #: "just my own service_type"; the shared postgres/redis providers override this to
     #: also fire for their namespace variant (mirroring the provisioning grouping), so
@@ -946,6 +1074,11 @@ class Service(ABC):
                 f"{cls.__name__}: the last config migration step lands on {versions[-1]}, "
                 f"but config_schema_version is {cls.config_schema_version!r}"
             )
+
+    @property
+    def sidecar_names(self) -> list[str]:
+        """This service's sidecar names, as ``ManifestContribution.sidecars`` carries them."""
+        return [spec.name for spec in self.sidecars]
 
     def config_model_for(self, layer: ConfigLayer) -> type[BaseModel] | None:
         """The model that validates this service's config *at ``layer``*.
@@ -1119,11 +1252,12 @@ class Service(ABC):
         is a standalone wizard step and the service builds it itself (keycloak,
         sleep-mode, ...).
 
-        The component and deployment-component layers are different: those fields are
-        *embedded* in the per-component form rather than shown as their own step. This
-        default builds that section from what the service already declares for the layer
-        (its visualizers + its layout nodes). A service with no fields at the layer still
-        returns None.
+        The other three layers are different: those fields are *embedded* in the form the
+        user is already in (the component form, the deployment-edit form) rather than shown
+        as their own step. This default builds that section from what the service already
+        declares for the layer (its visualizers + its layout nodes). A service with no
+        fields at the layer still returns None, so a deployment-level service with its own
+        modal (``deployment_form_section``) keeps answering for itself.
 
         Answering the hook at the layer where the config actually lives is what
         ``tests/test_service_config_layers.py`` locks: a service that carries config
@@ -1141,6 +1275,9 @@ class Service(ABC):
                 self.config_deployment_component_layout(),
             )
             title = f"{self.definition.name} (per deployment-component)"
+        elif layer is ConfigLayer.DEPLOYMENT:
+            visualizers, layout = self.config_deployment_visualizers(), self.config_deployment_layout()
+            title = f"{self.definition.name} (per deployment)"
         else:
             return None
 
@@ -1211,6 +1348,8 @@ class Service(ABC):
                 if layer is ConfigLayer.COMPONENT
                 else bool(self.config_deployment_component_layout())
                 if layer is ConfigLayer.DEPLOYMENT_COMPONENT
+                else bool(self.config_deployment_layout())
+                if layer is ConfigLayer.DEPLOYMENT
                 else False
             )
             has_setting = any(setting.allows(layer) for setting in self.config_settings())
@@ -1320,6 +1459,15 @@ class Service(ABC):
         """
         return []
 
+    async def retention(self) -> dict[str, int]:
+        """Drop what this service keeps past its own retention term (default nothing).
+
+        The nightly audit retention run calls this after its own two passes, so a term of
+        its own needs no scheduler of its own. The keys name what was dropped, the values
+        say how many rows; the caller logs nothing else.
+        """
+        return {}
+
     def config_component_layout(self) -> list[LayoutChild]:
         """Layout node(s) this service HOOKS INTO the per-component form (default none).
 
@@ -1369,6 +1517,21 @@ class Service(ABC):
 
     def config_deployment_component_visualizers(self) -> list[EditableVisualizer]:
         """The visualizers this service contributes to the per-deployment component form."""
+        return []
+
+    def config_deployment_layout(self) -> list[LayoutChild]:
+        """Layout node(s) this service hooks into the deployment-edit form itself.
+
+        The deployment counterpart of ``config_component_layout()``: a field of the
+        deployment as a whole, next to its environment and above its components. A service
+        whose deployment config is a block of its own keeps its own modal
+        (``deployment_form_section``) instead; this hook is for a service with one or two
+        fields that belong in the form the user is already in.
+        """
+        return []
+
+    def config_deployment_visualizers(self) -> list[EditableVisualizer]:
+        """The visualizers this service contributes to the deployment-edit form."""
         return []
 
     def config_api_fields(self, layer: ConfigLayer) -> list[str]:
@@ -1702,6 +1865,24 @@ class Service(ABC):
         """
         return []
 
+    def pod_shape(self, ctx: PodShapeContext) -> list[PodShapeAnswer]:
+        """What this service asks of one component's pods (default: nothing).
+
+        One hook with one return type for the whole shape of a component -- how many pods
+        and how they are replaced -- instead of a hook per field: a second pod and a
+        rolling replacement are the same question asked twice, and two hooks would let a
+        service answer them inconsistently.
+
+        Called for EVERY service, not only for the ones the project selected, for the same
+        reason as ``validate_project``: a rule about what may NOT get a second pod would
+        otherwise be dodged by leaving the service out. A service with nothing to ask
+        returns ``[]``.
+
+        The derivations live in ``opi/services/pod_shape.py``, so the replica count and the
+        strategy are computed in one place for both the manifest build and the save check.
+        """
+        return []
+
     def validate_project(self, project_data: dict[str, Any]) -> list[str]:
         """This service's rules on a WHOLE project, as messages (default none).
 
@@ -1782,6 +1963,18 @@ class Service(ABC):
             if self.service_type.value in names:
                 using.add(name)
         return sorted(using)
+
+    def helm_release_of_deployment_uses_service(self, project_data: dict[str, Any], deployment: dict[str, Any]) -> bool:
+        """Whether a helm-chart or helmfile that deployment rolls out ticked this service."""
+        for key in ("helm-charts", "helmfile"):
+            local = {ref.get("reference") for ref in deployment.get(key, []) or [] if isinstance(ref, dict)}
+            for definition in project_data.get(key, []) or []:
+                if not isinstance(definition, dict) or definition.get("name") not in local:
+                    continue
+                names = [service_entry_name(entry) for entry in definition.get("services", []) or []]
+                if self.service_type.value in names:
+                    return True
+        return False
 
 
 def offers_component_checkbox(service: Service) -> bool:

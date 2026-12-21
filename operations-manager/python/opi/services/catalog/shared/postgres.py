@@ -4,21 +4,19 @@ from __future__ import annotations
 
 import re
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from opi.core.cluster_config import DEFAULT_POSTGRES_VERSION
+from opi.core.platform_images import platform_image
+from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 from opi.utils.naming import CONTAINER_IMAGE_PATTERN
-
-#: The CNPG image per PostgreSQL major version. One template, so the version a project picks
-#: and the default of the ``image`` field below cannot name two different images.
-POSTGRES_IMAGE_TEMPLATE: Final = "ghcr.io/cloudnative-pg/postgresql:{version}"
 
 
 def postgres_image_for_version(version: str) -> str:
     """The CNPG image a dedicated cluster of this PostgreSQL major version runs."""
-    return POSTGRES_IMAGE_TEMPLATE.format(version=version)
+    return platform_image(f"postgres-{version}")
 
 
 def postgres_image_major(image: str) -> str | None:
@@ -34,6 +32,15 @@ def postgres_image_major(image: str) -> str | None:
     tag = tail.rsplit(":", 1)[1]
     major = re.match(r"^(\d+)", tag)
     return major.group(1) if major else None
+
+
+def max_wal_size_for_storage(storage: str) -> str:
+    """``max_wal_size`` for a cluster on this volume: a quarter of it, between 128MB and 1GB.
+
+    The CNPG default of 1GB fills a 1Gi volume on a write burst, because WAL shares it.
+    """
+    quarter_mb = int(parse_k8s_memory_to_mi(storage) / 4)
+    return f"{min(max(quarter_mb, 128), 1024)}MB"
 
 
 #: An identifier as PostgreSQL writes it: bare, or in double quotes because an extension name

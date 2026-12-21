@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from opi.connectors.git import GitCommandTimeoutError, GitRemoteUnavailableError
+from opi.connectors.kubectl import KubectlConnectionError
 from opi.connectors.mail import MailRelayUnavailableError
 from opi.core.errors import ErrorCategory
 
@@ -67,12 +68,14 @@ class TaskInputError(Exception):
 
 
 #: Exceptions that say: the PLATFORM stumbled, not the project. An unreachable mail relay, a
-#: git server that does not answer and a git command that times out all three belong here:
-#: there is nothing in the project to repair, and the message says so already.
+#: git server that does not answer, a git command that times out and a cluster connection
+#: that dropped all belong here: there is nothing in the project to repair, and the message
+#: says so already.
 PLATFORM_FAILURES: tuple[type[BaseException], ...] = (
     MailRelayUnavailableError,
     GitRemoteUnavailableError,
     GitCommandTimeoutError,
+    KubectlConnectionError,
 )
 
 

@@ -1,0 +1,13 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ name | yaml_scalar }}
+  namespace: {{ namespace | yaml_scalar }}
+spec:
+  # Bij onderhoud mag het cluster maar een pod tegelijk weghalen.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+{% for label_key, label_value in pod_selector.items() %}
+      {{ label_key | yaml_scalar }}: {{ label_value | yaml_scalar }}
+{% endfor %}

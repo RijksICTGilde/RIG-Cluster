@@ -591,7 +591,12 @@ data:
     # the case that forced this -- it exists only while a deployment sleeps, so
     # pruning it on wake restarted the application a second time, right after it
     # had come back up.
-    CONFIG_HASH=$(yq eval-all '
+    #
+    # -N: no document separators. yq keeps the explicit "---" of the first document in
+    # the stream (the one this script writes per folder), so the hash used to flip when
+    # the first document was a filtered-out one -- which is what the waker's ConfigMap
+    # did, restarting the application the label was meant to spare.
+    CONFIG_HASH=$(yq eval-all -N '
       select(
         (.kind == "Secret" or .kind == "ConfigMap")
         and (.metadata.labels["zad.rig/config-hash"] // "") != "ignore"

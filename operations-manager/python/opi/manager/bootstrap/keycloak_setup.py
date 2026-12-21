@@ -85,6 +85,7 @@ class KeycloakSetup:
             yaml_path = Path(__file__).parent.parent.parent / "configs" / "keycloak" / yaml_filename
             handler = KeycloakYamlHandler(self.keycloak)
             await handler.execute_config(yaml_path, context)
+            await self.ensure_platform_realm_display_name()
             logger.info("Bootstrap realm setup completed")
 
             await self.setup_operations_realm()
@@ -159,6 +160,27 @@ class KeycloakSetup:
             await KeycloakYamlHandler(keycloak).ensure_realm_hardening(yaml_path, context)
         except KeycloakError as e:
             logger.error(f"Kon de beveiligingsstand van de master-realm niet zetten: {e}")
+
+    async def ensure_platform_realm_display_name(self) -> None:
+        """Set the display name of the platform realm from the configuration, on every start.
+
+        The bootstrap YAML only reaches a realm that does not exist yet: create_realm skips
+        an existing realm, and displayName is not a blueprint field. The configuration is
+        the source, so a name changed in the admin console goes back on the next start. A
+        failure here does not stop the bootstrap.
+        """
+        keycloak = self.keycloak or await create_keycloak_connector()
+        realm_name = settings.KEYCLOAK_DEFAULT_REALM
+        try:
+            realm = await keycloak.get_realm(realm_name)
+            if realm is None:
+                logger.warning(f"Realm {realm_name} not found, skipping its display name")
+                return
+            await KeycloakYamlHandler(keycloak).write_drift(
+                realm_name, realm, {"displayName": settings.KEYCLOAK_DEFAULT_REALM_DISPLAY_NAME}
+            )
+        except KeycloakError as e:
+            logger.error(f"Could not set the display name of realm {realm_name}: {e}")
 
     async def ensure_master_otp(self) -> None:
         """Require OTP for every password login in the master realm. Fails gracefully,

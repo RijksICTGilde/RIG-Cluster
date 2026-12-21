@@ -43,6 +43,7 @@ async def test_reconcile_reports_the_new_head_when_the_repo_moved(
     live_settings, platformbeheerder_token, verse_otp
 ) -> None:
     request = AsyncMock()
+    request.scope = {"endpoint": reconcile_projects}
     request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
     request.url = SimpleNamespace(path="/api/v2/admin/projects/:reconcile")
     store = _store("aaaa1111", "bbbb2222")
@@ -61,6 +62,7 @@ async def test_reconcile_reports_the_new_head_when_the_repo_moved(
 @pytest.mark.asyncio
 async def test_reconcile_is_a_no_op_when_nothing_changed(live_settings, platformbeheerder_token, verse_otp) -> None:
     request = AsyncMock()
+    request.scope = {"endpoint": reconcile_projects}
     request.headers = platformbeheerder_token["headers"] | verse_otp["headers"]
     request.url = SimpleNamespace(path="/api/v2/admin/projects/:reconcile")
     store = _store("aaaa1111", "aaaa1111")
@@ -76,6 +78,7 @@ async def test_reconcile_is_a_no_op_when_nothing_changed(live_settings, platform
 async def test_reconcile_refuses_a_shared_key(live_settings, platformbeheerder_token) -> None:
     """Een gedeelde sleutel is hier geen legitimatie: deze route wil een persoon."""
     request = AsyncMock()
+    request.scope = {"endpoint": reconcile_projects}
     request.headers = {"X-API-Key": "een-gedeelde-sleutel"}
     store = _store("aaaa1111", "bbbb2222")
 
@@ -89,6 +92,7 @@ async def test_reconcile_refuses_a_shared_key(live_settings, platformbeheerder_t
 @pytest.mark.asyncio
 async def test_reconcile_refuses_a_missing_token(live_settings, platformbeheerder_token) -> None:
     request = AsyncMock()
+    request.scope = {"endpoint": reconcile_projects}
     request.headers = {}
     store = _store("aaaa1111", "bbbb2222")
 
@@ -103,6 +107,7 @@ async def test_reconcile_refuses_a_missing_token(live_settings, platformbeheerde
 async def test_reconcile_refuses_a_user_who_is_not_a_platform_admin(live_settings, platformbeheerder_token) -> None:
     """Een geldig token zegt wie je bent, niet dat je platformonderhoud mag doen."""
     request = AsyncMock()
+    request.scope = {"endpoint": reconcile_projects}
     request.headers = platformbeheerder_token["headers_gewone_gebruiker"]
     store = _store("aaaa1111", "bbbb2222")
 

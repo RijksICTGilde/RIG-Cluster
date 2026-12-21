@@ -108,9 +108,9 @@ class TestBuildBackupScheduleSection:
         section = build_backup_schedule_section(0)
         assert section.title == "Backup schema instellen"
 
-    def test_section_has_five_editables(self) -> None:
+    def test_section_has_six_editables(self) -> None:
         section = build_backup_schedule_section(0)
-        assert len(section.editables) == 5
+        assert len(section.editables) == 6
 
     def test_first_editable_is_time_select(self) -> None:
         """Transient fields are processed first so the frequency converter can read them."""

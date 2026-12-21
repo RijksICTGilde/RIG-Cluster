@@ -1,4 +1,4 @@
-"""De pins van de SOPS-sidecar en de back-upimage, en de taken die ze zetten.
+"""De pins van de SOPS-sidecar, de back-upimage en de wekker, en de taken die ze zetten.
 
 Deze toetsen lezen de Taskfile en de manifesten, geen Python. Dat is met opzet: een pin die
 naar `latest` of naar een naam wijst die niemand publiceert gaat stil fout, en meestal pas
@@ -22,21 +22,24 @@ TASKFILE = REPO_ROOT / "Taskfile.yaml"
 DOCKER_IMAGES = REPO_ROOT / ".github/workflows/docker-images.yml"
 CALVER_TAG = "scripts/calver-tag.sh"
 
-#: De gekozen naam per image: die van de Taskfile, want alleen daar zijn deze twee images
+#: De gekozen naam per image: die van de Taskfile, want alleen daar zijn deze images
 #: ooit gepubliceerd. De verworpen naam is die van docker-images.yml.
 GEKOZEN = {
     "rig-cmp-argo-kustomize-sops": "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops",
     "rig-backup": "ghcr.io/minbzk/base-images/rig-backup",
+    "zad-waker": "ghcr.io/minbzk/base-images/zad-waker",
 }
 VERWORPEN = {
     "rig-cmp-argo-kustomize-sops": "ghcr.io/rijksictgilde/zad/rig-cmp-argo-kustomize-sops",
     "rig-backup": "ghcr.io/rijksictgilde/zad/rig-backup",
+    "zad-waker": "ghcr.io/rijksictgilde/zad/zad-waker",
 }
 
 #: De taken die het werk doen. De digeststap staat één keer, in _pin-image-digest.
 PUBLICEER = {
     "rig-cmp-argo-kustomize-sops": "publish-cmp-kustomize-sops",
     "rig-backup": "publish-backup-image",
+    "zad-waker": "publish-waker",
 }
 DIGESTSTAP = "_pin-image-digest"
 PINTAKEN = ("pin-cmp-image", "pin-operations-manager-image")

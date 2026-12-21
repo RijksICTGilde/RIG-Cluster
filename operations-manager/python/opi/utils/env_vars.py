@@ -11,7 +11,7 @@ from typing import Final
 
 from ruamel.yaml.comments import CommentedMap
 
-from opi.utils.yaml_util import load_yaml_safe
+from opi.utils.yaml_util import load_yaml_untyped
 
 logger = logging.getLogger(__name__)
 
@@ -98,37 +98,31 @@ def _yaml_failure_summary(error: Exception) -> str:
 def _parse_yaml_env_vars(yaml_text: str) -> dict[str, str]:
     """Parse environment variables from YAML text.
 
+    Every value is the text the author wrote: ``010`` stays ``010`` and ``True`` stays
+    ``True``, so the same line gives the same value in this shape as in ``KEY=value``.
+
     Raises:
-        ValueError: when the YAML is invalid or holds a value that is not a string, a
-            number or a boolean.
+        ValueError: when the YAML is invalid or holds a value that is not a scalar.
     """
     try:
-        data = load_yaml_safe(yaml_text)
+        data = load_yaml_untyped(yaml_text)
 
         if data is None:
             return {}
 
-        env_vars = {}
-
-        if isinstance(data, dict):
-            for key, value in data.items():
-                _check_env_var_name(key, "")
-
-                if value is None:
-                    env_vars[key] = ""
-                elif isinstance(value, bool):
-                    env_vars[key] = "true" if value else "false"
-                elif isinstance(value, int | float):
-                    env_vars[key] = str(value)
-                elif isinstance(value, str):
-                    env_vars[key] = value
-                else:
-                    raise ValueError(
-                        f"Environment variable '{key}' has unsupported value type {type(value).__name__}. "
-                        "Only strings, numbers, and booleans are supported."
-                    )
-        else:
+        if not isinstance(data, dict):
             raise TypeError("YAML must be a dictionary/mapping of key-value pairs")
+
+        env_vars = {}
+        for key, value in data.items():
+            _check_env_var_name(key, "")
+
+            if not isinstance(value, str):
+                raise ValueError(  # noqa: TRY004  # the caller handles one error type, so a type mismatch raises ValueError too
+                    f"Environment variable '{key}' has unsupported value type {type(value).__name__}. "
+                    "Only a single value is supported, not a mapping or a list."
+                )
+            env_vars[key] = value
 
         return env_vars
 

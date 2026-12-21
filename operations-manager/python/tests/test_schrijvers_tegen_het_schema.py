@@ -171,6 +171,36 @@ def test_de_tuner_comprimeert_de_historie_tot_iets_geldigs() -> None:
     poorten(project)
 
 
+@pytest.mark.asyncio
+async def test_een_getuned_sidecar_laat_een_geldig_projectbestand_achter() -> None:
+    """RC-602: de tuner schrijft ``sidecar-resources`` naast ``resources``, en dat veld
+    moet net zo goed door het schema als de bestaande weg voor ``app``."""
+    from tests.test_sidecar_resource_tuning import _connector
+
+    project = _basis_project()
+    project["services"].append(ServiceType.WEB_APPLICATION_FIREWALL.value)
+    project["components"][0]["services"].append(ServiceType.WEB_APPLICATION_FIREWALL.value)
+    kubectl = MagicMock(
+        get_deployment_conditions=AsyncMock(return_value=[{"type": "Available", "status": "True"}]),
+        get_vpa_recommendation=AsyncMock(return_value=None),
+    )
+
+    with (
+        patch("opi.services.resource_tuning_service.KubectlConnector", return_value=kubectl),
+        patch("opi.services.resource_tuning_service.get_prefixed_namespace", return_value="rig-prd-schrijvers"),
+        patch(
+            "opi.services.resource_tuning_service.get_metrics_connector",
+            new=AsyncMock(return_value=_connector(measured_mi=140.0)),
+        ),
+    ):
+        changes, _unchanged = await apply_resource_tuning(project, ProjectFileHandler(), "productie")
+
+    assert changes, "zonder wijziging meet deze test niets"
+    sidecar_resources = project["deployments"][0]["components"][0]["sidecar-resources"]
+    assert "web-application-firewall" in sidecar_resources, f"de sidecar is niet weggeschreven: {sidecar_resources}"
+    poorten(project)
+
+
 # ---------------------------------------------------------------------------
 # De oom-watcher en de sanitizer: uit- en weer aanzetten van een component
 # ---------------------------------------------------------------------------

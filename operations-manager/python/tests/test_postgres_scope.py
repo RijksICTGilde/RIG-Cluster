@@ -28,6 +28,7 @@ from opi.services.project_validation import validate_service_setting_changes
 from opi.services.registry import get_service
 from opi.services.services_enums import ServiceType
 from pydantic import ValidationError
+from tests.platform_image_fixtures import TEST_IMAGES
 
 PG = ServiceType.POSTGRESQL_DATABASE.value
 NS_PG = ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value
@@ -134,7 +135,7 @@ def test_get_dedicated_config_from_scope_project_resolves_the_image_from_version
     """``version`` is dropped and ``image`` becomes the one the chosen version runs."""
     proj = _project([{"name": PG, "config": {"scope": "project", "version": "18"}}])
     config = get_dedicated_postgres_config(proj)
-    assert config["image"] == "ghcr.io/cloudnative-pg/postgresql:18"
+    assert config["image"] == TEST_IMAGES["postgres-18"]
     assert "version" not in config
 
 
@@ -164,12 +165,12 @@ def test_both_dedicated_sources_yield_the_same_field_set():
 
 def test_dedicated_image_follows_the_version_by_default():
     proj = _project([{"name": PG, "config": {"scope": "project"}}])
-    assert dedicated_postgres_image(proj) == "ghcr.io/cloudnative-pg/postgresql:17"
+    assert dedicated_postgres_image(proj) == TEST_IMAGES["postgres-17"]
 
 
 def test_dedicated_image_follows_an_explicit_version():
     proj = _project([{"name": PG, "config": {"scope": "project", "version": "18"}}])
-    assert dedicated_postgres_image(proj) == "ghcr.io/cloudnative-pg/postgresql:18"
+    assert dedicated_postgres_image(proj) == TEST_IMAGES["postgres-18"]
 
 
 def test_an_explicit_image_wins_over_the_version():

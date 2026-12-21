@@ -44,6 +44,7 @@ _RESOURCE_KINDS = {
     "pvc": "PVC",
     "deployment_manifests": "deploymentmanifesten",
     "namespace": "namespace",
+    "argocd_application": "ArgoCD-Application",
 }
 
 #: The reason a refusal shows in its summary, per short cause the callers pass.

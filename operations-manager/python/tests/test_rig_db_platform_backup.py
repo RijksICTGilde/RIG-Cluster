@@ -5,6 +5,7 @@ CronJob die een secretsleutel noemt die niet bestaat start pas om half drie 's n
 en een geheim dat als `value` in de podspec staat is uit elk `kubectl get cronjob` te lezen.
 """
 
+import datetime
 import re
 import shutil
 import subprocess
@@ -12,6 +13,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from opi.services.platform_backup_report import PLATFORM_BACKUP_CRONJOB, PLATFORM_BACKUP_PERIOD
+from tests.image_pins import declared_platform_image
+from tests.shell_stubs import run_script
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -43,6 +47,17 @@ NONCURRENT_EXPIRE_DAYS = 210  # Oudere objectversies: na 210 dagen opruimen
 
 #: Een env-variabele met zo'n naam hoort uit een secretKeyRef te komen en nooit uit `value`.
 GEHEIME_NAAM = re.compile(r"PASSWORD|SECRET|ACCESS_KEY")
+
+#: What the run cannot do without. Without one of them there is nothing to back up, so the
+#: script has to say which and stop before it creates a bucket or a Kopia repository.
+REQUIRED_CONFIGURATION = (
+    "PGUSER",
+    "PGPASSWORD",
+    "KOPIA_PASSWORD",
+    "S3_ENDPOINT",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+)
 
 
 def _cronjob(pad: Path) -> dict:
@@ -116,6 +131,11 @@ def test_de_image_staat_niet_op_een_bewegende_tag(cronjob: dict) -> None:
     assert not image.endswith(":latest"), image
 
 
+def test_the_image_follows_the_same_pin_as_the_project_backup_pods(cronjob: dict) -> None:
+    """Ensure this cronjob always uses the same backup-image pin as declared in `images.yaml`."""
+    assert _container(cronjob)["image"] == declared_platform_image("rig-backup")
+
+
 def test_geen_geheim_als_waarde_in_de_podspec(cronjob: dict) -> None:
     for env in _container(cronjob)["env"]:
         if not GEHEIME_NAAM.search(env["name"]):
@@ -174,3 +194,54 @@ def test_het_geheim_wordt_per_cluster_gegenereerd_en_uitgerold() -> None:
     bestand = f"{SECRET_TEMPLATE.name}.sops.yaml"
     assert (ODCN_SECRETS / bestand).exists()
     assert bestand in yaml.safe_load((ODCN_SECRETS / "decrypt-sops.yaml").read_text())["files"]
+
+
+def test_the_monitoring_watches_this_cronjob_on_this_period() -> None:
+    """OPI's overdue check hardcodes the name and a daily period: hold the manifest to it.
+
+    Without this, changing the schedule to weekly would silently leave the ERROR of
+    opi/services/platform_backup_report.py reporting a backup that is not late at all.
+    """
+    assert PLATFORM_BACKUP_CRONJOB == NAAM
+
+    minute, hour, day_of_month, month, day_of_week = _uit_manifest()["spec"]["schedule"].split()
+    assert (day_of_month, month, day_of_week) == ("*", "*", "*"), "not every day, so the period no longer holds"
+    assert minute.isdigit(), "a list or a step makes the period unpredictable"
+    assert hour.isdigit(), "a list or a step makes the period unpredictable"
+    assert datetime.timedelta(days=1) == PLATFORM_BACKUP_PERIOD
+
+
+def test_every_secret_reference_is_optional(cronjob: dict) -> None:
+    """A missing secret has to fail in the script, not leave the pod in CreateContainerConfigError.
+
+    The kubelet keeps retrying such a pod until activeDeadlineSeconds, and all that hour
+    `status.active` is filled, so the monitoring reads a run that is still going.
+    """
+    references = [env["valueFrom"]["secretKeyRef"] for env in _container(cronjob)["env"] if "valueFrom" in env]
+    assert references, "the cronjob no longer reads any secret"
+    assert all(reference.get("optional") is True for reference in references), references
+
+
+def _stripped_configuration(*absent: str) -> dict[str, str]:
+    """Every variable the script needs, except the ones named."""
+    return {name: f"value-of-{name}" for name in REQUIRED_CONFIGURATION if name not in absent}
+
+
+def test_script_stops_before_any_work_when_configuration_is_missing(tmp_path: Path, cronjob: dict) -> None:
+    code, output, calls = run_script(_script(cronjob), {}, tmp_path)
+
+    assert code == 2, output
+    assert f"Platform backup not configured, missing: {' '.join(REQUIRED_CONFIGURATION)}" in output
+    assert calls == "", f"the script did work before refusing: {calls}"
+
+
+def test_script_names_only_the_missing_variable(tmp_path: Path, cronjob: dict) -> None:
+    """One name in the log, and no value of the variables that were set."""
+    environment = _stripped_configuration("AWS_SECRET_ACCESS_KEY")
+    code, output, calls = run_script(_script(cronjob), environment, tmp_path)
+
+    assert code == 2, output
+    assert "Platform backup not configured, missing: AWS_SECRET_ACCESS_KEY" in output
+    assert calls == "", f"the script did work before refusing: {calls}"
+    for value in environment.values():
+        assert value not in output, "a value of a set variable ended up in the log"

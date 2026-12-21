@@ -42,10 +42,19 @@ delete-taak voor dezelfde deployment staat (RC-254) ook voor hem.
    `DeploymentNotFoundError`; onder `force` is dat `already_absent` en geen fout.
 2. **ArgoCD-bestanden weg uit git.** De Application, zijn AppProject (alleen als niets er
    meer naar wijst) en de repository-secrets gaan in één mutatie, met de kustomization
-   daarna herbouwd.
-3. **Wachten tot de Application echt weg is.** Een `PermissionError` telt als verwijderd:
-   de AppProject is dan eerder weg dan de Application. Onder `force` wordt een vastgelopen
-   Application opgeruimd en wordt op zijn cascade gewacht.
+   daarna herbouwd. Is dit de laatste deployment van het project op dit cluster, dan gaat
+   de projectapplicatie `{project}-project` in dezelfde mutatie mee; anders houdt die de
+   AppProject in de map terwijl de namespace wel verdwijnt (#600). Een zusterdeployment die
+   in dezelfde ronde vertrekt houdt het projectniveau niet vast, een deployment op een
+   ander cluster ook niet. De namen van de repository-secrets komen van dezelfde functies
+   als die van de schrijver, inclusief de sanitizing en het `.sops.yaml`-achtervoegsel
+   (#612). De Application `{project}-infrastructure` blijft staan: die hoort bij de
+   project-level service en draagt de data van alle deployments, en gaat pas met de
+   projectdelete mee.
+3. **Wachten tot de Application echt weg is**, en bij een vertrekkend projectniveau ook op
+   de projectapplicatie. Een `PermissionError` telt als verwijderd: de AppProject is dan
+   eerder weg dan de Application. Onder `force` wordt een vastgelopen Application opgeruimd
+   en wordt op zijn cascade gewacht.
 4. **De services.** Keycloak, Redis, de database, MinIO, SeaweedFS en het mailaccount, elk
    via zijn eigen manager. Een service die omvalt laat de rest staan.
 5. **De backupdata markeren**, zolang de namespace er nog staat: het Kopia-wachtwoord is
@@ -55,6 +64,8 @@ delete-taak voor dezelfde deployment staat (RC-254) ook voor hem.
    `False` teruggeeft is een fout, nooit "bestond niet".
 7. **De manifesten.** Alleen als de Application bevestigd weg is; anders blijven ze staan en
    worden ze gemarkeerd voor een latere poging, want de finalizer heeft het bronpad nodig.
+   Vertrekt het projectniveau, dan gaat ook de `_project`-map van dit cluster uit de
+   deployments-repo, met de vertrekkende deployment als eigenaar.
 8. **De entry uit het projectbestand**, alleen bij een expliciete delete, en alleen als git
    en het cluster schoon waren. Anders blijft de entry staan zodat een herhaling hem kan
    afmaken.

@@ -1,0 +1,40 @@
+{#
+  What the platform adjusted in the resources of this deployment: per container the newest change,
+  from both sources.
+
+  The previous value is not included: the project file does not record it, and deriving it from an
+  older entry is wrong because the history is pruned to five entries and folded.
+
+  Expected: resource_tunes (ResourceTune from latest_resource_tunes).
+#}
+{% macro bijgestelde_waarden(tune) %}
+    {%- set delen = [] -%}
+    {%- for veld, naam in [('memory', 'geheugen'), ('cpu', 'CPU')] -%}
+        {%- set paar = [] -%}
+        {%- if tune.requests.get(veld) -%}{%- set _ = paar.append('request ' ~ tune.requests[veld]) -%}{%- endif -%}
+        {%- if tune.limits.get(veld) -%}{%- set _ = paar.append('limit ' ~ tune.limits[veld]) -%}{%- endif -%}
+        {%- if paar -%}{%- set _ = delen.append(naam ~ ' ' ~ (paar | join(' en '))) -%}{%- endif -%}
+    {%- endfor -%}
+    {{- delen | join(', ') -}}
+{% endmacro %}
+
+<c-stack gap="xs">
+    <c-cluster gap="xs" align="center">
+        <c-icon icon="info-circle" size="sm" />
+        <c-span>Automatisch bijgestelde resources</c-span>
+    </c-cluster>
+    <nldd-list appearance="simple" dividers="never" aria-label="Automatisch bijgestelde resources">
+        {% for tune in resource_tunes %}
+            {# Source in plain Dutch. The count is of oom-watcher entries, so it only reads as
+               bare "times" behind the oom-watcher sentence; behind the auto-tune sentence it
+               has to name what was counted. #}
+            {% set source_text = 'verhoogd na geheugengebrek' if tune.source == 'oom-watcher' else 'bijgesteld op het gemeten gebruik' %}
+            <nldd-list-item>
+                <nldd-text-cell
+                    text="{{ tune.component }}: {{ bijgestelde_waarden(tune) | trim }}"
+                    supporting-text="{{ tune.timestamp | dutch_date(include_time=False) }}, {{ source_text }}{% if tune.oom_count > 1 %} ({{ tune.oom_count }} keer{% if tune.source != 'oom-watcher' %} verhoogd na geheugengebrek{% endif %}){% endif %}"></nldd-text-cell>
+            </nldd-list-item>
+        {% endfor %}
+    </nldd-list>
+    <c-paragraph size="sm">Een waarde die je zelf zet laat het platform staan. Wil je een component helemaal niet laten bijstellen, zet dan <code>auto-tune-resources: false</code> in het projectbestand.</c-paragraph>
+</c-stack>

@@ -1,0 +1,15 @@
+{# Mededeling dat het project of de deployment verwijderd wordt.
+   Tekst hier, niet in querystring (#471). #}
+{% if deletion.project %}
+    {% set melding = "Dit project wordt verwijderd" %}
+    {% set uitleg = "Deployments, database en opslag gaan eraf. Zolang dat loopt staat hier niet de gewone stand van het project en zijn de acties uit." %}
+{% elif deployment_open and deletion.deployments.get(deployment_open) %}
+    {% set melding = "Deze deployment wordt verwijderd" %}
+    {% set uitleg = "Zolang dat loopt staat hier niet de gewone stand van de deployment en zijn de acties uit." %}
+{% endif %}
+{% if melding is defined %}
+    <nldd-banner variant="info" text="{{ melding }}" supporting-text="{{ uitleg }}"></nldd-banner>
+    <nldd-text size="md">
+        <nldd-link href="{{ tabs['taken'].url }}" text="Volg de voortgang op het tabblad Taken"></nldd-link>
+    </nldd-text>
+{% endif %}

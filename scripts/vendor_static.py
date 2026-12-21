@@ -57,7 +57,6 @@ VENDORED: Final = (
     Vendored("chartjs-plugin-annotation", "dist/chartjs-plugin-annotation.min.js", "js/chartjs-plugin-annotation.min.js"),
     Vendored("htmx.org", "dist/htmx.min.js", "js/htmx.min.js"),
     Vendored("idiomorph", "dist/idiomorph-ext.min.js", "js/idiomorph-ext.min.js"),
-    Vendored("mermaid", "dist/mermaid.min.js", "js/mermaid.min.js"),
     Vendored("redoc", "bundles/redoc.standalone.js", "redoc/redoc.standalone.js"),
     Vendored("redoc", "bundles/redoc.standalone.js.LICENSE.txt", "redoc/redoc.standalone.js.LICENSE.txt"),
     Vendored("swagger-ui-dist", "swagger-ui-bundle.js", "swagger-ui/swagger-ui-bundle.js"),

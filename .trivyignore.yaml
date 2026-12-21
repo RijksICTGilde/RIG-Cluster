@@ -1275,6 +1275,16 @@ misconfigurations:
       manifest-scan een gate kreeg; oplossen of met reden uitzonderen staat op issue #433.
     expired_at: 2027-02-13
 
+  - id: KSV-0014
+    paths:
+      - bootstrap/infrastructure/postgresql/database/restore/platform-restore-job.yaml
+    statement: >-
+      Root file system is not read-only. De herstel-Job draait dezelfde image en dezelfde
+      securityContext als de back-up-CronJob hierboven, die deze bevinding al heeft: kopia, mc en
+      pg_restore schrijven in /tmp en in /dump. Een read-only root vraagt dezelfde wijziging
+      voor beide, en dat staat op issue #433.
+    expired_at: 2027-03-13
+
   - id: KSV-0041
     paths:
       - crd/operator/argocd-operator-install.yaml

@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass
 
 from opi.core.backup_constants import (
+    BACKUP_DUMP_FAILED_EXIT_CODE,
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
 )
@@ -45,9 +46,9 @@ class DatabaseRestoreResult(RestoreResult):
 class DatabaseBackupManager(BaseBackupManager):
     """Orchestrates PostgreSQL database backups to external S3 using Kopia.
 
-    Backup: take the lock, connect to the Kopia repository, stream pg_dump through a
-    snapshot, apply the retention policy, release the lock. Restore runs the same steps
-    with the dump streamed into pg_restore.
+    Backup: take the lock, connect to the Kopia repository, dump to a file, snapshot that
+    file, apply the retention policy, release the lock. Restore runs the same steps with
+    the restored dump fed into pg_restore.
     """
 
     async def backup_database(
@@ -259,6 +260,7 @@ class DatabaseBackupManager(BaseBackupManager):
                 "kopia_source": kopia_source,
                 "credentials_secret": pod_credentials_secret_name(pod_name),
                 "repository_unusable_exit_code": BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
+                "dump_failed_exit_code": BACKUP_DUMP_FAILED_EXIT_CODE,
                 "timeout_seconds": self.config.timeout_seconds,
                 "retention_keep_latest": self.config.retention_keep_latest,
                 "retention_keep_daily": self.config.retention_keep_daily,

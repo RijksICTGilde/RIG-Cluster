@@ -323,7 +323,7 @@ class TestDeDeploymentUpsertWijstNietMeerAf:
 
         result = await pm.upsert_deployment(
             deployment_name="prod",
-            components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+            components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
             base_domain=EIGEN_DOMEIN,
             domain_format="subdomain",
             subdomain="app",
@@ -345,7 +345,7 @@ class TestDeDeploymentUpsertWijstNietMeerAf:
 
         result = await pm.upsert_deployment(
             deployment_name="prod",
-            components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2")],
+            components=[SimpleNamespace(reference="frontend", image="ghcr.io/org/app:v2", env_vars=None)],
             base_domain=EIGEN_DOMEIN,
             domain_format="component.subdomain",
             subdomain="app",

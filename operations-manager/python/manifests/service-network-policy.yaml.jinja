@@ -8,11 +8,16 @@ spec:
   # baseline: when several policies select the same pods, the allowed traffic is the
   # union of their rules. This one opens exactly the cross-project peers the project
   # declared, scoped to one own component via the podSelector below.
+{% if pod_selector %}
   podSelector:
     matchLabels:
 {% for label_key, label_value in pod_selector.items() %}
       {{ label_key | yaml_scalar }}: {{ label_value | yaml_scalar }}
 {% endfor %}
+{% else %}
+  # Every pod in the namespace: a helm release whose pod labels the chart chooses.
+  podSelector: {}
+{% endif %}
   policyTypes:
 {% if ingress %}
     - Ingress

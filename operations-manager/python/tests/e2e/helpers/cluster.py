@@ -4,18 +4,21 @@ Thin ``kubectl`` wrappers used to prove that a project's services were actually
 provisioned into the cluster (namespace secrets, PVCs, ingress, sidecars, ...),
 not just declared in the project YAML.
 
-kubectl talks to whatever context is active (the sandbox is a local Kind cluster,
-context ``kind-rig-sandbox``). When kubectl is not installed or cannot reach a
-cluster, ``kubectl_available()`` returns False so the caller can skip cleanly -
-these checks only make sense on the machine that runs the sandbox.
+kubectl talks to whatever context is active unless the caller names one with
+``context`` (the sandbox is a local Kind cluster, context ``kind-rig-sandbox``).
+When kubectl is not installed or cannot reach a cluster, ``kubectl_available()``
+returns False so the caller can skip cleanly - these checks only make sense on
+the machine that runs the sandbox.
 """
 
 from __future__ import annotations
 
 import base64
 import contextlib
+import datetime
 import json
 import logging
+import re
 import shlex
 import socket
 import subprocess
@@ -41,15 +44,18 @@ class KubectlTimeout(subprocess.SubprocessError):
     """
 
 
-def _run(args: list[str], *, timeout: float = 30.0, invoer: str | None = None) -> subprocess.CompletedProcess[str]:
+def _run(
+    args: list[str], *, timeout: float = 30.0, invoer: str | None = None, context: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """kubectl met deze argumenten. ``invoer`` gaat over stdin naar het proces.
 
     Die stdin is er voor ``_run_psql_once``: het wachtwoord gaat daarlangs in plaats van via
-    de argv.
+    de argv. ``context`` noemt het cluster expliciet, in plaats van de huidige context te
+    nemen die een andere sessie ondertussen kan omzetten.
     """
     try:
         return subprocess.run(
-            ["kubectl", *args],
+            ["kubectl", *(["--context", context] if context else []), *args],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -64,11 +70,11 @@ def _run(args: list[str], *, timeout: float = 30.0, invoer: str | None = None) -
         raise KubectlTimeout(f"kubectl {' '.join(args[:4])} haalde {timeout:.0f}s niet") from None
 
 
-@lru_cache(maxsize=1)
-def kubectl_available() -> bool:
-    """True if kubectl is installed and can reach the current cluster."""
+@lru_cache(maxsize=4)
+def kubectl_available(context: str | None = None) -> bool:
+    """True if kubectl is installed and can reach this cluster (the current one by default)."""
     try:
-        return _run(["get", "namespaces"], timeout=15.0).returncode == 0
+        return _run(["get", "namespaces"], timeout=15.0, context=context).returncode == 0
     except FileNotFoundError:
         return False
     except subprocess.SubprocessError:
@@ -87,7 +93,7 @@ def get_json(kind: str, namespace: str) -> dict[str, Any]:
     return json.loads(result.stdout or '{"items": []}')
 
 
-def get_json_strict(*args: str, timeout: float = 60.0) -> dict[str, Any]:
+def get_json_strict(*args: str, timeout: float = 60.0, context: str | None = None) -> dict[str, Any]:
     """``kubectl get <args> -o json``, waarbij een mislukte lezing een FOUT is.
 
     ``get_json`` hierboven geeft bij een fout ``{"items": []}`` terug, en voor een toets die
@@ -95,7 +101,7 @@ def get_json_strict(*args: str, timeout: float = 60.0) -> dict[str, Any]:
     uit als een cluster waar het gezochte niet staat. Neemt een vrije argumentenlijst, zodat
     ook een enkel object (``get secret <naam> -n <ns>``) te lezen is.
     """
-    result = _run([*args, "-o", "json"], timeout=timeout)
+    result = _run([*args, "-o", "json"], timeout=timeout, context=context)
     if result.returncode != 0:
         raise RuntimeError(
             f"kubectl {' '.join(args)} mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}"
@@ -307,20 +313,60 @@ def force_cleanup_project(project_name: str) -> None:
     """
     if not kubectl_available():
         return
+    try:
+        _force_cleanup_project(project_name)
+    except KubectlTimeout as too_slow:
+        logger.warning("Force cleanup of '%s' hit a kubectl timeout; leftovers stay: %s", project_name, too_slow)
+
+
+def _force_cleanup_project(project_name: str) -> None:
     argo_ns = "rig-system"
-    # ArgoCD apps for this project. Mark for deletion, then clear the
-    # resources-finalizer (to an empty list - a null merge-patch is ignored) so the
-    # delete completes instead of hanging on ArgoCD pruning a namespace we remove
-    # below.
+    # ArgoCD apps for this project: mark for deletion, then clear the finalizer so the
+    # delete completes instead of hanging on ArgoCD pruning a namespace we remove below.
     for app in resource_names_by_label("applications", argo_ns, f"project={project_name}"):
         _run(["delete", "application", app, "-n", argo_ns, "--ignore-not-found", "--wait=false"])
-        _run(["patch", "application", app, "-n", argo_ns, "--type", "merge", "-p", '{"metadata":{"finalizers":[]}}'])
+        clear_finalizers("application", app, argo_ns)
     # The per-project ArgoCD AppProject.
     _run(["delete", "appproject", project_name, "-n", argo_ns, "--ignore-not-found", "--wait=false"])
     # The project namespaces (main + any infra). --wait=false so a slow drain does
     # not stall teardown; the namespace finalizer completes asynchronously.
     for namespace in _project_namespaces(project_name):
         _run(["delete", "namespace", namespace, "--ignore-not-found", "--wait=false"])
+
+
+def clear_finalizers(kind: str, name: str, namespace: str, *, context: str | None = None) -> None:
+    """Empty the finalizers of this resource so a pending delete completes.
+
+    An empty list and not null: a null in a merge patch is ignored. Needed for an ArgoCD
+    Application, whose ``resources-finalizer`` otherwise hangs on pruning resources that are
+    already gone.
+    """
+    _run(
+        ["patch", kind, name, "-n", namespace, "--type", "merge", "-p", '{"metadata":{"finalizers":[]}}'],
+        context=context,
+    )
+
+
+def apply_manifest(manifest: str, *, timeout: float = 60.0) -> None:
+    """``kubectl apply -f -`` with the manifest on stdin; a failed apply is an error."""
+    result = _run(["apply", "-f", "-"], timeout=timeout, invoer=manifest)
+    if result.returncode != 0:
+        raise RuntimeError(f"kubectl apply mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}")
+
+
+def kubectl(*args: str, timeout: float = 60.0) -> str:
+    """``kubectl <args>``: stdout on success, an error naming the first arguments on failure."""
+    result = _run(list(args), timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"kubectl {' '.join(args[:3])} mislukte (exit {result.returncode}): {result.stderr.strip()[:300]}"
+        )
+    return result.stdout
+
+
+def delete_resource(*args: str, timeout: float = 60.0, context: str | None = None) -> None:
+    """``kubectl delete <args>``, tolerant: cleaning up must never fail a measurement."""
+    _run(["delete", *args, "--ignore-not-found"], timeout=timeout, context=context)
 
 
 def wait_for(predicate, *, timeout: float, interval: float = 5.0) -> bool:
@@ -421,6 +467,7 @@ def http_get_via_port_forward(
     path: str,
     *,
     timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
 ) -> tuple[int, str]:
     """GET ``path`` from a pod's ``remote_port`` over a temporary ``kubectl
     port-forward``.
@@ -436,11 +483,12 @@ def http_get_via_port_forward(
     """
     with port_forward(namespace, pod, remote_port, ready_timeout=timeout) as base_url:
         url = f"{base_url}{path}"
+        request = urllib.request.Request(url, headers=headers or {})  # noqa: S310 (fixed localhost)
         deadline = time.time() + timeout
         last_error: Exception | None = None
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(url, timeout=5.0) as resp:  # noqa: S310 (fixed localhost)
+                with urllib.request.urlopen(request, timeout=5.0) as resp:  # noqa: S310 (fixed localhost)
                     return resp.status, resp.read().decode()
             except urllib.error.HTTPError as exc:
                 # A response with a non-2xx status (e.g. ?strict=1 -> 503) still
@@ -450,6 +498,65 @@ def http_get_via_port_forward(
                 last_error = exc
                 time.sleep(1.0)
         raise RuntimeError(f"GET {url} did not succeed within {timeout:.0f}s: {last_error}")
+
+
+#: OPI's own deployment on the sandbox. Both the metric reads and the log reads below need
+#: it, so it is named here instead of in every test that measures OPI itself.
+OPI_NAMESPACE = "rig-system"
+OPI_DEPLOYMENT = "operations-manager"
+
+
+def opi_pod() -> str:
+    pods = running_pod_names(OPI_NAMESPACE, OPI_DEPLOYMENT)
+    assert pods, f"no running pod with prefix '{OPI_DEPLOYMENT}' in {OPI_NAMESPACE}"
+    return pods[0]
+
+
+def opi_port() -> int:
+    """The port OPI itself serves on, read from its deployment instead of pinned here."""
+    deployment = get_json_strict("get", "deployment", OPI_DEPLOYMENT, "-n", OPI_NAMESPACE)
+    for container in deployment["spec"]["template"]["spec"]["containers"]:
+        if container["name"] in (OPI_DEPLOYMENT, "app"):
+            return int(container["ports"][0]["containerPort"])
+    raise AssertionError(f"no container port on deployment/{OPI_DEPLOYMENT}")
+
+
+def opi_metric(name: str, labels: dict[str, str] | None = None) -> float | None:
+    """One metric from OPI's own /metrics, or None when the series is absent.
+
+    /metrics demands the scrape token Prometheus also sends, and it is in the cluster. The
+    port-forward goes past the ingress and the authorization sidecar.
+    """
+    token = secret_values(OPI_NAMESPACE, "prometheus-metrics-auth")["token"]
+    status, body = http_get_via_port_forward(
+        OPI_NAMESPACE,
+        opi_pod(),
+        opi_port(),
+        "/metrics",
+        timeout=60.0,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert status == 200, f"/metrics answered {status}"
+    selector = ""
+    if labels:
+        selector = "{" + ",".join(f'{key}="{value}"' for key, value in sorted(labels.items())) + "}"
+    found = re.search(rf"^{re.escape(name + selector)}\s+([0-9.e+-]+)$", body, re.MULTILINE)
+    return float(found.group(1)) if found else None
+
+
+def opi_log_since(moment: str) -> str:
+    """Everything OPI logged since ``moment`` (an RFC3339 timestamp)."""
+    result = _run(
+        ["logs", f"deployment/{OPI_DEPLOYMENT}", "-n", OPI_NAMESPACE, f"--since-time={moment}", "--tail=-1"],
+        timeout=120.0,
+    )
+    assert result.returncode == 0, f"reading the OPI log failed: {result.stderr}"
+    return result.stdout
+
+
+def now_rfc3339() -> str:
+    """Now as kubectl's ``--since-time`` wants it."""
+    return datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 #: The annotation the ArgoCD CMP plugin stamps on every pod template: a hash over all

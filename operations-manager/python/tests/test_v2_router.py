@@ -1446,6 +1446,7 @@ class TestV2RolloutFlag:
         assert response.json() == {
             "project": "test-project",
             "count": 2,
+            "failed": 0,
             "since": "2026-08-01T09:30:00+00:00",
             "task_types": ["add_component", "configure_service"],
             "rollout_in_progress": True,
@@ -1468,6 +1469,25 @@ class TestV2RolloutFlag:
 
         assert response.status_code == 200, response.text
         assert response.json()["rollout_in_progress"] is False
+
+    def test_pending_rollout_endpoint_reports_a_failed_rollout(
+        self, v2_client: TestClient, mock_task_service: AsyncMock
+    ) -> None:
+        """RC-585: a reader has to tell "went wrong" from "deliberately not rolled out"."""
+        mock_task_service.get_deferred_rollouts.return_value = {
+            "count": 1,
+            "failed": 1,
+            "since": None,
+            "task_types": ["rollout_project"],
+        }
+
+        response = v2_client.get(
+            "/api/v2/projects/test-project/pending-rollout",
+            headers={"X-API-Key": API_KEY},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["failed"] == 1
 
     def test_pending_rollout_endpoint_reports_being_in_sync(
         self, v2_client: TestClient, mock_task_service: AsyncMock

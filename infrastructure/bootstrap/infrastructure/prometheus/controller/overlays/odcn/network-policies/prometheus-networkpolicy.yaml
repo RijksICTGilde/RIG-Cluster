@@ -65,8 +65,9 @@ spec:
         - protocol: TCP
           port: 8000
     # De tenant-namespaces, zonder poortbeperking: de kubernetes-pods-job scrapet elke pod
-    # met prometheus.io/scrape, en de service metrics-scraper laat een project zijn eigen
-    # poort kiezen (manifests/deployment.yaml.jinja, metrics_config.port).
+    # met prometheus.io/scrape die ZAD rendert (component=application), en de service
+    # metrics-scraper laat een project zijn eigen poort kiezen
+    # (manifests/deployment.yaml.jinja, metrics_config.port).
     - to:
         - namespaceSelector:
             matchLabels:

@@ -25,6 +25,7 @@ from opi.services.project_schema import ProjectIntegrityError
 from opi.services.project_validation import validate_project_structure, validate_service_configs
 from opi.utils.k8s_quantity import parse_k8s_memory_to_mi
 from pydantic import ValidationError
+from tests.platform_image_fixtures import TEST_IMAGES
 
 _PG = "postgresql-database"
 
@@ -67,9 +68,15 @@ def test_een_lege_image_wordt_geweigerd() -> None:
 # --- image per version (RC-550) -----------------------------------------------------
 
 
-def test_the_image_follows_the_template() -> None:
-    assert postgres_image_for_version("18") == "ghcr.io/cloudnative-pg/postgresql:18"
-    assert postgres_image_for_version("17") == "ghcr.io/cloudnative-pg/postgresql:17"
+def test_the_image_follows_the_version_entry() -> None:
+    assert postgres_image_for_version("18") == TEST_IMAGES["postgres-18"]
+    assert postgres_image_for_version("17") == TEST_IMAGES["postgres-17"]
+
+
+def test_a_version_without_an_entry_fails_instead_of_rendering_a_tag() -> None:
+    """17 and 18 are the supported versions; anything else must not render an unpinned image."""
+    with pytest.raises(KeyError, match="postgres-16"):
+        postgres_image_for_version("16")
 
 
 @pytest.mark.parametrize(

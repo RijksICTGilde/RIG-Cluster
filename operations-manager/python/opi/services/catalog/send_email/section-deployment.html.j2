@@ -1,0 +1,20 @@
+{# The block the send-email service puts on the deployment page: the mail the receiving
+   side refused for good. Its content comes from the database, not from the hook, see web.py. #}
+{% from "widgets/_macros.html.j2" import service_help_button %}
+{% set ctx = section.context %}
+<nldd-card outline>
+    <nldd-container slot="header" layout="row" gap="12" vertical-alignment="center" padding="16" padding-bottom="0">
+        <nldd-icon icon="envelope" size="32"></nldd-icon>
+        <nldd-title size="5">
+            <h3>Geweigerde en niet-afgeleverde mail</h3>
+            <span slot="supporting-text">Berichten die de ontvangende mailserver definitief weigerde</span>
+        </nldd-title>
+        {{ service_help_button(section.help_template, 'E-mail versturen') }}
+    </nldd-container>
+    <nldd-container padding="16"
+                   hx-get="/projects/details/{{ ctx.project_name }}/deployments/{{ ctx.deployment_name }}/mail-failures"
+                   hx-trigger="load"
+                   hx-swap="innerHTML">
+        <nldd-rich-text><p>Geweigerde mail wordt opgehaald...</p></nldd-rich-text>
+    </nldd-container>
+</nldd-card>

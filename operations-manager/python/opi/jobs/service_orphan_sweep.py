@@ -29,19 +29,22 @@ from opi.connectors.keycloak import create_keycloak_connector
 from opi.connectors.mail import MailRelayNotConfiguredError, create_mail_connector
 from opi.connectors.minio_mc import create_minio_connector
 from opi.core.config import settings
-from opi.jobs.shared_postgres import SharedPostgresServers, shared_postgres_servers
+from opi.jobs.shared_postgres import SharedPostgresServer, SharedPostgresServers, shared_postgres_servers
 from opi.services.expected_resources import build_expected_resources
 from opi.services.marked_for_deletion_service import MarkedForDeletionService
 from opi.utils.naming import (
     MAIL_PROJECT_ACCOUNT_PREFIX,
     _sanitize_for_identifier,
     _sanitize_for_lowercase,
+    generate_argocd_application_filename,
+    generate_argocd_project_application_name,
     generate_deployment_mail_account_name,
     generate_infrastructure_argocd_folder_path,
     generate_keycloak_client_id,
     generate_mail_account_name,
     generate_project_platform_client_id,
     generate_project_realm_name,
+    get_output_filename_from_template,
 )
 from opi.utils.project_names import validate_project_name
 
@@ -50,6 +53,9 @@ logger = logging.getLogger(__name__)
 #: The folder the bootstrap places beside the projects in the argo-applications repo; the
 #: source and the reason are in bootstrap/argo-user-applications/_bootstrap/.
 BOOTSTRAP_FOLDER = "_bootstrap"
+
+#: How every writer of an Application file names it, so its Application name is the rest.
+APPLICATION_FILE_SUFFIX = f"-{get_output_filename_from_template('argocd-application.yaml.jinja')}"
 
 SYSTEM_DATABASES = {"postgres", "template0", "template1", "keycloak", "operations_manager", "forgejo"}
 BUILTIN_KEYCLOAK_CLIENTS = {
@@ -69,6 +75,9 @@ SYSTEM_REALMS = {"operations-manager"}
 # Classifications that may be confirmed for deletion. Everything else is
 # untouchable by design.
 CONFIRMABLE = "orphan_candidate"
+
+#: What readonly_role_name appends; the sweep walks role names backwards to the owner.
+READONLY_ROLE_SUFFIX = "_ro"
 
 
 def _live_deployments(project_yamls: list[dict[str, Any]], cluster: str) -> dict[str, list[str]]:
@@ -104,6 +113,27 @@ def _classify_database(
                 f"matches project '{project_name}' naming but no live deployment claims it",
             )
     return "unknown", "does not match any project naming convention"
+
+
+def _classify_readonly_role(
+    role_name: str,
+    cluster: str,
+    expected: dict[str, set[tuple[str, str]]],
+    server: SharedPostgresServer,
+) -> tuple[str, str]:
+    """Classify a ``_ro`` role against its owner. Returns (classification, reason).
+
+    The suffix alone proves nothing: a deployment named ``x-ro`` has the ordinary user
+    ``<project>_x_ro``, which is why the expected set is consulted first.
+    """
+    if (role_name, cluster) in expected["postgresql_user"]:
+        return "expected", "belongs to a live deployment"
+    owner = role_name.removesuffix(READONLY_ROLE_SUFFIX)
+    if owner in (server.roles or set()):
+        return "expected", f"read-only companion of existing role '{owner}'"
+    if any(db_owner == role_name for db_owner in (server.database_owners or {}).values()):
+        return "unknown", "owns a database, so not a read-only companion role"
+    return CONFIRMABLE, f"read-only companion role whose owner '{owner}' no longer exists"
 
 
 def _classify_project_realm_client(
@@ -185,6 +215,53 @@ def _classify_mail_account(account: str, projects: dict[str, list[str]]) -> tupl
     return "orphan_candidate", "project account naming but no live deployment claims it"
 
 
+def _classify_argocd_applications(
+    tree: list[str], cluster: str, projects: dict[str, list[str]]
+) -> list[dict[str, Any]]:
+    """Classify the Application files in the project folders of the argo-applications repo.
+
+    Expected are one Application per live deployment on this cluster, plus the project
+    application of a project that has at least one. Folders of unknown projects, the
+    infrastructure folders and the bootstrap folder stay with ``gitops_folders``: there the
+    whole folder is the subject, not a file in it.
+    """
+    entries: list[dict[str, Any]] = []
+    for path in sorted(tree):
+        parts = path.split("/")
+        if len(parts) != 3 or not parts[2].endswith(APPLICATION_FILE_SUFFIX):
+            continue
+        project_name, filename = parts[1], parts[2]
+        if project_name not in projects:
+            continue
+
+        deployments = projects[project_name]
+        expected_files = {generate_argocd_application_filename(project_name, name) for name in deployments}
+        if deployments:
+            expected_files.add(
+                get_output_filename_from_template(
+                    "argocd-application.yaml.jinja", generate_argocd_project_application_name(project_name)
+                )
+            )
+        if filename in expected_files:
+            classification, reason = "expected", "belongs to a live deployment of this project"
+        else:
+            classification, reason = (
+                CONFIRMABLE,
+                f"no live deployment of '{project_name}' on this cluster claims this Application; "
+                "it keeps its AppProject in the folder and points at a namespace that is gone",
+            )
+        entries.append(
+            {
+                "name": filename.removesuffix(APPLICATION_FILE_SUFFIX),
+                "project": project_name,
+                "path": f"{cluster}/{project_name}/{filename}",
+                "classification": classification,
+                "reason": reason,
+            }
+        )
+    return entries
+
+
 async def sweep(
     project_yamls: list[dict[str, Any]],
     cluster: str,
@@ -202,16 +279,16 @@ async def sweep(
         "cluster": cluster,
         "generated_at": datetime.now(tz=UTC).isoformat(),
         "databases": [],
+        "postgresql_roles": [],
         "keycloak_realms": [],
         "keycloak_clients": [],
         "minio_buckets": [],
         "mail_accounts": [],
         "gitops_folders": [],
+        "argocd_applications": [],
         "stale_marks": [],
         "errors": [],
     }
-
-    actual_databases: set[str] = set()
 
     # PostgreSQL databases, on every shared server: a project on PostgreSQL 18 has its
     # database on the other cluster, and reading only the default one would report every
@@ -227,7 +304,6 @@ async def sweep(
     report["errors"].extend(f"database inventory failed: {error}" for error in servers.errors)
     for server in servers.servers:
         for db_name in sorted(server.databases or ()):
-            actual_databases.add(db_name)
             classification, reason = _classify_database(db_name, cluster, expected, projects)
             entry: dict[str, Any] = {
                 "name": db_name,
@@ -254,6 +330,34 @@ async def sweep(
                     entry["reason"] = f"{reason}; HAS {active} ACTIVE CONNECTION(S) - investigate, do not delete"
                 entry["active_connections"] = active
             report["databases"].append(entry)
+
+    # The read-only companion roles. A role is only a candidate when nothing claims it: not
+    # the expected set, not an existing owner, not a database it owns, and no open session.
+    for server in servers.servers:
+        for role_name in sorted(role for role in (server.roles or ()) if role.endswith(READONLY_ROLE_SUFFIX)):
+            classification, reason = _classify_readonly_role(role_name, cluster, expected, server)
+            role_entry: dict[str, Any] = {
+                "name": role_name,
+                "classification": classification,
+                "reason": reason,
+                "readonly_of": role_name.removesuffix(READONLY_ROLE_SUFFIX),
+                "postgres_version": server.version,
+            }
+            if classification == CONFIRMABLE:
+                try:
+                    active = await server.connector.count_role_connections(role_name)
+                except Exception as e:
+                    logger.exception(f"Orphan sweep: connection count failed for role '{role_name}'")
+                    report["errors"].append(f"connection count for role '{role_name}' failed: {e}")
+                    role_entry["classification"] = "in_use_anomaly"
+                    role_entry["reason"] = f"{reason}; LIVENESS UNKNOWN ({e}) - investigate, do not delete"
+                    report["postgresql_roles"].append(role_entry)
+                    continue
+                if active > 0:
+                    role_entry["classification"] = "in_use_anomaly"
+                    role_entry["reason"] = f"{reason}; HAS {active} ACTIVE CONNECTION(S) - investigate, do not delete"
+                role_entry["active_connections"] = active
+            report["postgresql_roles"].append(role_entry)
 
     # Keycloak realms and clients
     try:
@@ -422,8 +526,9 @@ async def sweep(
         infrastructure_folders = {
             generate_infrastructure_argocd_folder_path(cluster, str(name)).rsplit("/", 1)[-1] for name in known_projects
         }
+        tree = await repo.list_tree(cluster, tip)
         # A project folder only exists when something is in it: {cluster}/{project}/<file>.
-        folders = {parts[1] for path in await repo.list_tree(cluster, tip) if len(parts := path.split("/")) > 2}
+        folders = {parts[1] for path in tree if len(parts := path.split("/")) > 2}
         for folder_name in sorted(folders):
             if folder_name in known_projects:
                 classification, reason = "expected", "belongs to an existing project"
@@ -448,6 +553,8 @@ async def sweep(
                     "reason": reason,
                 }
             )
+        # The Applications inside the folder of an existing project.
+        report["argocd_applications"].extend(_classify_argocd_applications(tree, cluster, projects))
     except Exception as e:
         logger.exception("Orphan sweep: GitOps folder inventory failed")
         report["errors"].append(f"gitops folder inventory failed: {e}")
@@ -468,10 +575,8 @@ async def sweep(
                         "reason": "resource is in the expected set - mark is wrong, should be unmarked",
                     }
                 )
-            elif (
-                rtype in ("postgresql_database", "postgresql_user")
-                and actual_databases
-                and rname not in actual_databases
+            elif (rtype == "postgresql_database" and servers.absent_everywhere(rname)) or (
+                rtype == "postgresql_user" and servers.absent_everywhere(rname, of_roles=True)
             ):
                 report["stale_marks"].append(
                     {
@@ -492,7 +597,15 @@ async def sweep(
 def _summarize(report: dict[str, Any]) -> dict[str, int]:
     """Count classifications across all sections."""
     counts: dict[str, int] = {}
-    for section in ("databases", "keycloak_realms", "keycloak_clients", "minio_buckets", "mail_accounts"):
+    for section in (
+        "databases",
+        "postgresql_roles",
+        "keycloak_realms",
+        "keycloak_clients",
+        "minio_buckets",
+        "mail_accounts",
+        "argocd_applications",
+    ):
         for entry in report[section]:
             key = entry["classification"]
             counts[key] = counts.get(key, 0) + 1

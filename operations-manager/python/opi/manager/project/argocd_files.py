@@ -40,6 +40,43 @@ def namespace_used_by_others(
     )
 
 
+def project_level_stays(
+    deployments: list[dict[str, Any]], deployment: dict[str, Any], leaving: Collection[str] = ()
+) -> bool:
+    """Whether a deployment that STAYS still holds the project level on this cluster.
+
+    The project level hangs on the project, not on a deployment, so it only leaves with the
+    LAST deployment on this cluster. ``leaving`` follows the same rule as
+    :func:`namespace_used_by_others`: a sibling going away in the same round holds nothing.
+    """
+    return any(
+        other.get("name") != deployment.get("name")
+        and other.get("name") not in leaving
+        and other.get("cluster") == deployment.get("cluster")
+        for other in deployments
+    )
+
+
+def repository_used_by_others(
+    deployments: list[dict[str, Any]], deployment: dict[str, Any], leaving: Collection[str] = ()
+) -> bool:
+    """Whether a deployment that STAYS still uses the repository of ``deployment``.
+
+    The repository secret is written per project per cluster, so a deployment on another
+    cluster holds nothing here. ``leaving`` follows the rule of :func:`project_level_stays`.
+    """
+    repository = deployment.get("repository")
+    if not repository:
+        return False
+    return any(
+        other.get("name") != deployment.get("name")
+        and other.get("name") not in leaving
+        and other.get("cluster") == deployment.get("cluster")
+        and other.get("repository") == repository
+        for other in deployments
+    )
+
+
 def application_files(project_dir: str) -> tuple[list[tuple[str, str, str]], list[str]]:
     """The Application files in an argo project directory.
 
@@ -80,6 +117,11 @@ def remove_appproject_file(project_dir: str, project_name: str, base_namespace: 
     if used_by_others:
         logger.info(f"Keeping AppProject file '{appproject_name}': another deployment still uses this namespace")
         return False
+    return remove_appproject_file_by_name(project_dir, appproject_name)
+
+
+def remove_appproject_file_by_name(project_dir: str, appproject_name: str) -> bool:
+    """The same removal for a caller that knows the AppProject by name instead of by namespace."""
     pointing = applications_pointing_at_appproject(project_dir, appproject_name)
     if pointing:
         logger.info(f"Keeping AppProject file '{appproject_name}': still named by {', '.join(pointing)}")

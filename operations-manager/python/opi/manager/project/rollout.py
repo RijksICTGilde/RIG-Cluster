@@ -18,11 +18,17 @@ from opi.manager.argo_manager import (
     APPLICATION_CREATION_TIMEOUT_SECONDS,
     ApplicationGoneError,
     ApplicationNotReadyError,
+    ExpectedRevision,
 )
 from opi.services.argocd_operation import describe_sync_waiting
+from opi.services.catalog.base import is_platform_container
 from opi.services.deployment_diagnostics import gather_excluded_resources
 from opi.services.deployment_state import collect_deployment_state
-from opi.services.event_interpreter import _interpret_by_reason, condense_render_error
+from opi.services.event_interpreter import (
+    UNPLACEABLE_REPLICA_REASON,
+    _interpret_by_reason,
+    condense_render_error,
+)
 from opi.services.project_file_handler import image_is_confirmed_absent
 from opi.services.tasks import progress_steps as steps
 from opi.services.tasks.async_task_service import AsyncTaskService
@@ -36,6 +42,7 @@ if TYPE_CHECKING:
     from contextlib import AbstractAsyncContextManager
 
     from opi.connectors.argo import ArgoConnector
+    from opi.connectors.git_repo import GitRepoWorkspace
     from opi.connectors.kubectl import KubectlConnector
     from opi.manager.argo_manager import ArgoManager
     from opi.runtime.tasks.persistent_task_progress import PersistentTaskProgressManager
@@ -59,6 +66,7 @@ _TYPE_TO_REASON = {
     "crash_loop": "CrashLoopBackOff",
     "image_pull": "ImagePullBackOff",
     "oom": "OOMKilled",
+    "unplaceable_replica": UNPLACEABLE_REPLICA_REASON,
 }
 
 # Registry auth/permission failures (missing or expired pull secret, denied robot)
@@ -140,6 +148,8 @@ class DeploymentRolloutAccess(Protocol):
     ) -> list[dict[str, Any]]: ...
 
     async def get_contents(self, *, record_base: bool = True) -> dict[str, Any]: ...
+
+    def get_existing_deployment_workspace(self, name: str) -> GitRepoWorkspace | None: ...
 
     def get_progress_manager(self) -> PersistentTaskProgressManager | None: ...
 
@@ -316,6 +326,21 @@ class DeploymentRollout:
         # exist already and ArgoCD syncs them on its own. The ordering that matters sits
         # in `create_argocd_resources`, before they are created.
 
+    def _expected_revision(self, deployment: dict[str, Any]) -> ExpectedRevision | None:
+        """The commit this round left in the deployments repository for this deployment.
+
+        None when this path wrote no manifests (no workspace is open on that repository);
+        the wait then judges the pods as it did before.
+        """
+        workspace = self._host.get_existing_deployment_workspace(str(deployment.get("repository") or ""))
+        if workspace is None:
+            return None
+        write = workspace.last_write
+        commit = write.ref if write is not None and write.committed else workspace.base_ref
+        if not commit:
+            return None
+        return ExpectedRevision(commit=commit, repo=workspace.repo, credentials=workspace.credentials)
+
     async def _refresh_and_wait(
         self, round_: RolloutRound, app_name: str, deployment: dict[str, Any]
     ) -> dict[str, Any]:
@@ -443,6 +468,7 @@ class DeploymentRollout:
                 timeout=APPLICATION_SYNC_TIMEOUT_SECONDS,
                 poll_interval=APPLICATION_SYNC_POLL_SECONDS,
                 refreshed_after=reconciled_at,
+                expected_revision=self._expected_revision(deployment),
                 on_progressing=oom_callback,
                 on_poll=on_poll,
             )
@@ -606,6 +632,15 @@ class DeploymentRollout:
             if dep_name not in tally.unhealthy_deployments:
                 tally.unhealthy_deployments.append(dep_name)
 
+        # A replica that could not start while others are serving: a warning, not a failure.
+        for failure in (f for f in error.failures if f.failure_type == "unplaceable_replica"):
+            tally.health_warnings.append(
+                f"{app_name}: component '{failure.component_reference or failure.component_name}' draait met "
+                f"minder instanties dan gevraagd: {' '.join(failure.message.split())}"
+            )
+            if dep_name not in tally.unhealthy_deployments:
+                tally.unhealthy_deployments.append(dep_name)
+
     async def _tune_after_oom(
         self,
         round_: RolloutRound,
@@ -712,9 +747,6 @@ def _report_image_pull_failures(
     anything else is the platform's and must not send them looking for an image that is
     fine.
     """
-    # oom_watcher reaches back to ProjectManager through resource_tuning_service: a cycle.
-    from opi.services.oom_watcher import MAIN_CONTAINER_NAME
-
     for f in image_pull_failures:
         image = f" [image {f.image}]" if f.image else ""
         reason = " ".join(f.message.split()) if f.message else ""
@@ -728,7 +760,7 @@ def _report_image_pull_failures(
             if dep_name not in tally.unhealthy_deployments:
                 tally.unhealthy_deployments.append(dep_name)
             continue
-        if f.container_name and f.container_name != MAIN_CONTAINER_NAME:
+        if is_platform_container(f.container_name or ""):
             target = f"sidecar '{f.container_name}' in component '{f.component_name}'"
         else:
             target = f"component '{f.component_name}'"

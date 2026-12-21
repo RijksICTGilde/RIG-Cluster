@@ -6,6 +6,7 @@ metadata:
   labels:
     app: "productie-web"
     project: "golden-uitgezet"
+    "zad.rig/config-hash": "ignore"
 data:
   ZAD_API_URL: "http://operations-manager.rig-system.svc.cluster.local:8000"
   ZAD_PROJECT: "golden-uitgezet"

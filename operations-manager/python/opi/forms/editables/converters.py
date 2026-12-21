@@ -6,6 +6,7 @@ from typing import Any
 from ruamel.yaml.scalarstring import LiteralScalarString
 
 from opi.core.rrule_utils import build_rrule, format_rrule, parse_rrule
+from opi.services.catalog.config_settings import ConfigSetting, SettingError
 from opi.services.catalog.invite.target_format import split_target
 from opi.utils.age import (
     AgeEncryptionError,
@@ -238,6 +239,25 @@ class IntegerConverter:
 
     def view(self, value: Any, context_data: dict[str, Any] | None = None) -> str:  # noqa: ANN401  # a project-file value
         return self.read(value)
+
+
+class ConfigSettingIntegerConverter(IntegerConverter):
+    """Writes the whole number the declaration accepts, not just a run of digits.
+
+    A refused value is handed back unchanged rather than None, so ``remove_when_none``
+    cannot silently wipe it before ``ConfigSettingValidator`` reports the refusal.
+    """
+
+    def __init__(self, setting: ConfigSetting) -> None:
+        self.setting = setting
+
+    def write(self, value: Any, context_data: dict[str, Any] | None = None) -> Any:  # noqa: ANN401  # a project-file value
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        try:
+            return self.setting.check(value)
+        except SettingError:
+            return value
 
 
 class IntegerListConverter:

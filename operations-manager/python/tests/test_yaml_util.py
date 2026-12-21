@@ -20,6 +20,7 @@ from opi.utils.yaml_util import (
     load_yaml_from_string,
     load_yaml_round_trip,
     load_yaml_safe,
+    load_yaml_untyped,
     save_yaml_to_path,
     update_value_by_jsonpath,
 )
@@ -406,6 +407,28 @@ class TestLoadYamlSafe:
     def test_documents_raise_on_broken_yaml(self):
         with pytest.raises(YAMLError):
             load_yaml_documents_safe("kind: Pod\n---\na: [1\n")
+
+
+class TestLoadYamlUntyped:
+    """The loader that leaves every scalar as its source text (RC-603)."""
+
+    def test_it_leaves_scalars_as_their_source_text(self):
+        assert load_yaml_untyped("a: yes\nb: 0755\nc: on\nd: 1.10\n") == {
+            "a": "yes",
+            "b": "0755",
+            "c": "on",
+            "d": "1.10",
+        }
+
+    def test_a_quoted_scalar_loses_its_quotes_but_not_its_text(self):
+        assert load_yaml_untyped("a: '0123'\n") == {"a": "0123"}
+
+    def test_empty_value_is_an_empty_string(self):
+        assert load_yaml_untyped("a:\n") == {"a": ""}
+
+    def test_it_raises_on_broken_yaml(self):
+        with pytest.raises(YAMLError):
+            load_yaml_untyped("a: [1\nb: 2\n")
 
 
 class TestDumpYamlDoubleQuotedScalar:

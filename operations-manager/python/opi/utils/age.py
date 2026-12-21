@@ -229,7 +229,8 @@ AGE_ENCRYPTED_PATTERN = (
 )
 
 #: Prefix that marks a value as deliberately NOT encrypted. A project file may no longer
-#: carry one (schema version 2.18); a setting still may, because the env secret is a SOPS file.
+#: carry one (schema version 2.18); a setting may only on local and the sandbox, because
+#: elsewhere the startup guard refuses it (refuse_plain_passwords_outside_development).
 PLAIN_PREFIX = "plain:"
 
 

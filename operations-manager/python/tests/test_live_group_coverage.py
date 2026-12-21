@@ -128,7 +128,6 @@ ARGOCD = Dependency(
     exempt={},
     unused={
         "login_and_sync": "no caller in opi/; login plus sync_application, both measured on their own",
-        "sync_application": "no caller in opi/; OPI syncs through git, the group measures it anyway",
         "hard_refresh_application": "no caller in opi/; refresh_application(hard_refresh=True) is the one in use",
     },
 )

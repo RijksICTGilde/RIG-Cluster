@@ -32,6 +32,10 @@ OPI FastAPI App
 
 Health, readiness, and metrics endpoints are excluded from tracing to reduce noise.
 
+### Invite key redaction
+
+The invite key is a bearer secret that sits in the request path (`/invite/<key>`). The ASGI instrumentation records that path on the server span as `http.target` and `http.url`, or as `url.path` and `url.full` in the new semantic-convention mode. A server request hook, `_redact_invite_key_on_span` in `opi/core/tracing.py`, replaces the key in those attributes with the same fingerprint the log uses (`redact_invite_key_in_path` / `fingerprint_for_log`), before the span is exported. The raw key never reaches the OTLP collector.
+
 ## Configuration
 
 ### Environment Variables

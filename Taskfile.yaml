@@ -861,6 +861,105 @@ tasks:
         echo "✅ backup-destination ({{.CLUSTER}}) applied successfully!"
     silent: true
 
+  platform-backup:restore:
+    desc: "Zet een platformdatabase uit de nachtelijke back-up terug in <db>_restore (DB=<db> [SNAPSHOT=<id>])"
+    summary: |
+      Herstel van een platformdatabase (keycloak, operations_manager, mailrelay, forgejo) uit
+      de back-up van platform-backup-cronjob.yaml, in de namespace van het geselecteerde
+      cluster. Zonder SNAPSHOT is dat de laatste snapshot van die database.
+
+      Het doel is altijd <db>_restore naast de draaiende database, nooit de draaiende zelf.
+      De Job toont per tabel het aantal rijen in beide, zodat het resultaat te controleren is
+      voordat er iets omgezet wordt. Ruim hem daarna op met platform-backup:restore-drop.
+
+      Niet OPI's eigen restore (manifests/restore-database-pod.yaml.jinja): die hoort bij een
+      projectdatabase en loopt via OPI, en operations_manager is juist een van de databases
+      die je terugzet als OPI niet start.
+    requires:
+      vars: [DB]
+    cmds:
+      - task: _platform-restore-job
+        vars:
+          DB: '{{.DB}}'
+          SNAPSHOT: '{{default "" .SNAPSHOT}}'
+          MODE: restore
+          CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'
+          CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}'
+
+  platform-backup:restore-drop:
+    desc: "Verwijder de herstelde database <db>_restore van het geselecteerde cluster (DB=<db>)"
+    requires:
+      vars: [DB]
+    cmds:
+      - task: _platform-restore-job
+        vars:
+          DB: '{{.DB}}'
+          SNAPSHOT: ""
+          MODE: drop
+          CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'
+          CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}'
+
+  _platform-restore-job:
+    internal: true
+    silent: true
+    vars:
+      MANIFEST: infrastructure/bootstrap/infrastructure/postgresql/database/restore/platform-restore-job.yaml
+      JOB: rig-db-platform-restore
+      # Equal to activeDeadlineSeconds in the manifest: the Job is Failed by then, so the
+      # wait never ends while a restore is still writing into <db>_restore.
+      TIMEOUT: '{{default "3600" .TIMEOUT}}'
+    preconditions:
+      - sh: command -v yq
+        msg: "🚨 yq is niet geïnstalleerd; de taak vult DB, SNAPSHOT en MODE met yq in het manifest."
+    cmds:
+      - task: kube:check-context
+        vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
+      - |
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} delete job {{.JOB}} --ignore-not-found
+
+        # The sandbox pins the UID numerically, like the overlay does for the CronJob: the
+        # image sets `USER backupuser`, a name, and then the kubelet refuses the pod under runAsNonRoot.
+        PIN_UID=""
+        if [ "{{.CLUSTER_TYPE}}" = "sandboxed-local" ]; then
+          PIN_UID='| .spec.template.spec.securityContext += {"runAsUser": 1001, "runAsGroup": 1001, "fsGroup": 1001}'
+        fi
+
+        export DB={{shellQuote .DB}} SNAPSHOT={{shellQuote .SNAPSHOT}} MODE={{shellQuote .MODE}}
+        yq "(.spec.template.spec.containers[0].env[] | select(.name == \"DB\")).value = strenv(DB)
+          | (.spec.template.spec.containers[0].env[] | select(.name == \"SNAPSHOT\")).value = strenv(SNAPSHOT)
+          | (.spec.template.spec.containers[0].env[] | select(.name == \"MODE\")).value = strenv(MODE)
+          ${PIN_UID}" {{.MANIFEST}} | {{.KUBECTL}} -n {{.RIG_NAMESPACE}} apply -f -
+
+        echo "⏳ Wachten op job/{{.JOB}} in {{.RIG_NAMESPACE}} ($MODE $DB)..."
+        DEADLINE=$(( $(date +%s) + {{.TIMEOUT}} ))
+        OUTCOME="unknown"
+        while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+          CONDITIONS="$({{.KUBECTL}} -n {{.RIG_NAMESPACE}} get job {{.JOB}} -o jsonpath='{.status.conditions[?(@.type=="Complete")].status} {.status.conditions[?(@.type=="Failed")].status}')"
+          case "$CONDITIONS" in
+            "True "*) OUTCOME=succeeded; break ;;
+            *" True") OUTCOME=failed; break ;;
+          esac
+          sleep 5
+        done
+
+        echo "--- log van job/{{.JOB}} ---"
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} logs job/{{.JOB}} --tail=-1 || true
+        echo "--- einde log ---"
+
+        # Only clean up a job that finished: a TIMEOUT under activeDeadlineSeconds would
+        # otherwise delete a restore that is still writing into <db>_restore.
+        if [ "$OUTCOME" = "unknown" ]; then
+          echo "❌ job/{{.JOB}} is na {{.TIMEOUT}}s niet klaar; de Job blijft staan."
+          exit 1
+        fi
+        {{.KUBECTL}} -n {{.RIG_NAMESPACE}} delete job {{.JOB}} --ignore-not-found
+
+        if [ "$OUTCOME" != "succeeded" ]; then
+          echo "❌ job/{{.JOB}} niet geslaagd (status: $OUTCOME); de reden staat in de log hierboven."
+          exit 1
+        fi
+        echo "✅ job/{{.JOB}} geslaagd."
+
   dns:set:
     desc: "Zet een DNS-record bij TransIP vanuit de OPI-pod van het geselecteerde cluster (achter de IP-whitelist, zonder sleutels op je laptop)"
     silent: true
@@ -1498,6 +1597,8 @@ tasks:
       # image die uitgerold wordt, en de CalVer-tag zou dan een andere commit noemen dan
       # de image over zichzelf meldt.
       - task: version:generate
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - task: docker-build-and-push
         vars:
           BUILD_CONTEXT: .
@@ -1693,6 +1794,23 @@ tasks:
           IMAGE_TAG: '{{.MC_VERSION}}'
           PLATFORMS: linux/amd64,linux/arm64
 
+  waf-crs-rule-ids:
+    desc: "Genereer de momentopname van de CRS-regelnummers uit de release van de gepinde CRS-versie"
+    vars:
+      CRS_VERSION:
+        sh: sed -n 's/^ARG WAF_VERSION=\([^-]*\).*/\1/p' images/web-application-firewall/Dockerfile | head -1
+    cmds:
+      - |
+        set -eu
+        work="$(mktemp -d)"
+        trap 'rm -rf "$work"' EXIT
+        curl -sSfL -o "$work/crs.tar.gz" \
+          "https://github.com/coreruleset/coreruleset/releases/download/v{{.CRS_VERSION}}/coreruleset-{{.CRS_VERSION}}-minimal.tar.gz"
+        mkdir "$work/crs"
+        tar -xzf "$work/crs.tar.gz" --strip-components=1 -C "$work/crs"
+        cd operations-manager/python
+        uv run python -m opi.tools.crs_rule_ids --crs-dir "$work/crs"
+
   test-web-application-firewall:
     desc: "Toets ons WAF-image: geen waarde uit een verzoek in de log, en voor de applicatie alsof hij er niet is"
     summary: |
@@ -1720,9 +1838,21 @@ tasks:
       ECHO_IMAGE: python:3.14-alpine
     cmds:
       - defer: |
-          docker rm -f {{.CONTAINER}} {{.ECHO}} >/dev/null 2>&1
+          docker rm -f {{.CONTAINER}} {{.ECHO}} {{.CONTAINER}}-crs {{.CONTAINER}}-upload >/dev/null 2>&1
           exit 0
       - docker buildx build --load -t {{.IMAGE}} images/web-application-firewall
+      - |
+        set -eu
+        # De beschermde reeksen van disabled-rules hangen aan de momentopname van de
+        # CRS-regelnummers; die moet de CRS van dit image zijn.
+        crs="$(mktemp -d)"
+        trap 'rm -rf "$crs"' EXIT
+        docker rm -f {{.CONTAINER}}-crs >/dev/null 2>&1 || true
+        docker create --name {{.CONTAINER}}-crs {{.IMAGE}} >/dev/null
+        docker cp {{.CONTAINER}}-crs:/opt/owasp-crs "$crs/" >/dev/null
+        docker rm -f {{.CONTAINER}}-crs >/dev/null
+        cd operations-manager/python
+        uv run python -m opi.tools.crs_rule_ids --crs-dir "$crs/owasp-crs" --check
       - |
         set -eu
         dir=images/web-application-firewall
@@ -1819,6 +1949,82 @@ tasks:
           fi
           echo "$engine: geen verzoekwaarde in $(echo "$logs" | wc -l | tr -d ' ') logregels"
         done
+      - |
+        set -eu
+        # Bodies and limits with the settings and resources of the sidecar, rate limit 20.
+        dir=images/web-application-firewall
+        docker rm -f {{.CONTAINER}} {{.ECHO}} {{.CONTAINER}}-upload >/dev/null 2>&1 || true
+        docker create --name {{.ECHO}} {{.ECHO_IMAGE}} python /smoke-echo.py >/dev/null
+        docker cp "$dir/smoke-echo.py" {{.ECHO}}:/smoke-echo.py >/dev/null
+        docker start {{.ECHO}} >/dev/null
+        limits="$(mktemp -d)"
+        trap 'rm -rf "$limits"' EXIT
+        { cat operations-manager/python/manifests/waf/access-log-blocked-only.conf
+          printf '%s\n' 'map $http_x_forwarded_for $zad_client_ip { default ""; ~^\s*(?<only>[^,\s]+)\s*$ $only; }' \
+            'limit_req_zone $zad_client_ip zone=zad_per_ip:10m rate=20r/s;' \
+            'limit_conn_zone $zad_client_ip zone=zad_conn_per_ip:10m;'; } > "$limits/http.conf"
+        printf '%s\n' 'limit_req zone=zad_per_ip burst=50 nodelay;' 'limit_req_status 429;' \
+          'limit_conn zad_conn_per_ip 20;' 'limit_conn_status 429;' > "$limits/front.conf"
+        docker create --name {{.CONTAINER}} --network container:{{.ECHO}} --user 1001:0 \
+          --memory 512m --memory-swap 512m --cpus 1 -e BACKEND=http://127.0.0.1:9000 -e MODSEC_RULE_ENGINE=On \
+          -e NGINX_WORKER_PROCESSES=1 -e MODSEC_REQ_BODY_LIMIT_ACTION=ProcessPartial \
+          -e MODSEC_REQ_BODY_LIMIT=1048576 -e ACCESSLOG=/dev/null -e MODSEC_AUDIT_LOG_PARTS=AHZ \
+          -e MODSEC_RESP_BODY_ACCESS=off -e MODSEC_ARGUMENTS_LIMIT=10000 \
+          -e ALLOWED_REQUEST_CONTENT_TYPE='|application/x-www-form-urlencoded| |multipart/form-data| |text/xml| |application/xml| |application/soap+xml| |application/json| |application/octet-stream|' \
+          {{.IMAGE}} >/dev/null
+        docker cp "$limits/http.conf" {{.CONTAINER}}:/etc/nginx/conf.d/zad-rate-limit.conf >/dev/null
+        docker cp "$limits/front.conf" {{.CONTAINER}}:/etc/nginx/includes/zad-front-limits.conf >/dev/null
+        docker start {{.CONTAINER}} >/dev/null
+        docker run -d --name {{.CONTAINER}}-upload --network container:{{.ECHO}} --entrypoint sleep {{.IMAGE}} 600 >/dev/null
+        docker exec {{.CONTAINER}}-upload sh -c '
+          head -c 67108864 /dev/urandom > /tmp/body
+          head -c 12582912 /tmp/body > /tmp/burst
+          echo hallo > /tmp/small
+          awk "BEGIN{printf \"{\\\"d\\\":\\\"\"; for(i=0;i<140000;i++) printf \"a\"; print \"\\\"}\"}" > /tmp/large.json
+          printf -- "--x\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\n<script>alert(1)</script>\r\n--x--\r\n" > /tmp/xss'
+        tries=0
+        until docker exec {{.CONTAINER}}-upload curl -s -o /dev/null http://127.0.0.1:8080/ 2>&1; do
+          tries=$((tries + 1))
+          if [ "$tries" -ge 30 ]; then docker logs {{.CONTAINER}} >&2; echo "upload: de WAF komt niet op" >&2; exit 1; fi
+          sleep 1
+        done
+        expect_code() {
+          code="$(docker exec {{.CONTAINER}}-upload curl -s -o /dev/null -w '%{http_code}' -H 'Host: app.example.nl' "$@" http://127.0.0.1:8080/upload)"
+          if [ "$code" != "$want" ]; then echo "upload: $what gaf $code in plaats van $want" >&2; exit 1; fi
+          echo "upload: $what geeft $want"
+        }
+        want=200 what="een bestand in multipart onder een uid in groep 0" expect_code -F file=@/tmp/small
+        want=403 what="een XSS in een multipart-veld" expect_code -H 'Content-Type: multipart/form-data; boundary=x' --data-binary @/tmp/xss
+        want=400 what="JSON boven de 128 KB van CRS" expect_code -H 'Content-Type: application/json' --data-binary @/tmp/large.json
+        want=200 what="application/octet-stream" expect_code -H 'Expect:' -H 'Content-Type: application/octet-stream' --data-binary @/tmp/small
+        want=200 what="multipart van 64 MB, boven de inspectielimiet" expect_code -H 'Expect:' -F file=@/tmp/body
+        # 12 MB is over the inspection limit, and 20 fit in 512Mi even when a busy Docker VM
+        # does not write the temp files back.
+        codes="$(docker exec {{.CONTAINER}}-upload sh -c 'for i in $(seq 1 30); do
+            curl -s -o /dev/null -w "%{http_code} " -H "Host: app.example.nl" -H "X-Forwarded-For: 192.0.2.1" \
+              -H "Expect:" -F file=@/tmp/burst http://127.0.0.1:8080/upload &
+          done; wait')"
+        if [ "$(docker inspect -f '{{"{{"}}.State.OOMKilled{{"}}"}}' {{.CONTAINER}})" = true ] \
+          || [ "$(echo "$codes" | tr ' ' '\n' | grep -c '^200$')" != 20 ] \
+          || [ "$(echo "$codes" | tr ' ' '\n' | grep -c '^429$')" != 10 ]; then
+          echo "upload: dertig uploads van 12 MB tegelijk van een IP binnen 512Mi gaven: $codes" >&2
+          exit 1
+        fi
+        echo "upload: van dertig uploads van 12 MB tegelijk van een IP gaan er 20 door en 10 krijgen een 429, binnen 512Mi"
+        # Of a flood from one IP, CRS sees no more than the burst.
+        before="$(docker logs {{.CONTAINER}} 2>&1 | grep -c '"ruleId":"949110"' || true)"
+        codes="$(docker exec {{.CONTAINER}}-upload sh -c 'for i in $(seq 1 100); do
+            curl -s -o /dev/null -w "%{http_code} " -H "Host: app.example.nl" -H "X-Forwarded-For: 192.0.2.2" \
+              "http://127.0.0.1:8080/?q=%3Cscript%3Ealert(1)%3C/script%3E" &
+          done; wait')"
+        sleep 1
+        audited="$(( $(docker logs {{.CONTAINER}} 2>&1 | grep -c '"ruleId":"949110"' || true) - before ))"
+        rejected="$(echo "$codes" | tr ' ' '\n' | grep -c '^429$' || true)"
+        if [ "$rejected" -lt 40 ] || [ "$audited" -gt 60 ]; then
+          echo "flood: van 100 aanvallen kregen er $rejected een 429 en kwamen er $audited bij CRS" >&2
+          exit 1
+        fi
+        echo "flood: van 100 aanvallen van een IP kregen er $rejected een 429, CRS zag er $audited"
 
   publish-web-application-firewall:
     desc: "Bouw en publiceer ons OWASP CRS-image naar GHCR (zie images/web-application-firewall/README.md)"
@@ -1895,12 +2101,20 @@ tasks:
       - task: kube:check-context
         vars: {CONTEXT_CHECKED: '{{.CONTEXT_CHECKED}}', CLUSTER_TYPE: '{{.CLUSTER_TYPE}}'}
       - |
+        set -e
         # De versie staat alleen in .github/workflows/aanvalsproef.yml, zodat de CI-toets en
         # een handmatige uitrol dezelfde Kyverno draaien.
         KYVERNO_VERSION=$(yq '.env.KYVERNO_VERSION' .github/workflows/aanvalsproef.yml)
-        {{.KUBECTL}} apply -f "https://github.com/kyverno/kyverno/releases/download/v${KYVERNO_VERSION}/install.yaml"
+        # Server-side: de CRD's van Kyverno zijn te groot voor de last-applied-annotatie
+        # van een client-side apply.
+        {{.KUBECTL}} apply --server-side -f "https://github.com/kyverno/kyverno/releases/download/v${KYVERNO_VERSION}/install.yaml"
         {{.KUBECTL}} -n kyverno rollout status deployment/kyverno-admission-controller --timeout=300s
-        {{.KUBECTL}} apply -k infrastructure/bootstrap/infrastructure/kyverno/policies/base
+        # Een geslaagde rollout betekent nog niet dat de webhook van Kyverno al antwoordt.
+        for poging in $(seq 1 30); do
+          {{.KUBECTL}} apply -k infrastructure/bootstrap/infrastructure/kyverno/policies/base && break
+          [ "$poging" = 30 ] && exit 1
+          sleep 5
+        done
         {{.KUBECTL}} get clusterpolicy
     silent: true
 
@@ -1928,15 +2142,30 @@ tasks:
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-waker:
-    desc: "Build and publish the zad-waker (sleep-mode) image to GitHub Container Registry"
+    desc: "Bouw de zad-waker-image (slaapstand) en push hem naar GHCR (CalVer + latest)"
+    summary: |
+      Dezelfde vorm als publish-backup-image. Zet de digest daarna in sleep_mode/images.yaml
+      met de hand.
     deps: [requirements-check]
+    vars:
+      IMAGE_VERSION:
+        sh: scripts/calver-tag.sh images/zad-waker
+    preconditions:
+      - sh: 'case "{{.IMAGE_VERSION}}" in *-dirty) exit 1 ;; esac'
+        msg: |
+          {{.IMAGE_VERSION}} komt van ongecommitte bron in images/zad-waker.
+          Commit de wijziging eerst, dan beschrijft de tag wat je publiceert.
     cmds:
+      - |
+        echo "Image version: {{.IMAGE_VERSION}}"
       - task: docker-build-and-push
         vars:
           BUILD_CONTEXT: images/zad-waker
           DOCKERFILE_PATH: Dockerfile
           IMAGE_NAME: zad-waker
           REGISTRY_IMAGE: ghcr.io/minbzk/base-images
+          IMAGE_TAG: '{{.IMAGE_VERSION}}'
+          EXTRA_TAG: latest
           PLATFORMS: linux/amd64,linux/arm64
 
   publish-vault-login:
@@ -2110,6 +2339,8 @@ tasks:
   security-scan-image:
     desc: "Scan operations-manager Docker image for vulnerabilities with Trivy"
     cmds:
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - docker build -t opi:scan -f operations-manager/Dockerfile .
       - trivy image --severity HIGH,CRITICAL opi:scan
 
@@ -3801,6 +4032,8 @@ tasks:
   dev-full:
     desc: "Start full local development environment (postgres + operations-manager)"
     cmds:
+      # Deze taak bouwt het OPI-image via compose: zonder deze stap weigert de Dockerfile.
+      - task: zad-map
       - |
         echo "Starting full development environment..."
         docker compose -f docker-compose.dev.yaml --profile full up -d
@@ -3892,6 +4125,19 @@ tasks:
       - uv run lint-imports
     silent: true
 
+  typecheck:
+    desc: "Pyright over de hele python-boom, maar in batches (BATCH= voor de omvang)"
+    summary: |
+      Pyright houdt de typeinformatie van alles wat hij checkt in een node-heap, dus een
+      enkele doorgang piekt op 1,4 GB. Per batch een eigen proces: de piek volgt de
+      batchomvang en niet de omvang van de repo.
+
+      Grotere batches zijn sneller en vragen meer geheugen; BATCH=1000 is de enkele doorgang.
+    dir: operations-manager/python
+    cmds:
+      - uv run python ../../scripts/pyright_batches.py {{if .BATCH}}--batch {{.BATCH}}{{end}}
+    silent: true
+
   golden-pipeline-baseline:
     desc: "Leg de golden-uitvoer van de manifestpipeline opnieuw vast; lees de diff regel voor regel"
     dir: operations-manager/python
@@ -3919,7 +4165,10 @@ tasks:
     desc: "De snelle laag: de unit-suite zonder de brede laag (zie docs/development/toetsen.md)"
     dir: operations-manager/python
     cmds:
+      - task: code-conventions
       - uv run pytest tests/ -v
+      # Surface gate: app_server is session-scoped and keeps test-server mocks open (GitProjectStore.save, .mutate).
+      - uv run pytest tests/e2e/test_gedragsoppervlak.py -m e2e -v --timeout=120
     silent: false
 
   test-wide:
@@ -3941,6 +4190,7 @@ tasks:
     vars:
       BASE: '{{.BASE | default "origin/main"}}'
     cmds:
+      - task: code-conventions
       - |
         BESTANDEN=$(uv run python scripts/tests_for_changes.py --base "{{.BASE}}")
         if [ -z "$BESTANDEN" ]; then
@@ -4208,7 +4458,7 @@ tasks:
       # Zonder PROJECT_REPO_PASSWORD weigert generate_self_service_project_yaml en leveren
       # de wizardtests geen projectbestand. Alleen de VORM telt, dus geen secret.
       - >-
-        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-plain:repo-secret}
+        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-repo-secret}
         uv run pytest tests/e2e/ -m "e2e and not sandbox" -v
     silent: false
 
@@ -4229,14 +4479,18 @@ tasks:
       # `Using --randomly-seed=<n>`. Without it the shuffle cannot be replayed.
       # PROJECT_REPO_PASSWORD: zie test-e2e.
       - >-
-        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-plain:repo-secret}
+        PROJECT_REPO_PASSWORD=${PROJECT_REPO_PASSWORD:-repo-secret}
         uv run pytest tests/e2e/ -m "e2e and not sandbox" -p randomly {{if .SEED}}--randomly-seed={{.SEED}}{{end}} --timeout=300
     silent: false
 
   test-e2e-sandbox:
     desc: "Run E2E browser tests against running sandbox cluster"
     dir: operations-manager/python
+    summary: |
+      Begint met `sandbox:sweep-testprojecten` (faalt zonder melding: vangnet, geen poort).
     cmds:
+      - task: sandbox:sweep-testprojecten
+        ignore_error: true
       - uv run playwright install chromium --with-deps
       - >-
         E2E_BASE_URL=${E2E_BASE_URL:-https://zad.sandbox.rijksapp.dev}
@@ -4295,6 +4549,32 @@ tasks:
         FORGEJO_USER=${FORGEJO_USER:-rig-admin}
         FORGEJO_PASSWORD=${FORGEJO_PASSWORD:-admin1234}
         uv run python -m tests.e2e.helpers.weesprojecten {{.NAAM}}
+    silent: true
+
+  sandbox:sweep-testprojecten:
+    desc: "Ruim de testprojecten op de sandbox op die ouder zijn dan de drempel, plus de resten zonder projectbestand"
+    dir: operations-manager/python
+    summary: |
+      Ruimt op wat per-test teardown niet haalde: deletes die weigerde, killed runs, resources
+      die ArgoCD nooit pruinde. Draait voor `task test-e2e-sandbox` en kan er los overheen.
+
+      De clusterhelft krijgt de sandbox-context expliciet mee en leunt dus niet op de
+      huidige context, die een andere sessie kan omzetten.
+
+        task sandbox:sweep-testprojecten UREN=48        # andere drempel dan 24h
+        task sandbox:sweep-testprojecten DROOG=1        # zeg wat er zou gebeuren
+    vars:
+      UREN: '{{.UREN}}'
+      DROOG: '{{.DROOG}}'
+    cmds:
+      - >-
+        E2E_BASE_URL=${E2E_BASE_URL:-https://zad.sandbox.rijksapp.dev}
+        E2E_SECRET_KEY=${E2E_SECRET_KEY:-sandbox-dev-secret-key-fixed-for-stable-sessions-32min}
+        FORGEJO_URL=${FORGEJO_URL:-https://forgejo.sandbox.rijksapp.dev}
+        FORGEJO_USER=${FORGEJO_USER:-rig-admin}
+        FORGEJO_PASSWORD=${FORGEJO_PASSWORD:-admin1234}
+        uv run python -m tests.e2e.helpers.sweep --kube-context {{.SANDBOX_CONTEXT}}
+        {{if .UREN}}--max-age-hours {{.UREN}}{{end}} {{if .DROOG}}--dry-run{{end}}
     silent: true
 
   test-e2e-sandbox-reallife:
@@ -4921,7 +5201,7 @@ tasks:
 
         # CMP sidecar in ArgoCD deployment: use local image + Never
         ARGO_DEPLOY="bootstrap/rig-system/kustomize/overlays/sandboxed-local/argocd-deployment.yaml"
-        sed -i.bak 's|image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:latest|image: rig-cmp-argo-kustomize-sops:latest|' "$ARGO_DEPLOY"
+        sed -i.bak 's|image: ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:pin-required|image: rig-cmp-argo-kustomize-sops:latest|' "$ARGO_DEPLOY"
         sed -i.bak 's|imagePullPolicy: Always|imagePullPolicy: Never|' "$ARGO_DEPLOY"
 
         # CMP sidecar kustomize patch: Always -> Never
@@ -5112,17 +5392,17 @@ tasks:
           exit 1
         fi
 
-        SECRET_FILE="{{.OUTPUT_DIR}}/{{.SECRET_NAME}}.yaml"
-        if [ -f "$SECRET_FILE" ]; then
-          echo "SOPS-encrypted env secrets already exist: $SECRET_FILE"
-          echo "To regenerate, delete the file first"
-          exit 0
-        fi
-
         echo "Generating SOPS-encrypted env secrets for sandbox..."
         mkdir -p "{{.OUTPUT_DIR}}"
 
-        cat > "$SECRET_FILE" << 'EOF'
+        SECRET_FILE="{{.OUTPUT_DIR}}/{{.SECRET_NAME}}.yaml"
+
+        # SOPS gives different ciphertext on every run, so an unchanged secret must not be rewritten.
+        WORK_DIR="$(mktemp -d)"
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        NEW_FILE="$WORK_DIR/secret.yaml"
+
+        cat > "$NEW_FILE" << 'EOF'
         apiVersion: v1
         kind: Secret
         metadata:
@@ -5146,7 +5426,7 @@ tasks:
           grep -v '^[[:space:]]*#' "{{.ENV_FILE}}" | grep -v '^[[:space:]]*$' | while IFS='=' read -r key value; do
             value=$(echo "$value" | sed 's/^["'\'']//' | sed 's/["'\'']$//')
             # Replace the empty value in the template with the actual value
-            sed "s|$key: \"\"|$key: \"$value\"|" "$SECRET_FILE" > "$SECRET_FILE.tmp" && mv "$SECRET_FILE.tmp" "$SECRET_FILE"
+            sed "s|$key: \"\"|$key: \"$value\"|" "$NEW_FILE" > "$NEW_FILE.tmp" && mv "$NEW_FILE.tmp" "$NEW_FILE"
             echo "  Set: $key"
           done
         else
@@ -5154,7 +5434,37 @@ tasks:
         fi
 
         AGE_PUBLIC_KEY="$(sed -n '2p' security/sandbox-key.txt | sed 's/# public key: //')"
-        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$SECRET_FILE"
+
+        if [ -f "$SECRET_FILE" ]; then
+          if ! SOPS_AGE_KEY="$(sed -n '3p' security/sandbox-key.txt)" sops --decrypt "$SECRET_FILE" > "$WORK_DIR/old.yaml"; then
+            echo "Cannot decrypt $SECRET_FILE with security/sandbox-key.txt; leaving it unchanged."
+            exit 1
+          fi
+
+          # Compare key names only, never the values. comm needs the same byte ordering.
+          export LC_ALL=C
+          yq '(.stringData // {}) | keys | .[]' "$WORK_DIR/old.yaml" | sort > "$WORK_DIR/old.keys"
+          yq '(.stringData // {}) | keys | .[]' "$NEW_FILE" | sort > "$WORK_DIR/new.keys"
+          comm -13 "$WORK_DIR/old.keys" "$WORK_DIR/new.keys" > "$WORK_DIR/added.keys"
+
+          if [ ! -s "$WORK_DIR/added.keys" ]; then
+            echo "env-secret is up to date: $SECRET_FILE"
+            exit 0
+          fi
+
+          while IFS= read -r key; do
+            echo "Added: $key"
+          done < "$WORK_DIR/added.keys"
+
+          # Existing values win and keys the user added stay; the template only fills gaps.
+          yq 'del(.sops)' "$WORK_DIR/old.yaml" > "$WORK_DIR/old-without-sops.yaml"
+          yq eval-all 'select(fileIndex==0) * select(fileIndex==1)' "$NEW_FILE" "$WORK_DIR/old-without-sops.yaml" > "$WORK_DIR/merged.yaml"
+          mv "$WORK_DIR/merged.yaml" "$NEW_FILE"
+        fi
+
+        echo "Encrypting secret with SOPS..."
+        sops --encrypt --output-type yaml --age "$AGE_PUBLIC_KEY" --in-place "$NEW_FILE"
+        mv "$NEW_FILE" "$SECRET_FILE"
         echo "SOPS-encrypted secret generated: $SECRET_FILE"
     silent: true
 
@@ -6010,6 +6320,8 @@ tasks:
       # buildcontext, en opi/core/version.py laat dat bestand voorgaan op de ingebakken
       # build-args. Een image kon zo een commit van dagen eerder over zichzelf melden.
       - task: version:generate
+      # platform.json staat niet in git: zonder deze stap weigert de Dockerfile te bouwen.
+      - task: zad-map
       - task: sandbox:build-builder
       - |
         echo "Building operations-manager Docker image..."
@@ -6054,6 +6366,11 @@ tasks:
       # Waarom hier en niet in een cron: docs/sandbox/sandbox-kind-registry.md.
       - task: sandbox:prune-registry
     silent: true
+
+  zad-map:
+    desc: "Write opi/services/zad_map/platform.json from this commit (feeds the platform map)"
+    cmds:
+      - python3 scripts/zad_map_platform.py
 
   version:generate:
     desc: "Write opi/version.json from git (feeds the /version endpoint and footer)"

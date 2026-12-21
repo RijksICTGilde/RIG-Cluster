@@ -1,0 +1,20 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "instances": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Number of instances of this component in this deployment, between 1 and 2; 1 when left out.",
+      "title": "Instances"
+    }
+  },
+  "title": "HighAvailabilityConfig",
+  "type": "object"
+}

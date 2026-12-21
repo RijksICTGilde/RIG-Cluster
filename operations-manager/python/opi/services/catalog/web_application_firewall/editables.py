@@ -7,11 +7,13 @@ from opi.forms.editables.editable import SERVICE_VIRTUALIZE, Editable
 from opi.forms.editables.validators import ModelFieldValidator
 from opi.services.catalog.web_application_firewall.config_model import (
     ALLOWED_RULE_RANGES,
+    PROTECTED_RULE_RANGES,
     RATE_LIMIT_CHOICES,
     WebApplicationFirewallConfig,
 )
 
 _RULE_RANGES_TEXT = " of ".join(f"{low} tot en met {high}" for low, high in ALLOWED_RULE_RANGES)
+_PROTECTED_RANGES_TEXT = ", ".join(f"{low}-{high}" for low, high in PROTECTED_RULE_RANGES)
 
 WAF_MODE_EDITABLE = Editable(
     yaml_path="components[*]/services{web-application-firewall}/config/mode",
@@ -28,7 +30,8 @@ WAF_DISABLED_RULES_EDITABLE = Editable(
     validator=ModelFieldValidator(
         WebApplicationFirewallConfig,
         "disabled_rules",
-        f"Geef regelnummers in het bereik {_RULE_RANGES_TEXT}.",
+        f"Geef regelnummers in het bereik {_RULE_RANGES_TEXT}. De blokkeringsregels "
+        f"({_PROTECTED_RANGES_TEXT}) kun je niet uitzetten; zet de regel uit die de treffer gaf.",
     ),
     remove_when_none=True,
     depends_on="components[*]/services",

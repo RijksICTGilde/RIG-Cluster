@@ -70,3 +70,47 @@ def test_nothing_is_rendered_for_a_deployment_no_service_reports_on() -> None:
     assert "slaapt" not in html
     assert "gewekt" not in html
     assert "Slaapstand" not in html
+
+
+def _project_without_a_waker(sleep_state: str | None = None) -> dict:
+    """Sandbox project whose ``pr-1`` matches sleep-mode and has two web components."""
+    components = [
+        {"name": "frontend", "services": ["publish-on-web"]},
+        {"name": "backend", "services": ["publish-on-web"]},
+    ]
+    project_data: dict = {
+        "name": "preview",
+        "services": [{"name": "sleep-mode", "config": {"enabled": True, "match": ["pr-*"]}}],
+        "components": components,
+        "deployments": [
+            {
+                "name": "pr-1",
+                "cluster": "sandboxed-local",
+                "namespace": "preview",
+                "components": [{"reference": comp["name"]} for comp in components],
+            }
+        ],
+    }
+    if sleep_state is not None:
+        write(project_data, "pr-1", SleepState(state=sleep_state))
+    return project_data
+
+
+def _render_sandbox(project_data: dict) -> str:
+    deployment = project_data["deployments"][0]
+    return templates.env.get_template(TEMPLATE).render(
+        deployment=deployment,
+        project={"name": project_data["name"]},
+        argocd_status={deployment["name"]: {"health": "Healthy", "sync": "Synced", "errors": []}},
+        current_cluster="sandboxed-local",
+        deployment_states={deployment["name"]: collect_deployment_state(project_data, deployment["name"])},
+    )
+
+
+def test_a_deployment_without_a_waker_says_so_under_slaapstand() -> None:
+    html = _render_sandbox(_project_without_a_waker())
+
+    assert "krijgt geen wekker" in html
+    assert "frontend en backend" in html
+    assert "Wekker-component" in html
+    assert "Slaapstand" in html, "the card names the service that reports the fact"

@@ -18,6 +18,36 @@ KYVERNO_BASE = REPO_ROOT / "infrastructure/bootstrap/infrastructure/kyverno/poli
 FALCO_BASE = REPO_ROOT / "infrastructure/bootstrap/infrastructure/falco/controller/base"
 
 
+def _schotten_kyverno_shell() -> str:
+    """The multi-line shell block of the schotten:kyverno task (cmds[1])."""
+    taskfile = yaml.safe_load((REPO_ROOT / "Taskfile.yaml").read_text())
+    cmds = taskfile["tasks"]["schotten:kyverno"]["cmds"]
+    shell = next(cmd for cmd in cmds if isinstance(cmd, str) and "install.yaml" in cmd)
+    return shell
+
+
+def test_kyverno_install_is_server_side() -> None:
+    """A client-side apply writes the full spec into last-applied-configuration, and the
+    Kyverno CRDs do not fit in there: they are then never created (see RC-616)."""
+    shell = _schotten_kyverno_shell()
+    line = next(line for line in shell.splitlines() if "install.yaml" in line)
+    assert "apply --server-side" in line, f"not a server-side apply: {line!r}"
+
+
+def test_kyverno_task_stops_on_a_failing_step() -> None:
+    """Without set -e the task runs on after a failed apply or rollout, and
+    get clusterpolicy still reports success."""
+    assert "set -e" in _schotten_kyverno_shell().splitlines()[0]
+
+
+def test_kyverno_policy_apply_fails_visibly_after_the_last_attempt() -> None:
+    """The webhook can still be unreachable right after a successful rollout; on the last
+    failed attempt the retry loop must fail the task instead of running on silently."""
+    shell = _schotten_kyverno_shell()
+    assert "for poging in $(seq 1 30)" in shell
+    assert '[ "$poging" = 30 ] && exit 1' in shell
+
+
 def _kustomizations() -> list[Path]:
     return [KYVERNO_BASE / "kustomization.yaml", FALCO_BASE / "kustomization.yaml"]
 

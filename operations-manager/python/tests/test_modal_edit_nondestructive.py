@@ -289,6 +289,7 @@ class TestUnregisteredFlowDetection:
 
     EXPECTED_COMPONENT_PREFIXES: ClassVar[list[str]] = [
         "modal-edit-component-",
+        "modal-add-component-",
     ]
 
     @pytest.mark.parametrize("prefix", EXPECTED_DEPLOYMENT_PREFIXES)

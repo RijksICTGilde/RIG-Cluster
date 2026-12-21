@@ -19,6 +19,9 @@ from opi.services.services import service_entry_body
 #: The same pair the service packages declare and ``service_path`` resolves.
 _SERVICE_LIST_KEYS = SERVICE_VIRTUALIZE
 
+REVIEW_STEP = "__review__"
+"""The value ``current_step`` carries while the summary is on screen."""
+
 CLEARED_FIELD = "__wizard-field-cleared__"
 """Tombstone marker for fields the user cleared in a wizard step.
 
@@ -281,6 +284,14 @@ class WizardState:
     owner_email: str | None = None
     """Who started this wizard (lowercase). Legacy state files without this are treated as expired."""
 
+    opened_version: str | None = None
+    """The project version this session was seeded from (``ProjectStore.read_for_edit``).
+
+    Handed to the save as the compare-and-swap base, so an edit is applied to the version the
+    user actually saw. None for a create wizard, and for a session that was opened before this
+    travelled along; the save then falls back to a fresh read.
+    """
+
     base_data: dict[str, Any] = field(default_factory=dict)
     """The base: what was already there before this wizard started.
 
@@ -421,12 +432,16 @@ class WizardState:
     def get_steps(
         self,
         sections: dict[str, tuple[str, str | None]],
+        current: str,
     ) -> WizardSteps:
         """Build a WizardSteps navigation context; *sections* maps a section_id onto
         its (title, icon).
+
+        *current* is the step being RENDERED, not the stored ``current_step``: the step bar
+        has to mark what is on screen, and a GET renders without storing anything.
         """
         return WizardSteps(
-            current=self.current_step,
+            current=current,
             all=list(self.active_sections),
             titles={sid: sections[sid][0] for sid in self.active_sections if sid in sections},
             icons={sid: sections[sid][1] for sid in self.active_sections if sid in sections},
@@ -452,6 +467,7 @@ class WizardState:
             "active_sections": self.active_sections,
             "project_name": self.project_name,
             "owner_email": self.owner_email,
+            "opened_version": self.opened_version,
             "base_data": self.base_data,
             "stashed_data": self.stashed_data,
             "locked_services": self.locked_services,
@@ -489,6 +505,7 @@ class WizardState:
             active_sections=data.get("active_sections", []),
             project_name=data.get("project_name"),
             owner_email=data.get("owner_email"),
+            opened_version=data.get("opened_version"),
             # ``template_data`` is the old name for the same layer; a session written
             # before the rename must keep working across a deploy.
             base_data=data.get("base_data", data.get("template_data", {})),

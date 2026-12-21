@@ -11,7 +11,7 @@ Geen enkele waarde uit een verzoek komt in een log: geen wachtwoord, token, koek
 | Waar upstream een waarde schrijft | Wat wij doen |
 |---|---|
 | libmodsecurity: `(Value: …)` in de melding van elke treffer, en de URI met querystring in de auditlog | `patches/0001-no-request-values-in-logs.patch`, op libmodsecurity 3.0.17 uit de gesigneerde release-tarball. Alleen die library wordt gebouwd; nginx, de connector en de CRS blijven die van upstream |
-| CRS-regels: `logdata` (`Matched Data: … found within ARGS:password: <waarde>`) en twee `msg`-teksten | herschreven naar `%{MATCHED_VAR_NAME}`. Een guard in de build faalt op elke macro in een `logdata` of `msg` die een waarde kan bevatten |
+| CRS-regels: `logdata` (`Matched Data: … found within ARGS:password: <waarde>`) en twee `msg`-teksten | herschreven naar `%{MATCHED_VAR_NAME}`. Een guard in de build faalt op elke macro in een `logdata` of `msg` die een waarde kan bevatten, en een tweede als de herschrijving een regel buiten zijn logtekst raakt: een `setvar` met `%{MATCHED_VAR}` rekent met de waarde, niet met de naam |
 | nginx: de request line in de accesslog, en in elke regel van de error log vanaf niveau `error` | een accesslog-formaat met `$request_method $uri $server_protocol` en zonder referer, en `LOGLEVEL=crit` |
 
 De prijs van `LOGLEVEL=crit`: fouten naar de upstream (een app die niet antwoordt, een timeout) staan niet meer in de error log. Ze staan wel als 502 of 504 in de accesslog. nginx heeft geen instelling om de request line uit de error log te laten.
@@ -33,13 +33,22 @@ Daarnaast merkt de applicatie niet dat de WAF er is. Upstream pikt paden in, lui
 
 Wat bij een sidecar hoort en dus blijft: de applicatie ziet `127.0.0.1` als peer, ModSecurity leest de body voordat het verzoek doorgaat, en in `block` antwoordt een treffer met een 403. Die 403 is platte tekst met een referentie, `$request_id`, die ook de `unique_id` van de auditregel is: een bezoeker die geblokkeerd wordt, kan de referentie melden. De pagina is een named location (`@zad_forbidden`), dus hij neemt geen pad van de applicatie, en een 403 van de applicatie zelf komt ongewijzigd door.
 
-De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start. Een initcontainer die ze kopieert is niet nodig.
+De mappen die de entrypoint en ModSecurity beschrijven zijn schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start. Een initcontainer die ze kopieert is niet nodig. Daar hoort `/tmp/modsecurity` bij: zonder schrijfrecht daar krijgt elke multipart-upload met een bestand een 400.
+
+## Geheugen en limieten
+
+| Upstream | Wij |
+|---|---|
+| libmodsecurity leest een gebufferde body helemaal in het geheugen en kapt hem daarna af op `SecRequestBodyLimit` | `patches/0002-request-body-from-file-in-chunks.patch`: lezen in blokken tot de limiet |
+| een multipart-body boven `SecRequestBodyLimit` krijgt met `ProcessPartial` een 400 (regel 200002) | regel 200090 uit `multipart-over-limit.conf`, vóór 200002: zo'n body gaat ongeïnspecteerd door |
+| de rate limit en `limit_conn` draaien na ModSecurity | een voorste server op `PORT` met `modsecurity off`, die `includes/zad-front-limits.conf` insluit en doorgeeft via `unix:/tmp/zad-waf.sock`. Het image levert dat bestand leeg, de sidecar mount er zijn limieten op. Beide sockets hebben `rcvbuf=256k`: de kernel laat de buffer van een upload anders groeien, binnen de geheugenlimiet |
 
 `task test-web-application-firewall` bouwt het image en draait het in `detect` en `block`, onder uid 1001 in groep 0, voor een echo-app (`smoke-echo.py`):
 
 - **Log** (`smoke-requests.sh`): een marker in een formulierveld, een JSON-veld, een multipart-veld, een cookie, `Authorization`, een eigen header, de referer en de querystring, plus kapotte JSON en XML. Faalt als de marker in een logregel staat, of als er geen treffer met regelnummer en veldnaam meer in de log komt.
 - **Transparant** (`smoke-transparency.sh`): elk verzoek uit de tabel gaat rechtstreeks en via de WAF naar de app. Faalt als de app iets anders ontvangt, de client iets anders terugkrijgt, de WAF op meer dan zijn eigen poort luistert, of een aanval in `block` geen 403 met platte tekst en een referentie krijgt die als `unique_id` in de log staat.
 - **Alleen wat telt in de log**: de twee conf-bestanden uit `operations-manager/python/manifests/waf/` gaan met `docker cp` de container in, op de paden waar de sidecar ze mount. Faalt als tien verzoeken die geen treffer hebben een logregel geven, of als een aanval niet precies een auditregel met `949110` geeft.
+- **Bodies en limieten**, met de instellingen en resources van de sidecar. Faalt als een bestand in multipart de app niet bereikt, een XSS in een multipart-veld geen 403 krijgt, JSON boven 128 kB geen 400, een multipart van 64 MB niet doorkomt, als van dertig gelijktijdige uploads van één IP er niet twintig doorgaan en tien een 429 krijgen, of als CRS van een flood van één IP meer ziet dan de burst.
 
 `task publish-web-application-firewall` draait die toets eerst.
 
@@ -70,5 +79,6 @@ De mappen die de entrypoint beschrijft zijn schrijfbaar voor groep 0, zoals Open
 
    Die laatste moet 200 geven. Een private package geeft 401.
 7. Zet daarna pas de tag en digest van het gepubliceerde image in het sidecar-template.
+8. Genereer de momentopname van de CRS-regelnummers opnieuw met `task waf-crs-rule-ids` en commit hem. Hij draagt de beschermde reeksen van `disabled-rules`, en zijn toets blijft rood zolang de CRS-versie in de momentopname niet die van `WAF_VERSION` is.
 
 Let bij een nieuwe CRS-versie op de standaardwaarden die de sidecar overschrijft (toegestane methoden, de limieten van de body, timeouts): die staan bij de sidecar van de service. Een nieuwe CRS-versie kan regels toevoegen die in `detect` eerst te zien moeten zijn.

@@ -33,6 +33,9 @@ startup:
   - step: print_boot_banner
     where: lifespan
     dependencies: {}
+  - step: refuse_plain_passwords_outside_development
+    where: lifespan
+    dependencies: {}
   - step: reset_drain
     where: lifespan
     dependencies: {}
@@ -160,6 +163,10 @@ startup:
     where: lifespan
     dependencies:
       metrics: {status: planned, phase: later}
+  - step: CertificateWatcher
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
   - step: DbConsoleReaper
     where: lifespan
     dependencies:
@@ -169,11 +176,19 @@ startup:
     where: lifespan
     dependencies:
       mail: {status: planned, phase: later}
+  - step: can_switch_routing
+    where: lifespan
+    dependencies: {}
   - step: RoutingModeWatcher
     where: lifespan
     dependencies:
       kubernetes: {status: planned, phase: later}
       postgres: {status: planned, phase: later}
+  - step: FailedSyncReconciler
+    where: lifespan
+    dependencies:
+      kubernetes: {status: planned, phase: later}
+      argocd: {status: planned, phase: later}
   - step: ImagePullObserver
     where: lifespan
     dependencies:

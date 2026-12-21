@@ -26,26 +26,33 @@ logger = logging.getLogger(__name__)
 class SharedPostgresServer:
     """One shared PostgreSQL instance, with what it answered about its own content.
 
-    ``databases`` and ``roles`` stay None until something asks for them, and stay None when
-    the server could not be reached. The reason is in ``error``, which the caller reports.
+    ``databases``, ``database_owners`` and ``roles`` stay None until something asks for them,
+    and stay None when the server could not be reached. The reason is in ``error``, which the
+    caller reports.
     """
 
     version: str
     host: str
     connector: PostgresConnector
     databases: set[str] | None = None
+    database_owners: dict[str, str] | None = None
     roles: set[str] | None = None
     error: str | None = None
 
     async def load_inventory(self) -> None:
-        """Read the database and role names, or record why that failed."""
+        """Read the database names with their owners and the role names, or record why that failed."""
         try:
-            self.databases = {
-                name for db in await self.connector.list_databases() if (name := db.get("name") or db.get("datname"))
+            databases = await self.connector.list_databases()
+            self.databases = {name for db in databases if (name := db.get("name") or db.get("datname"))}
+            self.database_owners = {
+                name: owner
+                for db in databases
+                if (name := db.get("name") or db.get("datname")) and (owner := db.get("owner"))
             }
             self.roles = {name for role in await self.connector.list_users() if (name := role.get("username"))}
         except Exception as e:
             self.databases = None
+            self.database_owners = None
             self.roles = None
             self.error = f"PostgreSQL {self.version} op {self.host} antwoordde niet: {e}"
             logger.exception(f"Shared PostgreSQL {self.version} inventory failed on {self.host}")
@@ -65,19 +72,33 @@ class SharedPostgresServers:
         for server in self.servers:
             await server.load_inventory()
 
+    def _inventories(self, of_roles: bool) -> list[set[str] | None]:
+        return [server.roles if of_roles else server.databases for server in self.servers]
+
     def holder(self, name: str, *, of_roles: bool = False) -> SharedPostgresServer | None:
         """The server that has ``name``, or the default one when every server answered.
 
         None when a server stayed silent: the resource may be there, so the caller leaves it
         alone rather than acting on a server that certainly does not have it.
         """
-        known = [(server, server.roles if of_roles else server.databases) for server in self.servers]
-        for server, names in known:
+        inventories = self._inventories(of_roles)
+        for server, names in zip(self.servers, inventories, strict=True):
             if names is not None and name in names:
                 return server
-        if any(names is None for _, names in known):
+        if any(names is None for names in inventories):
             return None
         return self.servers[0]
+
+    def absent_everywhere(self, name: str, *, of_roles: bool = False) -> bool:
+        """Whether every server answered and none of them has ``name``.
+
+        False when a server stayed silent or no server is configured: the resource may be
+        there, so the caller must not conclude it is gone.
+        """
+        inventories = self._inventories(of_roles)
+        if not inventories or any(names is None for names in inventories):
+            return False
+        return all(name not in names for names in inventories if names is not None)
 
 
 def shared_postgres_servers() -> SharedPostgresServers:

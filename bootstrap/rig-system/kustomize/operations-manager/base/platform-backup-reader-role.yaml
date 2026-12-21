@@ -1,0 +1,25 @@
+# Scheduler reads the CronJob rig-db-platform-backup to report failed or overdue backups.
+# Needed because sandbox cluster-role lacks batch rules and ODCN blueprints don't roll out.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: platform-backup-reader
+  namespace: rig-system
+rules:
+  - apiGroups: [batch]
+    resources: [cronjobs]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: platform-backup-reader
+  namespace: rig-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: platform-backup-reader
+subjects:
+  - kind: ServiceAccount
+    name: namespace-manager
+    namespace: rig-system

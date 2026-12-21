@@ -7,9 +7,18 @@ spec:
   # with empty allow-all ingress/egress, which (NetworkPolicies being additive)
   # nullified the restrictive operations-manager-policy for the OPI pod and
   # every other pod in rig-prd-operations.
+  # The operator labels its pods with app.kubernetes.io/name only, not part-of=argocd.
   podSelector:
-    matchLabels:
-      app.kubernetes.io/part-of: argocd
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - argocd-application-controller
+          - argocd-applicationset-controller
+          - argocd-dex-server
+          - argocd-redis
+          - argocd-repo-server
+          - argocd-server
   policyTypes:
     - Ingress
     - Egress
@@ -18,8 +27,16 @@ spec:
     # (server, repo-server, redis, application-controller, applicationset).
     - from:
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/part-of: argocd
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - argocd-application-controller
+                  - argocd-applicationset-controller
+                  - argocd-dex-server
+                  - argocd-redis
+                  - argocd-repo-server
+                  - argocd-server
     # OPI en de router; de componenten onderling staan in de regel hierboven.
     # NetworkPolicy kijkt naar containerpoort 8080, niet naar servicepoort 443.
     - from:
@@ -50,8 +67,16 @@ spec:
     # Intra-namespace traffic between ArgoCD components.
     - to:
         - podSelector:
-            matchLabels:
-              app.kubernetes.io/part-of: argocd
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - argocd-application-controller
+                  - argocd-applicationset-controller
+                  - argocd-dex-server
+                  - argocd-redis
+                  - argocd-repo-server
+                  - argocd-server
     # Outbound HTTPS for Git and the Kubernetes API server.
     # Production ArgoCD pulls from external GitHub over https://
     # (argocd-application-*.yaml repoURLs, odcn-production configmap) and

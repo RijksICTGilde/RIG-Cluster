@@ -13,6 +13,7 @@ from opi.api.validation import (
 )
 from opi.forms.editables.converters import ContainerImageConverter
 from opi.forms.editables.editable import Editable
+from opi.forms.editables.engine import convert_fields
 from opi.forms.editables.fields.components import (
     COMPONENT_IMAGE_EDITABLE,
     COMPONENT_NAME_EDITABLE,
@@ -155,6 +156,18 @@ class TestAddComponentProfile:
         payload = {"name": "a" * 63, "image": "nginx:latest"}
         result = await validate_api_payload(payload, ADD_COMPONENT_VALIDATORS)
         assert result == payload
+
+    async def test_env_vars_is_validated_without_being_converted(self):
+        """The spec encrypts env vars against the project; the field map must not (RC-603)."""
+        assert ADD_COMPONENT_VALIDATORS["env_vars"].converter is None
+        assert convert_fields({"env_vars": "PORT: 010"}, ADD_COMPONENT_VALIDATORS) == {"env_vars": "PORT: 010"}
+
+    async def test_invalid_env_vars(self):
+        payload = {"name": "myapp", "image": "nginx:latest", "env_vars": "PORT 8080"}
+        with pytest.raises(HTTPException) as exc_info:
+            await validate_api_payload(payload, ADD_COMPONENT_VALIDATORS)
+        assert exc_info.value.status_code == 422
+        assert "env_vars" in exc_info.value.detail["field_errors"]
 
 
 # ---------------------------------------------------------------------------

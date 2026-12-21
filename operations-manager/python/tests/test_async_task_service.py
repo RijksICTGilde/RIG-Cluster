@@ -11,7 +11,8 @@ from opi.core.db import session_scope
 from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.persistence.project_reconciliation import ProjectReconciliation
 from opi.services.project_reconciliation_service import record_reconciliation
-from opi.services.tasks.async_task_service import MAX_ERROR_MESSAGE_CHARS, AsyncTaskService
+from opi.services.tasks.async_task_service import HANDOVER_MESSAGE, MAX_ERROR_MESSAGE_CHARS, AsyncTaskService
+from opi.services.tasks.task_supersede import supersede_message, superseded_result
 from sqlalchemy import func, select, text, update
 
 
@@ -352,22 +353,6 @@ async def test_get_task_not_found(orm_db):
     assert await _svc().get_task(str(uuid.uuid4())) is None
 
 
-async def test_update_task_status_stamps_completed(orm_db):
-    svc = _svc()
-    created = await _create(svc)
-    await svc.update_task_status(created["task_id"], status="cancelled")
-    task = await svc.get_task(created["task_id"])
-    assert task["status"] == "cancelled"
-    assert task["completed_at"]
-
-
-async def test_update_task_status_non_terminal_no_completed(orm_db):
-    svc = _svc()
-    created = await _create(svc)
-    await svc.update_task_status(created["task_id"], status="running")
-    assert (await svc.get_task(created["task_id"]))["completed_at"] is None
-
-
 async def test_list_tasks_filters_and_total(orm_db):
     svc = _svc()
     await _create(svc, project="p1", payload={"n": 1})
@@ -422,6 +407,19 @@ async def test_find_newer_active_tasks(orm_db):
     second = await _create(svc, payload={"n": 2})
     newer = await svc.find_newer_active_tasks(task_id=first["task_id"], project_name="p1")
     assert [t["task_id"] for t in newer] == [second["task_id"]]
+
+
+async def test_has_open_task(orm_db):
+    """The sleep-mode re-render asks this instead of queueing a duplicate (RC-586)."""
+    svc = _svc()
+    created = await _create(svc, task_type="refresh_deployment")
+
+    assert await svc.has_open_task("refresh_deployment", "p1", "d1") is True
+    assert await svc.has_open_task("refresh_deployment", "p1", "other") is False
+    assert await svc.has_open_task("upsert_deployment", "p1", "d1") is False
+
+    await svc.complete_task(created["task_id"])
+    assert await svc.has_open_task("refresh_deployment", "p1", "d1") is False
 
 
 async def test_get_last_completed_task(orm_db):
@@ -486,7 +484,7 @@ async def test_no_deferred_rollouts_when_nothing_was_deferred(orm_db):
     await _completed(svc, project="p1", task_type="add_component", payload={"name": "web"})
 
     pending = await svc.get_deferred_rollouts("p1")
-    assert pending == {"count": 0, "since": None, "task_types": [], "rollout_in_progress": False}
+    assert pending == {"count": 0, "failed": 0, "since": None, "task_types": [], "rollout_in_progress": False}
 
 
 async def test_deferred_rollouts_are_counted_and_dated(orm_db):
@@ -505,6 +503,91 @@ async def test_deferred_rollouts_are_scoped_to_one_project(orm_db):
     await _completed(svc, project="p1", task_type="add_component", payload={"name": "web", "rollout": False})
 
     assert (await svc.get_deferred_rollouts("p2"))["count"] == 0
+
+
+async def _failed_rollout(svc, *, project="p1", deployment_names=None):
+    row = await _create(
+        svc,
+        project=project,
+        deployment=None,
+        task_type="rollout_project",
+        payload={"deployment_names": deployment_names},
+    )
+    await svc.fail_task(
+        row["task_id"], error_message="kubectl connection is not available", attempt_count=1, max_attempts=0
+    )
+    return row
+
+
+# ---------------------------------------------------------------------------
+# A rollout that failed left the same drift behind as a deferred one (RC-585): the
+# change is in the project file and the cluster never got it.
+# ---------------------------------------------------------------------------
+
+
+async def test_a_failed_rollout_counts_as_not_rolled_out(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=["d1"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["failed"] == 1
+    assert pending["task_types"] == ["rollout_project"]
+    assert pending["since"] is not None
+
+
+async def test_a_project_wide_failed_rollout_counts_too(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=None)
+
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+
+
+async def test_a_failed_rollout_stops_counting_once_its_deployment_was_processed(orm_db):
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=["d1"])
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_failed_rollout_with_an_empty_scope_does_not_count(orm_db):
+    """A write the cluster had nothing to do for cannot be running behind."""
+    svc = _svc()
+    await _failed_rollout(svc, deployment_names=[])
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_rollout_that_succeeded_does_not_count(orm_db):
+    svc = _svc()
+    await _completed(svc, project="p1", task_type="rollout_project", payload={"deployment_names": ["d1"]})
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_failed_rollout_still_counts_after_its_payload_was_emptied(orm_db):
+    """The retention on production is an hour, so the predicate may not need the payload."""
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    async with session_scope() as session:
+        await session.execute(
+            update(AsyncTask)
+            .where(AsyncTask.id == uuid.UUID(row["task_id"]))
+            .values(payload={}, details_purged_at=func.now())
+        )
+
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+
+
+async def test_a_deferred_and_a_failed_change_are_counted_together(orm_db):
+    svc = _svc()
+    await _deferred_image(svc, "d1")
+    await _failed_rollout(svc, deployment_names=["d2"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 2
+    assert pending["failed"] == 1
 
 
 async def test_a_project_wide_reconciliation_clears_everything_before_it(orm_db):
@@ -785,6 +868,26 @@ async def test_cleanup_keeps_a_deferred_rollout_whose_deployment_was_not_reconci
     assert await svc.get_task(kept["task_id"]) is not None
 
 
+async def test_cleanup_keeps_a_failed_rollout_that_was_never_rolled_out(orm_db):
+    """Its row is the only record that the project file runs ahead of the cluster (RC-585)."""
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 0
+    assert (await svc.get_deferred_rollouts("p1"))["failed"] == 1
+    assert (await svc.get_task(row["task_id"]))["payload"] == {"deployment_names": ["d1"]}
+
+
+async def test_cleanup_removes_a_failed_rollout_once_it_was_reconciled(orm_db):
+    svc = _svc()
+    row = await _failed_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 1
+
+
 # ---------------------------------------------------------------------------
 # Twee vensters (RC-282): de kop van een afgeronde taak blijft, zijn werkgegevens niet.
 # ---------------------------------------------------------------------------
@@ -886,3 +989,361 @@ async def test_get_task_with_an_id_that_is_no_uuid_is_none(orm_db):
     svc = _svc()
     assert await svc.get_task("geen-uuid") is None
     assert await svc.get_task("1' OR 1=1") is None
+
+
+async def _failed_delete(svc, *, project: str, deployment: str | None, task_type: str = "delete_deployment"):
+    row = await _create(svc, project=project, deployment=deployment, task_type=task_type, payload={"x": 1})
+    await svc.fail_task(row["task_id"], error_message="git weg", attempt_count=3, max_attempts=3)
+    return row
+
+
+async def test_find_failed_deletes_gives_the_newest_per_scope(orm_db):
+    """A delete that failed twice is one piece of work that did not get done (RC-608)."""
+    svc = _svc()
+    await _failed_delete(svc, project="p1", deployment="pr-1")
+    newest = await _failed_delete(svc, project="p1", deployment="pr-1")
+    await _failed_delete(svc, project="p1", deployment=None, task_type="delete_project")
+
+    found = await svc.find_failed_deletes(within_days=7)
+
+    assert [(task["task_type"], task["deployment_name"]) for task in found] == [
+        ("delete_deployment", "pr-1"),
+        ("delete_project", None),
+    ]
+    assert found[0]["task_id"] == newest["task_id"]
+
+
+async def test_find_failed_deletes_leaves_out_what_is_too_old_or_not_a_delete(orm_db):
+    svc = _svc()
+    old = await _failed_delete(svc, project="p1", deployment="pr-1")
+    await _age(old["task_id"], 8 * 24)
+    recent = await _failed_delete(svc, project="p2", deployment="pr-2")
+    other_type = await _create(svc, project="p3", deployment="pr-3", task_type="update_image")
+    await svc.fail_task(other_type["task_id"], error_message="weg", attempt_count=3, max_attempts=3)
+    other_cluster = await _create(svc, project="p4", deployment="pr-4", task_type="delete_deployment", cluster="c2")
+    await svc.fail_task(other_cluster["task_id"], error_message="weg", attempt_count=3, max_attempts=3)
+    completed = await _completed(svc, project="p5", deployment="pr-5", task_type="delete_deployment", payload={})
+
+    found = await svc.find_failed_deletes(within_days=7)
+
+    assert [task["task_id"] for task in found] == [recent["task_id"]]
+    assert completed["task_id"] not in [task["task_id"] for task in found]
+
+
+async def test_find_tasks_since_sees_a_recreate_that_already_finished(orm_db):
+    """An open task alone does not answer "has anything happened since" (RC-608)."""
+    svc = _svc()
+    failed = await _failed_delete(svc, project="p1", deployment="pr-1")
+    recreate = await _completed(svc, project="p1", deployment="pr-1", task_type="upsert_deployment", payload={})
+
+    since = await svc.find_tasks_since("p1", datetime.fromisoformat(failed["created_at"]))
+
+    assert [task["task_id"] for task in since] == [recreate["task_id"]]
+
+
+# ---------------------------------------------------------------------------
+# A waiting rollout gives way to a newer one that covers it, before it ever started
+# ---------------------------------------------------------------------------
+
+
+async def _rollout(svc, *, project="p1", deployment_names=None, rollout=True, cluster="c1"):
+    return await _create(
+        svc,
+        project=project,
+        deployment=None,
+        task_type="rollout_project",
+        payload={"project_name": project, "deployment_names": deployment_names, "rollout": rollout},
+        cluster=cluster,
+    )
+
+
+async def test_claim_strikes_waiting_rollout_covered_by_newer_one(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=["d1", "d2"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == newer["task_id"]
+
+    struck = await svc.get_task(older["task_id"])
+    assert struck["status"] == "completed"
+    assert struck["result"] == superseded_result(
+        supersede_message("queued", task_id=newer["task_id"], task_type="rollout_project", project_name="p1"),
+        task_id=newer["task_id"],
+        task_type="rollout_project",
+        project_name="p1",
+    )
+    assert struck["claimed_by"] is None
+    assert struck["claimed_at"] is None
+    assert struck["started_at"] is None
+
+
+async def test_claim_strikes_a_chain_and_claims_the_newest(orm_db):
+    svc = _svc()
+    first = await _rollout(svc, deployment_names=["d1"])
+    second = await _rollout(svc, deployment_names=["d1", "d2"])
+    third = await _rollout(svc, deployment_names=["d1", "d2", "d3"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == third["task_id"]
+
+    for struck_id in (first["task_id"], second["task_id"]):
+        struck = await svc.get_task(struck_id)
+        assert struck["status"] == "completed"
+        assert struck["result"]["superseded_by"]["task_id"] == third["task_id"]
+
+
+async def test_claim_strikes_a_waiting_rollout_for_a_project_wide_newer_one(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == newer["task_id"]
+    assert (await svc.get_task(older["task_id"]))["status"] == "completed"
+
+
+async def test_claim_keeps_waiting_rollout_when_newer_is_narrower(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1", "d2"])
+    await _rollout(svc, deployment_names=["d1"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+    assert claimed["result"] is None
+
+
+async def test_claim_keeps_a_deferred_waiting_rollout(orm_db):
+    """A deferred round is cheap: it writes nothing to the cluster to begin with."""
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"], rollout=False)
+    await _rollout(svc, deployment_names=["d1", "d2"])
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_for_a_deferred_newer_rollout(orm_db):
+    """A newer round that deliberately does not deploy rolls nothing out, so it covers nothing."""
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    await _rollout(svc, deployment_names=["d1", "d2"], rollout=False)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_for_a_newer_task_of_another_type(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    await _create(svc, project="p1", deployment=None, task_type="refresh_project", payload={})
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_a_candidate_of_another_type(orm_db):
+    svc = _svc()
+    older = await _create(
+        svc, project="p1", deployment=None, task_type="add_component", payload={"deployment_names": ["d1"]}
+    )
+    await _rollout(svc, deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_claim_does_not_strike_across_projects(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, project="p1", deployment_names=["d1"])
+    await _rollout(svc, project="p2", deployment_names=None)
+
+    claimed = await svc.claim_next_task(cluster="c1")
+    assert claimed["task_id"] == older["task_id"]
+
+
+async def test_concurrent_claims_strike_once_and_claim_once(orm_db):
+    svc = _svc()
+    older = await _rollout(svc, deployment_names=["d1"])
+    newer = await _rollout(svc, deployment_names=["d1", "d2"])
+
+    first, second = await asyncio.gather(svc.claim_next_task(cluster="c1"), svc.claim_next_task(cluster="c1"))
+
+    claimed_ids = {task["task_id"] for task in (first, second) if task is not None}
+    assert claimed_ids == {newer["task_id"]}
+    struck = await svc.get_task(older["task_id"])
+    assert struck["status"] == "completed"
+    assert struck["result"]["superseded_by"]["task_id"] == newer["task_id"]
+
+
+async def test_a_struck_off_rollout_does_not_count_as_waiting_to_be_rolled_out(orm_db):
+    """The newer round covers its deployments by definition, so there is no drift to report."""
+    svc = _svc()
+    await _rollout(svc, deployment_names=["d1"])
+    await _rollout(svc, deployment_names=["d1", "d2"])
+    await svc.claim_next_task(cluster="c1")
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_create_task_does_not_hand_out_a_running_rollout(orm_db):
+    """A running rollout may already have read the project file, so a change needs its own task."""
+    svc = _svc()
+    running = await _rollout(svc, deployment_names=["d1"])
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(running["task_id"])
+
+    again = await _rollout(svc, deployment_names=["d1"])
+    assert again["task_id"] != running["task_id"]
+    assert again["status"] == "pending"
+
+
+async def test_create_task_dedups_a_rollout_that_is_still_waiting(orm_db):
+    """A waiting rollout has read nothing yet, so the same change joins it."""
+    svc = _svc()
+    first = await _rollout(svc, deployment_names=["d1"])
+    again = await _rollout(svc, deployment_names=["d1"])
+
+    assert again["task_id"] == first["task_id"]
+
+
+async def test_release_task_only_touches_own_active_row(orm_db):
+    """The hand-over on shutdown writes one row: this instance's, still in flight.
+
+    The attempt count stays as it is, because a restart is not a failed attempt. A row
+    another instance already recovered, a pending row and a finished row stay untouched.
+    """
+    svc = _svc()
+    mine = await _create(svc, deployment="d-mine")
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(mine["task_id"])
+
+    assert await svc.release_task(mine["task_id"]) is True
+    released = await svc.get_task(mine["task_id"])
+    assert released["status"] == "pending"
+    assert released["claimed_by"] is None
+    assert released["claimed_at"] is None
+    assert released["attempt_count"] == 0
+    assert released["error_message"] == HANDOVER_MESSAGE
+
+    # Claimed by another pod: the stale recovery there already recovered the row.
+    other = await _create(svc, deployment="d-other")
+    async with session_scope() as session:
+        await session.execute(
+            update(AsyncTask)
+            .where(AsyncTask.id == uuid.UUID(other["task_id"]))
+            .values(status="running", claimed_by="another-pod")
+        )
+    assert await svc.release_task(other["task_id"]) is False
+    assert (await svc.get_task(other["task_id"]))["status"] == "running"
+
+    queued = await _create(svc, deployment="d-queued")
+    assert await svc.release_task(queued["task_id"]) is False
+    assert (await svc.get_task(queued["task_id"]))["status"] == "pending"
+
+    done = await _create(svc, deployment="d-done")
+    await svc.complete_task(done["task_id"], {"status": "success"})
+    assert await svc.release_task(done["task_id"]) is False
+    assert (await svc.get_task(done["task_id"]))["status"] == "completed"
+
+
+async def test_released_task_is_claimable_again(orm_db):
+    """After the hand-over the next worker picks the same task up."""
+    svc = _svc()
+    created = await _create(svc)
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(created["task_id"])
+    await svc.release_task(created["task_id"])
+
+    again = await svc.claim_next_task(cluster="c1")
+    assert again is not None
+    assert again["task_id"] == created["task_id"]
+    assert again["attempt_count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# A cancelled rollout leaves the same drift behind as a failed one, and it takes
+# the rollouts it struck off with it.
+# ---------------------------------------------------------------------------
+
+
+async def _cancelled_rollout(svc, *, project="p1", deployment_names=None):
+    row = await _rollout(svc, project=project, deployment_names=deployment_names)
+    assert await svc.cancel_pending_task(row["task_id"]) is True
+    return row
+
+
+async def test_a_cancelled_rollout_counts_as_not_rolled_out(orm_db):
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=["d1"])
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["task_types"] == ["rollout_project"]
+    assert pending["since"] is not None
+    # "failed" stays what went wrong; a cancelled round was asked to stop.
+    assert pending["failed"] == 0
+
+
+async def test_a_cancelled_rollout_with_empty_scope_does_not_count(orm_db):
+    """A write the cluster had nothing to do for cannot be running behind."""
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=[])
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_cancelled_rollout_stops_counting_once_its_deployment_was_processed(orm_db):
+    svc = _svc()
+    await _cancelled_rollout(svc, deployment_names=["d1"])
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_a_rollout_struck_off_for_a_cancelled_one_stays_reported(orm_db):
+    """The taker-over covered the struck-off scope, so cancelling it reports both."""
+    svc = _svc()
+    blocking = await _rollout(svc, deployment_names=["d2"])
+    await svc.claim_next_task(cluster="c1")
+    await svc.start_task(blocking["task_id"])
+
+    struck = await _rollout(svc, deployment_names=["d1"])
+    taker = await _rollout(svc, deployment_names=None)
+
+    # The claim strikes the narrow one off; the project-wide one stays blocked by d2.
+    assert await svc.claim_next_task(cluster="c1") is None
+    assert (await svc.get_task(struck["task_id"]))["result"]["superseded_by"]["task_id"] == taker["task_id"]
+
+    assert await svc.cancel_pending_task(taker["task_id"]) is True
+
+    pending = await svc.get_deferred_rollouts("p1")
+    assert pending["count"] == 1
+    assert pending["rollout_in_progress"] is False
+
+    # The taker is project-wide, so d1 is in its scope and a run over the project clears it.
+    await record_reconciliation("p1", [], project_wide=True, read_seconds_ago=0)
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0
+
+
+async def test_cleanup_keeps_a_cancelled_rollout_until_reconciled(orm_db):
+    svc = _svc()
+    row = await _cancelled_rollout(svc, deployment_names=["d1"])
+    await _age(row["task_id"], 200)
+
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 0
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 1
+
+    await record_reconciliation("p1", ["d1"], project_wide=False, read_seconds_ago=0)
+    assert await svc.cleanup_old_tasks(retention_hours=168, header_retention_days=7) == 1
+
+
+async def test_cancel_pending_task_leaves_a_claimed_task_alone(orm_db):
+    """The status sits in the UPDATE, so a cancel never overwrites a task already on its way."""
+    svc = _svc()
+    row = await _rollout(svc, deployment_names=["d1"])
+    await svc.claim_next_task(cluster="c1")
+
+    assert await svc.cancel_pending_task(row["task_id"]) is False
+    assert (await svc.get_task(row["task_id"]))["status"] == "claimed"
+    assert (await svc.get_deferred_rollouts("p1"))["count"] == 0

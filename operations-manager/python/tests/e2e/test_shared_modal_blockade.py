@@ -178,3 +178,40 @@ def test_the_blockade_is_not_a_page_local_listener(app_server: str, auth_page: P
     auth_page.wait_for_load_state("networkidle")
 
     assert auth_page.evaluate("typeof containsClass") == "undefined"
+
+
+def test_closing_a_running_task_reloads_the_page(app_server: str, auth_page: Page) -> None:
+    """Sluiten while a task runs (RC-593): something is already saved, so the page behind
+    the dialog is stale and must reload, like the finish buttons do.
+    """
+    _open_shared_modal(auth_page, app_server)
+
+    slot = _fragment_slot(auth_page)
+    slot["body"] = PROGRESS_RUNNING
+    _start_task(auth_page)
+    auth_page.locator(".edit-progress-view").wait_for(state="visible", timeout=10000)
+
+    auth_page.evaluate("window.__marker_before_reload = true")
+    with auth_page.expect_navigation(timeout=10000):
+        auth_page.evaluate("closeApprovalModal()")
+
+    assert auth_page.evaluate("window.__marker_before_reload") is None, "the page did not reload"
+
+
+def test_closing_a_finished_task_does_not_reload(app_server: str, auth_page: Page) -> None:
+    """Once the task is done, the finish buttons already carry their own reload: closing the
+    dialog afterwards must not navigate a second time.
+    """
+    _open_shared_modal(auth_page, app_server)
+
+    slot = _fragment_slot(auth_page)
+    slot["body"] = PROGRESS_DONE
+    _start_task(auth_page)
+    auth_page.locator(".edit-progress-actions").wait_for(state="visible", timeout=10000)
+
+    auth_page.evaluate("window.__marker_before_reload = true")
+    auth_page.evaluate("closeApprovalModal()")
+    auth_page.wait_for_timeout(300)
+
+    assert auth_page.evaluate("window.__marker_before_reload") is True, "closing a finished task reloaded the page"
+    assert auth_page.locator("#approval-modal.is-open").count() == 0

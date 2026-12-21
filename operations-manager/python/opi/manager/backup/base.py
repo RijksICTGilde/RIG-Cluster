@@ -10,12 +10,13 @@ import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from opi.connectors.kopia import KopiaRepositoryConfig, create_kopia_connector
 from opi.connectors.kubectl import KubectlConnectionError, KubectlConnector, KubectlExecutionError
 from opi.connectors.minio_mc import MinioConnector, create_minio_connector
 from opi.core.backup_constants import (
+    BACKUP_DUMP_FAILED_ERROR,
+    BACKUP_DUMP_FAILED_EXIT_CODE,
     BACKUP_REPOSITORY_UNUSABLE_ERROR,
     BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE,
     RESTORE_TARGET_UNUSABLE_EXIT_CODE,
@@ -434,20 +435,6 @@ def pod_credentials_secret_name(pod_name: str) -> str:
     return f"{pod_name}-credentials"
 
 
-def mc_endpoint_is_usable(endpoint: str) -> bool:
-    """Whether ``mc_host_url`` can turn this endpoint into an alias: a scheme and a host."""
-    scheme, separator, host = endpoint.partition("://")
-    return bool(scheme and separator and host)
-
-
-def mc_host_url(endpoint: str, access_key: str, secret_key: str) -> str:
-    """Build MC_HOST_<alias> (keys stay out of argv and /proc/<pid>/cmdline)."""
-    if not mc_endpoint_is_usable(endpoint):
-        raise ValueError(f"An mc endpoint needs a scheme and a host, got {endpoint!r}")
-    scheme, _, host = endpoint.partition("://")
-    return f"{scheme}://{quote(access_key, safe='')}:{quote(secret_key, safe='')}@{host}"
-
-
 def kopia_backup_identity(
     project_name: str | None,
     deployment_name: str | None,
@@ -638,6 +625,23 @@ class BaseBackupManager:
 
         return bucket_name
 
+    async def repository_config(
+        self,
+        project_name: str,
+        cluster: str,
+        namespace: str,
+    ) -> KopiaRepositoryConfig:
+        """How to open the Kopia repository of this namespace: bucket, prefix and password."""
+        return KopiaRepositoryConfig(
+            s3_endpoint=self.config.s3_endpoint,
+            s3_bucket=self.config.get_bucket_name(project_name, cluster),
+            s3_access_key=self.config.s3_access_key,
+            s3_secret_key=self.config.s3_secret_key,
+            s3_prefix=generate_backup_prefix(cluster, namespace),
+            password=await self._derive_backup_key(namespace),
+            use_tls=self.config.s3_use_tls,
+        )
+
     async def carry_over_backup_password(
         self,
         project_name: str,
@@ -650,20 +654,11 @@ class BaseBackupManager:
         Without this step the repository no longer opens after a key replacement and the
         backup of that namespace stands still. False means there is no repository yet.
         """
-        old_password = await self._derive_backup_key(namespace)
+        config = await self.repository_config(project_name, cluster, namespace)
         new_password = derive_backup_password(namespace, new_age_key)
-        if old_password == new_password:
+        if config.password == new_password:
             return True
 
-        config = KopiaRepositoryConfig(
-            s3_endpoint=self.config.s3_endpoint,
-            s3_bucket=self.config.get_bucket_name(project_name, cluster),
-            s3_access_key=self.config.s3_access_key,
-            s3_secret_key=self.config.s3_secret_key,
-            s3_prefix=generate_backup_prefix(cluster, namespace),
-            password=old_password,
-            use_tls=self.config.s3_use_tls,
-        )
         return await create_kopia_connector().change_repository_password(config, new_password)
 
     async def _ensure_bucket_account(
@@ -860,9 +855,13 @@ class BaseBackupManager:
         return await self._pod_exit_code(namespace, pod_name) == RESTORE_TARGET_UNUSABLE_EXIT_CODE
 
     async def _backup_pod_failure_error(self, namespace: str, pod_name: str, logs: str) -> str:
-        """Why a backup pod failed: its repository gate, or the tail of its logs."""
-        if await self._pod_exit_code(namespace, pod_name) == BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE:
+        """Why a backup pod failed: one of its gates, or the tail of its logs."""
+        exit_code = await self._pod_exit_code(namespace, pod_name)
+        if exit_code == BACKUP_REPOSITORY_UNUSABLE_EXIT_CODE:
             return BACKUP_REPOSITORY_UNUSABLE_ERROR
+        if exit_code == BACKUP_DUMP_FAILED_EXIT_CODE:
+            log_tail = logs[-500:] if logs else "Geen logs beschikbaar."
+            return f"{BACKUP_DUMP_FAILED_ERROR} {log_tail}"
         return f"Backup pod failed. Logs: {logs[-500:] if logs else 'no logs'}"
 
     async def _get_pod_logs(self, namespace: str, pod_name: str) -> str:

@@ -1,9 +1,8 @@
 """``require_action`` (opi/http/auth/authz.py): 403 op een te smalle rol, en alleen de
 WEIGERING wordt een beslissing.
 
-Voor een aanroep die zelf niets doet: een GET die een formulier herrendert
-(``backup_select_deployment``, ``restore_select_mode``) of een stap van een
-modal-wizard. De audit hoort geen rij te krijgen over een back-up of een herstel dat
+Voor een aanroep die zelf niets doet: een verzoek dat een formulier herrendert
+(``restore_select_mode``) of een stap van een modal-wizard. De audit hoort geen rij te krijgen over een back-up of een herstel dat
 niet gebeurde, maar een geweigerde poging hoort er wel in te staan (RC-406).
 """
 

@@ -16,9 +16,13 @@ Schrijf in Nederlandse teksten dus altijd **slaapstand** (sleep) en nooit sluime
 
 | `sleep.state` | app-Deployment | wekker-Deployment |
 |---|---|---|
-| `awake` | `replicas: 1` | niet gegenereerd |
+| `awake` | zijn normale aantal instanties | niet gegenereerd |
 | `sleeping` | `replicas: 0` | `replicas: 1` (alleen als er een wekker hoort te zijn) |
-| `waking` | `replicas: 1` | `replicas: 1` (alleen als er een wekker hoort te zijn) |
+| `waking` | zijn normale aantal instanties | `replicas: 1` (alleen als er een wekker hoort te zijn) |
+
+Het normale aantal is 1, of 2 als het component de dienst Hoge beschikbaarheid gebruikt
+(`features/high-availability.md`). Slaapstand zet het naar nul en laat het verder met rust;
+het wekken is klaar bij de eerste Ready pod.
 
 De tussentoestand `waking` voorkomt een gat: de app start op terwijl de wekker de
 laadpagina nog serveert. Zodra de app terug is, trekt de wekker zich uit het verkeer
@@ -34,6 +38,7 @@ heeft met standaard-TLS.
 |---|---|---|---|
 | Geen web-gepubliceerd component | nee | n.v.t. | knop in de UI, API |
 | Wel web, `waker: false` | nee | 503 van de router | knop in de UI, API |
+| Meerdere web-componenten, geen `waker-component` | nee | 503 van de router | knop in de UI, API |
 | `wake-mode: manual` | ja | uitlegpagina zonder knop | knop in de UI, API |
 | `wake-mode: confirm` | ja | pagina met knop | bezoeker na een klik, plus bovenstaande |
 | `wake-mode: auto` | ja | laadpagina, wekt direct | bezoeker bij het eerste verzoek, plus bovenstaande |
@@ -89,6 +94,14 @@ Er komt **één wekker per deployment**. Volgorde:
    met een waarschuwing in de logs die de kandidaten opsomt. De deployment slaapt gewoon en
    is te wekken via de knop of de API.
 
+   Is er wel een web-component maar krijgt de deployment toch geen wekker, dan staat dat ook
+   op de deploymentpagina, onder "Slaapstand": welke componenten in aanmerking komen, dat elk
+   adres tijdens de slaapstand een 503 geeft, en dat je bij "Slaapstand configuratie" onder
+   "Wekker-component" het component kiest dat bezoekers als eerste openen. De melding
+   verschijnt ook als de deployment nog wakker is, zodat je het weet voor de 503 er is, en
+   alleen voor deployments die de slaapstand raakt (onder `match`, of met de hand in slaap
+   gezet).
+
 Verwijst `waker-component` naar een niet-bestaand component, dan faalt de config luid.
 
 ## Wekken en handmatig slapen (toggle)
@@ -142,9 +155,51 @@ was. Het pushen, de ArgoCD-refresh en de render-controle blijven staan, dus een 
 kustomization faalt nog steeds direct. De tweede reprocess wacht wel: de wekker is dan weg,
 en dat wachten is de bevestiging dat de app weer draait.
 
+### De wekker en de health van de Application
+
+Het wekker-Deployment draagt `argocd.argoproj.io/ignore-healthcheck: "true"`, dus ArgoCD
+laat het buiten de health van de Application. Dat moet, want `/__zad/ready` is bewust
+omgekeerd: zodra de app terug is, antwoordt de wekker 503 en is zijn pod niet ready. Zonder
+de annotatie hield een wekker die er nog stond (zijn prune zit in de laatste fase van de
+sync) de hele Application op Progressing, en daarmee elke wacht die op health wacht. De
+annotatie werkt op een direct kind van een Application en zit in ArgoCD sinds v2.14.
+
+De wekker-ConfigMap en het wake-token-Secret dragen `zad.rig/config-hash: ignore`, zodat
+het opruimen van de wekker de `checksum/config` van de applicatie niet verandert. Zonder
+dat rolde de app bij elke wekactie twee keer uit: een keer voor de wake, en een keer zodra
+de wekker werd opgeruimd. Bij `Recreate` zit tussen die twee een gat zonder pod, en in dat
+gat stuurde de wekker een nieuwe wake. Het label alleen was niet genoeg: de hash hing ook
+af van de PLAATS van de uitgezonderde documenten in de render, en de plugin rekent hem
+daarom zonder document-scheidingen. Zie
+[config-hash-pod-restart.md](config-hash-pod-restart.md).
+
 Komt de app niet voor de deadline terug (`SLEEP_MODE_WAKING_TIMEOUT_MINUTES`, standaard
 10), dan wijzigt de afronding niets en faalt de taak met die melding; de sweeper zet de
 deployment daarna terug op `awake`.
+
+### Een wake die niet aankomt, kan opnieuw
+
+Een wekker die om een wake vraagt terwijl het projectbestand `awake` zegt en de app geen ready pod heeft, bewijst dat de render nooit aankwam.
+
+Beide kanten lossen dat op, en elke kant helpt los van de andere:
+
+- **De wekker** meldt zijn eigen wake als mislukt zodra OPI langer dan 2 minuten
+  (`awakeWithoutAppGrace` in `main.go`) `awake` meldt terwijl de app niet terug is. Die
+  marge dekt het moment tussen de commit van `awake` en de render die de wekker weghaalt.
+  Daarna doet de bestaande retry het werk: na `errorRetryAfter` (60 s) stuurt het
+  eerstvolgende bezoek of de eerstvolgende klik een nieuwe wek-call. Een `waking` laat hem
+  wachten zoals eerst, want dan is OPI er nog mee bezig.
+- **OPI** zet op zo'n wek-call een `refresh_deployment` in de rij in plaats van niets te
+  doen: het bestand klopt al, maar het cluster draait nog de slaapstand-render. Dat gebeurt
+  alleen voor een aanroeper met een wektoken (een sessie of API-sleutel bewijst niets over
+  de render), alleen in `awake` met een app die niet ready is, nooit zolang er al een
+  refresh voor die deployment open staat, en hooguit één keer per
+  `SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS` (standaard 120). Het antwoord is dan `202` met
+  `state` en `sleep_state` op `awake`; zonder taak blijft het `200`.
+
+Een oude wekker met nieuwe OPI vraagt niet opnieuw en gedraagt zich als eerst; een nieuwe
+wekker met oude OPI toont een fout in plaats van een eeuwige spinner. Bestaande wekkerpods
+draaien hun oude binary tot ze opnieuw worden aangemaakt.
 
 ### Wat de twee endpoints antwoorden
 
@@ -300,9 +355,12 @@ Twee eigenschappen die hieraan vastzitten:
 `images/zad-waker/` (Go, distroless, non-root UID 1001). Gepubliceerd naar
 `ghcr.io/minbzk/base-images/zad-waker`; OPI's ghcr->RCR-rewrite regelt de pull op ODCN.
 
-- **Publiceren naar ghcr:** `task publish-waker` (multi-platform build + push, net als de
-  andere base-images). Dat is de enige bouwweg: ook de sandbox pullt de gepubliceerde
-  `:latest`, zodat er maar een tag in omloop is.
+- **Publiceren naar ghcr:** `task publish-waker` (multi-platform build + push met een
+  CalVer-tag plus `latest`, net als de andere base-images). Dat is de enige bouwweg: elk
+  cluster pullt de gepubliceerde image.
+- **Gepind op een digest** in `opi/services/catalog/sleep_mode/images.yaml`, de standaard
+  van `SLEEP_MODE_WAKER_IMAGE`. Een tag in ghcr is te overschrijven, een digest niet, dus
+  elke wekkerpod draait dezelfde binary.
 
 Hetzelfde image draagt sinds RC-524 de uitgezet-pagina: `ZAD_WAKE_MODE=disabled` geeft op
 elk pad een vaste pagina met HTTP 503, belt OPI niet en heeft geen token nodig. Een
@@ -324,10 +382,11 @@ met de hand nagebouwde stijl.
 registry, dus een nieuwe OPI-versie brengt geen nieuwe wekker mee en omgekeerd:
 
 1. `task publish-waker`;
-2. bestaande wekkerpods draaien nog de oude binary tot ze opnieuw worden aangemaakt. Bij
-   `:latest` (`imagePullPolicy: Always`) is dat de eerstvolgende keer dat een deployment in
-   slaapstand gaat; bij een pinned tag moet ook `SLEEP_MODE_WAKER_IMAGE` mee. Wie een
-   draaiende wekker meteen wil verversen doet `kubectl -n <ns> rollout restart deploy/<waker>`.
+2. de digest van die publicatie in `opi/services/catalog/sleep_mode/images.yaml` zetten
+   (`docker buildx imagetools inspect ghcr.io/minbzk/base-images/zad-waker:latest` noemt hem);
+3. een OPI-release, want die pin zit in de code. Bestaande wekkerpods draaien nog de oude
+   binary tot hun project opnieuw wordt verwerkt. Wie een draaiende wekker meteen wil
+   verversen doet `kubectl -n <ns> rollout restart deploy/<waker>`.
 
 Er is geen speciale zorg voor "oud en nieuw naast elkaar": beide versies lezen hetzelfde,
 bevroren `state`-contract (`starting | ready`), dus een oude wekker blijft correct werken —
@@ -345,12 +404,14 @@ Operationele toggles (env-overschrijfbaar), in `opi/core/config.py`:
 | `SLEEP_MODE_SWEEP_MINUTES` | `30` | Interval van de sweeper |
 | `SLEEP_MODE_PACE_SECONDS` | `15` | Pauze tussen gewijzigde projecten |
 | `SLEEP_MODE_WAKING_TIMEOUT_MINUTES` | `10` | Terug naar `awake` als `waking` vastloopt |
-| `SLEEP_MODE_WAKER_IMAGE` | `ghcr.io/minbzk/base-images/zad-waker:latest` | Wekkerimage |
+| `SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS` | `120` | Minimale pauze tussen twee re-renders van een wake die niet aankwam |
+| `SLEEP_MODE_WAKER_IMAGE` | de pin uit `sleep_mode/images.yaml` | Wekkerimage |
 
 Deze settings horen in de standaard OPI-configmap, niet ad-hoc als env. Ze staan in de
-overlays `bootstrap/rig-system/kustomize/operations-manager/overlays/*/configmap.yaml`:
-de sandbox zet de pinned `:sandbox`-tag + `SLEEP_MODE_SWEEP_MINUTES=1` (snelle cyclus voor
-de E2E), productie zet de RCR-mirror-ref (sleep-mode zelf blijft daar uit tot gevalideerd).
+overlays `bootstrap/rig-system/kustomize/operations-manager/overlays/*/configmap.yaml`.
+`SLEEP_MODE_WAKER_IMAGE` zet geen enkele overlay nog sinds RC-566: de pin uit
+`sleep_mode/images.yaml` geldt overal, en op ODCN herschrijft OPI die ghcr-referentie naar
+de RCR-spiegel. De sandbox zet wel `SLEEP_MODE_SWEEP_MINUTES=1` (snelle cyclus voor de E2E).
 
 ## Afhankelijkheden
 

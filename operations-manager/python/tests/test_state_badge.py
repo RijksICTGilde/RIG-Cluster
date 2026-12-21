@@ -166,3 +166,54 @@ class TestTheCardDerivesItsBadgeFromTheFacts:
         # state of the deployment, and it is not a badge.
         for name in ("sleep-mode", "sleep_mode", "slaapstand", "disabled_state"):
             assert name not in source.lower(), f"the card should not know about {name}"
+
+
+class TestAnAccompanyingBadgeCarriesItsSentenceAsAHover:
+    """A badge that stands NEXT to the health verdict carries its summary as the tag's
+    hover and gets no block of its own. A badge that REPLACES the verdict keeps its block:
+    sleep mode and a switched-off deployment explain what is expected of the reader, and a
+    hover is not where that belongs.
+    """
+
+    def _ha_project(self) -> dict:
+        return {
+            "name": "productie",
+            "services": ["publish-on-web", "high-availability"],
+            "components": [
+                {"name": "web", "type": "single", "services": ["publish-on-web"]},
+                {"name": "worker", "type": "single"},
+            ],
+            "deployments": [
+                {
+                    "name": "productie",
+                    "cluster": CLUSTER,
+                    "namespace": "productie",
+                    "services": [{"name": "high-availability", "config": {"enabled": True}}],
+                    "components": [
+                        {"reference": "web", "image": "ghcr.io/x/y:1"},
+                        {
+                            "reference": "worker",
+                            "image": "ghcr.io/x/y:1",
+                            "services": {"high-availability": {"config": {"instances": 1}}},
+                        },
+                    ],
+                }
+            ],
+        }
+
+    def test_the_tag_names_the_instances_per_component_as_its_hover(self) -> None:
+        html = _render(self._ha_project())
+
+        assert '<nldd-tag color="accent" text="HA" title="web: 2 instanties, worker: 1 instantie">' in html
+
+    def test_there_is_no_block_for_it(self) -> None:
+        html = _render(self._ha_project())
+
+        assert "Hoge beschikbaarheid" not in html
+        assert html.count("web: 2 instanties, worker: 1 instantie") == 1
+
+    def test_the_sleep_block_is_still_there(self) -> None:
+        html = _render(_project(sleep_state=STATE_SLEEPING))
+
+        assert "Slaapstand" in html
+        assert "Deze deployment slaapt" in html

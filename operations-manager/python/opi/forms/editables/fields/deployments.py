@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from opi.forms.editables.converters import (
+    BooleanConverter,
     CloneFromConverter,
     RRuleDayConverter,
     RRuleFrequencyConverter,
@@ -88,6 +89,14 @@ DEPLOYMENT_BACKUP_RESOURCE_TYPES_EDITABLE = Editable(
     yaml_path="deployments[*]/backup/resource_types",
     values_provider="BackupResourceTypesOptionsProvider",
     depends_on="deployments[*]/backup/schedule",
+)
+
+# Project level, not per deployment: a project has one backup repository, which all its
+# deployments share. Unticked leaves no key, so a project that was never asked keeps none.
+PROJECT_BACKUP_OFFSITE_EDITABLE = Editable(
+    yaml_path="backup/offsite",
+    converter=BooleanConverter(),
+    remove_when_none=True,
 )
 
 # Manual backup editables: transient, not saved to YAML.

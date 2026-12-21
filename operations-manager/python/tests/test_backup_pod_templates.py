@@ -43,6 +43,7 @@ _BASE_CTX: dict = {
     "kopia_password": "pw",
     "credentials_secret": "test-pod-credentials",
     "repository_unusable_exit_code": 21,
+    "dump_failed_exit_code": 22,
     "kopia_hostname": "wies-production-pvc-data",
     "kopia_source": "opi-backup@wies-production-pvc-data",
     "timeout_seconds": 3600,

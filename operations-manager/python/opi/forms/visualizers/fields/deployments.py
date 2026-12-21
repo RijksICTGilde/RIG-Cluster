@@ -31,6 +31,7 @@ from opi.forms.editables.fields.deployments import (
     DEPLOYMENT_REPOSITORY_EDITABLE,
     DEPLOYMENT_SUBDOMAIN_EDITABLE,
     DEPLOYMENTS_SEQUENCE_EDITABLE,
+    PROJECT_BACKUP_OFFSITE_EDITABLE,
     RESTORE_CONFIG_SOURCE_EDITABLE,
 )
 from opi.forms.visualizers.visualizer import EditableVisualizer
@@ -140,6 +141,19 @@ DEPLOYMENT_BACKUP_RESOURCE_TYPES = EditableVisualizer(
     widget=WidgetType.CHECKBOX_GROUP,
     label="Resource types",
     description="Selecteer welke resource types automatisch worden geback-upt.",
+)
+
+PROJECT_BACKUP_OFFSITE = EditableVisualizer(
+    editable=PROJECT_BACKUP_OFFSITE_EDITABLE,
+    widget=WidgetType.CHECKBOX,
+    label="Kopie buiten het cluster bewaren",
+    description="Bewaar een tweede kopie van de backups op opslag buiten dit cluster.",
+    help_text=(
+        "Aan: na elke geslaagde backup kopieert het platform de versleutelde backup-repository "
+        "naar opslag buiten het cluster. Zo blijven de backups bestaan als dit cluster of zijn "
+        "opslag verloren gaat. De instelling geldt voor het hele project, want alle deployments "
+        "delen een repository. Wat lokaal wordt opgeruimd, blijft in de kopie staan."
+    ),
 )
 
 # Manual backup visualizers: transient.

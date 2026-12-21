@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from opi.manager.project_manager import ProjectManager
     from opi.services.marked_for_deletion_service import MarkedForDeletionService
 
-from opi.connectors.kubectl import KubectlConnectionError, KubectlExecutionError
 from opi.core.cluster_config import get_redis_server
 from opi.core.config import settings
 from opi.services import ServiceType
@@ -324,8 +323,8 @@ class RedisManager:
             if secret_data:
                 return RedisSecret.from_k8s_secret_data(secret_data)
             return None
-        except (OSError, ValueError, KeyError, TypeError, KubectlConnectionError, KubectlExecutionError) as e:
-            logger.debug(f"Could not retrieve Redis secret for {deployment_name}: {e}")
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            logger.debug(f"Could not parse Redis secret for {deployment_name}: {e}")
             return None
 
     @staticmethod

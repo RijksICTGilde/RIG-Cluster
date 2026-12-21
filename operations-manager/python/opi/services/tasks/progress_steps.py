@@ -64,6 +64,11 @@ def database_not_ready(summary: str) -> str:
     return f"Projectdatabase is nog niet klaar{summary}"
 
 
+def waiting_for_cluster(attempt: int, attempts: int) -> str:
+    """A rollout round that broke on a platform outage, pausing before it tries again."""
+    return f"Wachten tot het cluster weer bereikbaar is (poging {attempt} van {attempts})"
+
+
 def retried_step(name: str) -> str:
     """A step that hit a conflict and goes again, so it shows no red."""
     return f"{name}: botsing, opnieuw"
@@ -142,6 +147,7 @@ PROJECT_KEY_ROTATE = "Nieuwe projectsleutel maken, de velden omzetten en opslaan
 BACKUP_PASSWORD_CARRY = "Backupwachtwoord meeverhuizen"  # noqa: S105  # a step text, not a secret
 
 BACKUP_RUN = "Backup uitvoeren"
+BACKUP_OFFSITE_SYNC = "Offsite-kopie bijwerken"
 BACKUP_RUN_LOOKUP = "Backup-run opzoeken"
 PROJECT_DEPLOYMENT_LOOKUP = "Project en deployment opzoeken"
 # PVC is a domain term, so it stays.

@@ -666,7 +666,8 @@ class TestRestoreTargetTemplate:
             "_project_name": "my-project",
         }
         html = self._render(templates, context)
-        assert "hx-get" in html
+        # A POST: the step stores the chosen mode (RC-609).
+        assert "hx-post" in html
         assert "select-restore-mode" in html
         assert "my-project" in html
 

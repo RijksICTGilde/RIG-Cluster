@@ -610,6 +610,7 @@ async def test_the_status_fragment_builds_a_fail_fast_connector() -> None:
         patch("opi.web.router.get_project_store", MagicMock(return_value=_project_with_one_deployment())),
         patch("opi.web.router.is_user_authorized_for_project", MagicMock(return_value=True)),
         patch("opi.web.router._fetch_argocd_deployment_status", AsyncMock(return_value={})),
+        patch("opi.web.router._is_being_deleted", AsyncMock(return_value=False)),
         patch("opi.connectors.kubectl.create_kubectl_connector", MagicMock()),
         patch("opi.web.router.render", MagicMock(return_value=HTMLResponse("ok"))),
     ):
@@ -635,6 +636,7 @@ async def test_het_statusfragment_toont_een_kaart_als_er_geen_credentials_zijn()
         patch("opi.web.router.get_current_user", MagicMock(return_value={"email": "u@example.com"})),
         patch("opi.web.router.get_project_store", MagicMock(return_value=_project_with_one_deployment())),
         patch("opi.web.router.is_user_authorized_for_project", MagicMock(return_value=True)),
+        patch("opi.web.router._is_being_deleted", AsyncMock(return_value=False)),
         patch("opi.web.router.render", MagicMock(return_value=HTMLResponse("ok"))) as render_mock,
     ):
         await argocd_status_fragment(MagicMock(), "proj", "dep")

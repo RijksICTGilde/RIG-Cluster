@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from opi.services.registry import manifest_services
+from opi.services.sidecars import contributing_services, sidecar_spec
 
 if TYPE_CHECKING:
     from opi.services.catalog.base import ManifestContext, ManifestContribution
@@ -27,12 +27,7 @@ def collect_manifest_contributions(
     """
     return [
         provider.contribute_manifest_context(ctx)
-        for provider in manifest_services()
-        if any(
-            service_type.value
-            in (component_services if provider.definition.selectable_per_component else project_services)
-            for service_type in provider.manifest_activation_types()
-        )
+        for provider in contributing_services(component_services=component_services, project_services=project_services)
     ]
 
 
@@ -47,7 +42,9 @@ def apply_manifest_contributions(variables: dict[str, Any], contributions: list[
       replacing them. That is why they are a field of their own rather than a
       ``template_vars`` entry -- as an override, one service handing out one variable
       would wipe every variable the component itself declared.
-    * ``sidecars``, ``init_containers`` and ``volume_mounts`` are additive too.
+    * ``sidecars``, ``init_containers`` and ``volume_mounts`` are additive too. A sidecar
+      also brings the resources its service declares, under ``sidecar_resources``, unless
+      the caller already put a tuned override there.
 
     A ``front_port`` CHAINS instead of overriding: the ``service_port`` found is recorded as
     that sidecar's upstream in ``sidecar_upstreams`` and ``service_port`` moves to the front
@@ -66,6 +63,13 @@ def apply_manifest_contributions(variables: dict[str, Any], contributions: list[
             variables["env_vars"] = {**variables.get("env_vars", {}), **contribution.env_vars}
         if contribution.sidecars:
             variables.setdefault("sidecars", []).extend(contribution.sidecars)
+            # Every sidecar renders with the resources its service declares. An entry that
+            # is already there is the tuned override of this deployment and stays.
+            declared = variables.setdefault("sidecar_resources", {})
+            for name in contribution.sidecars:
+                spec = sidecar_spec(name)
+                if spec is not None:
+                    declared.setdefault(name, dict(spec.resources))
         if contribution.init_containers:
             variables.setdefault("init_containers", []).extend(contribution.init_containers)
         if contribution.volume_mounts:

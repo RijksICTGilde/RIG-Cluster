@@ -185,6 +185,7 @@ async def test_het_intrekken_staat_in_de_tabel_en_overleeft_een_herstart(orm_db:
 
 
 def _verzoek(email: str | None) -> Any:
+    """The endpoint sits in the scope, as the router puts it there: the audit reads its action."""
     user = {"email": email} if email else None
     return SimpleNamespace(
         state=SimpleNamespace(user=user),
@@ -193,6 +194,7 @@ def _verzoek(email: str | None) -> Any:
         url=SimpleNamespace(path="/admin/users/x/revoke-sessions"),
         headers={},
         method="POST",
+        scope={"endpoint": revoke_user_sessions},
     )
 
 

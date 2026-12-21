@@ -14,7 +14,7 @@ from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from opi.jobs.reconciliation import _purge_backup_data, cleanup_project, reconcile
@@ -51,9 +51,9 @@ class TestBuildExpectedResources:
             }
         ]
         result = build_expected_resources(yamls)
-        # Should have a postgresql_database and postgresql_user entry
+        # A database, its user and the read-only companion role of that user
         assert len(result["postgresql_database"]) == 1
-        assert len(result["postgresql_user"]) == 1
+        assert result["postgresql_user"] == {("myproject_staging", "local"), ("myproject_staging_ro", "local")}
         # Each entry is a (name, cluster) tuple
         db_entry = next(iter(result["postgresql_database"]))
         assert db_entry[1] == "local"
@@ -604,6 +604,85 @@ class TestPurgeBackupData:
         # Mark should NOT be deleted (partial success)
         mock_service.delete_mark.assert_not_called()
         assert results["purged"][0]["snapshots_deleted"] == 1
+
+    @pytest.mark.asyncio
+    async def test_the_offsite_prefix_is_removed_before_the_local_snapshots(self) -> None:
+        """Project deletion also drops the offsite copy, via the same mark."""
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        mock_kopia_instance = AsyncMock()
+        mock_kopia_instance.list_snapshots = AsyncMock(return_value=[])
+        mock_kopia_cls = MagicMock(is_kopia_available=True, return_value=mock_kopia_instance)
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock(return_value=True)) as remove_offsite,
+            patch.dict(
+                "sys.modules",
+                {"opi.connectors.kopia": MagicMock(KopiaConnector=mock_kopia_cls, KopiaRepositoryConfig=MagicMock())},
+            ),
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=False)
+
+        remove_offsite.assert_awaited_once_with("prefix")
+        mock_service.delete_mark.assert_called_once_with(mark["id"])
+
+    @pytest.mark.asyncio
+    async def test_a_failing_offsite_removal_keeps_the_mark_and_skips_the_local_purge(self) -> None:
+        """A retry on the next reconciliation tick needs the mark to still be there."""
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock(return_value=False)),
+            patch("opi.connectors.kopia.KopiaConnector") as mock_kopia_cls,
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=False)
+
+        mock_service.delete_mark.assert_not_called()
+        mock_kopia_cls.assert_not_called()
+        assert any("offsite" in error for error in results["errors"])
+
+    @pytest.mark.asyncio
+    async def test_a_dry_run_does_not_touch_the_offsite_prefix(self) -> None:
+        mock_service = AsyncMock(spec=MarkedForDeletionService)
+        mark = _make_mark_row(resource_type="backup_data", resource_name="backup-bucket/prefix")
+        mark["metadata"] = {"s3_bucket": "bucket", "s3_prefix": "prefix", "kopia_password": "pass123"}
+        results: dict[str, list] = {"purged": [], "errors": []}
+
+        mock_kopia_instance = AsyncMock()
+        mock_kopia_instance.list_snapshots = AsyncMock(return_value=[])
+        mock_kopia_cls = MagicMock(is_kopia_available=True, return_value=mock_kopia_instance)
+
+        with (
+            patch("opi.jobs.reconciliation.settings") as mock_settings,
+            patch("opi.jobs.reconciliation.remove_offsite_prefix", AsyncMock()) as remove_offsite,
+            patch.dict(
+                "sys.modules",
+                {"opi.connectors.kopia": MagicMock(KopiaConnector=mock_kopia_cls, KopiaRepositoryConfig=MagicMock())},
+            ),
+        ):
+            mock_settings.BACKUP_S3_ENDPOINT = "s3.example.com"
+            mock_settings.BACKUP_S3_ACCESS_KEY = "key"
+            mock_settings.BACKUP_S3_SECRET_KEY = "secret"
+            mock_settings.BACKUP_S3_USE_TLS = True
+            await _purge_backup_data(mark, mock_service, results, dry_run=True)
+
+        remove_offsite.assert_not_awaited()
 
 
 class TestBuildExpectedResourcesV2:
@@ -1355,3 +1434,155 @@ class TestBuildExpectedResourcesHoudtDeLoopNietVast:
         # Counted rather than timed: a time limit measures the machine, a compile per
         # deployment is the cause itself.
         assert compiles.count < 25, f"{compiles.count} jsonpath compiles for 25 deployments: one per deployment again?"
+
+
+class TestPurgeArgocdApplication:
+    """#600: a confirmed orphan Application is purged by taking its file out of git, the
+    same way the deployment removal does it. ArgoCD prunes the Application itself."""
+
+    @staticmethod
+    def _mark() -> dict:
+        return {
+            "id": "mark-1",
+            "resource_type": "argocd_application",
+            "resource_name": "kalis-orb-project",
+            "project_name": "kalis-orb",
+            "deployment_name": "",
+            "cluster": "local",
+            "metadata": {"path": "local/kalis-orb/kalis-orb-project-argocd-application.yaml"},
+        }
+
+    @staticmethod
+    def _folder(tmp_path: Path, applications: dict[str, str]) -> Path:
+        """An argo project folder: ``{application name: AppProject it names}`` plus that AppProject."""
+        project_dir = tmp_path / "local" / "kalis-orb"
+        project_dir.mkdir(parents=True)
+        for name, appproject in applications.items():
+            (project_dir / f"{name}-argocd-application.yaml").write_text(
+                f"kind: Application\nmetadata:\n  name: {name}\nspec:\n  project: {appproject}\n"
+            )
+        (project_dir / "kalis-orb-kalis-orb-argocd-appproject.yaml").write_text(
+            "kind: AppProject\nmetadata:\n  name: kalis-orb-kalis-orb\n"
+        )
+        return project_dir
+
+    @staticmethod
+    def _patches(tmp_path: Path, stack: ExitStack) -> tuple[AsyncMock, AsyncMock]:
+        """The project manager, the workspace on the argo repo and the ArgoCD connector."""
+        workspace = AsyncMock()
+        workspace.get_working_dir = AsyncMock(return_value=str(tmp_path))
+
+        async def _mutate_and_push(_message: str, mutate: Any) -> Any:
+            return await mutate()
+
+        workspace.mutate_and_push = AsyncMock(side_effect=_mutate_and_push)
+        project_manager = AsyncMock()
+        project_manager.get_argo_workspace = AsyncMock(return_value=workspace)
+        project_manager._manifest_generator = MagicMock()
+        manager_cls = MagicMock()
+        manager_cls.return_value.__aenter__ = AsyncMock(return_value=project_manager)
+        manager_cls.return_value.__aexit__ = AsyncMock(return_value=False)
+        argo = AsyncMock()
+
+        stack.enter_context(patch("opi.manager.project_manager.ProjectManager", manager_cls))
+        stack.enter_context(patch("opi.connectors.create_argo_connector", return_value=argo))
+        stack.enter_context(patch("opi.core.cluster_config.get_argo_namespace", return_value="argocd"))
+        stack.enter_context(
+            patch(
+                "opi.jobs.reconciliation.get_project_store",
+                return_value=MagicMock(get=MagicMock(return_value=MagicMock(filename="kalis-orb.yaml"))),
+            )
+        )
+        stack.enter_context(patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()))
+        return workspace, argo
+
+    @pytest.mark.asyncio
+    async def test_the_file_and_its_appproject_go_in_one_commit(self, tmp_path: Path) -> None:
+        from opi.jobs.reconciliation import _purge_argocd_application
+
+        project_dir = self._folder(tmp_path, {"kalis-orb-project": "kalis-orb-kalis-orb"})
+        service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with ExitStack() as stack:
+            workspace, argo = self._patches(tmp_path, stack)
+            await _purge_argocd_application(self._mark(), service, results, dry_run=False)
+
+        assert sorted(p.name for p in project_dir.glob("*.yaml")) == []
+        assert workspace.mutate_and_push.await_count == 1
+        argo.refresh_application.assert_awaited_once_with("user-applications", hard_refresh=True)
+        assert results["purged"] == [{"type": "argocd_application", "name": "kalis-orb-project"}]
+        service.delete_mark.assert_awaited_once_with("mark-1")
+
+    @pytest.mark.asyncio
+    async def test_the_appproject_stays_while_another_application_names_it(self, tmp_path: Path) -> None:
+        from opi.jobs.reconciliation import _purge_argocd_application
+
+        project_dir = self._folder(
+            tmp_path, {"kalis-orb-project": "kalis-orb-kalis-orb", "kalis-orb-test": "kalis-orb-kalis-orb"}
+        )
+        results: dict = {"purged": [], "errors": []}
+
+        with ExitStack() as stack:
+            self._patches(tmp_path, stack)
+            await _purge_argocd_application(self._mark(), AsyncMock(spec=MarkedForDeletionService), results, False)
+
+        assert sorted(p.name for p in project_dir.glob("*.yaml")) == [
+            "kalis-orb-kalis-orb-argocd-appproject.yaml",
+            "kalis-orb-test-argocd-application.yaml",
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_dry_run_writes_nothing(self, tmp_path: Path) -> None:
+        from opi.jobs.reconciliation import _purge_argocd_application
+
+        project_dir = self._folder(tmp_path, {"kalis-orb-project": "kalis-orb-kalis-orb"})
+        service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with ExitStack() as stack:
+            workspace, _argo = self._patches(tmp_path, stack)
+            await _purge_argocd_application(self._mark(), service, results, dry_run=True)
+
+        assert len(list(project_dir.glob("*.yaml"))) == 2
+        workspace.mutate_and_push.assert_not_awaited()
+        service.delete_mark.assert_not_awaited()
+        assert results["purged"] == [{"type": "argocd_application", "name": "kalis-orb-project"}]
+
+    @pytest.mark.asyncio
+    async def test_an_unknown_project_refuses_and_keeps_the_mark(self, tmp_path: Path) -> None:
+        from opi.jobs.reconciliation import _purge_argocd_application
+
+        service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+
+        with (
+            patch(
+                "opi.jobs.reconciliation.get_project_store", return_value=MagicMock(get=MagicMock(return_value=None))
+            ),
+            patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()) as record,
+        ):
+            await _purge_argocd_application(self._mark(), service, results, dry_run=False)
+
+        service.delete_mark.assert_not_awaited()
+        assert results["purged"] == []
+        assert results["errors"], results
+        record.assert_awaited_once_with(self._mark() | {"metadata": ANY}, "refused", cause="error")
+
+    @pytest.mark.asyncio
+    async def test_an_application_that_is_expected_again_is_unmarked(self) -> None:
+        """The purge-time re-check: a project that got a deployment back on this cluster
+        claims both Applications again, so the mark goes instead of the file."""
+        from opi.jobs.reconciliation import _purge_marks
+
+        service = AsyncMock(spec=MarkedForDeletionService)
+        results: dict = {"purged": [], "errors": []}
+        expected = build_expected_resources(
+            [{"name": "kalis-orb", "deployments": [{"name": "test", "cluster": "local", "services": []}]}]
+        )
+
+        with patch("opi.jobs.reconciliation.record_mark_outcome", AsyncMock()):
+            await _purge_marks([self._mark()], service, results, dry_run=False, expected=expected)
+
+        assert results["unmarked"] == [{"type": "argocd_application", "name": "kalis-orb-project", "cluster": "local"}]
+        assert results["purged"] == []

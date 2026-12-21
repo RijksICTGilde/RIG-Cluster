@@ -38,6 +38,7 @@ curl "https://zad.rijksapps.nl/api/v2/projects/mijn-project" \
   "pending_rollout": {
     "project": "mijn-project",
     "count": 2,
+    "failed": 0,
     "since": "2026-08-09T10:00:00Z",
     "task_types": ["configure_service"]
   },
@@ -149,7 +150,8 @@ hele reden dat je hem opvraagt.
 Elk antwoord bevat `"source": "project-file"` en een `pending_rollout`-blok. Alles komt
 uit `get_project_store()`, dus uit het projectbestand in de projectrepository. Wie met
 `rollout=false` heeft opgeslagen, loopt met zijn bestand vooruit op het cluster; een
-`count` groter dan 0 betekent dat deze beschrijving vooruitloopt op wat er draait.
+`count` groter dan 0 betekent dat deze beschrijving vooruitloopt op wat er draait. Dat kan
+ook een uitrol zijn die is mislukt: `failed` zegt hoeveel van `count` dat zijn.
 
 ## `urls` noemt alleen adressen die bestaan
 

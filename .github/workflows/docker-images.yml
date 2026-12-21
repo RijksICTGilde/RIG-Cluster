@@ -12,6 +12,7 @@ on:
           - cmp-kustomize-sops
           - postgresql-with-dictionaries
           - keycloak-zad
+          - zad-waker
           - all
   # Laag A van de patchstrategie (SECURITY.md): een nachtelijke herbouw zonder laagcache
   # haalt verse OS-pakketten op zonder dat iemand iets hoeft te mergen, en publiceert op
@@ -35,6 +36,7 @@ env:
     agent.api.stepsecurity.io:443
     api.adoptium.net:443
     api.github.com:443
+    apt.postgresql.org:443
     archive.ubuntu.com:80
     astral.sh:443
     auth.docker.io:443
@@ -48,6 +50,7 @@ env:
     esm.ubuntu.com:443
     files.pythonhosted.org:443
     fulcio.sigstore.dev:443
+    gcr.io:443
     ghcr.io:443
     github.com:443
     index.docker.io:443
@@ -62,6 +65,7 @@ env:
     raw.githubusercontent.com:443
     registry-1.docker.io:443
     registry.k8s.io:443
+    registry.npmjs.org:443
     rekor.sigstore.dev:443
     timestamp.sigstore.dev:443
     release-assets.githubusercontent.com:443
@@ -358,6 +362,71 @@ jobs:
           no-cache: ${{ github.event_name == 'schedule' }}
           cache-from: type=gha,scope=keycloak-zad
           cache-to: type=gha,scope=keycloak-zad,mode=max
+
+      - name: Teken en attesteer
+        uses: ./.github/actions/image-sign
+        with:
+          image: ${{ env.IMAGE_NAME }}
+          digest: ${{ steps.push.outputs.digest }}
+
+  zad-waker:
+    needs: prepare
+    if: inputs.image == 'zad-waker' || inputs.image == 'all' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      # Keyless tekenen en de provenance-attestatie halen hun OIDC-token hier.
+      id-token: write
+      attestations: write
+    env:
+      # Deze naam wordt niet gepind; zie features/image-versioning-calver.md.
+      IMAGE_NAME: ghcr.io/rijksictgilde/zad/zad-waker
+    steps:
+      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+        with:
+          egress-policy: audit
+          allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # De poort staat VOOR de push: oplosbare HIGH of CRITICAL en misconfiguratie in de
+      # Dockerfile houden de publicatie tegen.
+      - name: Poort voor de push
+        uses: ./.github/actions/image-gate
+        with:
+          name: zad-waker
+          context: images/zad-waker
+          file: images/zad-waker/Dockerfile
+          cache-scope: zad-waker
+          no-cache: ${{ github.event_name == 'schedule' }}
+
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: images/zad-waker
+          file: images/zad-waker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.calver_tag }}
+            ${{ env.IMAGE_NAME }}:sha-${{ github.sha }}
+            ${{ env.IMAGE_NAME }}:latest
+          provenance: mode=max
+          sbom: true
+          no-cache: ${{ github.event_name == 'schedule' }}
+          cache-from: type=gha,scope=zad-waker
+          cache-to: type=gha,scope=zad-waker,mode=max
 
       - name: Teken en attesteer
         uses: ./.github/actions/image-sign

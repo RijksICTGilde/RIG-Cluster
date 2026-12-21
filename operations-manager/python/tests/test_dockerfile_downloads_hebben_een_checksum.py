@@ -24,6 +24,10 @@ UITZONDERINGEN: dict[tuple[str, str], str] = {
         "operations-manager/Dockerfile",
         "https://pkgs.k8s.io/",
     ): "gesigneerde apt-repository, apt toetst de pakketten zelf",
+    (
+        "operations-manager/backup-image/Dockerfile",
+        "https://apt.postgresql.org/",
+    ): "gesigneerde apt-repository, apt toetst de pakketten zelf",
 }
 
 HAALT_OP = re.compile(r"\b(curl|wget)\b")

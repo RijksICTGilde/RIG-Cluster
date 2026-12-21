@@ -412,13 +412,13 @@ opstartvolgorde die niemand meer kan volgen. Daarom een Secret, met deze eigensc
   account, terwijl een wachtwoord dat alleen in de Secret staat door de volgende opstart
   vanzelf wordt rechtgezet.
 - **Als hij niet te lézen is**: dat is iets anders dan "hij is er niet", en het verschil is
-  hier het hele punt. `get_secret` antwoordt `None` op een ontbrekende Secret én op elke
-  mislukte kubectl-aanroep (geen rechten, API-server weg, timeout), en van een `None` maakt
-  deze weg een nieuw wachtwoord. Eén onleesbaar moment zou dus de Secret overschrijven en
-  ZAD uit zijn eigen account roteren. Daarom wordt de afwezigheid bevestigd
-  (`KubectlConnector.secret_exists`, dat `NotFound` van een fout onderscheidt) en weigert
-  OPI bij twijfel: de opstarttaak faalt dan zichtbaar en de volgende opstart leest de Secret
-  gewoon terug.
+  hier het hele punt. Van een `None` maakt deze weg een nieuw wachtwoord, dus één onleesbaar
+  moment zou de Secret overschrijven en ZAD uit zijn eigen account roteren. Sinds RC-583
+  garandeert `KubectlConnector.get_secret` dat zelf: `None` betekent alleen een bevestigde
+  afwezigheid (`NotFound`, of een namespace die weg is), en een lezing die de API-server niet
+  kan afronden (geen rechten, API-server weg, timeout) wordt na enkele nieuwe pogingen een
+  `KubectlExecutionError`. De opstarttaak faalt dan zichtbaar en de volgende opstart leest de
+  Secret gewoon terug.
 - **Bij een tweede opstart**: het bewaarde wachtwoord wordt teruggelezen en ongewijzigd aan
   de relay gegeven. Er komt dus geen tweede account, en het bestaande wachtwoord wordt niet
   stilzwijgend vervangen door een nieuw dat nergens landt.
@@ -560,7 +560,7 @@ De `From:` en de envelope komen langs twee wegen tot stand — de relay leidt de
 ```bash
 MAIL_RELAY_PASSWORD=<geheim> uv run python scripts/mail_identity_check.py --user zad-keycloak \
     --verwacht-adres noreply-rijksapp@rijksoverheid.nl \
-    --verwacht-naam "Rijksapps"
+    --verwacht-naam "Gebruikerstoegang ZAD Applicaties"
 ```
 
 RC-159 gaf `zad-keycloak` een eigen lokaal deel in de `From:`, waardoor die twee wegen uiteenliepen en het script een `--verwacht-envelope` nodig had. Sinds RC-175 vertrekt inlogpost onder het kale adres en vallen ze weer samen; die vlag is eruit.
@@ -568,6 +568,55 @@ RC-159 gaf `zad-keycloak` een eigen lokaal deel in de `From:`, waardoor die twee
 De eerste sandbox-run beantwoordde en passant een vraag die openstond: de relay praat STARTTLS met strikte certificaatcontrole, en nergens stond wat Stalwart doet als de tegenpartij STARTTLS niet aanbiedt. **Gemeten op 19 augustus 2026: het is een garantie.** Zonder STARTTLS weigert hij permanent (`STARTTLS was not advertised by host`) en bouncet het bericht; met een certificaat dat niet valideert weigert hij tijdelijk en blijft het bericht in de wachtrij. Hij valt in geen van beide gevallen terug op platte tekst. Daar hoort een tweede uitkomst bij die productie raakt: Stalwart leest de trust store van het besturingssysteem niet, dus een interne CA valt niet te vertrouwen. Beide staan uitgewerkt in `docs/operations/ron-koppeling.md`. De sink biedt STARTTLS daarom nu wel aan, met een certificaat dat een initContainer bij elke start maakt.
 
 Het netwerkbeleid van de relay staat in de dev-overlays op precies deze sink dichtgezet. Daar stond eerst `0.0.0.0/0` met het argument dat niet vastligt welke testupstream een ontwikkelaar gebruikt; nu er een sink meekomt ligt het wel vast, en een relay die overal heen mag is een open relay zodra iemand een account bemachtigt.
+
+## Geweigerde en niet-afgeleverde mail
+
+Een applicatie die post aanbiedt krijgt `250 OK` van de relay en hoort daarna niets meer van
+wat de ontvangende mailserver met het bericht deed. ZAD zet daarom elke definitieve weigering
+bij de deployment.
+
+**Waar je het ziet.** Op de pagina van de deployment, in het blok *Geweigerde en
+niet-afgeleverde mail* bij de mailservice. Er staat hoeveel berichten in de afgelopen 30 dagen
+zijn geweigerd, en van de laatste 20 het tijdstip, de ontvanger en de reden die de ontvangende
+kant gaf. Is er niets, dan staat dat er ook ("Geen geweigerde of niet-afgeleverde mail in de
+afgelopen 30 dagen"), zodat een leeg blok niet leest als een kapot blok.
+
+**Wie het ziet.** Elk lid van het project, inclusief een viewer: het blok en het fragment
+erachter hangen aan `deployment.read`. Het volledige ontvangeradres staat erin, want dat is wat
+je nodig hebt om je eigen adressenlijst te repareren.
+
+**Hoe het binnenkomt.** De relay heeft een webhook naar
+`POST /api/internal/events/send-email`, de HTTP-ingang van
+[inkomende-events.md](inkomende-events.md). De guard is een HMAC-SHA256 over de body met het
+beheerderswachtwoord dat de relay en OPI al delen (`X-Signature`), en niet een TokenReview: de
+relay draait met `automountServiceAccountToken: false`. Er komt dus geen nieuw geheim bij en het
+wachtwoord gaat niet over de lijn.
+
+**Wat een rij wordt.** Alleen `delivery.dsn-perm-fail`, de definitieve weigering per ontvanger.
+`delivery.rcpt-to-rejected` is dezelfde weigering een stap eerder en zou elke rij verdubbelen,
+`delivery.double-bounce` noemt de oorspronkelijke ontvanger niet, en een tijdelijke fout
+(`dsn-temp-fail`) is een vertraging en geen weigering. Post van het platform zelf (de
+inlogmail van Keycloak) hoort bij geen enkele deployment en telt alleen in de metric.
+
+**Van afzender naar deployment.** De envelope van een projectaccount draagt het label van de
+deployment (`noreply-rijksapp+<label>@...`). Dat label eindigt op een afgekapte hash en is niet
+terug te rekenen, dus het wordt vooruit gerekend voor de deployments die dit exemplaar heeft
+(`mail_deployment_label`). Een afzender zonder plusdeel is het platform; een label dat nergens
+bij hoort levert geen rij.
+
+**De grenzen op het schrijfpad.** Een geldige handtekening, een label dat nu bij een bestaande
+en goedgekeurde deployment met send-email op dit cluster hoort, de reden afgekapt op 500
+tekens, en hoogstens 200 detailrijen per deployment per dag. Boven die grens beweegt alleen de
+dagteller, zodat het getal in het blok waar blijft terwijl de lijst wordt afgetopt.
+
+**Wat niet in de log staat.** Geen adres, geen reden van de upstream en geen label, niet in een
+logregel en niet in een foutmelding. Wat er wel staat zijn aantallen, en de metric
+`opi_mail_delivery_failures_total{owner}` telt per eigenaar (`deployment`, `platform`,
+`unmatched`).
+
+**Bewaartermijn.** 30 dagen, opgeruimd door dezelfde nachtelijke run die de audittrail
+opruimt (`AuditRetentionScheduler`). De dienst biedt die opruiming aan via de haak
+`retention()`; de scheduler verzamelt die haak over de diensten en noemt deze dienst niet.
 
 ## Wat er nog niet af is
 
@@ -780,4 +829,7 @@ doet de check niets.
 | De database (rol + Database, declaratief) | `infrastructure/bootstrap/infrastructure/postgresql/database/base/` |
 | De readiness-wacht + melding | `opi/runtime/periodic/mail_relay_watcher.py` |
 | De proef op de auto-ban | `scripts/mail_autoban_check.py` |
-| Tests | `tests/test_send_email_service.py`, `tests/test_mail_relay_watcher.py` |
+| De geweigerde post (opslag, grenzen, retentie) | `opi/services/catalog/send_email/delivery_failures.py` |
+| Het fragment op de deploymentpagina | `opi/services/catalog/send_email/web.py` en de twee sjablonen ernaast |
+| De tabellen | `opi/services/persistence/mail_delivery_failures.py`, migratie `018_add_mail_delivery_failures.py` |
+| Tests | `tests/test_send_email_service.py`, `tests/test_mail_relay_watcher.py`, `tests/test_mail_delivery_failures.py`, `tests/test_mail_failures_block.py` |

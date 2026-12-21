@@ -241,20 +241,18 @@ def log_step_up_refusal(
     action_phrase: str,
     *,
     project_name: str,
-    actor: str,
+    actor: str = "",
     target: str | None = None,
 ) -> str:
-    """Log a refused action and return the text the user gets to see.
+    """Log a refused action and return the user-facing text.
 
-    Three places refuse an action (the decorator, the modal save and the wizard) with
-    different answer shapes, but with the same rule and the same text.
-    """
+    Without *actor* the log names no person; the audit row carries the actor."""
     logger.warning(
-        "Geweigerd, geen verse step-up om %s: doel '%s', project '%s', door %s",
+        "Geweigerd, geen verse step-up om %s: doel '%s', project '%s'%s",
         action_phrase,
         target or project_name,
         project_name,
-        actor,
+        f", door {actor}" if actor else "",
     )
     return f"Om {action_phrase} is een verse code uit je 2-factor nodig."
 
@@ -326,18 +324,27 @@ class StepUpDemand(NamedTuple):
     target: str = ""
 
 
-def save_requires_step_up(before: dict[str, Any], after: dict[str, Any]) -> StepUpDemand | None:
+def save_requires_step_up(
+    before: dict[str, Any], after: dict[str, Any], *, current: dict[str, Any] | None = None
+) -> StepUpDemand | None:
     """What this save asks a second factor for, or None when it asks none.
 
     Every entrance comes together here: a modal wizard that takes a deployment or a
     component out of the list, a save that lowers the marking, and an API call that writes
     the values of a component standing on production.
+
+    ``current`` is the project as it stands now, for an edit that was built on the version its
+    session opened at. The production markings are then read from there: another writer can
+    have put the deployment on production since, and the delete or the value write this save
+    does lands in production even though ``before`` does not say so. Whether the save ITSELF
+    moves the marking stays a question about ``before`` and ``after``.
     """
+    marked = current if current is not None else before
     for name in sorted(_names(before.get("deployments")) - _names(after.get("deployments"))):
-        if requires_production_step_up(StepUpKind.DEPLOYMENT, before, name):
+        if requires_production_step_up(StepUpKind.DEPLOYMENT, marked, name):
             return StepUpDemand(StepUpAction.DEPLOYMENT_DELETE, f"de deployment '{name}' te verwijderen", name)
     for name in sorted(_names(before.get("components")) - _names(after.get("components"))):
-        if requires_production_step_up(StepUpKind.COMPONENT, before, name):
+        if requires_production_step_up(StepUpKind.COMPONENT, marked, name):
             return StepUpDemand(StepUpAction.COMPONENT_DELETE, f"het component '{name}' te verwijderen", name)
     if requires_production_step_up(
         StepUpKind.ENVIRONMENT, before, change=(environment_markings(before), environment_markings(after))
@@ -345,7 +352,7 @@ def save_requires_step_up(before: dict[str, Any], after: dict[str, Any]) -> Step
         return StepUpDemand(StepUpAction.MARKING_SET, StepUpAction.MARKING_SET.phrase)
     if member_list_changed(before, after):
         return StepUpDemand(StepUpAction.ROLE_CHANGE, StepUpAction.ROLE_CHANGE.phrase)
-    if _production_values_changed(before, after):
+    if _production_values_changed(before, after, marked):
         return StepUpDemand(StepUpAction.ENV_VARS_MANAGE, StepUpAction.ENV_VARS_MANAGE.phrase)
     return None
 
@@ -357,22 +364,25 @@ def _owned_values(component: Any) -> dict[str, Any]:  # noqa: ANN401  # a projec
     return {key: component.get(key) for key in OWNED_PROPERTY_KEYS if key in component}
 
 
-def _production_values_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+def _production_values_changed(before: dict[str, Any], after: dict[str, Any], marked: dict[str, Any]) -> bool:
     """Whether this save writes the values of a component that stands on production.
 
     The values can hold secrets, so writing them asks for a second factor wherever they are
     written: on the component itself, and on a component inside a deployment. The portal's
     env-vars window asks for one on its route; this is the same demand on every entrance.
+
+    The values are compared against ``before``, the markings read from ``marked``.
     """
     old = {name: _owned_values(block) for name, block in entries_by_name(before.get("components")).items()}
     new = {name: _owned_values(block) for name, block in entries_by_name(after.get("components")).items()}
     for name in sorted(old.keys() & new.keys()):
-        if old[name] != new[name] and requires_production_step_up(StepUpKind.COMPONENT, before, name):
+        if old[name] != new[name] and requires_production_step_up(StepUpKind.COMPONENT, marked, name):
             return True
 
     stored = entries_by_name(before.get("deployments"))
+    markings = entries_by_name(marked.get("deployments"))
     for name, deployment in entries_by_name(after.get("deployments")).items():
-        if name not in stored or effective_environment(stored[name]) is not Omgeving.PRODUCTIE:
+        if name not in stored or effective_environment(markings.get(name, stored[name])) is not Omgeving.PRODUCTIE:
             continue
         if _deployment_values(stored[name]) != _deployment_values(deployment):
             return True

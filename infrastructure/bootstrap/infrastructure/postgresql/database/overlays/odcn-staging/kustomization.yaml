@@ -4,6 +4,7 @@ namespace: rig-system
 resources:
 - ../../base
 - network-policies/postgresql-networkpolicy.yaml
+- network-policies/platform-backup-networkpolicy.yaml
 
 patches:
   - target:
@@ -34,12 +35,13 @@ patches:
       - op: replace
         path: /spec/resources/limits/cpu
         value: "2"
+      # Requests follow measured staging usage.
       - op: replace
         path: /spec/resources/requests/memory
-        value: 1Gi
+        value: 512Mi
       - op: replace
         path: /spec/resources/requests/cpu
-        value: 250m
+        value: 50m
       # Ademruimte, geen noodgreep: op 1 september zat productie op 77 verbindingen
       # met een piek van 121 in 24 uur, dus de 250 kneep nog niet. Wel liep een
       # project vast op zijn eigen rollimiet, en dat gesprek gaat de komende tijd
@@ -52,9 +54,7 @@ patches:
       # Het geheugen moet mee, maar bescheidener dan het plafond suggereert.
       # Gemeten kost een verbinding ongeveer 5 tot 6,5Mi. Bij de realistische
       # belasting van vandaag (piek 121) zit je met 1Gi shared_buffers rond de
-      # 2Gi; de 4Gi is ruimte voor groei, niet een verwachting. Requests gaan naar
-      # 1Gi en niet hoger: requests worden echt op de node gereserveerd, en het
-      # werkelijke verbruik is 753Mi.
+      # 2Gi; de 4Gi is ruimte voor groei, niet een verwachting.
       #
       # shared_buffers stond op de PostgreSQL-standaard van 128Mi en was nooit op
       # deze container afgestemd. Dat is te weinig gebleken: de trefkans van de
@@ -73,9 +73,11 @@ patches:
       - op: replace
         path: /spec/postgresql/parameters/max_connections
         value: "500"
+      # Staging is a small test environment: shared_buffers well below production,
+      # and CNPG requires the memory request to be at least this value.
       - op: add
         path: /spec/postgresql/parameters/shared_buffers
-        value: 1GB
+        value: 256MB
       # Zonder dit start de database niet meer zodra zijn pod opnieuw wordt
       # aangemaakt. ODCN herschrijft imageName bij admission van
       # ghcr.io/cloudnative-pg/postgresql:17.11 naar
@@ -109,6 +111,13 @@ patches:
         path: /spec/imageName
         # renovate: datasource=docker depName=ghcr.io/cloudnative-pg/postgresql
         value: rcr.rijksapps.nl/ghcr-rig/cloudnative-pg/postgresql:17.11
+  - target:
+      kind: CronJob
+      name: rig-db-platform-backup
+    patch: |-
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/resources/requests/memory
+        value: 128Mi
 
 # ODCN herschrijft het image van de backup-cronjob bij admission naar het rcr-pad. Zonder
 # dat pad in git blijft ArgoCD OutOfSync, zie de keycloak-overlay.

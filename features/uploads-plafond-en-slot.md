@@ -64,15 +64,26 @@ niets, zodat één push één plek kost.
 ## De bovengrens op de body
 
 `BodyLimitMiddleware` (`opi/middleware/body_limit.py`) staat buiten sessie, CSRF en
-autorisatie en weigert een te grote body voordat de multipart-parser hem ontvangt. De grens
-is per route (`body_limit_for`):
+autorisatie en weigert een te grote body voordat de CSRF-middleware of de formparser hem
+leest. De grens komt uit `body_limit_for`, met daarnaast een app-brede grens voor
+form-bodies:
 
 - een pad met `/attachments`: `MAX_ATTACHMENT_BYTES` maal `ATTACHMENT_BODY_LIMIT_FACTOR`
   (16, dus 1 MB), ruimte voor de multipart-omlijsting om een bestand van 64 KB heen;
 - een pad dat eindigt op `/images/push`: `IMAGE_UPLOAD_MAX_SIZE_MB` in bytes;
-- elk ander pad: geen grens van deze middleware.
+- een pad onder `/api/internal/events/`: `MAX_MESSAGE_BYTES` (8 KiB), de grens van een
+  inkomend event;
+- een ander pad met een form-content-type (`application/x-www-form-urlencoded` of
+  `multipart/form-data`) op een niet-veilige methode (elke methode buiten
+  `GET`/`HEAD`/`OPTIONS`/`TRACE`, dus ook `DELETE`): `FORM_BODY_LIMIT_BYTES` (1 MB),
+  zodat de CSRF-middleware en de formparser geen onbegrensde body lezen;
+- een JSON-body of een ander content-type op een pad zonder eigen grens hierboven: geen
+  grens van deze middleware.
 
-Niet één app-breed getal: een image-tarball hoort veel hoger te mogen dan een bijlage. Een
+Een image-tarball hoort een veel hogere grens te hebben dan een bijlage, en een JSON-body
+valt buiten deze stap. Een formulier van 1 MB is ruim; gewone formulieren
+(env-vars-venster, projectbestand-editors, wizard) zijn kilobytes, en een formulier dat
+daar niet in past krijgt een eigen grens in `body_limit_for`. Een
 gedeclareerde `Content-Length` boven de grens wordt geweigerd voordat er iets gelezen is;
 een chunked body wordt tijdens het lezen geteld en afgebroken op het blok dat de grens
 passeert.

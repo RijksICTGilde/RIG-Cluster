@@ -16,6 +16,7 @@ import string
 import time
 from typing import TYPE_CHECKING
 
+from tests.e2e.conftest import E2E_PROJECT_MARKER
 from tests.e2e.helpers.htmx import wait_for_htmx_quiet
 
 if TYPE_CHECKING:
@@ -168,6 +169,13 @@ def kies_verplichte_keuzelijsten(page: Page) -> None:
             veld.select_option(index=1)
 
 
+def with_e2e_marker(description: str) -> str:
+    """The description carrying the e2e marker, so the sandbox sweep knows this is a test project."""
+    if E2E_PROJECT_MARKER in description:
+        return description
+    return f"{description} {E2E_PROJECT_MARKER}".strip()
+
+
 def unique_project_name(prefix: str = "e2e") -> str:
     """Generate a unique project name: e2e-{timestamp}-{random}."""
     ts = int(time.time()) % 100000
@@ -247,13 +255,17 @@ class WizardHelper:
         the whole test session, a prior test that left the wizard part-way (e.g. on
         the Components step) makes ``GET /forms/wizard/create-project`` resume there
         instead of at step 1 -- so the identity step's ``display-name`` field is
-        absent and ``fill_identity`` burns a blind 15s timeout. Hitting ``/restart``
-        first clears that state (``wizard_restart`` -> ``clear_wizard_state``), so
-        every create starts clean regardless of what ran before.
+        absent and ``fill_identity`` burns a blind 15s timeout. The start page's
+        button replaces that state (``POST /forms/wizard/create-project/new``), so
+        every create starts clean regardless of what ran before. Through the button
+        and not through the route, because the POST carries a CSRF token.
+
+        The click goes to the HOST element and not to the <button> in its shadow root,
+        for the reason under :attr:`SUBMIT_BUTTON`.
         """
-        self.page.goto(f"{self.base_url}/forms/wizard/restart")
-        self.page.wait_for_load_state("networkidle")
-        self.page.goto(self.wizard_url)
+        self.page.goto(f"{self.base_url}/forms/wizard/start")
+        self.page.locator(".lotc-action-group [type='submit']").first.click()
+        self.page.wait_for_url(f"{self.wizard_url}**")
         self.page.wait_for_load_state("networkidle")
         # Fail fast with a useful message if we did not land on step 1, instead of
         # letting fill_identity time out on a field that lives on another step.
@@ -292,7 +304,7 @@ class WizardHelper:
 
         desc_input = self.field("description")
         desc_input.wait_for(state="visible", timeout=15000)
-        desc_input.fill(description)
+        desc_input.fill(with_e2e_marker(description))
 
         # Select cluster if provided and a select exists
         if cluster:
@@ -365,6 +377,15 @@ class WizardHelper:
         prev_btn = self.page.locator("button:has-text('Vorige'), button:has-text('Previous')")
         if prev_btn.count() > 0:
             self._click_and_wait_for_step_change(prev_btn.first)
+
+    def click_step(self, title: str) -> None:
+        """Jump to an already completed step through the step bar.
+
+        Only a completed step is clickable, and it is then a button carrying its label in
+        the text attribute; see bg/_wizard-steps.html.j2.
+        """
+        item = self.page.locator(f"nldd-step-bar-item[button][text='{title}']").first
+        self._click_and_wait_for_step_change(item)
 
     def click_review(self) -> None:
         """Click the review/check button on the last step."""

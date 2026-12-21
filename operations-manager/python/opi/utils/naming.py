@@ -417,6 +417,11 @@ def generate_database_name(project_name: str, deployment_name: str, generation: 
     return _truncate_if_needed(database, 63)  # PostgreSQL database limit
 
 
+def readonly_role_name(username: str) -> str:
+    """The read-only companion role of a database user."""
+    return f"{username}_ro"
+
+
 # Shared prefix for all ephemeral database-console resources (k8s names, the
 # Keycloak client id and the hostname). The reaper uses it to find orphaned
 # Keycloak clients whose pod is gone.

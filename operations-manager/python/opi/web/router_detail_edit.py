@@ -17,12 +17,14 @@ from fastapi.responses import HTMLResponse
 
 from opi.core.authz.actions import Action, action
 from opi.core.backup_constants import DEFAULT_BACKUP_RESOURCE_TYPES, validated_backup_resource_types
+from opi.core.config import settings
 from opi.core.request_user import get_current_user
 from opi.forms.editables.processor import EditableFormProcessor
 from opi.forms.editables.service_path import smart_get_value, smart_set_value
 from opi.forms.i18n import get_default_nl_translator
 from opi.forms.renderer import FormRenderer
 from opi.forms.visualizers.flows import (
+    IndexedFlow,
     flow_context_from_base,
     get_flow,
     parse_indexed_flow_id,
@@ -248,6 +250,18 @@ def _extract_deployment_index_from_sections(state: WizardState) -> int | None:
             if suffix.isdigit():
                 return int(suffix)
     return None
+
+
+def _new_slot(kind: IndexedFlow, project_data: dict[str, Any]) -> Any:  # noqa: ANN401  # a project-file value
+    """The empty item an add flow writes into.
+
+    The sequence the family names, so the slot carries the defaults its editables declare. A
+    deployment names none: the cluster it lands on is this instance's, which no editable
+    default states.
+    """
+    if kind.new_item_sequence is not None:
+        return _empty_sequence_item(kind.new_item_sequence, project_data)
+    return {"cluster": settings.CLUSTER_MANAGER}
 
 
 def _is_backup_restore_flow(flow_id: str) -> bool:
@@ -512,7 +526,7 @@ def _render_modal_step(
     flow = get_flow(flow_id, **_flow_context_from_state(state, flow_id))
     active_sections = resolve_active_sections(flow, state.step_data)
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, section.section_id)
 
     # Flatten the per-field warnings into a plain message list for the banner.
     warning_messages = [msg for msgs in (warnings or {}).values() for msg in msgs]
@@ -672,10 +686,13 @@ async def sequence_action(request: Request, project_name: str, section_id: str) 
 async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -> HTMLResponse:
     """Initialize modal wizard and return the first step HTML."""
     _check_flow_access(request, project_name, flow_id)
-    project = authorized_project(request)
+    authorized_project(request)
     user_email = str((get_current_user(request) or {}).get("email", "")).lower()
 
-    project_data = project.data or {}
+    # Data and version from one read: the save is applied to the version this modal was filled
+    # from, so a change that landed since is merged in instead of rolled back.
+    opened_data, opened_version = await get_project_store().read_for_edit(project_name)
+    project_data = opened_data
 
     # What the flow builder needs, declared by the flow family itself.
     flow_context: dict[str, Any] = dict(flow_context_from_base(flow_id, project_data))
@@ -684,27 +701,20 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
     if indexed is not None:
         kind, idx = indexed
 
-        # A component flow opened past the end of the list is an add: make the
-        # slot the form writes into.
-        if kind.targets_new_item_when_missing:
-            from opi.forms.visualizers.fields.components import COMPONENTS_SEQUENCE
+        items = list(project_data.get(kind.list_key, []))
 
-            items = list(project_data.get(kind.list_key, []))
-            if idx >= len(items):
-                flow_context["is_new"] = True
-                while len(items) <= idx:
-                    items.append(_empty_sequence_item(COMPONENTS_SEQUENCE, project_data))
-                project_data = {**project_data, kind.list_key: items}
-
-        # An add flow always writes into a fresh slot at the end of the list.
+        # An add flow always writes into a fresh slot at the end of the list as it stands NOW:
+        # the index in the button is only a starting point, and the page it came from may be
+        # stale (a second tab, or an item added since the render).
         if kind.appends_new_item:
-            from opi.core.config import settings
-
-            items = list(project_data.get(kind.list_key, []))
             idx = len(items)
-            items.append({"cluster": settings.CLUSTER_MANAGER})
+            items.append(_new_slot(kind, project_data))
             project_data = {**project_data, kind.list_key: items}
             flow_id = f"{kind.prefix}{idx}"
+            if kind.list_key == "components":
+                flow_context["is_new"] = True
+        elif idx >= len(items):
+            raise HTTPException(status_code=404, detail=f"Dit project heeft geen {kind.list_key}[{idx}]")
 
     # Restoring into a new deployment appends the same kind of slot, but the
     # index travels as builder context: the flow id carries no index.
@@ -784,6 +794,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
         owner_email=user_email,
     )
     state.step_data = step_data
+    state.opened_version = opened_version
     state.selection = selection
     state.locked_services = _extract_services(project_data)
     state.populate_virt_mappings(flow.sections)
@@ -817,14 +828,16 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
     # only the session knows the item did not exist yet.
     if flow_context.get("is_new"):
         state.base_data["is_new"] = True
-        existing_components = (project.data or {}).get("components", [])
+        existing_components = opened_data.get("components", [])
         state.base_data["existing_component_names"] = [
             c.get("name") for c in existing_components if isinstance(c, dict) and c.get("name")
         ]
 
     # Add-deployment and restore flows need the existing names for the uniqueness check.
-    if (indexed is not None and indexed[0].appends_new_item) or flow_id == "modal-restore":
-        existing_deployments = (project.data or {}).get("deployments", [])
+    if (indexed is not None and indexed[0].appends_new_item and indexed[0].list_key == "deployments") or (
+        flow_id == "modal-restore"
+    ):
+        existing_deployments = opened_data.get("deployments", [])
         existing_names = [d.get("name") for d in existing_deployments if isinstance(d, dict) and d.get("name")]
         state.base_data["existing_deployment_names"] = existing_names
         state.base_data["_original_deployment_names"] = existing_names
@@ -875,7 +888,7 @@ async def modal_wizard_init(request: Request, project_name: str, flow_id: str) -
 @action(Action.PROJECT_READ)
 @requires_sso
 async def modal_wizard_load_step(request: Request, project_name: str, flow_id: str, section_id: str) -> HTMLResponse:
-    """Load a step (for back-navigation)."""
+    """Load a step (for back-navigation). Renders only: a GET changes nothing about the state."""
     reject_misfired_form_get(request)
     _check_flow_access(request, project_name, flow_id)
 
@@ -886,9 +899,6 @@ async def modal_wizard_load_step(request: Request, project_name: str, flow_id: s
 
     flow = get_flow(flow_id, **_flow_context_from_state(state, flow_id))
     section = _get_section_from_flow(flow, section_id)
-
-    state.current_step = section_id
-    save_modal_state_by_token(wizard_token, state)
 
     yaml_data = state.get_merged_data()
 
@@ -1209,43 +1219,17 @@ async def modal_wizard_confirm(request: Request, project_name: str, flow_id: str
     return await _modal_do_submit(request, wizard_token, project_name, flow_id)
 
 
-@detail_edit_router.get(
-    "/{project_name}/modal-wizard/modal-backup/select-deployment",
-    response_class=HTMLResponse,
-)
-@action(Action.PROJECT_READ)
-@requires_sso
-async def backup_select_deployment(request: Request, project_name: str) -> HTMLResponse:
-    """HTMX endpoint: re-render the backup step partial when deployment changes."""
-    require_on_any_deployment(request, Action.BACKUP_CREATE, project_name)
-
-    wizard_token = _get_wizard_token(request)
-    state = load_modal_state_for(request, wizard_token, project_name)
-    if not state or state.flow_id != "modal-backup":
-        raise HTTPException(status_code=400, detail=_SESSION_EXPIRED)
-
-    selected = request.query_params.get("deployment_name", "")
-    if state.base_data:
-        state.base_data["_selected_deployment"] = selected
-        save_modal_state_by_token(wizard_token, state)
-
-    flow = get_flow("modal-backup")
-    section = _get_section_from_flow(flow, "backup-select")
-    yaml_data = state.get_merged_data()
-    step_html = _render_section_html(section, yaml_data, locked_services=None)
-
-    rendered = _render_modal_step(request, wizard_token, state, "modal-backup", section, step_html, project_name)
-    return HTMLResponse(content=rendered)
-
-
-@detail_edit_router.get(
+@detail_edit_router.post(
     "/{project_name}/modal-wizard/modal-restore/select-restore-mode",
     response_class=HTMLResponse,
 )
 @action(Action.PROJECT_READ)
 @requires_sso
 async def restore_select_mode(request: Request, project_name: str) -> HTMLResponse:
-    """HTMX endpoint: re-render the restore target step when mode changes."""
+    """HTMX endpoint: re-render the restore target step when mode changes.
+
+    A POST because it stores the chosen mode in the modal state.
+    """
     require_on_any_deployment(request, Action.RESTORE_RUN, project_name)
 
     wizard_token = _get_wizard_token(request)
@@ -1336,7 +1320,7 @@ def _render_modal_review(
         )
 
     section_meta = get_section_metadata(active_sections)
-    steps = state.get_steps(section_meta)
+    steps = state.get_steps(section_meta, state.current_step)
 
     warnings: list[str] = []
 
@@ -1438,8 +1422,8 @@ async def _modal_do_submit(
     if not project:
         raise HTTPException(status_code=404, detail=f"Project '{project_name}' niet gevonden")
 
-    # Read fresh from Git and not from the cache, so the form merges onto the current state
-    # and a lagging cache is never committed back over newer Git data.
+    # The manager owns the clone this save commits through; what the merge lands on is the
+    # version the modal was opened at (``state.opened_version``), not a fresh read.
     from opi.manager.project_manager import ProjectManager
 
     # Closed explicitly, so its temp git clone is cleaned up on every exit path.
@@ -1540,6 +1524,8 @@ async def _process_and_save_modal_edit(
         # apply_modal_edit restores the hidden members on the form view, before the
         # write-path merge, which is the only place that can tell them apart.
         guards=ALL_GUARDS - {EditGuard.HIDDEN_MEMBERS},
+        base_version=state.opened_version,
+        from_snapshot=True,
     )
     try:
         result = await update_project(change, RequestAuthority(request, project_name), project_manager)

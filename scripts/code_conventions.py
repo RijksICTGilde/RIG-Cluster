@@ -1,6 +1,6 @@
 """Measure the conventions from ``docs/development/coding-rules.md`` that ruff cannot see.
 
-Three counts per Python file:
+Four counts per Python file:
 
 1. **Dutch identifiers.** Code is English (chapter 2). A module, class, function, parameter or
    variable name whose parts hold a Dutch word counts.
@@ -8,10 +8,14 @@ Three counts per Python file:
    sees may be Dutch, so a label, a ``help_text`` or an ``HTTPException`` detail is left alone.
 3. **Functions with more comment than code.** Chapter 6: a function with more ``#`` lines than
    code lines explains something the code should have said itself.
+4. **Comments that hold history.** Chapter 6: a comment says what a reader needs to change the
+   code now, never how it got this way. A phrase like "used to" and a task or issue reference
+   count; that story belongs in the commit message or on the PR.
 
-Recognising Dutch is a word list and nothing more. It holds only words that cannot be read as
-English, and a word is left out when it can be both, so the counts are an undercount: that is
-the direction a ratchet can carry, because a wrong word produces an alarm nobody can act on.
+Recognising Dutch and recognising history are a word list and nothing more. Both hold only
+words that cannot be read another way, and a word is left out when it can be, so the counts are
+an undercount: that is the direction a ratchet can carry, because a wrong word produces an alarm
+nobody can act on.
 
 ``check-code-conventions.py`` is the entry point over this module: it parses the flags and
 returns the exit code.
@@ -57,10 +61,23 @@ DUTCH_IN_PROSE = _DUTCH_CORE
 #: Proper nouns and domain terms that never count, whatever a word list says about their parts.
 ALLOWLIST = frozenset({"zad", "rijksapp", "rijksapps", "rijksoverheid", "odcn", "wies", "opi", "rig"})
 
+#: The phrases that tell the story of a change, and the two reference shapes that point at one.
+#: Deliberately not here: "the old" and "no longer", which mostly describe the domain (the old key
+#: of a rotation, a resource that no longer exists).
+HISTORY_FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("used to", re.compile(r"\bused to\b", re.IGNORECASE)),
+    ("previously", re.compile(r"\bpreviously\b", re.IGNORECASE)),
+    ("formerly", re.compile(r"\bformerly\b", re.IGNORECASE)),
+    ("anymore", re.compile(r"\banymore\b", re.IGNORECASE)),
+    ("task reference", re.compile(r"\bRC-\d+\b", re.IGNORECASE)),
+    ("issue reference", re.compile(r"(?<![\w&/])#\d{2,4}(?![\dA-Fa-f])")),
+)
+
 DUTCH_IDENTIFIERS = "dutch-identifiers"
 DUTCH_COMMENTS = "dutch-comments"
 COMMENT_HEAVY = "comment-heavy-functions"
-MEASURES = (DUTCH_IDENTIFIERS, DUTCH_COMMENTS, COMMENT_HEAVY)
+HISTORY_COMMENTS = "history-comments"
+MEASURES = (DUTCH_IDENTIFIERS, DUTCH_COMMENTS, COMMENT_HEAVY, HISTORY_COMMENTS)
 
 _NON_LETTERS = re.compile(r"[^A-Za-z]+")
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
@@ -106,9 +123,17 @@ def dutch_in_prose(text: str) -> str | None:
     return None
 
 
+def history_in_prose(text: str) -> str | None:
+    """The first history form this comment or docstring carries, as it is named in the report."""
+    for name, pattern in HISTORY_FORMS:
+        if pattern.search(text):
+            return name
+    return None
+
+
 @dataclass(frozen=True)
 class _Parsed:
-    """What one walk over the tree yields, for all three measures."""
+    """What one walk over the tree yields, for the measures that need the tree."""
 
     functions: list[ast.FunctionDef | ast.AsyncFunctionDef]
     definition_spans: list[tuple[int, int]]
@@ -205,8 +230,20 @@ def _comment_heavy_functions(parsed: _Parsed, source_lines: list[str], standalon
     return findings
 
 
+def _prose_findings(path: str, line_number: int, kind: str, text: str) -> list[Finding]:
+    """What one comment or docstring counts for: its language, and the history it carries."""
+    findings: list[Finding] = []
+    word = dutch_in_prose(text.lstrip("#") if kind == "comment" else text)
+    if word:
+        findings.append(Finding(path, DUTCH_COMMENTS, line_number, f"{kind}: {word}"))
+    form = history_in_prose(text)
+    if form:
+        findings.append(Finding(path, HISTORY_COMMENTS, line_number, f"{kind}: {form}"))
+    return findings
+
+
 def scan_source(source: str, path: str) -> list[Finding]:
-    """Every line of this file that counts, for all three measures."""
+    """Every line of this file that counts, for all four measures."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -224,13 +261,9 @@ def scan_source(source: str, path: str) -> list[Finding]:
 
     comments = _comments(source)
     for token in comments:
-        word = dutch_in_prose(token.string.lstrip("#"))
-        if word:
-            findings.append(Finding(path, DUTCH_COMMENTS, token.start[0], f"comment: {word}"))
+        findings.extend(_prose_findings(path, token.start[0], "comment", token.string))
     for line_number, text in parsed.docstrings:
-        word = dutch_in_prose(text)
-        if word:
-            findings.append(Finding(path, DUTCH_COMMENTS, line_number, f"docstring: {word}"))
+        findings.extend(_prose_findings(path, line_number, "docstring", text))
 
     standalone = {t.start[0] for t in comments if t.start[1] == len(t.line) - len(t.line.lstrip())}
     findings.extend(
@@ -347,6 +380,7 @@ def report(findings: list[Finding], baseline: dict[str, dict[str, int]], scanned
             print(f"    line {finding.line_number}: {finding.detail}")
         if len(lines) > LINES_SHOWN:
             print(f"    ... and {len(lines) - LINES_SHOWN} more")
-    print("\nThe rules are in docs/development/coding-rules.md. Existing code is not yours to clean up")
-    print("here: fix what you added, or make the case in the PR and edit the baseline by hand.")
+    print("\nThe rules are in docs/development/coding-rules.md; comments and docstrings are chapter 6.")
+    print("Existing code is not yours to clean up here: fix what you added, or make the case in")
+    print("the PR and edit the baseline by hand.")
     return 1

@@ -15,6 +15,7 @@ def _render(attachment_secret_mounts: list[dict[str, str]]) -> str:
             "project": {"name": "demo"},
             "cluster": "odcn-production",
             "pod_replacement_mode": "RollingUpdate",
+            "replicas": 1,
             "imageURL": "ghcr.io/org/api:1",
             "imagePullPolicy": "IfNotPresent",
             "application_port": 8080,

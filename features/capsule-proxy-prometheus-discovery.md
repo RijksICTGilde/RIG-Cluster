@@ -41,24 +41,20 @@ This is the Capsule Proxy endpoint shared across all tenant-aware components.
 
 ### Scrape config
 
-The `kubernetes_sd_configs` uses `role: pod` without any `namespaces.names` filter:
+The `kubernetes-pods` job uses `role: pod` without any `namespaces.names` filter: Capsule Proxy already limits discovery to the tenant. Within that tenant, a relabel rule keeps only the pods ZAD itself deployed (RC-663):
 
 ```yaml
 kubernetes_sd_configs:
   - role: pod
+relabel_configs:
+  - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_component]
+    action: keep
+    regex: rig-prd-operations;.*|rig-prd-.+;application
 ```
 
-Compare this to sandboxed-local, which has full cluster access and uses explicit namespace lists:
+Every pod in the operations namespace stays a target, plus every pod ZAD renders in a project namespace: `manifests/deployment.yaml.jinja` puts `component: application` on those. A pod of another tenant, or a pod somebody deploys into a project namespace by hand, drops out and so never receives the scrape token. That token lives in the secret `prometheus-metrics-auth` and travels as `Authorization: Bearer` with every scrape of this job; before RC-663 it went to every annotated pod Prometheus could see.
 
-```yaml
-kubernetes_sd_configs:
-  - role: pod
-    namespaces:
-      names:
-        - rig-system
-        - rig-algor-abc
-        # ... hardcoded list
-```
+The platform jobs (`cloudnative-pg`, `minio`, `seaweedfs`, `keycloak-rig-metrics`) discover with `namespaces: {own_namespace: true}`, so in the operations namespace only. Without it `keycloak-rig-metrics` would send the token to every pod labelled `app: keycloak` in the tenant, and a project deployment named `keycloak` carries that label.
 
 ### RBAC
 
@@ -82,10 +78,10 @@ Through Capsule Proxy discovery, Prometheus automatically scrapes:
 
 | Job | Discovery | What it scrapes |
 |-----|-----------|----------------|
-| `kubernetes-pods` | Pods with `prometheus.io/scrape: "true"` | Any annotated pod (Operations Manager, custom apps) |
-| `cloudnative-pg` | Pods with `cnpg.io/cluster: rig-db` label | PostgreSQL metrics on port 9187 |
-| `minio` | Pods with `app: minio` label | MinIO cluster metrics |
-| `keycloak-rig-metrics` | Pods with `app: keycloak` label | Keycloak custom realm metrics |
+| `kubernetes-pods` | Pods with `prometheus.io/scrape: "true"`, in the operations namespace or with `component: application` in a project namespace | Operations Manager, rig-db, and project pods with the metrics-scraper service |
+| `cloudnative-pg` | Pods with `cnpg.io/cluster: rig-db` label, own namespace only | PostgreSQL metrics on port 9187 |
+| `minio` | Pods with `app: minio` label, own namespace only | MinIO cluster metrics |
+| `keycloak-rig-metrics` | Pods with `app: keycloak` label, own namespace only | Keycloak custom realm metrics |
 
 ## Adding a new project namespace
 
@@ -93,13 +89,13 @@ No Prometheus configuration changes needed. When a new project namespace is adde
 
 1. Capsule Proxy automatically includes it in API responses
 2. Prometheus discovers pods in the new namespace via its existing watch connection
-3. Pods with `prometheus.io/scrape: "true"` annotation are scraped automatically
+3. Pods with the `prometheus.io/scrape: "true"` annotation and the label `component: application` are scraped automatically
 
 ## Dependencies
 
 - Capsule Proxy accessible at `cluster-api.apps.prd1.gn2.quattro.rijksapps.nl`
 - `namespace-manager` service account configured as part of the Capsule tenant
-- Pods must have `prometheus.io/scrape: "true"` annotation to be discovered
+- Pods must have the `prometheus.io/scrape: "true"` annotation to be discovered, and in a project namespace also the label `component: application`
 
 ## Troubleshooting
 

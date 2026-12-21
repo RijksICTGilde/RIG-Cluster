@@ -1,63 +1,96 @@
+# Memory usage (GiB) and cost (EUR) as ODCN bills it, Grafana time picker range
+# Each 10m sample weighs 600 seconds; missing samples count as zero, as on the invoice.
+# Price per GiB: 27 EUR.
+
+# Query A: tenants rig-prd and rig-staging, request + usage above request, in GiB
 label_replace(
   round(
-    sum((
-      sum_over_time(
-        (
+    sum_over_time(
+      sum(
+        sum by(namespace,pod) (kube_pod_resource_request{
+          job="scheduler",
+          namespace=~"rig-(prd|staging)-.*",
+          resource="memory"
+        })
+        +
+        clamp_min(
+          sum by(namespace,pod) (container_memory_working_set_bytes{
+            job="kubelet",
+            container="",
+            metrics_path="/metrics/cadvisor",
+            namespace=~"rig-(prd|staging)-.*"
+          })
+          -
           sum by(namespace,pod) (kube_pod_resource_request{
             job="scheduler",
-            namespace=~"rig-prd.*",
+            namespace=~"rig-(prd|staging)-.*",
             resource="memory"
-          })
-          +
-          clamp_min(
-            sum by(namespace,pod) (container_memory_working_set_bytes{
-              job="kubelet",
-              metrics_path="/metrics/cadvisor",
-              namespace=~"rig-prd.*"
-            })
-            -
-            sum by(namespace,pod) (kube_pod_resource_request{
-              job="scheduler",
-              namespace=~"rig-prd.*",
-              resource="memory"
-            }),
-            0
-          )
-        )[${__range_s}s:1h]
-      ) * 3600
-    ) / ($__range_s) / 1024^3)
+          }),
+          0
+        )
+      )[${__range_s}s:10m]
+    ) * 600 / ($__range_s) / 1024^3
   , 0.01) or on() vector(0)
 , "metric", "gib", "", "")
 
 or
 
+# Query B: the same in EUR
 label_replace(
   round(
-    sum((
-      sum_over_time(
-        (
+    sum_over_time(
+      sum(
+        sum by(namespace,pod) (kube_pod_resource_request{
+          job="scheduler",
+          namespace=~"rig-(prd|staging)-.*",
+          resource="memory"
+        })
+        +
+        clamp_min(
+          sum by(namespace,pod) (container_memory_working_set_bytes{
+            job="kubelet",
+            container="",
+            metrics_path="/metrics/cadvisor",
+            namespace=~"rig-(prd|staging)-.*"
+          })
+          -
           sum by(namespace,pod) (kube_pod_resource_request{
             job="scheduler",
-            namespace=~"rig-prd.*",
+            namespace=~"rig-(prd|staging)-.*",
             resource="memory"
-          })
-          +
-          clamp_min(
-            sum by(namespace,pod) (container_memory_working_set_bytes{
-              job="kubelet",
-              metrics_path="/metrics/cadvisor",
-              namespace=~"rig-prd.*"
-            })
-            -
-            sum by(namespace,pod) (kube_pod_resource_request{
-              job="scheduler",
-              namespace=~"rig-prd.*",
-              resource="memory"
-            }),
-            0
-          )
-        )[${__range_s}s:1h]
-      ) * 3600
-    ) / ($__range_s) / 1024^3) * 27
+          }),
+          0
+        )
+      )[${__range_s}s:10m]
+    ) * 600 / ($__range_s) / 1024^3 * 27
   , 0.01) or on() vector(0)
 , "metric", "cost_eur", "", "")
+
+# Query C: system tenant rig-system, usage only, in GiB and EUR
+label_replace(
+  round(
+    sum_over_time(
+      sum(container_memory_working_set_bytes{
+        job="kubelet",
+        container="",
+        metrics_path="/metrics/cadvisor",
+        namespace="rig-system"
+      })[${__range_s}s:10m]
+    ) * 600 / ($__range_s) / 1024^3
+  , 0.01) or on() vector(0)
+, "metric", "system_gib", "", "")
+
+or
+
+label_replace(
+  round(
+    sum_over_time(
+      sum(container_memory_working_set_bytes{
+        job="kubelet",
+        container="",
+        metrics_path="/metrics/cadvisor",
+        namespace="rig-system"
+      })[${__range_s}s:10m]
+    ) * 600 / ($__range_s) / 1024^3 * 27
+  , 0.01) or on() vector(0)
+, "metric", "system_cost_eur", "", "")

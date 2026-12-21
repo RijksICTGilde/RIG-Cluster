@@ -155,7 +155,7 @@ The Operations Manager connects to Forgejo using in-cluster URLs:
 - Projects: `http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-projects.git`
 - ArgoCD apps: `http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git`
 
-Passwords use the `plain:admin1234` prefix to bypass AGE decryption.
+Passwords use the `plain:admin1234` prefix to bypass AGE decryption. That prefix works on local and the sandbox only; elsewhere OPI refuses to start and names the setting.
 
 ### Optional: Upstream IDP Federation
 

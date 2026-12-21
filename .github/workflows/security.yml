@@ -29,6 +29,7 @@ env:
     api.adoptium.net:443
     api.github.com:443
     api.osv.dev:443
+    apt.postgresql.org:443
     archive.ubuntu.com:80
     astral.sh:443
     auth.docker.io:443
@@ -42,6 +43,7 @@ env:
     deb.debian.org:80
     esm.ubuntu.com:443
     files.pythonhosted.org:443
+    gcr.io:443
     ghcr.io:443
     github.com:443
     index.crates.io:443
@@ -57,6 +59,7 @@ env:
     raw.githubusercontent.com:443
     registry-1.docker.io:443
     registry.k8s.io:443
+    registry.npmjs.org:443
     release-assets.githubusercontent.com:443
     repo.maven.apache.org:443
     repo1.maven.org:443
@@ -203,11 +206,30 @@ jobs:
             dockerfile: images/web-application-firewall/Dockerfile
             context: images/web-application-firewall
             target: ""
+          - name: zad-waker
+            dockerfile: images/zad-waker/Dockerfile
+            context: images/zad-waker
+            target: ""
           # Geen Dockerfile: upstream plus patches via images/argocd-rig/Taskfile.yaml.
           # Gescand wordt wat productie draait; versie uit overlay zodat hij niet dubbel staat.
           - name: argocd-rig
             registry: ghcr.io/minbzk/base-images/argocd-rig
             pin: bootstrap/rig-system/kustomize/overlays/odcn-production/argocd-deployment.yaml
+          # De digests die vandaag draaien, naast de Dockerfile-build.
+          # Build scant volgende publicatie, deze meten wat draait nu.
+          # Advisory: oude pins repareer je met republish, niet via PR.
+          - name: rig-backup-pin
+            pin: operations-manager/python/opi/services/catalog/platform/images.yaml
+            pin_query: .rig-backup
+            advisory: true
+          - name: web-application-firewall-pin
+            pin: operations-manager/python/opi/services/catalog/web_application_firewall/images.yaml
+            pin_query: .web-application-firewall
+            advisory: true
+          - name: zad-waker-pin
+            pin: operations-manager/python/opi/services/catalog/sleep_mode/images.yaml
+            pin_query: .zad-waker
+            advisory: true
     steps:
       - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
         with:
@@ -218,6 +240,11 @@ jobs:
       - name: Set up Docker Buildx
         if: ${{ !matrix.image.pin }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      # Zie de stap met dezelfde naam in docker.yml. Alleen deze image heeft hem nodig.
+      - name: Genereer platform.json
+        if: ${{ matrix.image.name == 'operations-manager' }}
+        run: python3 scripts/zad_map_platform.py
 
       - name: Build image for scanning
         if: ${{ !matrix.image.pin }}
@@ -234,14 +261,24 @@ jobs:
         id: scan
         env:
           PIN: ${{ matrix.image.pin }}
+          PIN_QUERY: ${{ matrix.image.pin_query || '.spec.version' }}
           REGISTRY: ${{ matrix.image.registry }}
           NAME: ${{ matrix.image.name }}
         run: |
-          if [ -n "$PIN" ]; then
-            echo "ref=${REGISTRY}:$(yq '.spec.version' "$PIN")" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$PIN" ]; then
             echo "ref=${NAME}:scan" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          PINNED="$(yq "$PIN_QUERY" "$PIN")"
+          if [ -z "$PINNED" ] || [ "$PINNED" = "null" ]; then
+            echo "::error::$PIN_QUERY geeft niets in $PIN"
+            exit 1
+          fi
+          # Een registry in de matrix betekent: het bestand noemt alleen de versie.
+          if [ -n "$REGISTRY" ]; then
+            PINNED="${REGISTRY}:${PINNED}"
+          fi
+          echo "ref=$PINNED" >> "$GITHUB_OUTPUT"
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
@@ -261,6 +298,9 @@ jobs:
       # Scant hetzelfde image als de SARIF, maar faalt op oplosbare HIGH/CRITICAL die niet in
       # .trivyignore.yaml staan. SARIF-upload staat op if: always() zodat het Security-tabblad gevuld blijft.
       - name: Fail on fixable HIGH or CRITICAL
+        id: gate
+        # Advisory-rijen blokkeren niet; volgende stap maakt ze zichtbaar.
+        continue-on-error: ${{ matrix.image.advisory == true }}
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
@@ -270,6 +310,22 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           trivyignores: '.trivyignore.yaml'
+
+      - name: Meld een kwetsbare pin in de samenvatting
+        if: ${{ matrix.image.advisory == true && steps.gate.outcome == 'failure' }}
+        env:
+          REF: ${{ steps.scan.outputs.ref }}
+          PIN: ${{ matrix.image.pin }}
+          NAME: ${{ matrix.image.name }}
+        run: |
+          echo "::warning title=Gepinde image is kwetsbaar::$REF heeft oplosbare HIGH/CRITICAL"
+          {
+            echo "## $NAME: de gepinde image is kwetsbaar"
+            echo
+            echo "\`$REF\` (gepind in \`$PIN\`) heeft oplosbare HIGH of CRITICAL."
+            echo "Publiceer de image opnieuw en hoog de pin op; de bevindingen staan in het"
+            echo "Security-tabblad onder \`trivy-$NAME\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
@@ -585,6 +641,10 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      # Zie de stap met dezelfde naam in docker.yml.
+      - name: Genereer platform.json
+        run: python3 scripts/zad_map_platform.py
 
       - name: Build image for SBOM
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7

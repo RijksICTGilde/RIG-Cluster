@@ -18,12 +18,12 @@ repos:
       # Patch files are byte-exact by nature: a context line that is an empty line
       # must be a single space. Stripping it makes `git am` reject the patch, which
       # is exactly what images/argocd-rig/Taskfile.yaml `src:verify` runs.
-      # Vendored bundles (mermaid, redoc, swagger-ui) blijven byte-gelijk aan de release,
+      # Vendored bundles (redoc, swagger-ui) blijven byte-gelijk aan de release,
       # en js/zad-map.js is een bouwsel van `task zad-map:build` dat de hooks zouden wijzigen.
       - id: trailing-whitespace
-        exclude: (\.patch$|^operations-manager/python/static/(js/mermaid\.min\.js|js/zad-map\.js|redoc/|swagger-ui/))
+        exclude: (\.patch$|^operations-manager/python/static/(js/zad-map\.js|redoc/|swagger-ui/))
       - id: end-of-file-fixer
-        exclude: (\.patch$|^operations-manager/python/tests/golden/|^operations-manager/python/vendor/|^operations-manager/python/static/(js/mermaid\.min\.js|js/htmx\.min\.js|js/idiomorph-ext\.min\.js|js/zad-map\.js|redoc/|swagger-ui/))
+        exclude: (\.patch$|^operations-manager/python/tests/golden/|^operations-manager/python/vendor/|^operations-manager/python/static/(js/htmx\.min\.js|js/idiomorph-ext\.min\.js|js/zad-map\.js|redoc/|swagger-ui/))
       - id: check-yaml
         args: [--allow-multiple-documents]
       - id: check-added-large-files
@@ -40,9 +40,11 @@ repos:
 
   - repo: local
     hooks:
+      # Pyright in batches, net als `task typecheck`: dezelfde runner, en de geheugenpiek
+      # volgt de batchomvang. CI heeft geen go-task, dus de hook roept het script aan.
       - id: pyright
         name: pyright
-        entry: uv run --directory operations-manager/python pyright
+        entry: uv run --directory operations-manager/python python ../../scripts/pyright_batches.py
         language: system
         files: ^operations-manager/python/.*\.py$
         pass_filenames: false

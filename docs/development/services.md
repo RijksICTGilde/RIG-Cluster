@@ -65,7 +65,8 @@ takes its default from it (`OPENBAO_IMAGE` and friends in `opi/core/config.py`).
 reference anywhere else is invisible to Renovate, and `TestPlatformImages` in
 `tests/test_image_layer_guard.py` refuses one. Images the platform deploys outside a
 service (the backup chain, the database console) sit in `catalog/platform/images.yaml`.
-See `features/renovate.md`.
+So do the CNPG images an own database cluster runs per major (`postgres-17`, `postgres-18`):
+`postgres_image_for_version` reads the tag from there. See `features/renovate.md`.
 
 Shared building blocks live in `catalog/shared/` (e.g. `storage.py` for the config shape of
 the two storage services, and `storage_service.py` for the hooks that carry their size rule:
@@ -379,7 +380,7 @@ for you. Pick the layer from where the value belongs, then implement that row:
 |---|---|---|---|
 | `PROJECT` | Its own wizard step / modal, shown when the service is selected | `config_editables(PROJECT)`, `config_form_section(PROJECT)`, `config_section_id`, optionally `modal_flow_id` | Register the section and add it to the flows, see below |
 | `COMPONENT` | A fieldset inside the per-component form | `config_editables(COMPONENT)`, `config_component_visualizers()`, `config_component_layout()`, `config_component_order` | **None.** The registry collects it automatically |
-| `DEPLOYMENT` | A per-deployment modal behind a button on the deployment card | `config_editables(DEPLOYMENT)`, `config_form_section(DEPLOYMENT)`, a `deployment_form_section(index)` and an `actions_provider` button built with `deployment_modal_action` | An `IndexedFlow` in `flows.py` (cross-domain-access and postgresql-database are the examples). Deployment-level config is often OPI-managed state; exempt such a layer with `form_exempt_layers` |
+| `DEPLOYMENT` | A fieldset in **Deployment bewerken**, or a per-deployment modal behind a button on the deployment card | A field or two in the form the user is already in: `config_editables(DEPLOYMENT)`, `config_deployment_visualizers()`, `config_deployment_layout()` (RC-629, high-availability). A block of its own: also `config_form_section(DEPLOYMENT)`, a `deployment_form_section(index)` and an `actions_provider` button built with `deployment_modal_action` | **None** for the fieldset, the registry collects it like the component layer. For a modal: an `IndexedFlow` in `flows.py` (cross-domain-access and postgresql-database are the examples). Deployment-level config is often OPI-managed state; exempt such a layer with `form_exempt_layers` |
 | `DEPLOYMENT_COMPONENT` | A fieldset inside the per-deployment component form | `config_editables(DEPLOYMENT_COMPONENT)`, `config_deployment_component_visualizers()`, `config_deployment_component_layout()` | **None.** The registry collects it, like the component layer (RC-25) |
 
 **De config-route van de API is er voor drie lagen, en de vierde is opt-in.** Project,
@@ -404,10 +405,12 @@ there is no form (OPI-written state, API-only on purpose).
 an unanswered layer and a stale exemption for a layer that no longer carries config. Before
 RC-25 half the catalog had config nobody could reach, which is what that test now prevents.
 
-For the component and deployment-component layers you get the section for free: the base
-class builds it from the visualizers and layout nodes you already declare, so it can never
-show a different field set than the component form does. Only the project layer needs a
-hand-built section (and the flow wiring below).
+For the component, deployment and deployment-component layers you get the section for free:
+the base class builds it from the visualizers and layout nodes you already declare, so it can
+never show a different field set than the form does. Only the project layer needs a
+hand-built section (and the flow wiring below), and so does a deployment-level service that
+wants its own modal: it fills `config_form_section(DEPLOYMENT)` itself and contributes no
+visualizers to the deployment-edit form.
 
 `config_api_fields(layer)` is separate from all of this: it tells the API/YAML validator which
 field names the layer accepts, so an error message can name them. Declare it per layer, even
@@ -999,8 +1002,10 @@ Every hook a service may implement, so a new service knows what it can own:
 | `validate_project_change(previous, project_data, *, approval_decision)` | the sibling of `validate_project` for a rule that needs the version the save REPLACES: a stricter bound on a NEW value, where a value already in the project file has to keep validating (the invite key's minimum length). `previous` is `{}` on a create. `approval_decision` marks an approver's verdict, and a rule that bounds what a PROJECT may change has to yield to it where the verdict itself is the change, otherwise a standing approval can no longer be withdrawn (`refused_shrinks` in `catalog/shared/storage_size.py`). For a scalar with a numeric bound, `ConfigSetting`'s `grow_only` already covers it |
 | `contribute_manifest_context(ctx)` / `build_secret_files(ctx)` | manifest + secret contributions (per component) |
 | `contribute_deployment_manifests(ctx)` | deployment-wide manifests (once per deployment, e.g. a NetworkPolicy) |
+| `pod_shape(ctx)` | how many pods one component runs and how they are replaced: a minimum count, or a single pod with its reason. Called for EVERY project, like `validate_project`. See "The shape of a component's pods" below |
 | `contribute_project_manifests(ctx)` | project-wide manifests, written once per project into `<cluster>/<project>/_project/` in the deployments repo (e.g. a registry pull-secret, a ServiceAccount). The filename MUST start with the service name, so the symmetric prune removes it again when the service goes away. See `features/image-registries.md` |
-| `event_sources()` | the sources through which another system may report a change, with the handler that translates one message into restarts. See "Connecting an event source" below |
+| `event_sources()` | the sources through which another system may report a change, with the handler that turns one message into restarts (`translate`) or into rows of its own (`record`). See "Connecting an event source" below |
+| `retention()` | what this service drops past a retention term of its own, as counts per table. The nightly audit retention run (`opi/runtime/periodic/audit_retention_scheduler.py`) calls it after its own two passes, so a second term needs no scheduler of its own; the caller logs the counts and names no service |
 
 ### Events: the one way to hook into a moment
 
@@ -1081,15 +1086,19 @@ class VaultService(Service):
         return [EventSource(name="vault", translate=translate_audit_line, socket_port=..., socket_sender=...)]
 ```
 
-Three rules:
+Four rules:
 
 - **A source owns the translation, the generic layer owns the execution.** The handler
   returns `RestartRequest` objects and nothing else; generic code names no source.
 - **A cause is plain language, never a value out of the message.** It lands in the audit
   row, so "key gewijzigd in de vault" is the whole of what a restart may say about itself.
 - **Declare the guard with the way in.** `service_accounts` is what the TokenReview on the
-  HTTP way in weighs; `socket_sender` is the sender the NetworkPolicy must admit, and a
-  socket source without one does not open its port.
+  HTTP way in weighs; `signature_key` is the shared key of the HMAC guard, for a sender
+  without a token of its own; `socket_sender` is the sender the NetworkPolicy must admit,
+  and a socket source without one does not open its port.
+- **One outcome per source.** `translate` leads to a restart, `record` to rows the service
+  writes itself (`send_email` does, for refused mail); a source that declares both or
+  neither is refused.
 
 ### Clearing state when new content is rolled out
 
@@ -1226,6 +1235,16 @@ prune bookkeeping. A random value that must survive a deploy sets
 (auth-wall's cookie secret, see `features/sops-skip-unchanged-reencryption.md`). Keep that
 writer service-agnostic.
 
+**Een `envFrom` wijst altijd naar een secret dat in dezelfde render staat.** De envFrom en het
+secret zijn twee losse bijdragen van dezelfde service, dus een `build_secret_files` die `[]`
+teruggeeft laat de envFrom staan en de container blijft op `CreateContainerConfigError`
+hangen. `ensure_env_from_secrets_exist` (`opi/manager/project/manifests/env_from.py`) leest na
+de prune en voor de commit beide kanten uit de geschreven manifesten en laat de verwerking
+falen met een melding die het component, het secret en de service noemt. Hangt je service van
+een instelling van het cluster af, zeg dat dan via `available_on_cluster`: dan laat de wizard de
+kaart weg en weigert `validate_service_availability` een project dat hem toch kiest, in plaats
+van dat de guard het pas bij de uitrol ziet.
+
 Rendered output is byte-locked by `tests/test_golden_manifests.py`. An intentional change is
 regenerated with `UPDATE_GOLDEN=1`, and the diff is part of the review.
 
@@ -1252,6 +1271,53 @@ service's deployment manifests when it stops contributing (switched off, last ru
 target gone). `registry.deployment_manifest_services()` collects the overriding services in
 `manifest_order`; the generic emitter in `create_application_manifests` writes the specs and
 the on-disk-glob kustomization picks them up. cross-domain-access is the reference user.
+
+### The shape of a component's pods
+
+How many pods a component runs and how Kubernetes replaces them is one question, so there
+is one hook with one return type: `pod_shape(ctx: PodShapeContext) -> list[PodShapeAnswer]`.
+Not a hook per field and no numeric priorities -- a second pod and a rolling replacement
+are the same question asked twice, and two hooks would let a service answer them
+inconsistently.
+
+A service gives one of exactly two answers, and it gives them from the project file (the
+hook is synchronous and gets no connector, because it also runs while a save is judged):
+
+```python
+PodShapeAnswer.at_least(self.service_type, instances)      # I need at least this many pods
+PodShapeAnswer.preferably(self.service_type, instances)    # ... unless another service allows one
+PodShapeAnswer.single_pod(self.service_type, "<reason>")   # my option cannot have a second
+```
+
+`preferably` is the soft form of the minimum, for a wish about every component of a
+deployment at once: a component that cannot have a second pod is an ANSWER to such a wish and
+not a mistake, so it renders with the single pod, silently, and the save is not refused.
+high-availability uses it for the switch per deployment and `at_least` for a count a user put
+on one component.
+
+Like `validate_project`, the hook is asked of EVERY service and not only of the ones the
+project selected: a rule about what may NOT get a second pod would otherwise be avoidable
+by leaving the service out of the file.
+
+The derivations live in `opi/services/pod_shape.py`, one function for both callers (the
+manifest build and the save check):
+
+- **replicas** -- 0 when the component is `disabled` or when
+  `collect_deployment_state(...).expects_no_application_pods` says a service deliberately
+  scaled the application to zero (sleeping, switched off); otherwise the highest minimum
+  any service asks for, and at least 1. The manifest build names no service: `replicas: 0`
+  for a sleeping deployment comes out of that one fact, not out of an import of sleep-mode.
+- **strategy** -- `Recreate` when a service answered `single_pod`, else `RollingUpdate`.
+  It does not depend on the count: a component held at zero still has to come back the way
+  its volumes allow.
+- **the conflict** -- `at_least(n > 1)` next to a `single_pod` is one generic refusal in
+  `validate_project_structure`, with the reasons of both sides. Neither service names the
+  other, so the refusal holds in both directions. A project file that already carries the
+  conflict renders with the single pod, with a log. A `preferably` is no conflict and gets
+  no log: it yields.
+
+high-availability and persistent-storage are the two users; see
+`features/high-availability.md`.
 
 ## Approvals
 
@@ -1519,7 +1585,7 @@ cd operations-manager/python
 uv run pytest tests/test_service_providers.py tests/test_service_config_schema.py \
               tests/test_service_help.py \
               tests/test_golden_manifests.py tests/test_flow_registry_snapshot.py -q
-uv run ruff check . --fix && uv run ruff format . && uv run pyright
+uv run ruff check . --fix && uv run ruff format . && task typecheck
 ```
 
 | Test | Fails when |

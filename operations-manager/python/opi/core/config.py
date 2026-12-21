@@ -200,8 +200,8 @@ class Settings(BaseSettings):
     # refuses BEFORE the key comparison and why the other one sits after it.
     AUTH_FAILURE_LIMIT_PER_MINUTE: int = 10
 
-    # The coarse upper bound on /api and /auth per client. Generous: it should flatten the
-    # peak, not touch ordinary use.
+    # The coarse upper bound per client on every path except probes, the metrics scrape and
+    # static files. Generous: it should flatten the peak, not touch ordinary use.
     API_RATE_LIMIT_PER_MINUTE: int = 600
     API_RATE_LIMIT_BURST: int = 120
 
@@ -503,6 +503,12 @@ class Settings(BaseSettings):
     RECONCILIATION_HOUR: int = 3  # local time (Europe/Amsterdam)
     RECONCILIATION_DRY_RUN: bool = True
 
+    # Failed deletes that the nightly run asks for again, at most, oldest first. A cap so
+    # the first night after a rollout does not start a week of deletes at once. Does not
+    # follow RECONCILIATION_DRY_RUN: the delete was asked for by a human or by a CI, and the
+    # guard protects whatever has been created again since.
+    DELETE_RETRY_PER_NIGHT: int = 10
+
     # The retention loop of the audit trail. No switch to turn it off: without the loop
     # notification_events keeps personal data without a term.
     AUDIT_RETENTION_HOUR: int = 4  # local time (Europe/Amsterdam)
@@ -517,6 +523,9 @@ class Settings(BaseSettings):
     TASK_WORKER_CLEANUP_RETENTION_HOURS: int = 1  # The working data (payload, logs, ...)
     TASK_WORKER_HEADER_RETENTION_DAYS: int = 90  # The row itself (who, what, where, ...)
     TASK_WORKER_MAX_DURATION: int = 1800  # 30 minutes
+    # How long a shutdown waits for running tasks before it cancels them and hands them
+    # back to the queue. The pod has 30s between SIGTERM and SIGKILL, 5s of which is preStop.
+    TASK_WORKER_HANDOVER_SECONDS: int = 15
 
     # MinIO configuration
     MINIO_HOST: str = "minio.kind:9000"
@@ -564,11 +573,19 @@ class Settings(BaseSettings):
     # minutes, so a minute of delay is plenty, and the read is one kubectl get.
     ROUTING_MODE_CHECK_INTERVAL_SECONDS: int = 60
 
+    # Whether OPI re-syncs an Application whose last sync failed on the revision it still
+    # points at (opi/services/argocd_resync.py). Off leaves such a sync to a human.
+    ARGOCD_RESYNC_AFTER_FAILED_SYNC: bool = True
+
     # Temporary capacity watch on the tenant quota (opi/runtime/periodic/capacity_watcher.py); reports
     # through the ntfy topic of the log_watcher. The tenant is explicit: the cluster does not
     # know which one it serves.
     CAPACITY_WATCH_ENABLED: bool = False
     CAPACITY_WATCH_TENANT: str = ""  # Capsule tenant, e.g. rig-prd
+
+    # Watch on certificates that do not come round (opi/runtime/periodic/certificate_watcher.py);
+    # reports through the ntfy topic of the log_watcher.
+    CERTIFICATE_WATCH_ENABLED: bool = False
 
     # ZAD's own account on the relay. It is an ORDINARY account on the relay, made by the
     # same connector call a project account is made by; only the caller differs (the boot
@@ -619,7 +636,7 @@ class Settings(BaseSettings):
     #:
     #: This is ONE account for ALL realms, so the name can never carry a project: wanting
     #: that ends the one-account arrangement.
-    MAIL_KEYCLOAK_FROM_NAME: str = "Rijksapps"
+    MAIL_KEYCLOAK_FROM_NAME: str = "Gebruikerstoegang ZAD Applicaties"
 
     # Default budget and the line between choosing and requesting: up to this number a
     # project decides itself, above it requires platform approval (RC-400).
@@ -701,6 +718,15 @@ class Settings(BaseSettings):
     BACKUP_S3_SECRET_KEY: str = "backup-secret-key-local"  # noqa: S105  # a dev default, overridden by the environment in a cluster
     BACKUP_S3_USE_TLS: bool = False  # Use HTTP (False) or HTTPS (True) for S3 endpoint
     BACKUP_SNAPSHOT_CLASS: str = "ocs-storagecluster-rbdplugin-snapclass"
+
+    # Offsite copy of the Kopia repositories, on storage outside the cluster
+    # (features/backup-system.md). An empty endpoint turns offsite off on this cluster,
+    # whatever a project file asks for.
+    OFFSITE_S3_ENDPOINT: str = ""
+    OFFSITE_S3_BUCKET: str = ""
+    OFFSITE_S3_ACCESS_KEY: str = ""
+    OFFSITE_S3_SECRET_KEY: str = ""
+    OFFSITE_S3_USE_TLS: bool = True
     BACKUP_TIMEOUT_SECONDS: int = 3600
     # Retention: Kopia keeps the union of all "keep-*" rules. With these
     # defaults a daily-scheduled deployment retains 30 daily snapshots, then
@@ -752,6 +778,9 @@ class Settings(BaseSettings):
     SLEEP_MODE_SWEEP_MINUTES: int = 30  # how often the sweeper checks deadlines
     SLEEP_MODE_PACE_SECONDS: int = 15  # delay between changed projects, to spread commits
     SLEEP_MODE_WAKING_TIMEOUT_MINUTES: int = 10  # revert a stuck `waking` back to `awake`
+    # A waker that asks to wake an already-awake deployment proves its render never
+    # landed; this is the shortest pause between two such re-renders.
+    SLEEP_MODE_RERENDER_MIN_INTERVAL_SECONDS: int = 120
     SLEEP_MODE_WAKER_IMAGE: str = Field(default_factory=lambda: platform_image("zad-waker"))
 
     # Incoming events: another system reports a change and a service translates it into

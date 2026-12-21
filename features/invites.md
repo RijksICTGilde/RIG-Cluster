@@ -77,7 +77,7 @@ For the per-hour buckets to hold a full hour, a bucket must outlive its own refi
 
 ## The key stays out of the log
 
-The key is a bearer secret and does not appear in log files. The invite routes log a fingerprint (`fingerprint_for_log`) instead of the key itself, and all log lines that include a request path go through `redact_invite_key_in_path` to scrub the key from the URL.
+The key is a bearer secret and does not appear in log files or span attributes. The invite routes log a fingerprint (`fingerprint_for_log`) instead of the key itself, and all log lines that include a request path go through `redact_invite_key_in_path` to scrub the key from the URL. The OpenTelemetry server span applies the same redaction through `_redact_invite_key_on_span`.
 
 ## Configuration
 

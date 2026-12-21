@@ -103,6 +103,17 @@ GET /api/v2/projects/{project_name}/subdomains/check/{subdomain}?base_domain=rij
 No special annotations are needed on Ingress resources. External-DNS automatically
 detects the `host` field from `spec.rules[].host` and manages DNS accordingly.
 
+### Solver ingresses of cert-manager are skipped
+
+The deployment runs with `--label-filter=acme.cert-manager.io/http01-solver!=true`, so
+external-dns never reads the temporary ingress that cert-manager creates for an http01
+challenge. Such a solver ingress uses the same host as the app ingress but carries no
+`external-dns.alpha.kubernetes.io/target`, so external-dns saw two different targets for
+one hostname, could not determine a value, and with `--policy=sync` removed the record.
+The challenge then fails for lack of DNS, the solver ingress stays, and the record stays
+gone: that deadlock kept `fundament.rijks.app` offline for about 19 hours. The `!=`
+operator also matches objects without the label, so every ordinary ingress is still read.
+
 ## RBAC and Capsule Proxy
 
 External-dns needs to watch Ingress resources across namespaces. In a multi-tenant

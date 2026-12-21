@@ -207,6 +207,32 @@ DEFAULT_RESOURCES: dict[str, str] = {
 }
 
 
+#: Where a deployment component holds the tuned resources of its sidecars, keyed by
+#: sidecar name. Only the resource tuner writes it; without an entry a sidecar renders
+#: the resources its service declares (``SidecarSpec``).
+SIDECAR_RESOURCES_KEY = "sidecar-resources"
+
+
+def container_resources_block(container: dict[str, Any] | None, sidecar: str | None) -> dict[str, Any] | None:
+    """The resources block of the application container, or of one sidecar, or None.
+
+    One reader for both levels of a deployment component, so the tuner reads a sidecar's
+    resources and its history the same way this module writes them.
+    """
+    if container is None:
+        return None
+    if sidecar is None:
+        return container.get("resources")
+    return (container.get(SIDECAR_RESOURCES_KEY) or {}).get(sidecar)
+
+
+def _resources_parent(container: dict[str, Any], sidecar: str | None) -> tuple[dict[str, Any], str]:
+    """The dict that holds that block and the key it sits under, created when absent."""
+    if sidecar is None:
+        return container, "resources"
+    return container.setdefault(SIDECAR_RESOURCES_KEY, {}), sidecar
+
+
 @dataclass
 class ResourceFloor:
     """OOM-watcher memory floor with the timestamp of the entry that set it."""
@@ -304,16 +330,19 @@ def _parse_resources_block_partial(raw: dict | None) -> dict[str, str]:
     return result
 
 
-def _apply_flat_resources(target: dict[str, Any], resources: dict[str, str]) -> None:
+def _apply_flat_resources(target: dict[str, Any], resources: dict[str, str], key: str = "resources") -> None:
     """Write flat resource keys into a nested resources block.
 
     Ensures the ``requests``/``limits`` structure exists, applies values,
     and migrates any legacy flat ``cpu``/``memory`` keys into the nested
     structure before removing them to prevent data loss.
+
+    ``key`` is where the block sits inside ``target``: ``resources`` for a component or
+    container, a sidecar name inside its ``sidecar-resources`` map.
     """
-    if "resources" not in target:
-        target["resources"] = {}
-    res = target["resources"]
+    if key not in target:
+        target[key] = {}
+    res = target[key]
     if "requests" not in res:
         res["requests"] = {}
     if "limits" not in res:
@@ -1419,7 +1448,11 @@ class ProjectFileHandler:
         return _parse_resources_block(raw_resources)
 
     def extract_deployment_component_resources(
-        self, project_data: dict[str, Any], deployment_name: str, component_reference: str
+        self,
+        project_data: dict[str, Any],
+        deployment_name: str,
+        component_reference: str,
+        sidecar: str | None = None,
     ) -> dict[str, str] | None:
         """
         Extract resource configuration from a deployment-level component override.
@@ -1431,14 +1464,14 @@ class ProjectFileHandler:
             project_data: The parsed project data
             deployment_name: Name of the deployment
             component_reference: Reference name of the component
+            sidecar: Read the override of this sidecar instead of the application
+                container's; None reads the application container's.
 
         Returns:
             Flat dictionary with resource overrides, or None if absent
         """
         comp = self._find_deployment_component(project_data, deployment_name, component_reference)
-        if comp is None:
-            return None
-        raw_resources = comp.get("resources")
+        raw_resources = container_resources_block(comp, sidecar)
         if raw_resources is None:
             return None
         # Parse without defaults - return only what's explicitly set
@@ -1523,6 +1556,7 @@ class ProjectFileHandler:
         deployment_name: str,
         component_reference: str,
         resources: dict[str, str],
+        sidecar: str | None = None,
     ) -> bool:
         """
         Set resource configuration on a component within a specific deployment.
@@ -1530,14 +1564,19 @@ class ProjectFileHandler:
         Modifies project_data in place. The resources dict uses flat keys
         (requests_memory, requests_cpu, limits_memory, limits_cpu).
 
+        Args:
+            sidecar: Write the resources of this sidecar instead of the application
+                container's; None writes the application container's.
+
         Returns:
             True if the deployment component was found and updated, False otherwise
         """
         comp = self._find_deployment_component(project_data, deployment_name, component_reference)
         if comp is not None:
-            _apply_flat_resources(comp, resources)
+            parent, key = _resources_parent(comp, sidecar)
+            _apply_flat_resources(parent, resources, key)
             logger.info(
-                f"Updated resources for component '{component_reference}' "
+                f"Updated resources for container '{sidecar or 'app'}' of component '{component_reference}' "
                 f"in deployment '{deployment_name}': {resources}"
             )
             return True
@@ -1862,6 +1901,7 @@ class ProjectFileHandler:
         component_reference: str,
         entry: dict[str, Any],
         max_entries: int = 5,
+        sidecar: str | None = None,
     ) -> bool:
         """
         Append a resource history entry to a deployment-level component override.
@@ -1874,6 +1914,8 @@ class ProjectFileHandler:
             component_reference: Reference name of the component
             entry: History entry dict with timestamp, limits, source, reason
             max_entries: Maximum history entries to keep
+            sidecar: Record the entry on this sidecar instead of on the application
+                container; None records it on the application container.
 
         Returns:
             True if the deployment component was found and updated
@@ -1881,11 +1923,11 @@ class ProjectFileHandler:
         comp = self._find_deployment_component(project_data, deployment_name, component_reference)
         if comp is None:
             return False
-        if "resources" not in comp:
-            comp["resources"] = {}
-        history = comp["resources"].get("history", [])
+        parent, key = _resources_parent(comp, sidecar)
+        resources = parent.setdefault(key, {})
+        history = resources.get("history", [])
         history.insert(0, entry)
-        comp["resources"]["history"] = _prune_resource_history(history, max_entries)
+        resources["history"] = _prune_resource_history(history, max_entries)
         return True
 
     def compact_resource_history(self, project_data: dict[str, Any], max_entries: int = 5) -> bool:
@@ -1919,6 +1961,8 @@ class ProjectFileHandler:
         for dep in project_data.get("deployments", []):
             for comp in dep.get("components", []):
                 compact(comp.get("resources"))
+                for sidecar_resources in (comp.get(SIDECAR_RESOURCES_KEY) or {}).values():
+                    compact(sidecar_resources)
         return changed
 
     def get_resource_history_floor(
@@ -1926,6 +1970,7 @@ class ProjectFileHandler:
         project_data: dict[str, Any],
         deployment_name: str,
         component_reference: str,
+        sidecar: str | None = None,
     ) -> ResourceFloor | None:
         """
         Get the OOM watcher memory floor from resource history.
@@ -1941,6 +1986,10 @@ class ProjectFileHandler:
             project_data: The parsed project data
             deployment_name: Name of the deployment
             component_reference: Reference name of the component
+            sidecar: Read the floor of this sidecar instead of the application
+                container's. A sidecar has no component-definition history, so only its
+                own deployment-level entries count: an OOM of the application container
+                never holds a sidecar's limit up, nor the other way round.
 
         Returns:
             ResourceFloor with value in MB and entry timestamp, or None if no
@@ -1959,10 +2008,13 @@ class ProjectFileHandler:
 
         # Check deployment-component history
         comp = self._find_deployment_component(project_data, deployment_name, component_reference)
-        for entry in (comp or {}).get("resources", {}).get("history", []):
+        for entry in (container_resources_block(comp, sidecar) or {}).get("history", []):
             if entry.get("source") == "oom-watcher":
                 floor = consider(entry)
                 break  # only check most recent oom-watcher entry
+
+        if sidecar is not None:
+            return floor
 
         # Check component-definition history (scoped to this deployment)
         for comp in project_data.get("components", []):
@@ -2631,11 +2683,13 @@ class ProjectFileHandler:
             Backup configuration dict with keys:
             - enabled: bool (default False)
             - schedule: str (daily, weekly, manual) (default manual)
+            - offsite: bool (default False)
         """
         backup_config = project_data.get("backup", {})
         return {
             "enabled": backup_config.get("enabled", False),
             "schedule": backup_config.get("schedule", "manual"),
+            "offsite": bool(backup_config.get("offsite", False)),
         }
 
     def get_storage_backup_enabled(self, project_data: dict[str, Any], component_name: str, storage_name: str) -> bool:

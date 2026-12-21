@@ -9,10 +9,12 @@ overridden here with a no-op so these tests exercise the real catalog parser ins
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 import pytest
 from opi.core import platform_images as module
+from opi.core.cluster_config import PostgresVersion
+from opi.services.catalog.shared.postgres import postgres_image_major
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -108,3 +110,25 @@ class TestPlatformImage:
 
         with pytest.raises(KeyError, match="bar"):
             module.platform_image("bar")
+
+
+class TestPostgresImagePins:
+    """The ``postgres-<major>`` entries name the image a dedicated cluster runs per version.
+
+    Each tag must name its own major: a mismatch would start a cluster on the wrong image.
+    Each supported version needs an entry, or ``platform_image`` fails on a KeyError at the
+    moment a project picks it.
+    """
+
+    def test_every_postgres_entry_tag_names_its_major(self) -> None:
+        entries = {name: ref for name, ref in module.platform_images().items() if name.startswith("postgres-")}
+        assert entries, "no postgres-<major> entry in the catalog"
+
+        for name, reference in entries.items():
+            assert postgres_image_major(reference) == name.removeprefix("postgres-"), (name, reference)
+
+    def test_every_supported_version_has_an_entry(self) -> None:
+        images = module.platform_images()
+        missing = [version for version in get_args(PostgresVersion) if f"postgres-{version}" not in images]
+
+        assert missing == []

@@ -7,21 +7,41 @@ work?" signal for the sandbox flows: after a UI create the file must appear,
 after an API component-add it must contain the new component, and after a UI
 delete it must be gone.
 
-This client talks to the Forgejo HTTP API with basic auth. It is intentionally
-small and read-only; it does not clone the repo.
+This client talks to the Forgejo HTTP API with basic auth. It is intentionally small and
+does not clone the repo. Reading is what most tests need; ``commit_project_yaml`` is the
+one write, for a test that has to measure what OPI does with a file a tenant edited itself.
 """
 
 from __future__ import annotations
 
+import base64
+import datetime
 import io
 import time
+from typing import TYPE_CHECKING
 
 import httpx
 from ruamel.yaml import YAML
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+
+#: How many commits per page, and how many pages ``project_file_history`` reads at most.
+_HISTORY_PAGE_SIZE = 50
+_MAX_HISTORY_PAGES = 20
+
+
+def _commit_time(commit: dict) -> datetime.datetime | None:
+    """The commit moment as a timezone-aware datetime, or None when Forgejo gave none."""
+    moment = ((commit.get("commit") or {}).get("committer") or {}).get("date")
+    if not moment:
+        return None
+    return datetime.datetime.fromisoformat(moment)
+
 
 class ForgejoClient:
-    """Read-only client for verifying project files in the Forgejo zad-projects repo."""
+    """Client for verifying, and editing, project files in the Forgejo zad-projects repo."""
 
     def __init__(
         self,
@@ -48,10 +68,23 @@ class ForgejoClient:
     def _projects_dir_url(self) -> str:
         return f"{self.base_url}/api/v1/repos/{self.repo}/contents/projects?ref={self.branch}"
 
+    def _get_with_retry(self, url: str, *, attempts: int = 3) -> httpx.Response:
+        """GET ``url``, retrying a read timeout: Forgejo is slow under cluster load."""
+        last_error: httpx.TimeoutException | None = None
+        for attempt in range(attempts):
+            try:
+                with httpx.Client(verify=self._verify, timeout=30.0) as client:
+                    return client.get(url, auth=self._auth)
+            except httpx.TimeoutException as exc:
+                last_error = exc
+                time.sleep(2 * (attempt + 1))
+        raise AssertionError(f"Forgejo kept timing out on {url} after {attempts} attempts") from last_error
+
     def list_project_names(self) -> set[str]:
         """Return the set of project names (file basenames without .yaml) in the repo."""
-        with httpx.Client(verify=self._verify, timeout=30.0) as client:
-            response = client.get(self._projects_dir_url(), auth=self._auth)
+        # A listing of the whole directory is the slowest read here, and a loaded sandbox
+        # Forgejo times it out; without a retry that fails the create of any sandbox test.
+        response = self._get_with_retry(self._projects_dir_url())
         if response.status_code == 404:
             return set()
         response.raise_for_status()
@@ -61,6 +94,39 @@ class ForgejoClient:
             for entry in entries
             if isinstance(entry, dict) and entry.get("name", "").endswith(".yaml")
         }
+
+    def project_commits(self, project_name: str) -> list[dict]:
+        """Every commit on this project file, newest first; empty when there is no file.
+
+        Forgejo returns commits newest first, so the last page carries the oldest.
+        """
+        commits: list[dict] = []
+        for page in range(1, _MAX_HISTORY_PAGES + 1):
+            url = (
+                f"{self.base_url}/api/v1/repos/{self.repo}/commits"
+                f"?path={self._project_path(project_name)}&sha={self.branch}"
+                f"&stat=false&verification=false&files=false&limit={_HISTORY_PAGE_SIZE}&page={page}"
+            )
+            response = self._get_with_retry(url)
+            if response.status_code in (404, 409):
+                return []
+            response.raise_for_status()
+            batch = response.json()
+            commits.extend(batch)
+            if len(batch) < _HISTORY_PAGE_SIZE:
+                break
+        return commits
+
+    def project_file_history(self, project_name: str) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+        """The first and the last commit moment of this project file, or ``(None, None)``.
+
+        The first is when the project was created (what the sandbox sweep measures age on),
+        the last when it was changed (what the sweep reads "still in use" from).
+        """
+        commits = self.project_commits(project_name)
+        if not commits:
+            return None, None
+        return _commit_time(commits[-1]), _commit_time(commits[0])
 
     def get_project_file(self, project_name: str) -> str | None:
         """Return the raw YAML text of the project file, or None if it does not exist."""
@@ -81,6 +147,30 @@ class ForgejoClient:
             return None
         yaml = YAML(typ="safe")
         return yaml.load(io.StringIO(text))
+
+    def commit_project_yaml(self, project_name: str, mutate: Callable[[dict], None], message: str) -> None:
+        """Read the project file, let *mutate* change it, and commit it back on the branch."""
+        contents = f"{self.base_url}/api/v1/repos/{self.repo}/contents/{self._project_path(project_name)}"
+        yaml = YAML(typ="safe")
+        with httpx.Client(verify=self._verify, timeout=60.0) as client:
+            meta = client.get(f"{contents}?ref={self.branch}", auth=self._auth)
+            meta.raise_for_status()
+            blob = meta.json()
+            data = yaml.load(io.StringIO(base64.b64decode(blob["content"]).decode()))
+            mutate(data)
+            written = io.StringIO()
+            yaml.dump(data, written)
+            put = client.put(
+                contents,
+                json={
+                    "content": base64.b64encode(written.getvalue().encode()).decode(),
+                    "sha": blob["sha"],
+                    "message": message,
+                    "branch": self.branch,
+                },
+                auth=self._auth,
+            )
+            put.raise_for_status()
 
     def get_first_deployment_name(self, project_name: str) -> str:
         """Return the name of the first deployment in the project file."""

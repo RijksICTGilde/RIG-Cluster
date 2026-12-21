@@ -61,6 +61,19 @@ class TestObservedProblemsAlwaysCount:
             is True
         )
 
+    def test_a_missing_replica_is_a_failure(self) -> None:
+        """RC-587: a component with one of two instances is degraded, not healthy -- the
+        other instance serving does not excuse the one that could not start."""
+        service = deployment_health_service()
+        state = DeploymentState()
+
+        assert (
+            service.counts_as_failure(
+                PodHealthResult("frontend", unplaceable_replica="FailedCreate: exceeded quota"), state
+            )
+            is True
+        )
+
     def test_a_clean_observation_is_not_a_failure(self) -> None:
         assert deployment_health_service().counts_as_failure(PodHealthResult("frontend"), DeploymentState()) is False
 
@@ -74,6 +87,7 @@ class TestObservedProblemsAlwaysCount:
             PodHealthResult("frontend", oom_detected=True),
             PodHealthResult("frontend", crash_loop_detected=True),
             PodHealthResult("frontend", image_pull_error="ImagePullBackOff: x"),
+            PodHealthResult("frontend", unplaceable_replica="FailedCreate: exceeded quota"),
         ):
             assert service.counts_as_failure(observed, _sleeping()) is True
 

@@ -4,9 +4,9 @@ metadata:
   name: prometheus-config
 data:
   # ODCN config: uses Capsule Proxy (KUBERNETES_SERVICE_HOST) for tenant-scoped
-  # Kubernetes service discovery. No hardcoded namespace lists needed - Capsule Proxy
-  # returns only namespaces visible to the tenant.
-  # Node-level jobs (cAdvisor, kubelet) are not available through Capsule Proxy.
+  # Kubernetes service discovery. The platform jobs list their own namespace only; the
+  # kubernetes-pods job relabels on namespace plus component, so the scrape token reaches
+  # ZAD pods only. Node-level jobs (cAdvisor, kubelet) are not available through Capsule Proxy.
   prometheus.yml: |
     global:
       scrape_interval: 30s
@@ -18,7 +18,7 @@ data:
         static_configs:
           - targets: ['localhost:9090']
 
-      # Scrape pods with prometheus.io/scrape annotation
+      # Scrape ZAD pods with the prometheus.io/scrape annotation
       # Namespace discovery is handled by Capsule Proxy (tenant-scoped)
       # Sends Authorization: Bearer <token> header so apps can validate scrape requests
       - job_name: 'kubernetes-pods'
@@ -28,6 +28,11 @@ data:
         kubernetes_sd_configs:
           - role: pod
         relabel_configs:
+          # Only pods ZAD deployed: the operations namespace, or a project namespace
+          # with component=application. Anything else does not get the scrape token.
+          - source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_component]
+            action: keep
+            regex: rig-staging-operations;.*|rig-staging-.+;application
           # Only scrape pods with prometheus.io/scrape=true
           - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
             action: keep
@@ -57,6 +62,8 @@ data:
         scrape_interval: 2h
         kubernetes_sd_configs:
           - role: pod
+            namespaces:
+              own_namespace: true
         relabel_configs:
           # Only scrape CNPG pods by label
           - source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster]
@@ -81,6 +88,8 @@ data:
         scrape_interval: 2h
         kubernetes_sd_configs:
           - role: pod
+            namespaces:
+              own_namespace: true
         relabel_configs:
           - source_labels: [__meta_kubernetes_pod_label_app]
             action: keep
@@ -101,6 +110,8 @@ data:
         scrape_interval: 2h
         kubernetes_sd_configs:
           - role: pod
+            namespaces:
+              own_namespace: true
         relabel_configs:
           - source_labels: [__meta_kubernetes_pod_label_app]
             action: keep
@@ -125,6 +136,8 @@ data:
           credentials_file: /etc/prometheus/secrets/metrics-auth/token
         kubernetes_sd_configs:
           - role: pod
+            namespaces:
+              own_namespace: true
         relabel_configs:
           # Only scrape Keycloak pods by label
           - source_labels: [__meta_kubernetes_pod_label_app]

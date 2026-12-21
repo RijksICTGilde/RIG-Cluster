@@ -60,12 +60,14 @@ De firewall weert vanaf het begin. Weigert hij legitiem verkeer, lees dan de tre
 
 `disabled-rules` neemt alleen gehele getallen in de CRS-reeks (900000 tot en met 999999) en de reeks van de verzoeklimieten van het image (200000 tot en met 200099). Die grens is de reden dat het veld geen vrije tekst is: de nummers worden als `SecRuleRemoveById` in de ConfigMap gerenderd, en zonder grens zou het veld een weg zijn om willekeurige ModSecurity-configuratie in de pod te krijgen.
 
+Binnen die reeks zijn vier blokken beschermd en worden ze geweigerd: 900000-901999 (`crs-setup.conf` en de initialisatie), 949000-949999 en 959000-959999 (de beslissing op de anomaly score, in- en uitgaand) en 980000-980999 (de correlatie in de log). Die regels herkennen geen aanval, ze voeren de blokkade uit of zetten de CRS op: wie 949110 uitzet, laat het component op `block` staan terwijl het niets meer weert. De uitweg uit een false positive is de regel die de treffer gaf, niet de regel die de score optelt. De reeksen staan in `config_model.py`; de momentopname `crs_rule_ids.json` naast dat bestand houdt per CRS-bestand bij welke nummers erin zitten, en toetst daarmee dat de reeksen precies de blokkaderegels van de gepinde CRS-versie dekken en geen enkele detectieregel. Een nieuwe CRS-versie vraagt `task waf-crs-rule-ids`.
+
 ## Wat er in de log komt
 
 In de log van de container `web-application-firewall` staan twee soorten regels, en niets anders:
 
 - **Een geblokkeerd verzoek**, als JSON-auditrecord van ModSecurity. In `detect` staat het record er ook, maar is het verzoek doorgelaten. Het noemt de regelnummers die meededen en de score die blokkeert (`949110`), de melding van elke regel, de naam van het veld en het pad. Dat geldt ook voor een blokkade door de verzoeklimieten van het image zelf, die met een 400 antwoorden: een body die niet te parsen is (`200002`) of te veel argumenten (`200007`).
-- **Een verzoek dat de rate limit tegenhield**, als een regel in de accesslog met status 429. In `detect` staat `limit_req_dry_run` aan en is de status die van de applicatie, maar de regel staat er ook.
+- **Een verzoek dat de rate limit of de connection limit tegenhield**, als een regel in de accesslog met status 429. In `detect` staan de dry-runs aan en is de status die van de applicatie, maar de regel staat er ook.
 
 Een treffer onder de drempel van de anomaly score staat er niet in, en een gewoon verzoek al helemaal niet. Dat scheelt: een `GET /healthz` van de kubelet raakt regel 920350 (een IP-adres als `Host`) en gaf voorheen een auditregel per probe. Twee instellingen zorgen daarvoor:
 
@@ -89,19 +91,39 @@ Out of the box weert CRS een paar dingen die wij nodig hebben. De sidecar zet di
 | Wat | Standaard in CRS of het image | Onze standaard |
 |---|---|---|
 | HTTP-methoden (regel 911100) | `GET HEAD POST OPTIONS` | ook `PUT PATCH DELETE` |
-| Grootte van de request body (12,5 MB) | `Reject` | `ProcessPartial`: de eerste 12,5 MB wordt gelezen, de rest gaat door. Grootte weert nooit |
-| Body zonder bestanden | 128 KB | 12,5 MB, gelijk aan de body-limiet |
+| Geïnspecteerd deel van de request body | 12,5 MB, `Reject` | 1 MB, `ProcessPartial`: de rest gaat ongeïnspecteerd door. Dit deel bepaalt het geheugen per upload |
+| Multipart-body boven die limiet | 400 (regel 200002) | doorgelaten zonder inspectie (regel 200090 in het image) |
+| Formulier, JSON of XML | 128 KB, daarboven een 400 (regel 200002) | gelijk aan CRS |
+| Content types (regel 920420) | formulier, multipart, XML, SOAP, JSON | ook `application/octet-stream` |
 | Aantal argumenten (regel 200007) | 1000, `deny 400` | 10000 |
 | Response bodies inspecteren | aan | uit: kost CPU en latency, en de uitgaande regels zijn niet waarvoor dit er staat |
 | Workers | één per core van de node | 1 |
+| Rate limit | voor elk verzoek na ModSecurity | in een eigen server vóór ModSecurity, zie [Rate limiting](#rate-limiting) |
 
 Het paranoia level blijft 1. Het is bewust niet instelbaar: `disabled-rules` dekt de gevallen die er in de praktijk zijn, en een hoger niveau levert vooral meer false positives.
+
+## Resources: de dienst declareert ze, de tuner stelt ze bij
+
+De resources van de sidecar staan bij de dienst zelf (`SidecarSpec` in
+`opi/services/catalog/web_application_firewall/__init__.py`): 64Mi request en 512Mi limit
+geheugen, 50m request en 1 core limit CPU. De sidecar draait één worker, en die gebruikt
+nooit meer dan één core. `task test-web-application-firewall` toetst twintig gelijktijdige
+uploads van één IP in 512Mi, de connection limit bij de standaard rate limit. Dat is de default waarmee een verse sidecar
+rendert, en meteen de ondergrens: de auto-tuner meet deze container apart en mag hem
+verhogen of verlagen, maar nooit onder de gedeclareerde request. Een bijgestelde waarde
+staat als `sidecar-resources` bij het component in het projectbestand, zie
+`features/auto-resource-tuning.md`. Zet je `auto-tune-resources: false` op het component,
+dan blijft ook de firewall op de gedeclareerde waarden staan.
 
 ## Rate limiting
 
 De sleutel is het **meest rechtse** adres in `X-Forwarded-For`, dus het adres dat de router er zelf bij zette. Het linkse kiest de client zelf en is dus geen identiteit. Een verzoek zonder die header krijgt een lege sleutel, en nginx telt een lege sleutel niet mee: verkeer van andere componenten en de probes van de kubelet blijven daarmee buiten de telling, want die komen niet via de router binnen.
 
-De burst is 2,5 keer de limiet: zonder burst loopt een browser die een pagina met een handvol bestanden in één keer ophaalt al tegen de grens. Een overschrijding geeft een 429 en een regel in de accesslog. In `detect` staat `limit_req_dry_run on`, dus dan gaat het verzoek door en blijft alleen die logregel over.
+De burst is 2,5 keer de limiet: zonder burst loopt een browser die een pagina met een handvol bestanden in één keer ophaalt al tegen de grens. Een connection limit (`limit_conn`) begrenst daarnaast de verzoeken die per client-IP tegelijk lopen, op hetzelfde getal als de rate limit. Een overschrijding geeft een 429 en een regel in de accesslog. In `detect` staan beide dry-runs aan: het verzoek gaat door en alleen de logregel blijft over.
+
+Beide limieten draaien in een eigen nginx-server vóór ModSecurity, die via een unix-socket doorgeeft. ModSecurity leest de body en draait CRS in een eerdere fase van nginx dan de limieten, dus in dezelfde server tellen ze pas als CRS al gedraaid heeft en de upload binnen is. De zones en de accesslog staan op http-niveau in `rate-limit.conf`, de limieten zelf in `front-limits.conf`, die alleen de voorste server insluit: op http-niveau tellen ze in beide servers.
+
+Verkeer van veel IP-adressen tegelijk vraagt een limiet aan de rand van het cluster.
 
 ## Guards
 
@@ -111,10 +133,13 @@ De burst is 2,5 keer de limiet: zonder burst loopt een browser die een pagina me
 
 ## Waar je op moet letten
 
-- **De sidecar buffert een upload in de pod.** Met `client_max_body_size 0` leest nginx de hele body in `/var/cache/nginx/client_temp` voordat hij hem doorstuurt, en ModSecurity houdt daar zijn eigen kopie: gemeten 128 MB voor een body van 80 MB. Het emptyDir daarvoor staat op `1Gi`, want een pod die over de grens van zijn emptyDir gaat wordt door de kubelet verdrongen. Dat is de bovengrens die "grootte weert nooit" in de praktijk heeft: ongeveer 600 MB per verzoek dat tegelijk loopt.
+- **De sidecar buffert een upload in de pod.** Met `client_max_body_size 0` leest nginx de hele body in `/var/cache/nginx/client_temp` voordat hij hem doorstuurt. Het emptyDir daarvoor staat op `1Gi`, want een pod die over de grens van zijn emptyDir gaat wordt door de kubelet verdrongen. Dat is de bovengrens die "grootte weert nooit" in de praktijk heeft: samen 1 GB aan uploads die tegelijk lopen.
+- **De page cache van die buffer telt mee in het geheugen van de container.** Schrijft de schijf van de node de uploads trager weg dan ze binnenkomen, dan vult hij de geheugenlimiet en volgt een OOM.
+- **Een multipart-upload boven 1 MB wordt niet geïnspecteerd**, ook de velden vóór het bestand niet: libmodsecurity vult geen `ARGS` na een parsefout van multipart. Een aanval die tot boven 1 MB is opgevuld, komt dus langs de firewall.
+- **De voorste server handelt `Expect: 100-continue` zelf af** en geeft de header niet door, dus regel 920450 ziet hem niet.
 - **`readOnlyRootFilesystem: false`** voor deze sidecar, anders dan bij de andere. De entrypoint van het image rendert zijn configuratie met envsubst naar `/etc/nginx`. De Kyverno-policy hiervoor staat op Audit, en de applicatiecontainer zelf heeft hetzelfde.
 - **`runAsGroup: 0`** op deze sidecar, ook anders dan bij de andere. Het image geeft zijn eigen mappen groep 0 met de rechten van de eigenaar, en de pod draait op kind als `1001:1001`, dus zonder deze override stopt de entrypoint op `Permission denied` in `/etc/nginx` (gemeten op de sandbox). De uid blijft die van de pod en `runAsNonRoot` blijft `true`; op OpenShift is groep 0 daar al de standaard.
-- **Geen initcontainer.** De mappen die de entrypoint beschrijft zijn in het image schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start, dus de container schrijft zelf. Zijn eigen configuratie komt met drie `subPath`-mounts uit de ConfigMap op een pad binnen een map van het image: de rate limit en de accesslog op `/etc/nginx/conf.d/zad-rate-limit.conf`, die `nginx.conf` insluit, en de uitgezette regels plus de regel die de auditlog beperkt op `/opt/owasp-crs/plugins/zad-disabled-rules-after.conf` en `/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf`, die de entrypoint als CRS-plugin aanzet. Het emptyDir op `/var/cache/nginx` blijft, want daar buffert nginx een upload.
+- **Geen initcontainer.** De mappen die de entrypoint beschrijft zijn in het image schrijfbaar voor groep 0, zoals OpenShift een willekeurige uid in groep 0 start, dus de container schrijft zelf. Zijn eigen configuratie komt met vier `subPath`-mounts uit de ConfigMap op een pad binnen een map van het image: de zones van de rate limit en de accesslog op `/etc/nginx/conf.d/zad-rate-limit.conf`, die `nginx.conf` insluit, de limieten op `/etc/nginx/includes/zad-front-limits.conf`, die de voorste server insluit, en de uitgezette regels plus de regel die de auditlog beperkt op `/opt/owasp-crs/plugins/zad-disabled-rules-after.conf` en `/opt/owasp-crs/plugins/zad-log-only-blocked-after.conf`, die de entrypoint als CRS-plugin aanzet. Het emptyDir op `/var/cache/nginx` blijft, want daar buffert nginx een upload.
 - **De probes zijn `tcpSocket` op de firewallpoort.** `/healthz` is van de applicatie, en nginx bindt zijn poort pas als de configuratie met ModSecurity en de CRS geladen is, dus de open poort zegt hetzelfde.
 - **De sidecar leest zijn configuratie alleen bij het opstarten.** Een gewijzigde regel of limiet raakt alleen de ConfigMap, en dat vervangt de pod niet. Daarom staat er een env-var `ZAD_WAF_CONFIG_REVISION` op de container met een digest van die configuratie: verandert de configuratie, dan verandert de containerspec en rolt de pod.
 
@@ -122,7 +147,7 @@ De burst is 2,5 keer de limiet: zonder burst loopt een browser die een pagina me
 
 `ghcr.io/minbzk/base-images/web-application-firewall`, een spiegel van `owasp/modsecurity-crs:nginx-alpine` in ons eigen register, net als `images/mc`. De spiegel is niet alleen een kopie: hij bouwt libmodsecurity met een patch en herschrijft de `logdata` van de CRS-regels, zodat geen waarde uit een verzoek in een log komt (zie `images/web-application-firewall/README.md`, en de sectie over de auditlog hierboven). De Dockerfile in `images/web-application-firewall/` pint de upstream-tag plus digest en de versie van libmodsecurity, `task publish-web-application-firewall` publiceert hem multi-arch, en het image staat in de containerscan van `.github/workflows/security.yml`. Op ODCN herschrijft de admission `ghcr.io` naar `rcr.rijksapps.nl/ghcr-rig`.
 
-Het sjabloon pint tag en digest: `4.31.0-nginx-alpine-202611300311-zad-2026.12.09.2331-9c366167@sha256:47fc0fcc...`.
+Het sjabloon pint tag en digest: `4.31.0-nginx-alpine-202611300311-zad-2026.12.16.1037-450f6566@sha256:87e89b43...`.
 
 Drie uitzonderingen in `.trivyignore.yaml` horen bij dit image: CVE-2026-107494 en CVE-2026-124709 (openssl) en CVE-2026-140044 (busybox), alle in de alpine-laag van upstream. Ze staan er omdat de pin al op de nieuwste upstream-build staat en een apk-bump dus niet in dit repo zit, en omdat geen van de drie bereikbaar is in deze opstelling: de sidecar luistert alleen plain HTTP en de pod start geen busybox-httpd en geen `ssl_client`. Ze vervallen op 15 januari 2027; publiceert upstream voor die tijd een nieuwe build, dan is de spiegel opnieuw publiceren de echte oplossing.
 

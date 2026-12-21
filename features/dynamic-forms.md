@@ -184,11 +184,15 @@ See `features/wizard-samenvatting-weergave.md` for why it returns data.
 
 ### HTMX routes
 
+Een GET rendert alleen: van stap wisselen of een wizard beginnen gaat via een POST, want
+die veranderen de wizardsessie (RC-609, `tests/forms/test_wizard_get_changes_nothing.py`).
+
 | Method | Path | Purpose |
 |--------|------|---------|
-| GET | `/forms/wizard/{flow_id}` | Load wizard page (create) |
-| GET | `/forms/wizard/{flow_id}/edit/{project_name}` | Load wizard page (edit) |
-| GET | `/forms/wizard/{flow_id}/step/{section_id}` | Load a step (HTMX fragment) |
+| POST | `/forms/wizard/{flow_id}/new` | Start a new wizard (replaces the state in progress) |
+| GET | `/forms/wizard/{flow_id}` | Load wizard page (create), resumes the stored step |
+| POST | `/forms/wizard/{flow_id}/edit/{project_name}` | Load wizard page (edit) |
+| GET | `/forms/wizard/{flow_id}/step/{section_id}` | Render a step (HTMX fragment or page) |
 | POST | `/forms/wizard/{flow_id}/step/{section_id}` | Validate + advance step |
 | GET | `/forms/wizard/{flow_id}/review` | Review summary page |
 | POST | `/forms/wizard/{flow_id}/submit` | Final submission |

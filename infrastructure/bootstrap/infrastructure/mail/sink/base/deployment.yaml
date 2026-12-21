@@ -111,6 +111,9 @@ spec:
               value: "[::]:1025"
             - name: MP_UI_BIND_ADDR
               value: "[::]:8025"
+            # Lets the sink refuse recipients (via its API), for testing the notifications.
+            - name: MP_ENABLE_CHAOS
+              value: "true"
             # Hiermee komt STARTTLS in de EHLO-lijst. Zonder deze twee weigert de relay
             # permanent; zie de toelichting bovenaan dit bestand.
             - name: MP_SMTP_TLS_CERT

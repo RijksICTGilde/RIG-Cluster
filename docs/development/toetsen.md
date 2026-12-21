@@ -31,14 +31,25 @@ gesplitst, met de marker `wide`.
 
 | Laag | Wat erin zit | Hoe je hem draait | Wanneer |
 |---|---|---|---|
-| **snel** | eigen logica, statische toetsen, renderen, HTTP-client zonder echte afhankelijkheid: 15.800 toetsen, **3 minuten 23** (gemeten 7 november 2026) | `task test` | lokaal tijdens het werk, en in elke gate |
-| **breed** (`wide`) | toetsen met echte database, en bestanden >2 seconden: 2978 toetsen in 10 minuten 28, plus de databasehelft die een Postgres in Docker vraagt | `task test-wide` | in CI op elke PR, en eenmaal vóór de merge |
+| **snel** | eigen logica, statische toetsen, renderen, HTTP-client zonder echte afhankelijkheid: 15.800 toetsen, **3 minuten 23** (gemeten 7 november 2026) | `task test` | op `main` na de merges, gebundeld over meerdere merges (`workflow/merge.md`); test- en reviewfase draaien `task test-changed` |
+| **breed** (`wide`) | toetsen met echte database, en bestanden >2 seconden: 2978 toetsen in 10 minuten 28, plus de databasehelft die een Postgres in Docker vraagt | `task test-wide` | in CI op elke PR, en op `main` na de merges, gebundeld over meerdere merges (`workflow/merge.md`) |
 | **live groepen** | het contract met de echte afhankelijkheid | `task test-live-groepen` | op hun padfilters in CI, en als handstap vóór de merge |
 | **e2e** | het portaal in een browser, en de sandbox | `task test-e2e`, `task test-e2e-sandbox` | vóór een release, en waar een taak het portaal raakt |
 
 `task test-all` draait de snelle en de brede laag achter elkaar. In CI draaien ze samen, in
 vier shards (`.github/workflows/ci.yml`): het padfilter en de coverage-drempels gelden over
 beide lagen, dus een toets die naar de brede laag verhuist verdwijnt niet uit de dekking.
+Beide lagen draaien gebundeld na de merges en niet eenmaal per taak: de brede laag kost tien
+minuten per taak, en op een dag met tien merges is dat tien keer dezelfde run.
+
+Een uitzondering staat naast de snelle laag in plaats van erin:
+`tests/e2e/test_gedragsoppervlak.py`, de poort op het gedragsoppervlak. Die draait als
+tweede opdracht van `task test` en als stap van shard 0 in CI, in een EIGEN pytest-proces.
+Hij heeft geen browser nodig, maar wel `app_server`, en die fixture is session-scoped en
+houdt de monkeypatches van `tests/e2e/testserver.py` open zolang het proces leeft
+(`GitProjectStore.save` en `.mutate` onder meer). In dezelfde run als de unit-laag zien
+alle latere toetsen die stand-ins en falen. Vandaar de e2e-marker, en vandaar het eigen
+proces.
 
 De marker zet je niet met de hand: `tests/conftest.py` markeert als `wide` elke toets die
 `orm_db`, `migration_db` of `_orm_db_url` vraagt, plus elk bestand in `BREDE_BESTANDEN`.
@@ -96,6 +107,21 @@ soort komt uit wat het bestand gebruikt (`scripts/suite_inventory.py`), niet uit
 
 Het overzicht hoort op de PR en niet in de repo: het veroudert bij elke wijziging. Draai de
 task als je wilt weten waar de tijd heen gaat, niet per taak.
+
+## Wat een run aan geheugen kost
+
+Gemeten op 14 december 2026 (piekgeheugen per proces):
+
+| run | piek |
+|---|---|
+| `task test` (18.700 toetsen) | 840 MB |
+| `task test-wide` (3.564 toetsen) | 924 MB |
+| de oppervlaktegate van `task test` | 274 MB |
+
+De piek varieert tientallen MB per run, dus verschillen van die orde zijn geen signaal. Na
+de collectie staat er 450 MB vast (testmodules en imports). Wat `log_cli = false` in
+`pyproject.toml` bespaart is terminaluitvoer (11,6 MB per run) en geen geheugen. De
+logregels van een FALENDE test blijven zichtbaar met `log_level = "INFO"`.
 
 ## Drie regels
 

@@ -43,7 +43,7 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext, Page
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [pytest.mark.e2e, pytest.mark.sandbox, pytest.mark.own_project(reason="walks the create wizard itself")]
 
 _API_VERIFY_SSL = os.environ.get("E2E_API_VERIFY_SSL", "false").lower() in ("1", "true", "yes")
 _USER_EMAIL = os.environ.get("E2E_SANDBOX_USER", "admin@sandbox.rijksapp.dev")
@@ -243,7 +243,7 @@ def test_detail_block_shows_invite_link(
     invite_project: str, sandbox_url: str, sandbox_page: Page, forgejo: ForgejoClient, capture
 ) -> None:
     # (D) the invite block on the detail page is shown to an admin and shows the /invite/<key>
-    # link. The link is rendered as a <code class="config-code"> (a copyable string), not an
+    # link. The link is rendered in an <nldd-code-viewer> (a copyable string), not an
     # <a href>, so match on the text.
     #
     # De sleutel komt uit het projectbestand van DIT moment en is niet die van de wizard:
@@ -254,7 +254,7 @@ def test_detail_block_shows_invite_link(
     # Op Services info en niet op Overzicht: b134a581 heeft de blokken die de diensten zelf
     # leveren naar een eigen tabblad verplaatst. Deze test keek nog op de landingspagina.
     service_config.open_services_info_tab(sandbox_page, sandbox_url, invite_project)
-    link = sandbox_page.locator("code.config-code", has_text=f"/invite/{keys[0]}")
+    link = sandbox_page.locator("nldd-code-viewer", has_text=f"/invite/{keys[0]}")
     capture(sandbox_page, "invite-detail-block")
     assert link.count() > 0, f"invite link not shown on the detail page for an admin (sleutel {keys[0]})"
 

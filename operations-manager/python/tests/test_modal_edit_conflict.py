@@ -36,6 +36,11 @@ async def _save_met(fout: Exception) -> tuple[Any, list[str]]:
     """Draai de opslagstap met een falende save en geef (antwoord, global_errors) terug."""
     flow = MagicMock()
     flow.flow_id = "modal-edit-components"
+    # No version: these tests cover the path a failing save takes, not the base it compares
+    # against. A MagicMock here would be an unreadable version, which is another refusal path
+    # (see test_project_change_base_version.py).
+    state = MagicMock()
+    state.opened_version = None
     opgevangen: list[str] = []
 
     def _review(*args: Any, **kwargs: Any) -> str:
@@ -55,7 +60,7 @@ async def _save_met(fout: Exception) -> tuple[Any, list[str]]:
             wizard_token="token",
             merged_data={},
             active_sections=[],
-            state=MagicMock(),
+            state=state,
         )
     return antwoord, opgevangen
 

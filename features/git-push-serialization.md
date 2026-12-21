@@ -90,7 +90,8 @@ branch. Zie [`git-repo.md`](./git-repo.md).
 
 Wat dat met deze twee locks doet:
 
-- de **push-lock** per (repo, branch) blijft, nu rond `GitRepo._push`;
+- de **push-lock** per (repo, branch) blijft, sinds RC-579 rond de hele write van
+  `GitRepo.commit` in plaats van alleen rond de push;
 - de **lock per (repo, project)** blijft, nu rond `GitRepoWorkspace.mutate_and_push`;
 - het laatste text-merge-risico is weg: er wordt niet meer ge-rebaset. Een push die niet op
   de laatste stand is gebouwd wordt door de remote geweigerd, en dan wordt de stap opnieuw

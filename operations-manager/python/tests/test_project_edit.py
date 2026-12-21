@@ -1,10 +1,10 @@
 """The API's own entrance into the editables engine (RC-530).
 
 Covers ``opi/http/project_edit.py``: :func:`edit_project_file` (the validation refusal, the
-translation of ``MemberListRefusedError`` into a 422, the plain path) and
-:class:`ApiAuthority` (``step_up_is_fresh``, ``actor``). This is the one piece of B9 that had
-no direct test yet; the schema-route test only covers the happy/409/404 paths, with
-``require_api_action`` mocked out.
+open-deletion guard, the translation of ``MemberListRefusedError`` into a 422, the plain
+path) and :class:`ApiAuthority` (``step_up_is_fresh``, ``actor``). This is the one piece of
+B9 that had no direct test yet; the schema-route test only covers the happy/409/404 paths,
+with ``require_api_action`` mocked out.
 """
 
 from __future__ import annotations
@@ -22,7 +22,8 @@ from opi.forms.editables.editable import Editable
 from opi.forms.editables.engine import EditFlow
 from opi.forms.editables.validators import RequiredValidator
 from opi.forms.wizard.members import MemberListRefusedError
-from opi.http.project_edit import ApiAuthority, ApiEntrance, edit_project_file
+from opi.http.project_edit import DELETING_MESSAGE, ApiAuthority, ApiEntrance, edit_project_file
+from opi.services.tasks.async_task_service import TaskType
 
 NAME_EDITABLE = Editable(yaml_path="description", required=True, validator=RequiredValidator())
 NAME_FLOW = EditFlow(editables=[NAME_EDITABLE])
@@ -125,6 +126,56 @@ def test_the_project_manager_is_closed_even_when_the_write_is_refused() -> None:
         asyncio.run(edit_project_file(_request(), "demo", entrance, {}))
 
     manager.close.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# The guard against an open project deletion (RC-598)
+# ---------------------------------------------------------------------------
+
+
+def test_an_open_project_deletion_refuses_with_409(no_open_project_deletion: MagicMock) -> None:
+    entrance = ApiEntrance(fields={"description": NAME_EDITABLE}, flow=NAME_FLOW, commit_message="edit")
+    no_open_project_deletion.has_open_task = AsyncMock(return_value=True)
+
+    with pytest.raises(HTTPException) as refusal:
+        _run(entrance, {"description": "nieuw"})
+
+    assert refusal.value.status_code == 409
+    assert refusal.value.detail == DELETING_MESSAGE
+
+
+def test_an_open_project_deletion_refuses_before_the_manager_is_touched(no_open_project_deletion: MagicMock) -> None:
+    """The file still exists in this window, so the refusal has to come before the write
+    path reads or saves it, not from a conflict the save itself discovers."""
+    entrance = ApiEntrance(fields={"description": NAME_EDITABLE}, flow=NAME_FLOW, commit_message="edit")
+    no_open_project_deletion.has_open_task = AsyncMock(return_value=True)
+    manager = MagicMock()
+    manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(_project()))
+    manager.save_and_commit_project = AsyncMock(return_value=None)
+    manager.close = AsyncMock(return_value=None)
+
+    with (
+        patch("opi.http.project_edit.ProjectManager", return_value=manager),
+        patch("opi.http.project_edit.require_api_action"),
+        pytest.raises(HTTPException),
+    ):
+        asyncio.run(edit_project_file(_request(), "demo", entrance, {"description": "nieuw"}))
+
+    manager.get_contents.assert_not_awaited()
+    manager.save_and_commit_project.assert_not_awaited()
+
+
+def test_no_open_deletion_asks_the_task_service_for_the_project_wide_delete_scope(
+    no_open_project_deletion: MagicMock,
+) -> None:
+    """A delete task carries no ``deployment_name``, so the question must leave it out
+    rather than pass this edit's own deployment: a deployment-scoped question would miss
+    the project-wide delete task entirely."""
+    entrance = ApiEntrance(fields={"description": NAME_EDITABLE}, flow=NAME_FLOW, commit_message="edit")
+
+    _run(entrance, {"description": "nieuw"})
+
+    no_open_project_deletion.has_open_task.assert_awaited_once_with(TaskType.DELETE_PROJECT.value, "demo")
 
 
 # ---------------------------------------------------------------------------

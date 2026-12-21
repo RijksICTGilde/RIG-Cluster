@@ -80,6 +80,7 @@ from opi.services.project_members import human_members
 from opi.services.project_schema import ProjectIntegrityError, ProjectSchemaError
 from opi.services.project_store import ConflictError, get_project_store
 from opi.services.registry import collect_service_routers, find_deployment_action
+from opi.services.shared_services import service_namespace_labels, service_namespaces
 from opi.services.step_up import StepUpAction, is_elevated_admin
 from opi.services.user_otp_service import UserOtpService
 from opi.services.user_service import get_user_service
@@ -93,6 +94,7 @@ from opi.utils.naming import extract_domain_from_url
 from opi.utils.totp import totp_now
 from opi.utils.url_paths import local_redirect_path
 from opi.utils.yaml_util import load_yaml_from_string
+from opi.web.deleted_project import redirect_a_deleted_project, whole_page
 from opi.web.project_actions import build_project_action
 from opi.web.security_policy import repo_markdown_html
 from opi.web.step_labels import step_label
@@ -104,6 +106,7 @@ from .router_attachments import attachments_router
 from .router_detail_edit import detail_edit_router
 from .router_env_vars import env_vars_web_router
 from .router_jobs import jobs_router
+from .router_notifications import notifications_web_router
 from .router_otp import otp_router
 from .router_platform_admin import platform_admin_router
 from .router_rolmatrix import rolmatrix_router
@@ -130,7 +133,10 @@ _background_tasks: set[asyncio.Task[None]] = set()
 
 #: The gate of the portal: every route with a project right passes it, without a handler
 #: having to remember. See opi/http/auth/authz.py.
-web_router = APIRouter(dependencies=[Depends(enforce_route_action)])
+web_router = APIRouter(
+    # Redirect to project list before the 404 gate for a @whole_page route (RC-592).
+    dependencies=[Depends(redirect_a_deleted_project), Depends(enforce_route_action)]
+)
 
 #: The preview and test pages, on a router of their own because opi/server.py registers them
 #: only locally and in the sandbox.
@@ -154,6 +160,7 @@ web_router.include_router(step_up_router)
 web_router.include_router(token_web_router)
 web_router.include_router(env_vars_web_router)
 web_router.include_router(jobs_router)
+web_router.include_router(notifications_web_router)
 
 # The routers the services themselves deliver: a service that owns a page block owns the
 # endpoints that fill it, instead of leaving half the block behind in this router.
@@ -1060,9 +1067,29 @@ async def _sum_by_namespace(prom: MetricsBackend, promql: str) -> dict[str, floa
     return values
 
 
+def platform_usage_namespaces(user_email: str) -> list[str]:
+    """The platform's own namespaces for the dashboard, or nothing for an ordinary user.
+
+    A platform admin without a fresh step-up is an ordinary user here, like everywhere else
+    on the site.
+    """
+    if not is_elevated_admin(get_user_service(), user_email):
+        return []
+    return service_namespaces()
+
+
+def dashboard_usage_totals(user_projects: list[dict], metrics: dict) -> tuple[float, float]:
+    """The CPU and memory totals of the usage block: the projects plus the platform rows."""
+    platform = metrics.get("platform_usage") or []
+    cpu = sum(p.get("cpu_cores", 0) for p in user_projects) + sum(row["cpu_cores"] for row in platform)
+    memory = sum(p.get("memory_mb", 0) or 0 for p in user_projects) + sum(row["memory_mb"] for row in platform)
+    return cpu, memory
+
+
 async def collect_dashboard_metrics(
     all_namespaces: list[str],
     user_projects: list[dict],
+    platform_namespaces: list[str] | None = None,
 ) -> tuple[dict, bool, int]:
     """Fetch the resource usage for the dashboard from Prometheus.
 
@@ -1073,13 +1100,20 @@ async def collect_dashboard_metrics(
     ``memory_request_mb`` and ``memory_limit_mb`` per project in ``user_projects``, which
     the per-project usage card needs.
 
+    ``platform_namespaces`` are the platform's own namespaces, which belong to no project.
+    They are measured along with the projects, so the gauges and totals of a platform admin
+    cover the whole cluster, and they come back per namespace in ``metrics["platform_usage"]``.
+
     Returns the metrics, whether Prometheus was reachable, and the number of pods.
     """
     metrics: dict = {}
     prometheus_available = False
     pod_count = 0
 
-    if all_namespaces:
+    platform = platform_namespaces or []
+    measured_namespaces = all_namespaces + [ns for ns in platform if ns not in all_namespaces]
+
+    if measured_namespaces:
         try:
             from opi.connectors.prometheus import get_metrics_connector
             from opi.services.metrics_queries import (
@@ -1092,7 +1126,7 @@ async def collect_dashboard_metrics(
             prometheus_available = prom.is_connected
 
             if prometheus_available:
-                queries = namespace_usage_queries(all_namespaces)
+                queries = namespace_usage_queries(measured_namespaces)
                 cpu_usage_val = 0.0
                 cpu_limit_val = 0.0
                 try:
@@ -1175,7 +1209,7 @@ async def collect_dashboard_metrics(
                     now = datetime.now(UTC)
                     start = now.timestamp() - 1800
                     end = now.timestamp()
-                    traffic = network_traffic_queries(all_namespaces)
+                    traffic = network_traffic_queries(measured_namespaces)
                     in_results = await prom.query_range(
                         traffic["network_in"],
                         start_time=str(int(start)),
@@ -1253,7 +1287,7 @@ async def collect_dashboard_metrics(
                 #
                 # ``by (namespace)`` and not a query PER project: this costs six queries
                 # whatever the number of projects.
-                per_namespace = usage_per_namespace_queries(all_namespaces)
+                per_namespace = usage_per_namespace_queries(measured_namespaces)
                 cpu_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_cores"])
                 cpu_limit_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_limit_cores"])
                 cpu_request_by_ns = await _sum_by_namespace(prom, per_namespace["cpu_request_cores"])
@@ -1270,6 +1304,23 @@ async def collect_dashboard_metrics(
                     project["memory_limit_mb"] = sum(mem_limit_by_ns.get(ns, 0.0) for ns in proj_ns) / (1024 * 1024)
                     project["cpu_request_cores"] = sum(cpu_request_by_ns.get(ns, 0.0) for ns in proj_ns)
                     project["memory_request_mb"] = sum(mem_request_by_ns.get(ns, 0.0) for ns in proj_ns) / (1024 * 1024)
+
+                # The platform block, in the same shape and the same units as a project, so
+                # the template renders both with one macro. Empty for an ordinary user.
+                labels = service_namespace_labels() if platform else {}
+                metrics["platform_usage"] = [
+                    {
+                        "namespace": namespace,
+                        "label": f"{labels[namespace]} ({namespace})" if namespace in labels else namespace,
+                        "cpu_cores": cpu_by_ns.get(namespace, 0.0),
+                        "cpu_request_cores": cpu_request_by_ns.get(namespace, 0.0),
+                        "cpu_limit_cores": cpu_limit_by_ns.get(namespace, 0.0),
+                        "memory_mb": mem_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                        "memory_request_mb": mem_request_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                        "memory_limit_mb": mem_limit_by_ns.get(namespace, 0.0) / (1024 * 1024),
+                    }
+                    for namespace in platform
+                ]
 
         except Exception as e:  # noqa: BLE001  # a failed metrics query leaves the figure empty
             logger.warning(f"Dashboard: failed to fetch Prometheus metrics: {e}")
@@ -1344,8 +1395,7 @@ async def dashboard(request: Request) -> Response:
         prometheus_available = False
         pod_count = 0
 
-        total_cpu_usage = sum(p.get("cpu_cores", 0) for p in user_projects)
-        total_memory_usage = sum(p.get("memory_mb", 0) or 0 for p in user_projects)
+        total_cpu_usage, total_memory_usage = dashboard_usage_totals(user_projects, metrics)
 
         argocd_available = False
         try:
@@ -1445,6 +1495,7 @@ async def dashboard(request: Request) -> Response:
 @web_router.get("/projects/{project_name}/backups", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/taken", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/kaart", response_class=HTMLResponse)
+@whole_page
 @requires_sso
 async def project_details(request: Request, project_name: str) -> Response:
     """The project page without a deployment in the path; see :func:`render_project_page`."""
@@ -1471,6 +1522,7 @@ async def project_map_json(request: Request, project_name: str, deployment: str 
 
 @web_router.get("/projects/{project_name}/audit", response_class=HTMLResponse)
 @action(Action.AUDIT_READ)
+@whole_page
 @requires_sso
 async def project_audit(request: Request, project_name: str) -> Response:
     """The audit tab, on a route of its own because it carries an action of its own.
@@ -1486,6 +1538,7 @@ async def project_audit(request: Request, project_name: str) -> Response:
 @action(Action.DEPLOYMENT_READ)
 @web_router.get("/projects/{project_name}/metrics/{deployment_name}", response_class=HTMLResponse)
 @web_router.get("/projects/{project_name}/backups/{deployment_name}", response_class=HTMLResponse)
+@whole_page
 @requires_sso
 async def project_deployment_details(request: Request, project_name: str, deployment_name: str) -> Response:
     """ONE deployment, on the Deployments, Metrics and Backups tabs.
@@ -1872,6 +1925,19 @@ async def render_project_page(request: Request, project_name: str, deployment_na
             for dep in project_data_decrypted.get("deployments", [])
         }
 
+        # Open delete tasks: the project file goes last, so the page can't tell the
+        # deletion from a breakage (RC-592). No task service: nothing is being deleted.
+        deletion: dict[str, Any] = {"project": None, "deployments": {}}
+        task_service = getattr(request.app.state, "task_service", None)
+        if task_service is not None:
+            try:
+                deletion = {
+                    "project": await task_service.find_open_delete_project(project_name),
+                    "deployments": await task_service.find_open_delete_deployments(project_name),
+                }
+            except SQLAlchemyError:
+                logger.exception("Could not determine open deletes for project %s", project_name)
+
         # The status column of the deployment table on the overview tab. Two sources, both
         # fetched per PROJECT and not per row: the facts of the services, computed above, and
         # ONE bundled query to ArgoCD, so twenty rows do not become twenty ArgoCD requests.
@@ -1883,7 +1949,7 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 project_name, [name for name in deployment_states if name]
             )
         deployment_status_tags = build_deployment_status_column(
-            project_details["deployments"], deployment_states, argocd_statuses
+            project_details["deployments"], deployment_states, argocd_statuses, deletion
         )
 
         def deployment_page_context(dep: dict[str, Any]) -> DeploymentPageContext:
@@ -1975,7 +2041,6 @@ async def render_project_page(request: Request, project_name: str, deployment_na
             "task_types": [],
             "rollout_in_progress": False,
         }
-        task_service = getattr(request.app.state, "task_service", None)
         if task_service is not None:
             try:
                 pending_rollout = await task_service.get_deferred_rollouts(project_name)
@@ -2008,6 +2073,9 @@ async def render_project_page(request: Request, project_name: str, deployment_na
                 "cluster_base_domains": cluster_base_domains,
                 "csrf_token": csrf_token,
                 "pending_rollout": pending_rollout,
+                # The open delete tasks of this project: the notice above the tab bar, the
+                # status column and the action buttons all read this.
+                "deletion": deletion,
                 "service_config_sections": SERVICE_CONFIG_MODAL_FLOWS,
                 "deployment_service_actions": deployment_service_actions,
                 # The status labels per row of the deployment table, and the bundled ArgoCD
@@ -2280,9 +2348,10 @@ async def dashboard_resource_usage_fragment(request: Request) -> HTMLResponse:
             }
         )
 
-    metrics, prometheus_available, pod_count = await collect_dashboard_metrics(all_namespaces, user_projects)
-    total_cpu_usage = sum(project.get("cpu_cores", 0) for project in user_projects)
-    total_memory_usage = sum(project.get("memory_mb", 0) or 0 for project in user_projects)
+    metrics, prometheus_available, pod_count = await collect_dashboard_metrics(
+        all_namespaces, user_projects, platform_usage_namespaces(user_email)
+    )
+    total_cpu_usage, total_memory_usage = dashboard_usage_totals(user_projects, metrics)
 
     return render(
         request,
@@ -2398,6 +2467,20 @@ async def project_resource_usage_fragment(request: Request, project_name: str) -
     )
 
 
+async def _is_being_deleted(request: Request, project_name: str, deployment_name: str) -> bool:
+    """Whether an unfinished delete task covers this deployment, its project included."""
+    task_service = getattr(request.app.state, "task_service", None)
+    if task_service is None:
+        return False
+    try:
+        if await task_service.find_open_delete_project(project_name):
+            return True
+        return deployment_name in await task_service.find_open_delete_deployments(project_name)
+    except SQLAlchemyError:
+        logger.exception("Could not determine open deletes for project %s", project_name)
+        return False
+
+
 @web_router.get("/projects/details/{project_name}/argocd-status/{deployment_name}", response_class=HTMLResponse)
 @action(Action.DEPLOYMENT_READ)
 @requires_sso
@@ -2423,6 +2506,20 @@ async def argocd_status_fragment(
     deployment = Project(project.data or {}).find("deployments", name=deployment_name)
     if not deployment:
         raise HTTPException(status_code=404, detail="Deployment not found")
+
+    # Asked before ArgoCD: the app leaves git minutes before the deployment (RC-592).
+    # This fragment stays a query, not a round trip.
+    if await _is_being_deleted(request, project_name, deployment_name):
+        return render(
+            request,
+            template="bg/_argocd-deployment-card.html.j2",
+            context={
+                "request": request,
+                "project": project,
+                "deployment": deployment,
+                "being_deleted": True,
+            },
+        )
 
     # What the services report about this deployment. Read from the project file and not from
     # the cluster: zero replicas can also mean something went wrong, and the card has to tell
@@ -2482,6 +2579,7 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
     """
     from opi.services.resource_tuning_service import (
         OOM_OBSERVATION_WINDOW_HOURS,
+        latest_resource_tunes,
         observe_recent_oom_kills,
     )
 
@@ -2502,28 +2600,7 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
 
     # What the tuner has already done. Free, because it stands in the project file that is
     # loaded above anyway, and unlike the measurement it outlives every retention period.
-    # Newest first, so the first oom-watcher entry per component is the tuner's last act.
-    tunes: list[dict[str, Any]] = []
-    for comp in deployment.get("components") or []:
-        reference = comp.get("reference")
-        if not reference:
-            continue
-        entries = [
-            entry
-            for entry in ((comp.get("resources") or {}).get("history") or [])
-            if entry.get("source") == "oom-watcher"
-        ]
-        if not entries:
-            continue
-        newest = entries[0]
-        tunes.append(
-            {
-                "component": reference,
-                "timestamp": newest.get("timestamp"),
-                "limit": (newest.get("limits") or {}).get("memory"),
-                "count": len(entries),
-            }
-        )
+    tunes = latest_resource_tunes(deployment)
 
     observations = await observe_recent_oom_kills(project_data, deployment_name)
 
@@ -2534,8 +2611,8 @@ async def oom_status_fragment(request: Request, project_name: str, deployment_na
             "request": request,
             "project": project,
             "deployment": deployment,
-            "oom_components": [o.component for o in observations],
-            "oom_tunes": sorted(tunes, key=lambda t: t["component"]),
+            "oom_components": [o.label for o in observations],
+            "resource_tunes": tunes,
             "oom_window_hours": OOM_OBSERVATION_WINDOW_HOURS,
         },
     )
@@ -2750,7 +2827,7 @@ async def platform_map(request: Request) -> Response:
 @action(Action.PORTAL_READ)
 @requires_sso
 async def platform_map_json(request: Request) -> JSONResponse:
-    """The graph behind /platform, from the platform.json in the repo."""
+    """The graph behind /platform, from the platform.json the image build generated."""
     return JSONResponse(platform_graph().as_json())
 
 

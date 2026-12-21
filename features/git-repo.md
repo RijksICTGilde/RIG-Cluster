@@ -118,6 +118,12 @@ als `GitProjectStore.mutate`, en de domeinlaag beslist in `build_changes` zelf w
 conflict is. Er is geen lokale ref om na een mislukte push terug te zetten, want er wordt
 nooit een lokale branch verzet.
 
+De hele poging (tip lezen, `build_changes`, commit bouwen, pushen) staat sinds RC-579 onder
+`push_lock_for(url, branch)`, dus writes gaan achter elkaar. Een weigering komt daarmee
+alleen van buiten dit proces: dan fetch, lock los, pauze uit `backoff_delays(1.0, 8.0)`
+met jitter (factor 0,5 tot 1,5), opnieuw. `GitRepoWorkspace.mutate_and_push` gebruikt
+dezelfde pauze na een `GitRepoConflictError`.
+
 Niets te veranderen betekent geen commit en geen push.
 
 **`write_dir(base_ref, scope_paths, source_dir, ...)`** zet daarop: de repo wordt onder
@@ -150,10 +156,10 @@ omdat de lokale ref altijd de stand is waarop gebouwd hoort te worden:
 2. **Een verouderde kopie wordt door de push gevangen.** De remote weigert een commit die
    niet op zijn laatste stand gebouwd is; dan wordt er gefetcht en gaat de hele write
    opnieuw op de nieuwe stand.
-3. Is de lokale ref intussen verschoven ten opzichte van de `parent` van deze poging, dan
-   pushte een **andere taak in dit proces** en staat die tip hier al: dan wordt er niet
-   gefetcht. Dat is het gewone geval bij gelijktijdige taken van verschillende projecten,
-   want `project_write_lock` is per (repo, project).
+3. **Een eigen write haalt een andere nooit in.** De write-lock per (repo, branch) houdt de
+   hele poging vast, dus een taak van een ander project leest de tip pas als de vorige
+   geland is. Een afgewezen push betekent daarom een schrijver van buiten dit proces, en
+   dan hoort de fetch er juist bij.
 4. **`sync(credentials)`** haalt wijzigingen van buiten op: één `ls-remote`, en alleen bij
    verschil een `fetch`, met een regel op INFO over wat er binnenkwam. Het equivalent van
    `GitProjectStore.reconcile`. Aangeroepen bij een refresh van een project of een
@@ -239,10 +245,14 @@ zeggen of het aan het project of aan het platform ligt.
 | Kapotte kopie (`index.lock`, ontbrekende objecten, een fetch die om een andere reden faalt) | n.v.t. | weggegooid en opnieuw gekloond |
 
 De indeling gebeurt op de stderr van git (`is_git_network_failure`, `is_git_auth_failure`
-in `git_repo.py`). De indeling van een PUSH-uitkomst staat in `git.py`
+in `git.py`). De kloon van de `GitConnector` behandelt een onbereikbare server sinds RC-608
+hetzelfde: dezelfde indeling, dezelfde `GitRemoteUnavailableError`, hetzelfde budget, en
+geen fallbackstrategie die tegen dezelfde muur loopt. De indeling van een PUSH-uitkomst
+staat in `git.py`
 (`is_git_push_collision`, `git_push_rejection_reason`), naast de twee uitzonderingen zelf,
 en geldt voor beide schrijfwegen: `GitRepo` en de `GitConnector` van de ProjectStore. Daar
-stond hij eerst in `git_repo.py`, maar `git.py` kan daar niet uit importeren. `ls-remote`, `fetch` en `clone` lezen alleen, dus een herhaling kan op de
+stond hij eerst in `git_repo.py`, maar `git.py` kan daar niet uit importeren; de indeling van
+een netwerk- en auth-fout is om dezelfde reden naar `git.py` verhuisd. `ls-remote`, `fetch` en `clone` lezen alleen, dus een herhaling kan op de
 remote niets anders achterlaten. De push herhaalt BINNEN `push_lock_for`, die dus maximaal
 het budget plus de time-outs bezet blijft: hij zet één commit zonder force op de branch, dus
 een poging die toch landde geeft "Everything up-to-date" en een remote die ergens anders
@@ -317,8 +327,14 @@ en een `ls-remote` dezelfde herhaling krijgen als push en fetch, en dat een kapo
 
 Over het bijwerken, met een telling van de git-subcommando's: dat twee writes na elkaar
 geen netwerk doen, dat een externe commit door de afgewezen push gevangen wordt met precies
-één fetch, dat een gelijktijdige eigen write zonder fetch landt, dat `sync` alleen fetcht
+één fetch, dat twee gelijktijdige eigen writes zonder fetch landen, dat `sync` alleen fetcht
 als de remote verder is, en dat de eerste `tip()` kloont en niet fetcht.
+
+Over veel schrijvers op één repo (RC-579), met een push die 50 ms duurt zodat de pogingen
+echt door elkaar lopen: dat twintig gelijktijdige taken van twintig verschillende projecten
+alle twintig landen, dat daarbij geen push wordt afgewezen en er geen fetch nodig is, dat
+een schrijver van buiten precies één fetch en één pauze kost, en dat een schrijver van
+buiten die elke poging voor is dezelfde `GitPushConflictError` geeft als voorheen.
 `tests/test_refresh_reconciles_first.py` dekt dat een refresh beide manifest-repo's synct
 voordat hij het project opzoekt.
 

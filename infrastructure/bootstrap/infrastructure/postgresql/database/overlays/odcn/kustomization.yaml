@@ -4,6 +4,7 @@ namespace: rig-system
 resources:
 - ../../base
 - network-policies/postgresql-networkpolicy.yaml
+- network-policies/platform-backup-networkpolicy.yaml
 
 patches:
   - target:
@@ -38,7 +39,7 @@ patches:
         value: "2"
       - op: replace
         path: /spec/resources/requests/memory
-        value: 1Gi
+        value: 3328Mi
       - op: replace
         path: /spec/resources/requests/cpu
         value: 250m
@@ -54,9 +55,7 @@ patches:
       # Het geheugen moet mee, maar bescheidener dan het plafond suggereert.
       # Gemeten kost een verbinding ongeveer 5 tot 6,5Mi. Bij de realistische
       # belasting van vandaag (piek 121) zit je met 1Gi shared_buffers rond de
-      # 2Gi; de 4Gi is ruimte voor groei, niet een verwachting. Requests gaan naar
-      # 1Gi en niet hoger: requests worden echt op de node gereserveerd, en het
-      # werkelijke verbruik is 753Mi.
+      # 2Gi; de 4Gi is ruimte voor groei, niet een verwachting.
       #
       # shared_buffers stond op de PostgreSQL-standaard van 128Mi en was nooit op
       # deze container afgestemd. Dat is te weinig gebleken: de trefkans van de

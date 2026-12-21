@@ -38,6 +38,7 @@ def _project_record(data: dict[str, Any]) -> MagicMock:
 def _request(headers: dict[str, str]) -> SimpleNamespace:
     return SimpleNamespace(
         headers=headers,
+        scope={"endpoint": delete_deployment_v2},
         state=SimpleNamespace(),
         url=SimpleNamespace(path="/api/v2/projects/demo/prod"),
         path_params={"project_name": "demo", "deployment_name": DEPLOYMENT},

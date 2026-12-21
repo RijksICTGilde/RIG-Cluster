@@ -102,3 +102,33 @@ De ondergrens tussen twee refreshes is van 5 naar 1 seconde gegaan. De refresh z
 hangen tot een reconcile klaar is, dus die grens is er alleen voor het geval de call meteen
 terugkomt; vier van die vijf seconden waren wachten zonder dat er iets gebeurde. Een gemeten
 verloren refresh kostte circa 18 seconden.
+
+## Ondiepe clones (RC-666)
+
+De repo-server houdt een clone per repo-URL per replica. Elk project krijgt zijn eigen URL
+(de projectnaam als userinfo, zie `make_argocd_repository_url_unique`), zodat ArgoCD de
+credentials per project uit elkaar houdt. Dat is een bewuste keuze en blijft zo: het geheugen
+en de schijf van de repo-server groeien dus mee met het aantal projecten.
+
+Om die groei klein te houden draagt elk repo-secret dat OPI schrijft `depth: "1"`
+(`manifests/argo-repository-https.yaml.jinja` en `manifests/argo-repository.yaml.jinja`, ook
+het secret van de infrastructuur-app). ArgoCD haalt dan alleen de commit op die hij rendert
+(`git fetch origin <sha> --depth 1`) in plaats van de hele geschiedenis. Een gebruiker kan de
+waarde niet zetten; er is geen veld in het projectbestand.
+
+De gemeten verhouding op de deployments-repo van productie (15 december 2026): een volle clone
+is ongeveer 420 MB (`.git` 332 MB plus werkboom), een ondiepe ongeveer 112 MB. De werkboom
+blijft, alleen de geschiedenis valt weg.
+
+Twee dingen om te weten:
+
+- **`strict` signing gaat hier niet mee samen.** `signatureKeys` op een AppProject wordt in
+  ArgoCD v3.5.6 een `SourceIntegrity`-policy met mode `head`: alleen de commit die gerenderd
+  wordt, wordt gecontroleerd, en die zit in een ondiepe clone. Mode `strict` loopt de
+  geschiedenis af en ziet op een ondiepe clone alleen de commits die er staan: hij geeft geen
+  fout, hij controleert stil minder. Zie
+  [ondertekende-gitops-commits.md](./ondertekende-gitops-commits.md).
+- **Een bestaand secret krijgt de sleutel pas bij de volgende reprocess van zijn project**, en
+  een bestaande clone pas bij een nieuwe repo-server-pod. Hoeveel secrets hem al hebben, zie je
+  in de kloon van `zad-argo-user-applications` met `grep -rl 'depth:' --include='*argo-repository*.sops.yaml'`:
+  SOPS laat de sleutelnamen leesbaar staan, dus dat hoeft niet ontsleuteld te worden.

@@ -18,26 +18,36 @@ Four times in one day two tasks solved the same thing independently. Three annou
 
 ## The gate
 
-Build the merge result first — merge `main` into the branch, no rebase and no force-push — then run **on that result**:
+Build the merge result first (merge `main` into the branch, no rebase and no force-push), then run **on that result**:
 
 ```
 uv run ruff check .
 uv run ruff format --check .
-uv run pyright
+task typecheck
+task lint-imports
+task code-conventions
 ```
 
-All three clean. These take seconds and they are exactly what catches this class: a duplicate definition or an unused import does not survive a linter, however green the tests are.
+All clean. These take minutes at most and they are exactly what catches this class: a duplicate definition or an unused import does not survive a linter, however green the tests are.
 
-Plus, on the merge result, the tests: the ones for what the PR touched and the fast layer.
+**No test suite on the merge.** The task ran its own selection in the test phase (`test.md`), and running the fast layer again for every merge made each merge take a quarter of an hour, strictly one after another. The fast layer and the broad layer run on `main` instead, after the merges (see "After the merge" below). If the merge introduces risk the static gates cannot see (a changed lifecycle path, a project-file write), run the relevant tests or sandbox test as `review.md` describes and say so on the PR.
+
+## After the merge: the fast and the broad layer on `main`
+
+The orchestrator runs these on `main` after merges land, bundled over several merges when they come together:
 
 ```
-task test-changed
 task test
+task test-wide
 ```
 
-This is the one place the whole fast layer runs, and it is why it is kept to a few minutes (`docs/development/toetsen.md`). What is **not** required here: the broad layer (`task test-wide`) already ran in the test phase (`test.md`), and the live groups are the plan owner's hand step before the merge; the cluster-dependent integration and e2e tests need a live sandbox. If the merge introduces risk the fast gates cannot see (a changed lifecycle path, a project-file write), run the relevant sandbox test as `review.md` describes.
+The broad layer needs a Postgres in Docker for its database half. The session starts its own on 127.0.0.1, so there is no hand work, but the docker guard refuses a container whenever the host has less than 3072 MB free, whatever the container asks for, and that refusal shows up as some 380 errors out of the same database fixture. Report it with `orch basis rood -m ...` and say in the message that it is the check that failed and not `main`. **That pauses the project's merge queue all the same**: `orch basis` has no separate state for a red of the check, so until someone lifts it with `orch basis vrij -m "<reason>"` nothing merges. Do not leave it standing.
+
+Red on `main` pauses the merge queue until `main` is green again, and the report names the merges since the last green run. Nobody reverts automatically: finding which merge broke it and fixing it is a task of its own.
 
 ## When the gate is red
+
+**First check whether it is red on `main` already.** Run the same gate on a clean checkout of `origin/main`. Same failures there: the red is not this merge's doing. Report it to orch and merge anyway; only failures that are new on the merge result send the task back.
 
 **Do not fix it as part of the merge.** A red gate on a clean merge means two changes are doing the same job in different ways, and choosing which one survives is a decision about behaviour. Whoever is merging is the wrong person to make it: they did not write either side and did not review either intent.
 

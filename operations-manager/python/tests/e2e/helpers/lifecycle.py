@@ -311,15 +311,16 @@ def create_project_with_services(
     create_timeout: float = 240.0,
 ) -> CreatedProject:
     """Create a project through the wizard with `services` selected; resolve its identity."""
-    walk_create_wizard_with_services(
-        page,
-        base_url,
-        display_name,
-        user_email=user_email,
-        services=services,
-        component_name=component_name,
-        image=image,
-    )
+    with cleanup_nameless_leftovers(base_url, forgejo):
+        walk_create_wizard_with_services(
+            page,
+            base_url,
+            display_name,
+            user_email=user_email,
+            services=services,
+            component_name=component_name,
+            image=image,
+        )
     return _project_na_de_wizard(page, base_url, forgejo, display_name, create_timeout=create_timeout)
 
 
@@ -407,13 +408,38 @@ def naam_en_sleutel_na_de_wizard(
     Ook voor de modules die hun eigen wizardgang lopen en geen ``CreatedProject`` nodig
     hebben: die deden deze drie stappen zelf, en liepen daarmee tegen hetzelfde op.
     """
-    naam = naam_van_de_voortgangspagina(page, timeout=timeout)
+    with cleanup_nameless_leftovers(base_url, forgejo):
+        naam = naam_van_de_voortgangspagina(page, timeout=timeout)
     with opruimen_als_het_misgaat(base_url, naam):
         assert_aanmaak_geslaagd(page, naam)
         # Het BESTAND blijft een aparte controle: dat de wizard iets aanmaakte zegt nog niet
         # dat het in zad-projects staat, en dat is wat deze suite bewaakt.
         assert naam in forgejo.list_project_names(), f"'{naam}' staat niet in zad-projects"
         return naam, projecttoken_met_retry(base_url, naam)
+
+
+@contextlib.contextmanager
+def cleanup_nameless_leftovers(base_url: str, forgejo: ForgejoClient) -> Generator[None]:
+    """When the create inside this block falls over, remove every project file it added.
+
+    This is the window ``opruimen_als_het_misgaat`` below does not cover: a create that falls
+    over BEFORE the progress page gives up the name (a browser that does not come back, a page
+    crash, an interrupt) leaves the caller with nothing to clean up while the project file is
+    already there. The five ``enval-`` orphans of 13 december came from here: those modules
+    retry the wizard three times, and every attempt that failed after the submit left a project.
+
+    The ``zad-projects`` listing is the measure, not the browser: whatever appeared between the
+    start and the end of this block belongs to this attempt. That holds because the suite
+    creates projects one at a time, in one process. ``BaseException`` and not ``Exception``,
+    because a Ctrl-C during a create leaves a project just as well.
+    """
+    before = forgejo.list_project_names()
+    try:
+        yield
+    except BaseException:
+        for name in sorted(forgejo.list_project_names() - before):
+            ruim_mislukte_aanmaak_op(base_url, name)
+        raise
 
 
 @contextlib.contextmanager
@@ -498,6 +524,9 @@ def create_project_via_wizard(
     create_timeout: float = 240.0,
 ) -> CreatedProject:
     """Create one project through the real wizard; returns it with API key and deployment name."""
-    walk_create_wizard(page, base_url, display_name, user_email=user_email, component_name=component_name, image=image)
+    with cleanup_nameless_leftovers(base_url, forgejo):
+        walk_create_wizard(
+            page, base_url, display_name, user_email=user_email, component_name=component_name, image=image
+        )
 
     return _project_na_de_wizard(page, base_url, forgejo, display_name, create_timeout=create_timeout)

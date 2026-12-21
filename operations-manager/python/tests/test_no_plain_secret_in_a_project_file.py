@@ -28,6 +28,8 @@ AGE_MARKER = AGE_BLOCK_BEGIN
 
 PLAIN_VALUE = f"{PLAIN_PREFIX}geheim"
 ENCRYPTED_VALUE = "base64+age:Y2lwaGVydGV4dA=="
+#: A bare value in token form, assembled here so secret_scan.py does not read it as a token.
+BARE_TOKEN_VALUE = "ghp_" + "x" * 36
 
 
 def _secret_subschemas(node: Any, path: tuple[str, ...] = ()) -> list[tuple[str, Any]]:
@@ -117,8 +119,9 @@ def test_each_named_field_is_refused_as_plain_and_accepted_encrypted(where: str)
         return project
 
     validate_project_schema(_project(ENCRYPTED_VALUE))
-    with pytest.raises(ProjectSchemaError, match=where):
-        validate_project_schema(_project(PLAIN_VALUE))
+    for refused in (PLAIN_VALUE, BARE_TOKEN_VALUE):
+        with pytest.raises(ProjectSchemaError, match=where):
+            validate_project_schema(_project(refused))
 
 
 def _project_with_remote_source(secret: str) -> dict[str, Any]:

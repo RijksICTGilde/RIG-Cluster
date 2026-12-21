@@ -33,8 +33,9 @@ from starlette.requests import Request  # noqa: TC002 -- FastAPI needs Request a
 
 from opi.connectors.keycloak import fetch_jwks, fetch_oidc_metadata
 from opi.core.actor import set_actor, user_actor
+from opi.core.authz.engine import Cause
 from opi.core.config import settings
-from opi.http.auth.auth_decorators import REQUIRES_STEP_UP
+from opi.http.auth.auth_decorators import REQUIRES_STEP_UP, record_platform_decision
 from opi.http.auth.otp_step_up import step_up_problem_response, verify_api_step_up
 from opi.services.api_step_up_service import ApiStepUpService, sso_session_credential
 from opi.services.step_up import StepUpAction, step_up_fresh
@@ -301,8 +302,11 @@ def validate_platform_admin_token(func: Callable[..., Any]) -> Callable[..., Any
     @wraps(func)
     async def wrapper(*args: Any, request: Request, **kwargs: Any) -> Any:  # noqa: ANN401  # forwarded to the wrapped route
         user = await _authenticate_bearer(request, func.__name__)
+        fresh = bool(getattr(request.state, "step_up_fresh", False))
         if not get_user_service().is_platform_admin(user["email"]):
-            logger.warning("Platform admin refused for route %s (user: %s)", func.__name__, user["email"])
+            # Audit row carries the actor, not the log.
+            logger.warning("Platform admin refused for route %s", func.__name__)
+            record_platform_decision(request, allowed=False, cause=Cause.INSUFFICIENT_ROLE, step_up=fresh)
             raise HTTPException(status_code=403, detail="Alleen platformbeheerders hebben toegang")
         # A changing route declares its own step-up, with its own action in the refusal.
         if getattr(func, REQUIRES_STEP_UP, None) is None:
@@ -310,7 +314,9 @@ def validate_platform_admin_token(func: Callable[..., Any]) -> Callable[..., Any
                 request, project_name="", action=StepUpAction.ELEVATE, target=user["email"]
             )
             if problem is not None:
+                record_platform_decision(request, allowed=False, cause=Cause.STEP_UP_REQUIRED, step_up=fresh)
                 return step_up_problem_response(problem)
+        record_platform_decision(request, allowed=True, cause=None, step_up=fresh)
         return await func(*args, request=request, **kwargs)
 
     setattr(wrapper, REQUIRES_PLATFORM_ADMIN_TOKEN, True)

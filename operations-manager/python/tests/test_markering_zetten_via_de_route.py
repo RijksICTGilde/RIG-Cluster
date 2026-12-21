@@ -68,14 +68,33 @@ def _verzoek(email: str, *, verse_step_up: bool = False) -> Any:
     )
 
 
-async def _opslaan(email: str, *, na: dict[str, Any], verse_step_up: bool = False, before: dict[str, Any] = VOOR):
-    """Laat de modal-opslag deze wijziging doen. Geeft de project_manager terug."""
+#: A blob SHA as ``read_for_edit`` hands it back: the modal saves against the version it was
+#: opened at, so that is the route these tests run through.
+OPENED_VERSION = "a" * 40
+
+
+async def _opslaan(
+    email: str,
+    *,
+    na: dict[str, Any],
+    verse_step_up: bool = False,
+    before: dict[str, Any] = VOOR,
+    current: dict[str, Any] | None = None,
+):
+    """Laat de modal-opslag deze wijziging doen. Geeft de project_manager terug.
+
+    *before* is the version the session was opened at, *current* the state of the file at save
+    time; without *current* the two are the same.
+    """
     manager = MagicMock()
-    manager.get_contents = AsyncMock(return_value=copy.deepcopy(before))
+    manager.get_contents = AsyncMock(return_value=copy.deepcopy(current if current is not None else before))
     manager.save_and_commit_project = AsyncMock(return_value=None)
 
+    versions = MagicMock()
+    versions.read_version = AsyncMock(return_value=copy.deepcopy(before))
+
     store = MagicMock()
-    store.get.return_value = _project(before)
+    store.get.return_value = _project(current if current is not None else before)
     gebruikers = MagicMock()
     gebruikers.is_platform_admin.return_value = False
 
@@ -86,6 +105,7 @@ async def _opslaan(email: str, *, na: dict[str, Any], verse_step_up: bool = Fals
         patch("opi.web.router_detail_edit.apply_modal_edit", new=AsyncMock(return_value=copy.deepcopy(na))),
         patch("opi.manager.project.update.ensure_approval_requests"),
         patch("opi.web.router_detail_edit.render_step_up_dialog", new=AsyncMock(return_value="<dialoog>")),
+        patch("opi.manager.project.update.get_project_store", return_value=versions),
     ):
         await _process_and_save_modal_edit(
             _verzoek(email, verse_step_up=verse_step_up),
@@ -95,7 +115,7 @@ async def _opslaan(email: str, *, na: dict[str, Any], verse_step_up: bool = Fals
             None,
             {},
             [],
-            None,
+            SimpleNamespace(opened_version=OPENED_VERSION),
         )
     return manager
 
@@ -141,4 +161,81 @@ async def test_ops_zonder_verse_step_up_krijgt_de_dialoog_en_schrijft_niet() -> 
 @pytest.mark.asyncio
 async def test_ops_met_een_verse_step_up_zet_de_markering() -> None:
     manager = await _opslaan(BEHEERDER, na=NA_PRODUCTIE, verse_step_up=True)
+    manager.save_and_commit_project.assert_awaited_once()
+
+
+# ---------------------------------------------------------------------------
+# A marking set WHILE the session was open (RC-614)
+#
+# The edit lands on the version the session was opened at, and the three-way merge in the
+# store keeps the other writer's production marking. What gets saved is then a change IN
+# production, so the gate and the step-up have to weigh on the CURRENT state and not on the
+# version the session opened at.
+# ---------------------------------------------------------------------------
+
+WITH_COMPONENT = {
+    "name": PROJECT,
+    "deployments": [{"name": "acc", "environment": "acceptatie", "components": [{"reference": "web"}]}],
+    "components": [{"name": "web"}],
+}
+WITHOUT_COMPONENT = {
+    "name": PROJECT,
+    "deployments": [{"name": "acc", "environment": "acceptatie", "components": []}],
+    "components": [],
+}
+COMPONENT_IN_PRODUCTION = {
+    "name": PROJECT,
+    "deployments": [{"name": "acc", "environment": "productie", "components": [{"reference": "web"}]}],
+    "components": [{"name": "web"}],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_component_delete_outside_production_still_saves() -> None:
+    """The control: with nothing landing in between, this save is unchanged."""
+    manager = await _opslaan(BEHEERDER, before=WITH_COMPONENT, na=WITHOUT_COMPONENT)
+    manager.save_and_commit_project.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_component_delete_weighs_the_marking_set_since_the_session_opened() -> None:
+    """Put on production in between: the step-up comes from the current state, and nothing is
+    written while it is missing."""
+    manager = await _opslaan(BEHEERDER, before=WITH_COMPONENT, current=COMPONENT_IN_PRODUCTION, na=WITHOUT_COMPONENT)
+    manager.save_and_commit_project.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_developer_cannot_delete_a_component_that_went_to_production_since() -> None:
+    """A developer has no right to a component in production, not even while their session
+    still carries the acceptance state."""
+    with pytest.raises(HTTPException) as refused:
+        await _opslaan(
+            DEV, before=WITH_COMPONENT, current=COMPONENT_IN_PRODUCTION, na=WITHOUT_COMPONENT, verse_step_up=True
+        )
+    assert refused.value.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Adding a deployment to a project that already runs production (RC-614)
+# ---------------------------------------------------------------------------
+
+WITH_PRODUCTION = {
+    "name": PROJECT,
+    "deployments": [{"name": "prd", "environment": "productie"}],
+}
+PRODUCTION_PLUS_NEW_DEVELOPMENT = {
+    "name": PROJECT,
+    "deployments": [
+        {"name": "prd", "environment": "productie"},
+        {"name": "test", "environment": "ontwikkeling"},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_a_developer_adds_a_non_production_deployment_next_to_production() -> None:
+    """The added deployment is not in the current state, so it is weighed on its own marking
+    and not on the strictest one in the project."""
+    manager = await _opslaan(DEV, before=WITH_PRODUCTION, na=PRODUCTION_PLUS_NEW_DEVELOPMENT)
     manager.save_and_commit_project.assert_awaited_once()

@@ -44,6 +44,13 @@ buildcontext gelegd, en de boom die bestaat staat op
 `operations-manager/python/static/js/node_modules`. Zelfde valkuil als bij `**/tests/` en
 `**/__pycache__/`.
 
+**`platform.json` wordt voor de build gemaakt.** De platformkaart leest
+`infrastructure/` en `features/`, en die blijven buiten de buildcontext: daar staan in een
+lokale checkout bestanden die git negeert (gegenereerde sandbox-secrets), en
+`publish-operations-manager` pusht zijn buildcache met `mode=max` naar ghcr. Daarom maakt
+elke bouwplek het bestand vooraf (`task zad-map`) en weigert de `application`-stage met
+`RUN test -s` te bouwen zonder.
+
 **uv is gepind.** `ghcr.io/astral-sh/uv:${UV_VERSION}`, niet `:latest`.
 Met `latest` invalideert een uv-release die laag en alles erna, inclusief de `uv sync`
 van 189 MB: een build die normaal stage 1 en 2 oversloeg bouwt dan ineens alles.

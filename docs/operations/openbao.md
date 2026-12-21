@@ -40,11 +40,22 @@ per cluster, en worden per cluster aangezet in
 - Een Deployment `openbao-bootstrap` die de platforminstellingen toepast, met het image van
   OpenBao zelf. Zie "De instellingen bij elke sync".
 - Een Deployment `openbao-login` met de inlogstap (`images/zad-vault-login`), achter die
-  wall. Twee paden gaan daar naartoe in plaats van naar OpenBao: `/zad/vault/<project>` (de
-  knop op de projectpagina) en `/ui/vault/auth` (waar de UI een lid met een verlopen token
-  naartoe stuurt). De wall geeft hem het id-token van Keycloak mee als
-  `Authorization: Bearer` (`--pass-authorization-header`), en hij wisselt dat bij OpenBao in
+  wall. Drie soorten paden gaan daar naartoe in plaats van naar OpenBao: `/zad/vault/<project>`
+  (de knop op de projectpagina), `/ui/vault/auth` (waar de UI een lid met een verlopen token
+  naartoe stuurt), en de kale ingang `/`, `/ui` en `/ui/` (herschreven naar `/zad/vault`).
+  De kale ingang krijgt daar de uitlegpagina met de link naar ZAD. De wall geeft hem het
+  id-token van Keycloak mee als `Authorization: Bearer`, en hij wisselt dat bij OpenBao in
   voor een vault-token. Zie `images/zad-vault-login/README.md` en `features/vault.md`.
+
+  De upstreams en de headers van de wall staan NIET in de `args` van zijn Deployment maar in
+  `controller/base/wall-config.yaml`, de alpha-config van oauth2-proxy (`--alpha-config`).
+  Een exact `/` en `/ui/` zijn met `--upstream` niet uit te drukken: daar is een pad met een
+  slash erachter een prefix. Dat bestand gaat via een `configMapGenerator`, dus een wijziging
+  erin verandert de naam van de ConfigMap en rolt de wall zelf opnieuw uit. De volgorde van de
+  lijst doet niet mee: oauth2-proxy sorteert zelf, een upstream met een `rewriteTarget` eerst
+  en daarna op het langste pad (`sortByPathLongest`). De vlaggen die hierheen verhuisden
+  moeten ALLE negen weg uit de `args`, want oauth2-proxy breekt met de alpha-config af op
+  `unknown flag`.
 
   De inlogstap draagt een NetworkPolicy: alleen de wall komt binnen, en hij gaat alleen naar
   OpenBao en naar DNS.
@@ -328,7 +339,8 @@ kubectl -n <namespace> logs openbao-0 -c openbao --since=30m | grep '"type":"res
 | "Not authorized", `preflight capability check returned 403 ... path "kv/"` | Het token heeft alleen `default`: dit account staat niet in `users` van het project, of het project is na de teamwijziging nog niet verwerkt. Kijk in de auditlog welk account inlogde (`display_name`). |
 | een 404 op `sys/internal/ui/mounts/kv` | De namespace van het project bestaat niet: het project is sinds een reset nog niet verwerkt. |
 | "Your auth token expired" direct na het inloggen | Een oud token in de browser. De inlogstap ruimt de opslag op voordat hij het nieuwe token zet; ga via de knop "Vault openen" en niet via een bladwijzer op `/ui/vault/...`. |
-| `{"errors":[]}` op `/zad/vault/<project>` | Het pad gaat niet naar de inlogstap maar naar OpenBao: de upstreams van de wall missen `/zad/vault/` of `/zad/vault`. |
+| `{"errors":[]}` op `/zad/vault/<project>` | Het pad gaat niet naar de inlogstap maar naar OpenBao: de upstreams van de wall missen `/zad/vault/` of `/zad/vault`. Die staan in `wall-config.yaml`, niet in de `args`. |
+| "Sign in to OpenBao" op `/` of `/ui/` | De wall mist de upstream van de kale ingang, of de pod draait nog op een oude ConfigMap: `kubectl -n <namespace> get deployment openbao-wall -o jsonpath='{.spec.template.spec.volumes}'` noemt de naam met de hash erachter. |
 
 ## Break-glass: er is geen root-token
 

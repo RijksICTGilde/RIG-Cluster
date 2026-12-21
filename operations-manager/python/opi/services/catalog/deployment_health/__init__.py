@@ -170,7 +170,9 @@ class DeploymentHealthService(Service):
         ``application_pod_selector``), so no service may talk it away. The parameter
         documents at the call site that the state was available and got no vote.
         """
-        return bool(health.oom_detected or health.image_pull_error or health.crash_loop_detected)
+        return bool(
+            health.oom_detected or health.image_pull_error or health.crash_loop_detected or health.unplaceable_replica
+        )
 
     def absent_pods_are_expected(self, state: DeploymentState) -> str | None:
         """The reason a component legitimately has no application pods, or None.

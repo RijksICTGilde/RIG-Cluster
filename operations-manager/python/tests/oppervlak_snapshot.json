@@ -17,9 +17,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -50,7 +52,9 @@
       "bevestiging-doorgaan",
       "edit-section-inner",
       "hoofdinhoud",
-      "hoofdpagina"
+      "hoofdpagina",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -69,9 +73,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -87,6 +93,8 @@
       "hoofdpagina",
       "namespace",
       "price",
+      "verhoog-dialoog",
+      "verhoog-inhoud",
       "year"
     ],
     "velden": [
@@ -115,9 +123,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -126,14 +136,28 @@
       "/weergave?scheme=dark&terug=/admin/users",
       "/weergave?scheme=light&terug=/admin/users"
     ],
-    "functies": [],
-    "htmx": [],
+    "functies": [
+      "closeEditModal",
+      "handleEditBackdropClick"
+    ],
+    "htmx": [
+      "hx-post=/admin/users/<id>/delete",
+      "hx-post=/admin/users/<id>/otp-reset",
+      "hx-post=/admin/users/<id>/revoke-sessions"
+    ],
     "ids": [
       "bevestiging-annuleren",
       "bevestiging-dialoog",
       "bevestiging-doorgaan",
+      "edit-section-backdrop",
+      "edit-section-inner",
+      "edit-section-modal",
+      "edit-section-title",
+      "edit-section-title-text",
       "hoofdinhoud",
-      "hoofdpagina"
+      "hoofdpagina",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "csrf_token"
@@ -154,9 +178,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -172,7 +198,9 @@
     "ids": [
       "hoofdinhoud",
       "hoofdpagina",
-      "kerncijfer-pods"
+      "kerncijfer-pods",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -190,11 +218,13 @@
       "/dashboard",
       "/docs",
       "/eigen-domein",
-      "/forms/wizard/create-project",
+      "/forms/wizard/create-project/new",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -207,7 +237,9 @@
     "htmx": [],
     "ids": [
       "hoofdinhoud",
-      "hoofdpagina"
+      "hoofdpagina",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -227,9 +259,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -238,13 +272,16 @@
       "/weergave?scheme=dark&terug=/introductie",
       "/weergave?scheme=light&terug=/introductie",
       "https://github.com/RijksICTGilde/zad-actions",
-      "https://github.com/RijksICTGilde/zad-cli"
+      "https://github.com/RijksICTGilde/zad-cli",
+      "mailto:robbert.uittenbroek@rijksoverheid.nl"
     ],
     "functies": [],
     "htmx": [],
     "ids": [
       "hoofdinhoud",
-      "hoofdpagina"
+      "hoofdpagina",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -263,9 +300,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -292,7 +331,9 @@
       "prometheus-frame",
       "prometheus-frame-container",
       "service-select",
-      "show-btn"
+      "show-btn",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "metric",
@@ -314,9 +355,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -329,7 +372,9 @@
     "htmx": [],
     "ids": [
       "hoofdinhoud",
-      "hoofdpagina"
+      "hoofdpagina",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -348,9 +393,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/details",
       "/projects/test-project-services/details",
@@ -380,7 +427,9 @@
       "hoofdpagina",
       "projects-lijst",
       "projects-zoekgebied",
-      "projects-zoekveld"
+      "projects-zoekveld",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "q",
@@ -399,9 +448,7 @@
   },
   "/projects/test-project-detail/actions/refresh-project/confirm": {
     "bestemmingen": [],
-    "functies": [
-      "closeEditModal"
-    ],
+    "functies": [],
     "htmx": [
       "hx-post=/projects/test-project-detail/refresh"
     ],
@@ -423,9 +470,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups/default",
@@ -455,6 +504,7 @@
       "handleEditBackdropClick",
       "openEditModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -481,6 +531,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -498,7 +550,9 @@
       "restore-btn-default",
       "service-help-content",
       "service-help-modal",
-      "tab-backups"
+      "tab-backups",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "global-deployment-selector"
@@ -519,9 +573,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups",
@@ -548,11 +604,12 @@
       "downloadLogs",
       "filterLogs",
       "handleEditBackdropClick",
+      "openConfirmAction",
       "openEditModal",
       "openServiceHelp",
-      "openServiceModal",
       "stopPropagation",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -578,6 +635,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -594,7 +653,9 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-componenten"
+      "tab-componenten",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -613,9 +674,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups/default",
@@ -643,9 +706,11 @@
       "downloadLogs",
       "filterLogs",
       "handleEditBackdropClick",
+      "openConfirmAction",
       "openEditModal",
       "openServiceModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -675,6 +740,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -691,7 +758,9 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-deployments"
+      "tab-deployments",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "global-deployment-selector"
@@ -712,9 +781,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups",
@@ -747,9 +818,10 @@
       "downloadLogs",
       "filterLogs",
       "handleEditBackdropClick",
+      "openConfirmAction",
       "openEditModal",
-      "openServiceModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -781,6 +853,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -797,7 +871,9 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-project"
+      "tab-project",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "dsort",
@@ -819,9 +895,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups",
@@ -846,10 +924,12 @@
       "closeEditModal",
       "copyLogs",
       "downloadLogs",
+      "encodeURIComponent",
       "filterLogs",
+      "getElementById",
       "handleEditBackdropClick",
-      "openEditModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -872,6 +952,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -888,7 +970,11 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-kaart"
+      "tab-kaart",
+      "verhoog-dialoog",
+      "verhoog-inhoud",
+      "zad-map",
+      "zad-map-view"
     ],
     "velden": []
   },
@@ -907,9 +993,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups/default",
@@ -937,8 +1025,8 @@
       "downloadLogs",
       "filterLogs",
       "handleEditBackdropClick",
-      "openEditModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -964,6 +1052,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -981,10 +1071,66 @@
       "metrics-content-default",
       "service-help-content",
       "service-help-modal",
-      "tab-metrics"
+      "tab-metrics",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": [
       "global-deployment-selector"
+    ]
+  },
+  "/projects/test-project-detail/modal-wizard/modal-add-component-1": {
+    "bestemmingen": [],
+    "functies": [
+      "closeEditModal",
+      "kvToggleFormat",
+      "openServiceHelp",
+      "sequenceAdd",
+      "sequenceRemove"
+    ],
+    "htmx": [
+      "hx-post=/projects/test-project-detail/modal-wizard/modal-add-component-2/step/component-edit-2?_wizard_token=<wisselend>"
+    ],
+    "ids": [
+      "components[2]/aliases",
+      "components[2]/command",
+      "components[2]/description",
+      "components[2]/image",
+      "components[2]/name",
+      "components[2]/path-container",
+      "components[2]/path-items",
+      "components[2]/path[0]/match",
+      "components[2]/path[0]/rewrite",
+      "components[2]/ports/inbound-container",
+      "components[2]/ports/inbound-items",
+      "components[2]/ports/inbound[0]",
+      "components[2]/resources/limits/memory",
+      "components[2]/resources/requests/memory",
+      "components[2]/services",
+      "components[2]/services-keycloak",
+      "components[2]/services-postgresql-database",
+      "components[2]/services-publish-on-web",
+      "edit-section-actions",
+      "edit-section-content",
+      "kv-editor-components[2]/aliases",
+      "modal-wizard-form",
+      "modal-wizard-step-inner",
+      "modal-wizard-steps"
+    ],
+    "velden": [
+      "_gerenderde-reeksen[]",
+      "_wizard_token",
+      "components[2]/aliases",
+      "components[2]/command",
+      "components[2]/description",
+      "components[2]/image",
+      "components[2]/name",
+      "components[2]/path[0]/match",
+      "components[2]/path[0]/rewrite",
+      "components[2]/ports/inbound[0]",
+      "components[2]/resources/limits/memory",
+      "components[2]/resources/requests/memory",
+      "components[2]/services[]"
     ]
   },
   "/projects/test-project-detail/modal-wizard/modal-add-deployment-1": {
@@ -1254,12 +1400,20 @@
       "deployments[0]/components[0]/reference",
       "deployments[0]/components[0]/services/attachments/config-container",
       "deployments[0]/components[0]/services/attachments/config-items",
+      "deployments[0]/components[0]/services/persistent-storage-container",
+      "deployments[0]/components[0]/services/persistent-storage-items",
       "deployments[0]/components[0]/services/publish-on-web/config/tls",
+      "deployments[0]/components[0]/services/temp-storage-container",
+      "deployments[0]/components[0]/services/temp-storage-items",
       "deployments[0]/components[1]/image",
       "deployments[0]/components[1]/reference",
       "deployments[0]/components[1]/services/attachments/config-container",
       "deployments[0]/components[1]/services/attachments/config-items",
+      "deployments[0]/components[1]/services/persistent-storage-container",
+      "deployments[0]/components[1]/services/persistent-storage-items",
       "deployments[0]/components[1]/services/publish-on-web/config/tls",
+      "deployments[0]/components[1]/services/temp-storage-container",
+      "deployments[0]/components[1]/services/temp-storage-items",
       "deployments[0]/environment",
       "edit-section-actions",
       "edit-section-content",
@@ -1302,7 +1456,8 @@
   "/projects/test-project-detail/modal-wizard/modal-edit-identity": {
     "bestemmingen": [],
     "functies": [
-      "closeEditModal"
+      "closeEditModal",
+      "sequenceAdd"
     ],
     "htmx": [
       "hx-post=/projects/test-project-detail/modal-wizard/modal-edit-identity/step/identity-edit?_wizard_token=<wisselend>"
@@ -1313,9 +1468,12 @@
       "edit-section-actions",
       "edit-section-content",
       "modal-wizard-form",
-      "modal-wizard-step-inner"
+      "modal-wizard-step-inner",
+      "source-code-container",
+      "source-code-items"
     ],
     "velden": [
+      "_gerenderde-reeksen[]",
       "_wizard_token",
       "description",
       "display-name"
@@ -1463,6 +1621,8 @@
       "_services-config/postgresql-database/config/connection-limit",
       "_services-config/postgresql-database/config/schemas-container",
       "_services-config/postgresql-database/config/schemas-items",
+      "_services-config/postgresql-database/config/scope",
+      "_services-config/postgresql-database/config/version",
       "edit-section-actions",
       "edit-section-content",
       "modal-wizard-form",
@@ -1471,6 +1631,8 @@
     "velden": [
       "_gerenderde-reeksen[]",
       "_services-config/postgresql-database/config/connection-limit",
+      "_services-config/postgresql-database/config/scope",
+      "_services-config/postgresql-database/config/version",
       "_wizard_token"
     ]
   },
@@ -1531,7 +1693,8 @@
       "services-redis",
       "services-send-email",
       "services-sleep-mode",
-      "services-temp-storage"
+      "services-temp-storage",
+      "services-web-application-firewall"
     ],
     "velden": [
       "_wizard_token",
@@ -1652,9 +1815,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups",
@@ -1682,7 +1847,10 @@
       "filterLogs",
       "handleEditBackdropClick",
       "openEditModal",
+      "openServiceHelp",
+      "stopPropagation",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -1705,6 +1873,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -1721,7 +1891,9 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-services"
+      "tab-services",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -1740,9 +1912,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/projects/test-project-detail/audit",
       "/projects/test-project-detail/backups",
@@ -1769,8 +1943,8 @@
       "downloadLogs",
       "filterLogs",
       "handleEditBackdropClick",
-      "openEditModal",
       "switchLogComponent",
+      "switchLogContainer",
       "switchLogPod",
       "toggleLogPause",
       "toggleLogPrevious",
@@ -1795,6 +1969,8 @@
       "hoofdinhoud",
       "hoofdpagina",
       "log-component-selector",
+      "log-container-dropdown",
+      "log-container-selector",
       "log-empty-state",
       "log-line-count",
       "log-pause-btn",
@@ -1811,7 +1987,9 @@
       "log-word-wrap",
       "service-help-content",
       "service-help-modal",
-      "tab-taken"
+      "tab-taken",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   },
@@ -1839,9 +2017,11 @@
       "/docs",
       "/eigen-domein",
       "/forms/wizard/restart",
+      "/getting-started",
       "/introductie",
       "/metrics-explorer",
       "/platform",
+      "/privacy",
       "/projects",
       "/rollen",
       "/security",
@@ -1859,7 +2039,9 @@
       "hoofdinhoud",
       "hoofdpagina",
       "service-help-content",
-      "service-help-modal"
+      "service-help-modal",
+      "verhoog-dialoog",
+      "verhoog-inhoud"
     ],
     "velden": []
   }

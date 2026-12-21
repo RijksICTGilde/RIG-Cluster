@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
@@ -63,6 +64,18 @@ def project_service() -> ProjectService:
     service._projects.update(saved_projects)
     get_user_service()._platform_admin_emails.clear()
     get_user_service()._platform_admin_emails.update(saved_admins)
+
+
+@pytest.fixture(autouse=True)
+def reads_from_the_store() -> Any:
+    """``modal_wizard_init`` fills its session from one store read (data plus version).
+
+    That read goes to git; here the registered state is the source.
+    """
+    store = MagicMock()
+    store.read_for_edit = AsyncMock(return_value=(dict(STORED_DATA), "a" * 40))
+    with patch("opi.web.router_detail_edit.get_project_store", return_value=store):
+        yield
 
 
 def _request(query: dict[str, str]) -> SimpleNamespace:

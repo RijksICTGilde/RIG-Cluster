@@ -13,6 +13,8 @@ resources:
   - login-deployment.yaml
   - login-service.yaml
   - login-networkpolicy.yaml
+  - wall-networkpolicy.yaml
+  - bootstrap-networkpolicy.yaml
   - wall-service.yaml
   - wall-signin-configmap.yaml
   - ingress.yaml
@@ -22,3 +24,7 @@ configMapGenerator:
   - name: openbao-config
     files:
       - config.hcl
+  # Dezelfde reden: een wijziging in de upstreams van de wall rolt de wall opnieuw uit.
+  - name: openbao-wall-config
+    files:
+      - wall-config.yaml

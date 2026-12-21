@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from opi.services.catalog.base import ConfigLayer, ManifestContext, ManifestContribution, Service
+from opi.services.catalog.base import ConfigLayer, ManifestContext, ManifestContribution, Service, SidecarSpec
 from opi.services.catalog.web_application_firewall.config_model import WebApplicationFirewallConfig
 from opi.services.services import ServiceDefinition, service_entry_config, service_entry_name
 from opi.services.services_enums import ServiceType
@@ -60,6 +60,20 @@ class WebApplicationFirewallService(Service):
     # the login flow.
     manifest_order = 70
     front_port = WAF_PORT
+    # The resources the sidecar runs on without an override, and the floor the resource
+    # tuner stays above. Rendered through ``sidecar_resources``, so the template has no
+    # second copy of them.
+    sidecars = (
+        SidecarSpec(
+            name="web-application-firewall",
+            resources={
+                "requests_memory": "64Mi",
+                "requests_cpu": "50m",
+                "limits_memory": "512Mi",
+                "limits_cpu": "1",
+            },
+        ),
+    )
     config_component_order = 50
 
     def config_api_fields(self, layer: ConfigLayer) -> list[str]:
@@ -189,7 +203,7 @@ class WebApplicationFirewallService(Service):
         return ManifestContribution(
             template_vars={"web_application_firewall": sidecar_config},
             front_port=self.front_port,
-            sidecars=["web-application-firewall"],
+            sidecars=self.sidecar_names,
         )
 
 

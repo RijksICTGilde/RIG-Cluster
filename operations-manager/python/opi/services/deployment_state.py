@@ -69,11 +69,24 @@ class DeploymentState:
         deployment is the case -- so its health is still the thing to report and this only
         says what else is true about it.
         """
-        return self._badges(expects_no_application_pods=False)
+        return [str(fact.badge) for fact in self.accompanying_facts]
+
+    @property
+    def accompanying_facts(self) -> list[DeploymentStateFact]:
+        """The facts behind those words, for a display that shows the word AND the sentence.
+
+        The deployment card hangs the summary on the tag as a hover instead of repeating it
+        in a block of its own, so these facts need their sentence alongside their badge.
+        """
+        return [
+            fact
+            for fact in sorted(self.facts, key=lambda fact: fact.service)
+            if fact.badge and not fact.expects_no_application_pods
+        ]
 
     def _badges(self, *, expects_no_application_pods: bool) -> list[str]:
         return [
-            fact.badge
+            str(fact.badge)
             for fact in sorted(self.facts, key=lambda fact: fact.service)
             if fact.badge and fact.expects_no_application_pods is expects_no_application_pods
         ]

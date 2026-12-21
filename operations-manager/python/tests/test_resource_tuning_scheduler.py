@@ -2,10 +2,12 @@
 
 import asyncio
 from datetime import UTC, datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from opi.core.actor import scheduler_actor
 from opi.runtime.periodic.resource_tuning_scheduler import ResourceTuningScheduler, _seconds_until_next_run
+from opi.services.resource_tuning_service import TuneResult
 
 
 class TestSecondsUntilNextRun:
@@ -39,3 +41,37 @@ async def test_run_zet_de_scheduler_actor_voor_de_lus() -> None:
         await scheduler.stop()
 
     mock_set_actor.assert_called_once_with(scheduler_actor("resource-tuning"))
+
+
+class TestSweepSidecarBudget:
+    """One ``SidecarChangeBudget`` per sweep, shared across every project on the cluster.
+
+    Without that sharing, each project would get its own full budget and the per-sweep
+    cap on sidecar changes would do nothing: the whole point is to bound the fleet-wide
+    total for one night.
+    """
+
+    @staticmethod
+    def _project(name: str) -> MagicMock:
+        return MagicMock(data={"name": name, "deployments": [{"cluster": "odcn-production"}]})
+
+    @pytest.mark.asyncio
+    async def test_the_same_budget_instance_reaches_every_project_in_the_sweep(self):
+        projects = [self._project("a"), self._project("b")]
+        scheduler = ResourceTuningScheduler(cluster="odcn-production")
+        scheduler._running = True
+
+        with (
+            patch("opi.runtime.periodic.resource_tuning_scheduler.get_project_store") as mock_store,
+            patch(
+                "opi.services.resource_tuning_service.tune_deployment_resources",
+                new_callable=AsyncMock,
+            ) as mock_tune,
+        ):
+            mock_store.return_value.get_all.return_value = projects
+            mock_tune.return_value = TuneResult()
+            await scheduler._sweep()
+
+        budgets = [call.kwargs["sidecar_budget"] for call in mock_tune.call_args_list]
+        assert len(budgets) == 2
+        assert budgets[0] is budgets[1], "each project got its own budget instead of sharing one for the sweep"

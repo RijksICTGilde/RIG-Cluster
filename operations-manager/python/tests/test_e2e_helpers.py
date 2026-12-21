@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import base64
 import copy
+import datetime as dt
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
@@ -29,14 +31,15 @@ from _pytest.outcomes import Skipped
 from itsdangerous import TimestampSigner
 from opi.connectors.minio_mc import MinioConnector
 from opi.utils.age import decrypt_age_content_sync, encrypt_age_content_sync
+from tests.e2e import conftest, testserver
 from tests.e2e import test_sandbox_migratie_006 as migratie_006
 from tests.e2e import test_sandbox_registry_pull as registry_pull
 from tests.e2e import test_sandbox_seaweedfs_eisen as seaweedfs_eisen
 from tests.e2e import test_sandbox_speelruimte as speelruimte
-from tests.e2e import testserver
 from tests.e2e.conftest import _houd_sandboxmodules_bij_elkaar
 from tests.e2e.conftest import pytest_collection_modifyitems as ordeningshook
-from tests.e2e.helpers import cluster, lifecycle, sandbox_api, seaweedfs, weesprojecten, zad_cli
+from tests.e2e.helpers import cluster, forgejo, lifecycle, sandbox_api, seaweedfs, sweep, weesprojecten, wizard, zad_cli
+from tests.programma import echt_programma
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -265,6 +268,36 @@ class TestGetJsonStrict:
         gelezen = cluster.get_json_strict("get", "secrets", "-n", "rig-proef")
 
         assert [item["metadata"]["name"] for item in gelezen["items"]] == ["geheim"]
+
+
+class TestForceCleanupProject:
+    """``force_cleanup_project`` promises in its own docstring never to raise: a cleanup that
+    ends a passing test in red hits every sandbox fixture leaning on
+    ``delete_project_via_api``, not just one test."""
+
+    def test_a_kubectl_timeout_while_cleaning_up_is_not_passed_on(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setattr(cluster, "kubectl_available", lambda: True)
+
+        def _too_slow(_project_name: str) -> None:
+            raise cluster.KubectlTimeout("too slow")
+
+        monkeypatch.setattr(cluster, "_force_cleanup_project", _too_slow)
+
+        with caplog.at_level(logging.WARNING):
+            cluster.force_cleanup_project("rc566-xs5")
+
+        assert "rc566-xs5" in caplog.text, f"the warning does not name the project: {caplog.text}"
+
+    def test_without_a_timeout_the_cleanup_simply_runs(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(cluster, "kubectl_available", lambda: True)
+        called = []
+        monkeypatch.setattr(cluster, "_force_cleanup_project", called.append)
+
+        cluster.force_cleanup_project("rc566-xs5")
+
+        assert called == ["rc566-xs5"]
 
 
 class TestZadCli:
@@ -1959,3 +1992,624 @@ class TestSeaweedfsEisenRapport:
         assert "## G1 bucket aanmaken" in inhoud
         assert "**werkt**" in inhoud
         assert "exit 0" in inhoud
+
+
+class TestTheSweepSelection:
+    """Which projects the sandbox sweep takes, and which it leaves standing.
+
+    The selection is the part that can do damage: it deletes projects. It runs on a live
+    sandbox only, so without these tests a mistake in it surfaces as a project someone
+    still needed being gone. Pure in, pure out: no Forgejo, no cluster.
+    """
+
+    NOW: ClassVar[dt.datetime] = dt.datetime(2026, 12, 13, 12, 0, tzinfo=dt.UTC)
+    MAX_AGE: ClassVar[dt.timedelta] = dt.timedelta(hours=24)
+
+    def _project(
+        self,
+        name: str,
+        *,
+        created_hours_ago: float | None = 48.0,
+        changed_hours_ago: float | None = None,
+        is_test_project: bool = True,
+    ) -> sweep.SweptProject:
+        def moment(hours: float | None) -> dt.datetime | None:
+            return None if hours is None else self.NOW - dt.timedelta(hours=hours)
+
+        return sweep.SweptProject(
+            name=name,
+            is_test_project=is_test_project,
+            created_at=moment(created_hours_ago),
+            changed_at=moment(created_hours_ago if changed_hours_ago is None else changed_hours_ago),
+        )
+
+    def _select(self, *projects: sweep.SweptProject) -> tuple[list[str], dict[str, str]]:
+        delete, keep = sweep.select_projects(list(projects), now=self.NOW, max_age=self.MAX_AGE)
+        return delete, dict(keep)
+
+    def test_an_old_test_project_is_removed(self) -> None:
+        delete, keep = self._select(self._project("e2e76-7x2", created_hours_ago=58 * 24))
+
+        assert delete == ["e2e76-7x2"], keep
+
+    def test_a_young_test_project_stays(self) -> None:
+        """The run that is going on right now creates projects minutes old."""
+        delete, keep = self._select(self._project("enval-33q", created_hours_ago=0.2))
+
+        assert delete == []
+        assert "under the threshold" in keep["enval-33q"]
+
+    def test_an_old_project_changed_within_the_threshold_stays(self) -> None:
+        """Someone is working on it: an old file that was touched an hour ago is in use."""
+        delete, keep = self._select(self._project("rest7-p9m", created_hours_ago=72.0, changed_hours_ago=1.0))
+
+        assert delete == []
+        assert "in use" in keep["rest7-p9m"]
+
+    def test_a_project_without_the_marker_stays(self) -> None:
+        """Whatever the sweep cannot prove is a test project is somebody's project."""
+        delete, keep = self._select(self._project("algor-odc", created_hours_ago=58 * 24, is_test_project=False))
+
+        assert delete == []
+        assert conftest.E2E_PROJECT_MARKER in keep["algor-odc"]
+
+    def test_a_project_without_a_creation_moment_stays(self) -> None:
+        """No git history means no measured age, and the sweep does not guess one."""
+        delete, keep = self._select(self._project("sa733-4cz", created_hours_ago=None))
+
+        assert delete == []
+        assert "no creation moment" in keep["sa733-4cz"]
+
+    def test_every_project_lands_on_exactly_one_side(self) -> None:
+        projects = [
+            self._project("old-aaa", created_hours_ago=48.0),
+            self._project("young-bbb", created_hours_ago=1.0),
+            self._project("foreign-ccc", is_test_project=False),
+        ]
+
+        delete, keep = self._select(*projects)
+
+        assert sorted(delete + list(keep)) == ["foreign-ccc", "old-aaa", "young-bbb"]
+
+    def test_the_default_threshold_is_a_day(self) -> None:
+        """The plan's number, and the task renders it from this constant."""
+        assert sweep.DEFAULT_MAX_AGE_HOURS == 24.0
+
+
+class TestTheSweepClusterLeftovers:
+    """The half leftovers: a namespace, Application or AppProject without a project file."""
+
+    def _leftovers(
+        self,
+        *,
+        namespaces: list[str] | None = None,
+        applications: list[tuple[str, str]] | None = None,
+        appprojects: list[tuple[str, str]] | None = None,
+        project_names: set[str] | None = None,
+    ) -> sweep.ClusterLeftovers:
+        return sweep.select_cluster_leftovers(
+            namespaces=namespaces or [],
+            applications=applications or [],
+            appprojects=appprojects or [],
+            project_names=project_names if project_names is not None else {"alive-aaa"},
+        )
+
+    def test_a_namespace_without_a_project_file_is_a_leftover(self) -> None:
+        """``rig-rl437-56m`` of 13 december: a namespace with no app and no AppProject left."""
+        leftovers = self._leftovers(namespaces=["rig-rl437-56m", "rig-alive-aaa"])
+
+        assert leftovers.namespaces == ["rig-rl437-56m"]
+
+    def test_a_platform_namespace_is_never_a_leftover(self) -> None:
+        """Even if it carries the label: rig-system holds OPI itself."""
+        leftovers = self._leftovers(namespaces=["rig-system", "rig-ron", "rig-backup-destination"])
+
+        assert leftovers.namespaces == []
+
+    def test_an_application_whose_project_is_gone_is_a_leftover(self) -> None:
+        """``enval-33q-project`` of 13 december: an app without a namespace or AppProject."""
+        leftovers = self._leftovers(
+            applications=[("enval-33q-project", "enval-33q"), ("alive-aaa-project", "alive-aaa")]
+        )
+
+        assert leftovers.applications == ["enval-33q-project"]
+
+    def test_a_resource_without_a_project_label_is_never_touched(self) -> None:
+        """That is how the platform's own applications and the zad-* AppProjects are left alone."""
+        leftovers = self._leftovers(
+            applications=[("zad-argo-user-applications", "")],
+            appprojects=[("zad-system", ""), ("default", "")],
+        )
+
+        assert not leftovers
+
+    def test_an_appproject_whose_project_is_gone_is_a_leftover(self) -> None:
+        leftovers = self._leftovers(appprojects=[("enval-33q", "enval-33q"), ("alive-aaa", "alive-aaa")])
+
+        assert leftovers.appprojects == ["enval-33q"]
+
+    def test_nothing_left_over_is_falsy(self) -> None:
+        """What the sweep reads to decide whether it reports anything at all."""
+        assert not self._leftovers()
+        assert self._leftovers(namespaces=["rig-gone-zzz"])
+
+
+class TestTheSweepOnlyTouchesTheNamedCluster:
+    """The cluster half names its cluster, or it stays out of the cluster altogether.
+
+    The project list comes from the sandbox Forgejo while kubectl would take the current
+    context, and a parallel session switches that context: on 3 December 2026 an apply went to
+    the production API that way. Here the verb is delete, so the two must be tied together.
+    """
+
+    @staticmethod
+    def _captured_argv(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+        """Catch the argv ``cluster._run`` hands to subprocess instead of running kubectl."""
+        argvs: list[list[str]] = []
+
+        def _fake(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+            argvs.append(argv)
+            return subprocess.CompletedProcess(args=argv, returncode=0, stdout='{"items": []}', stderr="")
+
+        monkeypatch.setattr(cluster.subprocess, "run", _fake)
+        monkeypatch.setattr(cluster, "kubectl_available", lambda _context=None: True)
+        return argvs
+
+    def test_without_a_context_the_cluster_is_not_read_at_all(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        argvs = self._captured_argv(monkeypatch)
+
+        leftovers = sweep.collect_cluster_leftovers({"alive-aaa"}, context=None)
+
+        assert not leftovers
+        assert argvs == [], "kubectl ran against whatever context happened to be current"
+
+    def test_without_a_single_project_file_the_cluster_is_not_read_either(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A 404 on the projects folder reads as an empty set, and then everything is a leftover."""
+        argvs = self._captured_argv(monkeypatch)
+
+        leftovers = sweep.collect_cluster_leftovers(set(), context="kind-rig-sandbox")
+
+        assert not leftovers
+        assert argvs == []
+
+    def test_every_read_names_the_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        argvs = self._captured_argv(monkeypatch)
+
+        sweep.collect_cluster_leftovers({"alive-aaa"}, context="kind-rig-sandbox")
+
+        assert argvs, "nothing was read at all"
+        for argv in argvs:
+            assert argv[:3] == ["kubectl", "--context", "kind-rig-sandbox"], argv
+
+    def test_every_delete_names_the_context(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        argvs = self._captured_argv(monkeypatch)
+        leftovers = sweep.ClusterLeftovers(
+            namespaces=["rig-rl437-56m"], applications=["enval-33q-project"], appprojects=["enval-33q"]
+        )
+
+        sweep.remove_cluster_leftovers(leftovers, context="kind-rig-sandbox")
+
+        assert len(argvs) == 4, argvs
+        for argv in argvs:
+            assert argv[:3] == ["kubectl", "--context", "kind-rig-sandbox"], argv
+
+    def test_the_refusal_says_which_half_it_is(self) -> None:
+        """Per run the log says what stayed and why; this is the reason for the cluster half."""
+        assert "context" in str(sweep.refusal_to_touch_the_cluster(None, {"alive-aaa"}))
+        assert "project files" in str(sweep.refusal_to_touch_the_cluster("kind-rig-sandbox", set()))
+        assert sweep.refusal_to_touch_the_cluster("kind-rig-sandbox", {"alive-aaa"}) is None
+
+
+class TestTheTeardownAlsoRunsOnAFailure:
+    """``lifecycle.cleanup_nameless_leftovers`` covers the window the caller cannot.
+
+    A create that falls over before the progress page gives up the name leaves its project
+    file behind with nobody holding the name. The five ``enval-`` orphans of 13 december
+    came from exactly that: a module that retries the wizard three times.
+    """
+
+    @staticmethod
+    def _harness(monkeypatch: pytest.MonkeyPatch, repo: _NepZadProjects) -> list[str]:
+        removed: list[str] = []
+
+        def _remove(_base_url: str, name: str) -> None:
+            removed.append(name)
+            repo.namen.discard(name)
+
+        monkeypatch.setattr(lifecycle, "ruim_mislukte_aanmaak_op", _remove)
+        return removed
+
+    @staticmethod
+    def _create_that_falls_over(repo: _NepZadProjects, name: str, failure: BaseException) -> None:
+        """A create that writes its project file and then falls over, inside the guard."""
+        with lifecycle.cleanup_nameless_leftovers("https://zad.test", repo):
+            repo.namen.add(name)
+            raise failure
+
+    def test_a_project_that_appeared_is_removed_when_the_block_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = _NepZadProjects("alive-aaa")
+        removed = self._harness(monkeypatch, repo)
+
+        with pytest.raises(AssertionError):
+            self._create_that_falls_over(repo, "enval-33q", AssertionError("the wizard never came back"))
+
+        assert removed == ["enval-33q"]
+        assert repo.list_project_names() == {"alive-aaa"}
+
+    def test_an_interrupt_cleans_up_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A Ctrl-C during a create leaves a project just as well, and it is not an ``Exception``."""
+        repo = _NepZadProjects()
+        removed = self._harness(monkeypatch, repo)
+
+        with pytest.raises(KeyboardInterrupt):
+            self._create_that_falls_over(repo, "enval-44r", KeyboardInterrupt())
+
+        assert removed == ["enval-44r"]
+
+    def test_a_create_that_works_removes_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        repo = _NepZadProjects()
+        removed = self._harness(monkeypatch, repo)
+
+        with lifecycle.cleanup_nameless_leftovers("https://zad.test", repo):
+            repo.namen.add("e2edeel-xyz")
+
+        assert removed == []
+        assert repo.list_project_names() == {"e2edeel-xyz"}
+
+    def test_the_wizard_stamps_the_marker_so_the_sweep_can_find_it(self) -> None:
+        """The two halves have to match: what the wizard writes is what the sweep reads."""
+        described = wizard.with_e2e_marker("invite UI e2e")
+
+        assert conftest.E2E_PROJECT_MARKER in described
+        assert wizard.with_e2e_marker(described) == described, "the marker was added twice"
+
+
+class TestTheSweepTask:
+    """``task sandbox:sweep-testprojecten`` as go-task renders it, without touching a sandbox."""
+
+    task_name: ClassVar[str] = "sandbox:sweep-testprojecten"
+
+    @classmethod
+    def _commando(cls, *arguments: str) -> str:
+        result = subprocess.run(
+            [echt_programma("task"), "--dry", "-v", cls.task_name, *arguments],
+            cwd=_PYTHON_WORTEL.parents[1],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            env={"PATH": os.environ["PATH"], "HOME": os.environ.get("HOME", "")},
+        )
+        assert result.returncode == 0, result.stderr
+        header = f"task: [{cls.task_name}]"
+        line = next(line for line in result.stderr.splitlines() if line.startswith(header))
+        return line[len(header) :].strip()
+
+    def test_the_task_calls_the_module_that_decides_the_exit_code(self) -> None:
+        words = self._commando().split()
+
+        assert "-m" in words, words
+        assert words[words.index("-m") + 1] == sweep.__name__, words
+
+    def test_without_a_threshold_the_module_decides(self) -> None:
+        """One place for the number: the task does not carry a second default next to it."""
+        assert "--max-age-hours" not in self._commando()
+
+    def test_the_threshold_is_adjustable(self) -> None:
+        assert "--max-age-hours 48" in self._commando("UREN=48")
+
+    def test_a_dry_run_is_asked_for_explicitly(self) -> None:
+        assert "--dry-run" not in self._commando()
+        assert "--dry-run" in self._commando("DROOG=1")
+
+    def test_the_task_hands_the_module_the_sandbox_context(self) -> None:
+        """Without it kubectl deletes in whatever cluster the shared kubeconfig points at."""
+        assert "--kube-context kind-rig-sandbox" in self._commando()
+
+    def test_the_sandbox_suite_sweeps_before_it_runs(self) -> None:
+        """A previous run's leftovers fill the node, and then this run strands on cpu."""
+        taskfile = (_PYTHON_WORTEL.parents[1] / "Taskfile.yaml").read_text()
+        suite = taskfile.split("\n  test-e2e-sandbox:\n", 1)[1].split("\n  test-e2e-sandbox-punt14:", 1)[0]
+
+        assert f"task: {self.task_name}" in suite, suite[:600]
+
+
+def _commit(committed_at: str) -> dict:
+    """A Forgejo commit entry, shaped the way ``project_file_history`` reads it."""
+    return {"commit": {"committer": {"date": committed_at}}}
+
+
+class _FakeHistoryResponse:
+    def __init__(self, status_code: int, payload: list[dict]) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> list[dict]:
+        return self._payload
+
+
+class _FakeHistoryClient:
+    """httpx.Client stand-in handing ``project_file_history`` canned commit pages."""
+
+    status_code: ClassVar[int] = 200
+    pages: ClassVar[list[list[dict]]] = []
+    requested: ClassVar[list[str]] = []
+
+    def __init__(self, **_: Any) -> None:
+        pass
+
+    def __enter__(self) -> _FakeHistoryClient:
+        return self
+
+    def __exit__(self, *_: Any) -> bool:
+        return False
+
+    def get(self, url: str, **_: Any) -> _FakeHistoryResponse:
+        index = len(type(self).requested)
+        type(self).requested.append(url)
+        if type(self).status_code != 200:
+            return _FakeHistoryResponse(type(self).status_code, [])
+        page = type(self).pages[index] if index < len(type(self).pages) else []
+        return _FakeHistoryResponse(200, page)
+
+
+class TestForgejoProjectFileHistory:
+    """``ForgejoClient.project_file_history``: the ages the sweep's selection decides on.
+
+    Forgejo returns commits newest first, so a mix-up between the first and the last page
+    would swap "created" and "changed", and the sweep would delete what was just touched.
+    """
+
+    @staticmethod
+    def _client(
+        monkeypatch: pytest.MonkeyPatch, *, status_code: int = 200, pages: list[list[dict]] | None = None
+    ) -> forgejo.ForgejoClient:
+        monkeypatch.setattr(forgejo.httpx, "Client", _FakeHistoryClient)
+        _FakeHistoryClient.status_code = status_code
+        _FakeHistoryClient.pages = pages or []
+        _FakeHistoryClient.requested = []
+        return forgejo.ForgejoClient(base_url="https://forgejo.test", username="u", password="p", repo="zad-projects")
+
+    def test_the_oldest_commit_is_created_the_newest_is_changed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = self._client(
+            monkeypatch,
+            pages=[
+                [
+                    _commit("2026-12-13T10:00:00+00:00"),
+                    _commit("2026-12-10T08:00:00+00:00"),
+                ]
+            ],
+        )
+
+        created, changed = client.project_file_history("algor-odc")
+
+        assert created == dt.datetime(2026, 12, 10, 8, 0, tzinfo=dt.UTC)
+        assert changed == dt.datetime(2026, 12, 13, 10, 0, tzinfo=dt.UTC)
+
+    def test_a_missing_project_file_has_no_history(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = self._client(monkeypatch, status_code=404)
+
+        assert client.project_file_history("gone") == (None, None)
+
+    def test_a_file_with_no_commits_has_no_history_either(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        client = self._client(monkeypatch, pages=[[]])
+
+        assert client.project_file_history("empty") == (None, None)
+
+    def test_a_full_page_is_followed_by_a_second_request(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A full first page could hide older commits; the oldest one must come from the page after it."""
+        full_page = [_commit("2026-12-13T10:00:00+00:00") for _ in range(forgejo._HISTORY_PAGE_SIZE)]
+        last_page = [_commit("2026-11-01T00:00:00+00:00")]
+        client = self._client(monkeypatch, pages=[full_page, last_page])
+
+        created, changed = client.project_file_history("busy-project")
+
+        assert len(_FakeHistoryClient.requested) == 2, _FakeHistoryClient.requested
+        assert "page=1" in _FakeHistoryClient.requested[0]
+        assert "page=2" in _FakeHistoryClient.requested[1]
+        assert created == dt.datetime(2026, 11, 1, tzinfo=dt.UTC)
+        assert changed == dt.datetime(2026, 12, 13, 10, 0, tzinfo=dt.UTC)
+
+
+def _task_response(status_code: int, payload: dict | None = None, text: str = "") -> MagicMock:
+    response = MagicMock()
+    response.status_code = status_code
+    response.json.return_value = payload or {}
+    response.text = text or json.dumps(payload or {})
+    return response
+
+
+def _client_answering(*responses: MagicMock) -> MagicMock:
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.__exit__.return_value = False
+    client.get.side_effect = list(responses)
+    return client
+
+
+class TestFinishedTask:
+    """RC-607: a 5xx while polling is a platform hiccup, not an outcome of the task."""
+
+    def test_a_completed_task_comes_back_as_is(self) -> None:
+        client = _client_answering(_task_response(200, {"status": "completed", "result": {"status": "success"}}))
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-1", "key")
+
+        assert task == {"status": "completed", "result": {"status": "success"}}
+
+    def test_a_running_task_is_polled_again(self) -> None:
+        client = _client_answering(_task_response(202), _task_response(200, {"status": "completed"}))
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-2", "key")
+
+        assert task == {"status": "completed"}
+
+    def test_a_single_5xx_is_polled_past_instead_of_read_as_the_outcome(self) -> None:
+        """A database connection that drops briefly must not report the task as failed."""
+        client = _client_answering(
+            _task_response(503, text="database connection dropped"),
+            _task_response(200, {"status": "completed"}),
+        )
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-3", "key")
+
+        assert task == {"status": "completed"}
+
+    def test_a_5xx_that_lasts_is_reported_after_all(self) -> None:
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.get.return_value = _task_response(500, text="broken")
+
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+            pytest.raises(AssertionError, match="task poll kept answering 500"),
+        ):
+            sandbox_api.finished_task("https://zad.test", "task-4", "key")
+
+    def test_no_terminal_state_before_the_deadline_gives_none_not_an_error(self) -> None:
+        client = _client_answering(_task_response(202), _task_response(202))
+
+        clock = iter([0.0, 1.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            task = sandbox_api.finished_task("https://zad.test", "task-5", "key")
+
+        assert task is None
+
+    def test_an_unexpected_status_below_500_fails_immediately(self) -> None:
+        client = _client_answering(_task_response(404, text="not found"))
+
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            pytest.raises(AssertionError, match="unexpected task poll status 404"),
+        ):
+            sandbox_api.finished_task("https://zad.test", "task-6", "key")
+
+    def test_a_handover_is_followed_to_the_record_that_carries_the_outcome(self) -> None:
+        """A struck-off rollout names superseded_by; the caller wants the result of the work."""
+        client = _client_answering(
+            _task_response(200, {"status": "completed", "superseded_by": {"task_id": "task-newer"}}),
+            _task_response(200, {"status": "completed", "result": {"status": "success"}}),
+        )
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-older", "key")
+
+        assert task == {"status": "completed", "result": {"status": "success"}}
+        assert client.get.call_count == 2
+
+    def test_a_handover_chain_stops_at_the_hop_limit(self) -> None:
+        """A bug that keeps naming a new superseded_by must not poll forever."""
+        responses = [
+            _task_response(200, {"status": "completed", "superseded_by": {"task_id": f"task-{i + 1}"}})
+            for i in range(sandbox_api.MAX_HANDOVER_HOPS)
+        ]
+        client = _client_answering(*responses)
+
+        with patch("httpx.Client", return_value=client), patch("time.sleep"):
+            task = sandbox_api.finished_task("https://zad.test", "task-0", "key")
+
+        assert task == {"status": "completed", "superseded_by": {"task_id": "task-10"}}
+        assert client.get.call_count == sandbox_api.MAX_HANDOVER_HOPS
+
+
+class TestWaitForTask:
+    """wait_for_task() must end on the task that did the work, not the one it handed off to."""
+
+    def test_follows_a_handover_and_asserts_on_the_task_that_did_the_work(self) -> None:
+        client = _client_answering(
+            _task_response(200, {"status": "completed", "superseded_by": {"task_id": "task-newer"}}),
+            _task_response(200, {"status": "completed", "result": {"status": "success"}}),
+        )
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            task = sandbox_api.wait_for_task("https://zad.test", "task-older", "key")
+
+        assert task == {"status": "completed", "result": {"status": "success"}}
+        assert client.get.call_count == 2
+
+    def test_a_failed_outcome_is_still_caught_after_a_handover(self) -> None:
+        client = _client_answering(
+            _task_response(200, {"status": "completed", "superseded_by": {"task_id": "task-newer"}}),
+            _task_response(200, {"status": "completed", "result": {"status": "failed", "error": "boom"}}),
+        )
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+            pytest.raises(AssertionError, match="boom"),
+        ):
+            sandbox_api.wait_for_task("https://zad.test", "task-older", "key")
+
+    def test_a_handover_chain_longer_than_the_hop_limit_is_reported(self) -> None:
+        responses = [
+            _task_response(200, {"status": "completed", "superseded_by": {"task_id": f"task-{i + 1}"}})
+            for i in range(sandbox_api.MAX_HANDOVER_HOPS)
+        ]
+        client = _client_answering(*responses)
+        clock = iter(float(i) for i in range(50))
+
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+            pytest.raises(AssertionError, match="handover chain longer than"),
+        ):
+            sandbox_api.wait_for_task("https://zad.test", "task-0", "key")
+
+
+class TestTaskOutcomeOnFinishedTask:
+    """``task_outcome`` now leans on ``finished_task``; its four outcomes must still hold."""
+
+    def test_a_lasting_outage_comes_back_as_failed_not_as_an_exception(self) -> None:
+        client = MagicMock()
+        client.__enter__.return_value = client
+        client.__exit__.return_value = False
+        client.get.return_value = _task_response(500, text="broken")
+
+        clock = iter([0.0, 1.0, 2.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            status, reason = sandbox_api.task_outcome("https://zad.test", "task-7", "key")
+
+        assert status == "failed"
+        assert reason is not None
+        assert "500" in reason
+
+    def test_no_terminal_state_before_the_deadline_stays_running(self) -> None:
+        client = _client_answering(_task_response(202))
+
+        clock = iter([0.0, 10_000.0])
+        with (
+            patch("httpx.Client", return_value=client),
+            patch("time.sleep"),
+            patch("time.monotonic", side_effect=lambda: next(clock)),
+        ):
+            status, reason = sandbox_api.task_outcome("https://zad.test", "task-8", "key")
+
+        assert (status, reason) == ("running", None)

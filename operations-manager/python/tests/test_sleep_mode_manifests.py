@@ -173,17 +173,25 @@ class TestBuildWakerDeploymentValues:
         assert values["env_from_configmaps"] == ["PR-1-frontend-waker-config"]
         assert values["env_from_secrets"] == ["PR-1-frontend-waker-token"]
         assert values["probe_readiness_failure_threshold"] == 1
-        # :latest default -> Always
         assert values["imagePullPolicy"] == "Always"
 
-    def test_pinned_image_tag_uses_ifnotpresent(self, monkeypatch) -> None:
+    @pytest.mark.parametrize(
+        "image",
+        [
+            f"ghcr.io/minbzk/base-images/zad-waker@sha256:{'2' * 64}",
+            "zad-waker:test",
+            "ghcr.io/minbzk/base-images/zad-waker:latest",
+        ],
+    )
+    def test_the_waker_always_pulls_whatever_the_image_reference(self, monkeypatch, image: str) -> None:
+        """ODCN sets Always at admission; anything else in git stays an ArgoCD diff forever."""
         from opi.core.config import settings
 
-        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", "zad-waker:test")
+        monkeypatch.setattr(settings, "SLEEP_MODE_WAKER_IMAGE", image)
         values = manifests.build_waker_deployment_values(
             app_name="a", namespace="ns", project_name="p", deployment_name="PR-1", cluster="local", port=8080
         )
-        assert values["imagePullPolicy"] == "IfNotPresent"
+        assert values["imagePullPolicy"] == "Always"
 
     def test_renders_valid_deployment(self) -> None:
         values = manifests.build_waker_deployment_values(
@@ -204,6 +212,45 @@ class TestBuildWakerDeploymentValues:
         assert {"configMapRef": {"name": "PR-1-frontend-waker-config"}} in env_from
         assert {"secretRef": {"name": "PR-1-frontend-waker-token"}} in env_from
         assert doc["spec"]["template"]["spec"]["containers"][0]["readinessProbe"]["failureThreshold"] == 1
+
+
+class TestTheWakerDoesNotHoldTheApplicationOnProgressing:
+    """The waker's readiness is 503 by design once the application runs, so a waker that is
+    still there (its prune is the last phase of the sync) kept the whole Application on
+    Progressing. The annotation leaves it out of the Application's health; ArgoCD honours it
+    on a direct child of an Application since v2.14.
+    """
+
+    def test_the_waker_deployment_carries_the_annotation(self) -> None:
+        values = manifests.build_waker_deployment_values(
+            app_name="PR-1-frontend",
+            namespace="rig-proj",
+            project_name="proj",
+            deployment_name="PR-1",
+            cluster="local",
+            port=8080,
+        )
+
+        doc = YAML().load(render_template("deployment.yaml.jinja", values))
+
+        assert doc["metadata"]["annotations"]["argocd.argoproj.io/ignore-healthcheck"] == "true"
+
+    def test_a_deployment_without_the_annotation_keeps_its_health(self) -> None:
+        """The application's own Deployment must stay in the health: a degraded app is the
+        one thing the Application badge has to show."""
+        values = manifests.build_waker_deployment_values(
+            app_name="PR-1-frontend",
+            namespace="rig-proj",
+            project_name="proj",
+            deployment_name="PR-1",
+            cluster="local",
+            port=8080,
+        )
+        del values["object_annotations"]
+
+        doc = YAML().load(render_template("deployment.yaml.jinja", values))
+
+        assert "annotations" not in doc["metadata"]
 
 
 class TestBuildWakerConfigmapValues:
@@ -336,3 +383,22 @@ class TestTheWakerListensWhereTheServiceSends:
                 port=port,
             )
             assert deployment["application_port"] == int(configmap["data"]["ZAD_PORT"])
+
+
+class TestPickWaker:
+    """The selection rule on its own, without a project or a log line."""
+
+    def test_one_candidate_is_picked(self) -> None:
+        assert manifests.pick_waker(["frontend"], None) == "frontend"
+
+    def test_no_candidate_no_waker(self) -> None:
+        assert manifests.pick_waker([], None) is None
+
+    def test_two_candidates_without_a_choice_no_waker(self) -> None:
+        assert manifests.pick_waker(["frontend", "admin"], None) is None
+
+    def test_two_candidates_with_a_valid_choice(self) -> None:
+        assert manifests.pick_waker(["frontend", "admin"], "admin") == "admin"
+
+    def test_a_choice_outside_the_candidates_no_waker(self) -> None:
+        assert manifests.pick_waker(["frontend"], "worker") is None

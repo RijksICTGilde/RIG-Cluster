@@ -30,7 +30,8 @@ spec:
         fsGroup: 1001
       containers:
       - name: operations-manager
-        image: operations-manager:latest
+        # Placeholder: the overlay overrides this image, and a pull failure means a missing pin.
+        image: operations-manager:pin-required
         imagePullPolicy: Always
         lifecycle:
           preStop:

@@ -131,8 +131,7 @@ class FederationService:
         """Cancel a task: locally first, then a proxy via the route table."""
         local = await self._task_service.get_task(task_id)
         if local is not None:
-            if local.get("status") == "pending":
-                await self._task_service.update_task_status(task_id, "cancelled")
+            if await self._task_service.cancel_pending_task(task_id):
                 return {"status": "cancelled", "task_id": task_id}
             return None
 

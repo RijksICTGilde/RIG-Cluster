@@ -104,7 +104,14 @@ async def finish_wake_after_response(project_name: str, deployment_name: str) ->
     status_code=202,
     responses={
         200: {"model": WakeResponse, "description": "Nothing to do: the deployment was not sleeping."},
-        202: {"model": WakeResponse, "description": "A wake started; the deployment is now waking."},
+        202: {
+            "model": WakeResponse,
+            "description": (
+                "A wake started; the deployment is now waking. Also answered to a waker whose "
+                "deployment is already awake while its app is down: its render never landed, so a "
+                "re-render was queued and both states say awake."
+            ),
+        },
         409: {"description": "The deployment was switched off on purpose and cannot be woken."},
     },
 )
@@ -124,6 +131,10 @@ async def wake(
     ``state`` and ``sleep_state`` carry the same value here. The second exists so one word
     means one thing across both endpoints: on ``/status`` the field called ``state`` is the
     waker's poll contract and NOT a sleep state.
+
+    202 with both states on ``awake`` is the third answer: the caller is a waker standing in
+    front of a deployment the project file calls awake while its app is down, so the render
+    of its wake never landed and a re-render has been queued.
     """
     token = await _presented_token(request, wake, project_name, x_wake_token, x_api_key)
     try:
@@ -138,9 +149,8 @@ async def wake(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if result.changed and result.state == STATE_WAKING:
         background_tasks.add_task(finish_wake_after_response, project_name, deployment_name)
-    return JSONResponse(
-        {"state": result.state, "sleep_state": result.state}, status_code=202 if result.changed else 200
-    )
+    accepted = result.changed or result.rerender_queued
+    return JSONResponse({"state": result.state, "sleep_state": result.state}, status_code=202 if accepted else 200)
 
 
 @sleep_mode_router.get("/{project_name}/{deployment_name}/status", response_model=SleepStatusResponse)

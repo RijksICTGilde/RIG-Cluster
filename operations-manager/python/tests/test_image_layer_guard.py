@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import yaml
 from opi.core import platform_images as platform_images_module
+from opi.core.cluster_config import SHARED_POSTGRES_CLUSTERS
 from opi.core.config import settings
 from opi.core.platform_images import platform_images
 from opi.utils.naming import split_image_reference
@@ -61,10 +62,6 @@ BACKUP_SJABLONEN = (
 #: Verwijzingen die met opzet niet gepind zijn, met de reden per regel. Zonder reden hoort
 #: een regel hier niet te staan.
 UITZONDERINGEN = {
-    (
-        "bootstrap/rig-system/kustomize/operations-manager/base/deployment.yaml",
-        "operations-manager:latest",
-    ): "de odcn-patch overschrijft dit image; de basis draagt de sandboxverwijzing",
     (
         "bootstrap/rig-system/kustomize/overlays/odcn-production/argocd-deployment.yaml",
         "rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/argocd-rig",
@@ -497,6 +494,41 @@ class TestAptLayers:
         assert missing == []
 
 
+POSTGRESQL_CLIENT = re.compile(r"\bpostgresql-client-(\d+)\b")
+
+
+def _installed_postgresql_client_version(text: str) -> int:
+    lines = [line for _, line in _instructions(text) if POSTGRESQL_CLIENT.search(line)]
+    assert lines, "no postgresql-client-<version> installed"
+    versions = {int(version) for line in lines for version in POSTGRESQL_CLIENT.findall(line)}
+    assert len(versions) == 1, f"multiple postgresql-client versions in the same Dockerfile: {versions}"
+    return versions.pop()
+
+
+class TestPostgresqlClientVersion:
+    """pg_dump refuses a server newer than itself: features/postgresql-versie-kiezen.md.
+
+    The PGDG client in both Dockerfiles must cover at least the highest server version in
+    SHARED_POSTGRES_CLUSTERS, or cloning and the database backup fail once that version rolls out.
+    """
+
+    @pytest.mark.parametrize("dockerfile", [DOCKERFILE, BACKUP_DOCKERFILE], ids=["opi", "backup"])
+    def test_the_client_covers_the_highest_server_version(self, dockerfile: Path) -> None:
+        highest_server = max(int(version) for version in SHARED_POSTGRES_CLUSTERS)
+        client = _installed_postgresql_client_version(dockerfile.read_text())
+
+        assert client >= highest_server, (
+            f"{dockerfile}: postgresql-client-{client} does not cover server {highest_server}"
+        )
+
+    def test_the_guard_sees_a_client_left_behind(self) -> None:
+        """Without this test the one above says nothing once the Dockerfile changes shape."""
+        current = _installed_postgresql_client_version(DOCKERFILE.read_text())
+        left_behind = DOCKERFILE.read_text().replace(f"postgresql-client-{current}", f"postgresql-client-{current - 1}")
+
+        assert _installed_postgresql_client_version(left_behind) == current - 1
+
+
 # Elke image van derden onder deze paden noemt een volledige versie: drie of meer
 # cijfergroepen met een optioneel achtervoegsel zoals -alpine of -rootless. Een tag die
 # meebeweegt (`redis:7-alpine`, `registry:2`) geeft bij twee pulls een andere versie zonder
@@ -522,10 +554,13 @@ ZWEVENDE_NAMEN_TOEGESTAAN: dict[str, str] = {
 # Op naam en tag, voor een verwijzing die geen volledige versie KAN dragen. Een image dat
 # alleen nog niet gepind is hoort hier niet: dat is een gat met een reden ervoor.
 ZWEVEND_TOEGESTAAN: dict[str, str] = {
-    # Eigen images en lokale namen: dat gaat over `latest` op een eigen pad, en dat is RC-348.
-    "operations-manager:latest": "eigen image, de overlay zet de tag (RC-348)",
-    "rig-cmp-argo-kustomize-sops:latest": "eigen image (RC-348)",
-    "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:latest": "eigen image (RC-348)",
+    "operations-manager:pin-required": "placeholder, the overlay overrides it; a pull failure means a missing pin",
+    "rig-cmp-argo-kustomize-sops:pin-required": (
+        "placeholder, the component overrides it; a pull failure means a missing pin"
+    ),
+    "ghcr.io/minbzk/base-images/rig-cmp-argo-kustomize-sops:pin-required": (
+        "placeholder, the component overrides it; a pull failure means a missing pin"
+    ),
     "ghcr.io/minbzk/base-images/minio:RELEASE.2025-07-23T15-54-02Z": (
         "eigen spiegel van de MinIO-release; RELEASE.<datum> is daar de volledige versie"
     ),
@@ -693,6 +728,23 @@ class TestManifestImages:
         zonder = [paar for paar, reden in UITZONDERINGEN.items() if not reden.strip()]
         assert zonder == []
 
+    def test_no_bootstrap_image_field_ends_in_latest(self) -> None:
+        """No `:latest` under `bootstrap/rig-system`; the CRDs under `bootstrap/crd` are upstream text."""
+        files = [
+            path
+            for path in _gevolgde_bestanden()
+            if path.suffix in (".yaml", ".yml") and path.is_relative_to(REPO_ROOT / "bootstrap/rig-system")
+        ]
+        assert files, "no tracked YAML under bootstrap/rig-system found"
+
+        offenders = [
+            (_pad(path), reference)
+            for path in files
+            for reference in YAML_VERWIJZING.findall(path.read_text())
+            if reference.endswith(":latest")
+        ]
+        assert offenders == []
+
     @pytest.mark.parametrize("sjabloon", BACKUP_SJABLONEN)
     def test_een_backupsjabloon_haalt_zijn_image_uit_de_setting(self, sjabloon: str) -> None:
         """Hard in het sjabloon kan geen cluster hem anders zetten, en de sandbox moet dat."""
@@ -705,6 +757,16 @@ class TestManifestImages:
     def test_de_standaard_van_backup_image_is_gepind(self) -> None:
         """Dit is de verwijzing die productie krijgt: de configmap daar zet hem niet."""
         assert _is_gepind(settings.BACKUP_IMAGE), settings.BACKUP_IMAGE
+
+    def test_the_waker_pin_is_pinned(self) -> None:
+        """Read from the file, not from settings: the autouse fixture puts test values there.
+
+        This is the reference every cluster gets; no configmap overrides it any more.
+        """
+        path = platform_images_module.CATALOG_DIR / "sleep_mode" / "images.yaml"
+        reference = platform_images_module._parse(path.read_text(encoding="utf-8"), path)["zad-waker"]
+
+        assert _is_gepind(reference), reference
 
 
 #: De overlays van infrastructuurcomponenten die op een ODCN-cluster terechtkomen. Daar kan
@@ -771,6 +833,62 @@ class TestOdcnComponentImages:
 
         fout = [image for image in images if not image.startswith(RCR) or "@sha256:" not in image]
         assert fout == []
+
+
+#: The two OPI overlays: the base carries `pin-required` and each overlay patch must override it.
+OPERATIONS_MANAGER_OVERLAYS = (
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-production",
+    "bootstrap/rig-system/kustomize/operations-manager/overlays/odcn-staging",
+)
+
+KUSTOMIZE_ROOT = REPO_ROOT / "bootstrap/rig-system/kustomize"
+
+
+def _render_without_sops(overlay: str, tree: Path) -> str:
+    """Render an OPI overlay from a copy with its SOPS generator removed; CI has no key."""
+    kustomization = tree / Path(overlay).relative_to("bootstrap/rig-system/kustomize") / "kustomization.yaml"
+    document = yaml.safe_load(kustomization.read_text())
+    document.pop("generators", None)
+    kustomization.write_text(yaml.safe_dump(document))
+    proc = subprocess.run(
+        ["kustomize", "build", "--load-restrictor", "LoadRestrictionsNone", str(kustomization.parent)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout
+
+
+@pytest.fixture(scope="module")
+def rendered_operations_manager_overlays(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
+    """The rendered output of each OPI overlay."""
+    if shutil.which("kustomize") is None:
+        pytest.skip("kustomize not installed")
+    tree = tmp_path_factory.mktemp("om-render") / "kustomize"
+    shutil.copytree(KUSTOMIZE_ROOT, tree)
+    return {overlay: _render_without_sops(overlay, tree) for overlay in OPERATIONS_MANAGER_OVERLAYS}
+
+
+@pytest.mark.parametrize("overlay", OPERATIONS_MANAGER_OVERLAYS)
+class TestRenderedOperationsManagerImages:
+    """The OPI overlays override the base `pin-required`."""
+
+    def test_rendered_operations_manager_overlays_carry_no_placeholder(
+        self, overlay: str, rendered_operations_manager_overlays: dict[str, str]
+    ) -> None:
+        rendered = rendered_operations_manager_overlays[overlay]
+        assert "pin-required" not in rendered
+
+        images = [
+            container["image"]
+            for document in yaml.safe_load_all(rendered)
+            if document
+            for spec in _podspecs(document)
+            for container in (spec.get("containers") or []) + (spec.get("initContainers") or [])
+        ]
+        assert images, f"{overlay} rendered no workload image; does the test still follow the overlay?"
+        assert [image for image in images if "@sha256:" not in image] == []
 
 
 #: Where an image reference may appear in the application code: only in the images.yaml of
@@ -922,6 +1040,26 @@ class TestPlatformImages:
             }
             assert found == expected, f"{path}: renovate-regex vs loader mismatch"
 
+    def test_the_bare_postgres_major_tags_get_no_renovate_update(self) -> None:
+        """A minor pin replaces every own database's pods without an explicit image, so the
+        bare-major entries are held until that is decided separately. Renovate is an external
+        tool, so the rule that switches updates off is read here instead of trusted."""
+        config = json.loads(RENOVATE_JSON.read_text(encoding="utf-8"))
+        rules = [
+            rule
+            for rule in config["packageRules"]
+            if "ghcr.io/cloudnative-pg/postgresql" in rule.get("matchPackageNames", [])
+            and rule.get("matchCurrentValue") == "/^\\d+$/"
+        ]
+        assert len(rules) == 1, f"expected exactly one bare-major CNPG rule, got {rules}"
+        assert rules[0].get("enabled") is False
+
+        bare_major = re.compile(rules[0]["matchCurrentValue"].strip("/"))
+        assert bare_major.fullmatch("17")
+        assert bare_major.fullmatch("18")
+        assert not bare_major.fullmatch("17.11")
+        assert not bare_major.fullmatch("18.6")
+
     def test_every_exception_still_exists(self) -> None:
         """Otherwise the list keeps reasons for lines that are gone."""
         found = set(_platform_image_literals())
@@ -960,3 +1098,67 @@ class TestPlatformImages:
         copy.write_text('LABEL = "zad.rig/config-hash: ignore"\nPATH = "opi/core/config.py"\n')
 
         assert _platform_image_references(copy) == []
+
+
+#: What every build spot has to call first; the Taskfile task is named after it.
+PLATFORM_MAP_JSON = "opi/services/zad_map/platform.json"
+PLATFORM_MAP_SCRIPT = "scripts/zad_map_platform.py"
+SKAFFOLD_CONFIGS = sorted((REPO_ROOT / "operations-manager").glob("skaffold-*.yaml"))
+
+
+def _builds_the_image(cmds: object) -> bool:
+    """A task that really builds the OPI Dockerfile, not one that reads an ARG out of it."""
+    text = yaml.safe_dump(cmds)
+    if "operations-manager/Dockerfile" not in text:
+        return False
+    return any(marker in text for marker in ("docker build", "buildx build", "DOCKERFILE_PATH"))
+
+
+class TestPlatformMap:
+    """platform.json is not in git: every build spot makes it, and the Dockerfile refuses without."""
+
+    def test_the_dockerfile_refuses_an_image_without_the_map(self, app_stage: list[str]) -> None:
+        """Without this check a build spot that forgets the generation ships an empty map."""
+        assert any(line.startswith("RUN ") and f"test -s {PLATFORM_MAP_JSON}" in line for line in app_stage)
+
+    def test_the_map_is_not_in_git(self) -> None:
+        """Generated out of the whole repo: checked in it falls behind as soon as two PRs merge."""
+        tracked = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", f"operations-manager/python/{PLATFORM_MAP_JSON}"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert tracked == ""
+
+    def test_infrastructure_stays_out_of_the_build_context(self) -> None:
+        """The map's sources do not belong in the context: that is where git-ignored files sit."""
+        lines = [line.strip() for line in DOCKERIGNORE.read_text().splitlines()]
+
+        assert "infrastructure/" in lines
+
+    def test_every_taskfile_build_generates_the_map_first(self) -> None:
+        """Forgetting it only shows when the Dockerfile refuses, and then the build is already running."""
+        tasks = yaml.safe_load(TASKFILE.read_text())["tasks"]
+        builders = {name: body for name, body in tasks.items() if _builds_the_image(body.get("cmds", []))}
+        assert builders
+
+        missing = [name for name, body in builders.items() if "zad-map" not in yaml.safe_dump(body["cmds"])]
+        assert missing == []
+
+    @pytest.mark.parametrize("config", SKAFFOLD_CONFIGS, ids=lambda path: path.name)
+    def test_every_skaffold_build_generates_the_map_first(self, config: Path) -> None:
+        for artifact in yaml.safe_load(config.read_text())["build"]["artifacts"]:
+            if artifact.get("docker", {}).get("dockerfile") != "operations-manager/Dockerfile":
+                continue
+            hooks = yaml.safe_dump(artifact.get("hooks", {}))
+
+            assert PLATFORM_MAP_SCRIPT in hooks, config.name
+
+    def test_every_workflow_that_builds_the_image_generates_the_map(self) -> None:
+        workflows = sorted((REPO_ROOT / ".github/workflows").glob("*.yml"))
+        building = [path for path in workflows if "operations-manager/Dockerfile" in path.read_text()]
+        assert building
+
+        missing = [path.name for path in building if PLATFORM_MAP_SCRIPT not in path.read_text()]
+        assert missing == []

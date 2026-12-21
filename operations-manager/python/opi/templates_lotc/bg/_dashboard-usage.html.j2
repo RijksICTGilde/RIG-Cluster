@@ -122,6 +122,11 @@
         {% endcall %}
     </c-auto-grid>
 
+    {% set platform_rows = metrics.get('platform_usage') or [] %}
+    {% if platform_rows %}
+        <c-paragraph size="sm">De meters tellen ook het platform zelf mee: de namespaces onder "Gebruik platform" horen bij geen project. Een projectlid ziet alleen zijn eigen projecten en dus een lager totaal.</c-paragraph>
+    {% endif %}
+
     <script nonce="{{ csp_nonce }}">
         initializeGauges({{ metrics.cpu_percentage }}, {{ metrics.memory_percentage }}, {{ metrics.storage_percentage }});
         initializeCharts({{ metrics.network_in_data | tojson }}, {{ metrics.network_out_data | tojson }});
@@ -226,6 +231,21 @@
             {% endif %}
         </c-stack>
     {% endcall %}
+
+    {% if platform_rows %}
+        {% call panel("Gebruik platform", "chart-x-y-axis-line") %}
+            <c-stack gap="lg">
+                <c-paragraph size="sm">Wat het platform zelf gebruikt. Deze namespaces horen bij geen project en zijn op productie het grootste deel van het verschil met de rekening.</c-paragraph>
+                {% for row in platform_rows %}
+                    <c-stack gap="sm">
+                        <c-heading type="h3" size="5" label="{{ row.label }}" />
+                        {{ usage_line(row.namespace, "database", "groen", "Geheugen", gib(row.memory_mb * 1048576), gib(row.memory_request_mb * 1048576), gib(row.memory_limit_mb * 1048576), row.memory_mb * 1048576, row.memory_request_mb * 1048576, row.memory_limit_mb * 1048576) }}
+                        {{ usage_line(row.namespace, "cylinder-split", "donkerblauw", "CPU", cores(row.cpu_cores), cores(row.cpu_request_cores), cores(row.cpu_limit_cores) ~ " cores", row.cpu_cores, row.cpu_request_cores, row.cpu_limit_cores) }}
+                    </c-stack>
+                {% endfor %}
+            </c-stack>
+        {% endcall %}
+    {% endif %}
     </c-stack>
 {% else %}
     <c-alert type="info" heading="Resourcegebruik niet beschikbaar">

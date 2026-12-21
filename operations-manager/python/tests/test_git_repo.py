@@ -6,6 +6,7 @@ beide landen, en dat een halve kopie zich herstelt.
 """
 
 import asyncio
+import logging
 import os
 import shutil
 import subprocess
@@ -25,9 +26,13 @@ from opi.connectors.git import (
     run_git,
 )
 from opi.connectors.git_repo import (
+    MAX_WRITE_ATTEMPTS,
+    WRITE_RETRY_FIRST_DELAY_SECONDS,
+    WRITE_RETRY_MAX_DELAY_SECONDS,
     GitCredentials,
     GitRepo,
     GitRepoConflictError,
+    GitRepoWorkspace,
     RepoAt,
     get_git_repo,
     reset_git_repos,
@@ -861,26 +866,23 @@ async def test_a_commit_from_outside_is_caught_by_the_push(remote: Path, tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_concurrent_write_of_our_own_lands_without_a_fetch(remote: Path, git_calls: list[str]) -> None:
-    """Two projects build on the same tip: after the other one pushed, its tip is already local."""
+    """Two writes of this process at once: the write lock puts them in a row, so no network."""
     repo = _repo(remote)
     await repo.tip(ANON)
     git_calls.clear()
-    other_landed = False
+
+    async def our_project(_at: RepoAt) -> dict[str, FileChange | None]:
+        return {"prd/alfa/onze.yaml": FileChange(b"onze: true\n")}
 
     async def other_project(_at: RepoAt) -> dict[str, FileChange | None]:
         return {"prd/beta/ander.yaml": FileChange(b"ander: true\n")}
 
-    async def build_changes(at: RepoAt) -> dict[str, FileChange | None]:
-        nonlocal other_landed
-        if not other_landed:
-            other_landed = True
-            # A write of ANOTHER project, in this process, right between read and push.
-            await repo.commit(other_project, message="ander project", actor=None, credentials=ANON)
-        return {"prd/alfa/onze.yaml": FileChange(b"onze: true\n")}
+    results = await asyncio.gather(
+        repo.commit(our_project, message="ons project", actor=None, credentials=ANON),
+        repo.commit(other_project, message="ander project", actor=None, credentials=ANON),
+    )
 
-    result = await repo.commit(build_changes, message="ons project", actor=None, credentials=ANON)
-
-    assert result.committed
+    assert all(result.committed for result in results)
     assert "fetch" not in git_calls
     assert "ls-remote" not in git_calls
     assert _paths_in(remote) == [
@@ -1402,3 +1404,217 @@ async def test_warm_platform_repos_survives_an_undecryptable_password(
 
     assert any("niet vooraf klaarzetten" in record.message for record in caplog.records)
     assert os.path.isdir(_repo(remote).path), "the second repo was still warmed up"
+
+
+@pytest.mark.asyncio
+async def test_is_ancestor_accepts_a_later_commit(remote: Path, tmp_path: Path) -> None:
+    """A commit from another writer after ours still carries our commit (RC-584)."""
+    repo = _repo(remote)
+    ours = await repo.tip(ANON)
+
+    clone = tmp_path / "andere-schrijver"
+    _git(tmp_path, "clone", "-q", str(remote), str(clone))
+    (clone / "prd" / "beta" / "later.yaml").write_text("x\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-q", "-m", "beta van een andere taak")
+    _git(clone, "push", "-q", "origin", "main")
+    later = _git(clone, "rev-parse", "HEAD")
+
+    assert await repo.is_ancestor(ours, ours, ANON), "equality needs no git"
+    assert await repo.is_ancestor(ours, later, ANON), "the fetch had to bring the later commit in"
+    assert not await repo.is_ancestor(later, ours, ANON), "our commit does not carry a later one"
+
+
+@pytest.mark.asyncio
+async def test_is_ancestor_says_no_for_a_commit_nobody_has(remote: Path) -> None:
+    """A revision the remote does not have either cannot be judged, so it is not accepted."""
+    repo = _repo(remote)
+    ours = await repo.tip(ANON)
+
+    assert not await repo.is_ancestor(ours, "0" * 40, ANON)
+    assert not await repo.is_ancestor("", ours, ANON)
+
+
+# ---------------------------------------------------------------------------
+# Many writers on one repo (RC-579)
+# ---------------------------------------------------------------------------
+
+#: Twenty projects, as on 13-11-2026 when thirteen deletes at once collided on the sandbox.
+PROJECTS = [f"pr-{n:02d}" for n in range(20)]
+
+
+def _project_workspace(remote: Path, project: str) -> GitRepoWorkspace:
+    """One task's working directory on its own project folder, as the argo manager makes it."""
+    return GitRepoWorkspace(_repo(remote), ANON, [f"prd/{project}"], project_name=project, name="argo")
+
+
+async def _task_writes(remote: Path, project: str) -> None:
+    """One task: generate the project folder from scratch and publish it."""
+    workspace = _project_workspace(remote, project)
+
+    async def _mutate() -> None:
+        folder = Path(await workspace.get_working_dir(), "prd", project)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "app.yaml").write_text(f"name: {project}\n")
+        (folder / "kustomization.yaml").write_text("resources:\n  - app.yaml\n")
+
+    try:
+        await workspace.mutate_and_push(f"Added ArgoCD resources for project {project}", _mutate)
+    finally:
+        await workspace.close()
+
+
+@pytest.fixture
+def slow_push(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A push that takes 50ms, so the reads of concurrent writers really interleave.
+
+    A push to a bare repo on disk is otherwise fast enough to hide the race this file is
+    about.
+    """
+    import opi.connectors.git_repo as module
+
+    real = module.run_git
+
+    async def slow(args: list[str], **kwargs: object) -> tuple[str, str, int]:
+        if _subcommand(args) == "push":
+            await asyncio.sleep(0.05)
+        return await real(args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(module, "run_git", slow)
+
+
+@pytest.fixture
+def pauses(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The backoff pauses GitRepo takes, without waiting for them."""
+    import opi.connectors.git_repo as module
+
+    waited: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waited.append(seconds)
+
+    monkeypatch.setattr(module.asyncio, "sleep", record)
+    return waited
+
+
+@pytest.mark.asyncio
+async def test_twenty_writers_on_one_repo_all_land(remote: Path, slow_push: None) -> None:
+    """Twenty projects writing at once: every commit is on the remote, nothing was overwritten."""
+    await asyncio.gather(*(_task_writes(remote, project) for project in PROJECTS))
+
+    log = _git(remote, "log", "--format=%s", "main")
+    for project in PROJECTS:
+        assert f"Added ArgoCD resources for project {project}" in log, f"de commit van {project} ontbreekt"
+    assert _paths_in(remote) == sorted(
+        [
+            "prd/alfa/kustomization.yaml",
+            "prd/beta/kustomization.yaml",
+            *(f"prd/{project}/{name}" for project in PROJECTS for name in ("app.yaml", "kustomization.yaml")),
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_twenty_writers_of_our_own_never_collide(
+    remote: Path, slow_push: None, git_calls: list[str], caplog: pytest.LogCaptureFixture
+) -> None:
+    """The write lock, not the retry, is what makes them land: no rejected push and no fetch."""
+    await _repo(remote).tip(ANON)
+    git_calls.clear()
+
+    with caplog.at_level(logging.WARNING, logger="opi.connectors.git_repo"):
+        await asyncio.gather(*(_task_writes(remote, project) for project in PROJECTS))
+
+    assert "Push naar" not in caplog.text
+    assert "Botsing binnen" not in caplog.text
+    assert "fetch" not in git_calls
+
+
+@pytest.mark.asyncio
+async def test_a_writer_from_outside_costs_one_fetch_and_one_pause(
+    remote: Path, tmp_path: Path, git_calls: list[str], pauses: list[float]
+) -> None:
+    """A commit from outside between our read and our push: fetch, pause, apply again."""
+    repo = _repo(remote)
+    await repo.tip(ANON)
+    git_calls.clear()
+    attempts = 0
+
+    async def build_changes(_at: RepoAt) -> dict[str, FileChange | None]:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            _commit_outside(remote, tmp_path, "los.yaml", "van buiten: true\n")
+        return {"prd/alfa/onze.yaml": FileChange(b"onze: true\n")}
+
+    result = await repo.commit(build_changes, message="ons project", actor=None, credentials=ANON)
+
+    assert result.committed
+    assert attempts == 2
+    assert git_calls.count("fetch") == 1
+    assert len(pauses) == 1
+    assert 0.5 * WRITE_RETRY_FIRST_DELAY_SECONDS <= pauses[0] <= 1.5 * WRITE_RETRY_FIRST_DELAY_SECONDS
+    assert _paths_in(remote) == [
+        "los.yaml",
+        "prd/alfa/kustomization.yaml",
+        "prd/alfa/onze.yaml",
+        "prd/beta/kustomization.yaml",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_writer_from_outside_that_wins_every_attempt_fails_the_write(
+    remote: Path, tmp_path: Path, pauses: list[float]
+) -> None:
+    """Beaten five times in a row: the same error as before, and the pauses grow to the cap."""
+    repo = _repo(remote)
+    await repo.tip(ANON)
+    attempts = 0
+
+    async def build_changes(_at: RepoAt) -> dict[str, FileChange | None]:
+        nonlocal attempts
+        attempts += 1
+        _commit_outside(remote, tmp_path, f"los-{attempts}.yaml", "van buiten: true\n")
+        return {"prd/alfa/onze.yaml": FileChange(b"onze: true\n")}
+
+    with pytest.raises(GitPushConflictError, match=f"Kon na {MAX_WRITE_ATTEMPTS} pogingen niet naar"):
+        await repo.commit(build_changes, message="ons project", actor=None, credentials=ANON)
+
+    assert attempts == MAX_WRITE_ATTEMPTS
+    assert len(pauses) == MAX_WRITE_ATTEMPTS - 1
+    assert all(pause <= 1.5 * WRITE_RETRY_MAX_DELAY_SECONDS for pause in pauses)
+    assert "prd/alfa/onze.yaml" not in _paths_in(remote)
+
+
+@pytest.mark.asyncio
+async def test_mutate_and_push_pauses_with_jitter_on_a_scope_conflict(
+    remote: Path, tmp_path: Path, pauses: list[float]
+) -> None:
+    """A collision inside the scope gets the same jittered pause as a push rejected from outside.
+
+    The scope conflict (not a push rejection) comes from ``write_dir``'s own check: an
+    outside commit changed the path we are writing to, between our read and our push.
+    """
+    workspace = _project_workspace(remote, "alfa")
+    attempts = 0
+
+    async def _mutate() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            _commit_outside(remote, tmp_path, "prd/alfa/kustomization.yaml", "van buiten: true\n")
+            # Sync the local copy, so the push below sees no non-fast-forward of its own:
+            # the conflict under test is the SCOPE check against the stale base_ref, not a
+            # push race.
+            await workspace.repo.fetch(ANON)
+        Path(await workspace.get_working_dir(), "prd", "alfa", "kustomization.yaml").write_text("van ons: true\n")
+
+    try:
+        await workspace.mutate_and_push("onze wijziging", _mutate)
+    finally:
+        await workspace.close()
+
+    assert attempts == 2
+    assert len(pauses) == 1
+    assert 0.5 * WRITE_RETRY_FIRST_DELAY_SECONDS <= pauses[0] <= 1.5 * WRITE_RETRY_FIRST_DELAY_SECONDS
+    assert _git(remote, "show", "main:prd/alfa/kustomization.yaml") == "van ons: true"

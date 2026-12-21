@@ -38,6 +38,7 @@ from opi.forms.visualizers.fields.deployments import (
     DEPLOYMENT_ENVIRONMENT,
     DEPLOYMENT_NAME,
     DEPLOYMENTS_SEQUENCE,
+    PROJECT_BACKUP_OFFSITE,
     RESTORE_CONFIG_SOURCE,
 )
 from opi.forms.visualizers.fields.domains import (
@@ -53,7 +54,12 @@ from opi.forms.visualizers.sections import FormSection, SummaryItem
 from opi.forms.visualizers.visualizer import EditableVisualizer
 from opi.services import RestoreMode
 from opi.services.catalog.base import ConfigLayer, Service, offers_component_checkbox
-from opi.services.registry import component_service_notices, deployment_component_service_visualizers, get_service
+from opi.services.registry import (
+    component_service_notices,
+    deployment_component_service_visualizers,
+    deployment_service_visualizers,
+    get_service,
+)
 from opi.services.services import ServiceAdapter, service_entry_name
 from opi.services.services_enums import ServiceKind, ServiceType
 
@@ -103,6 +109,25 @@ def _service_component_notices() -> list[Any]:
     for CONFIGURATION and counts towards ``config_layers()``.
     """
     return [notice.editable.yaml_path.rsplit("/", 1)[-1] for notice in component_service_notices()]
+
+
+def _service_deployment_layouts(deployment_index: int) -> list[Any]:
+    """The layout nodes each service hooks into the deployment-edit form itself, in
+    ``config_component_order``.
+
+    The ``deployments[*]`` a service declares becomes this deployment's index, so a node
+    names the same field its visualizers do.
+    """
+    from opi.forms.editables.reindex import materialize_wildcard_layout
+
+    contributors = sorted(
+        (get_service(service_type) for service_type in ServiceType),
+        key=lambda s: s.config_component_order,
+    )
+    nodes: list[Any] = []
+    for service in contributors:
+        nodes.extend(materialize_wildcard_layout(list(service.config_deployment_layout()), deployment_index))
+    return nodes
 
 
 def _service_deployment_component_layouts() -> list[Any]:
@@ -801,15 +826,19 @@ def build_deployment_edit_section(
     if not include_environment:
         environment_vis, environment_layout = [], []
 
+    # The fields the services own on the deployment itself, above the components they apply to.
+    deployment_vis = [replace_segment_visualizer(vis, old_seg, new_seg) for vis in deployment_service_visualizers()]
+
     return FormSection(
         section_id=f"deployment-edit-{deployment_index}",
         title="Deployment bewerken",
         icon="server",
         description="Wijzig de omgeving, container images en omgevingsvariabelen per component",
         enforcer=UniqueReferencesEnforcer(),
-        editables=[*environment_vis, seq_vis],
+        editables=[*environment_vis, *deployment_vis, seq_vis],
         layout=[
             *environment_layout,
+            *_service_deployment_layouts(deployment_index),
             Sequence(
                 field_name=f"deployments[{deployment_index}]/components",
                 child_layout=[
@@ -1110,6 +1139,7 @@ def build_backup_schedule_section(deployment_index: int) -> FormSection:
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_SCHEDULE_MONTHDAY, deployment_index),
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_RESOURCE_TYPES, deployment_index),
         materialize_wildcard_visualizer(DEPLOYMENT_BACKUP_SCHEDULE, deployment_index),
+        PROJECT_BACKUP_OFFSITE,
     ]
 
     def _has_backupable_services(yaml_data: dict[str, Any], idx: int = deployment_index) -> bool:
@@ -1142,6 +1172,7 @@ def build_backup_schedule_section(deployment_index: int) -> FormSection:
             f"deployments[{deployment_index}]/backup/schedule:day",
             f"deployments[{deployment_index}]/backup/schedule:monthday",
             f"deployments[{deployment_index}]/backup/resource_types",
+            "backup/offsite",
         ],
         guard=_has_backupable_services,
         guard_message="Deze deployment gebruikt geen services die geback-upt kunnen worden.",

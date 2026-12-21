@@ -238,3 +238,36 @@ class TestDeArgoApplicatie:
         deployment_level = yaml.safe_load(render_template("argocd-application.yaml.jinja", base))
         assert project_level["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "0"
         assert deployment_level["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "1"
+
+    def test_appproject_is_on_wave_minus_1_before_the_project_app(self) -> None:
+        """On wave 0 the first sync failed because the AppProject was not known yet.
+
+        ArgoCD answered "referencing project ... which does not exist" (RC-630).
+        """
+
+        appproject_context = {
+            "name": "demo-demo",
+            "namespace": "argocd",
+            "destination": {"namespace": "rig-prd-demo"},
+            "labels": {"project": "demo"},
+            "source_repos": ["https://git/repo.git"],
+            "signature_key_id": None,
+        }
+        application_context = {
+            "name": "demo-project",
+            "namespace": "argocd",
+            "argo_project": "demo-demo",
+            "repoURL": "https://git/repo.git",
+            "targetRevision": "main",
+            "repoPath": "odcn-production/demo/_project",
+            "labels": {"project": "demo"},
+            "destination": {"namespace": "rig-prd-demo"},
+            "sync_wave": 0,
+        }
+        appproject = yaml.safe_load(render_template("argocd-appproject.yaml.jinja", appproject_context))
+        project_level = yaml.safe_load(render_template("argocd-application.yaml.jinja", application_context))
+        appproject_wave = appproject["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"]
+        project_wave = project_level["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"]
+        assert appproject_wave == "-1"
+        assert project_wave == "0"
+        assert int(appproject_wave) < int(project_wave)

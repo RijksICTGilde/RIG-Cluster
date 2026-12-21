@@ -60,9 +60,15 @@ KUBERNETES_NAME_PATTERN = r"^[a-z]([-a-z0-9]*[a-z0-9])?$"
 #: ``validate_project_name`` in ``opi/utils/project_names.py`` is the guard that reads it.
 PROJECT_NAME = r"^[a-z][a-z0-9-]*\Z"
 
+#: A project name that is being introduced: stricter than ``PROJECT_NAME``, because a dash
+#: at the end or a double dash makes an invalid DNS label once the cluster prefix is in front
+#: of it. ``invalid_new_project_name`` in ``opi/utils/project_names.py`` reads it.
+NEW_PROJECT_NAME = r"^[a-z]([a-z0-9]|-[a-z0-9])*\Z"
+
 #: ``PROJECT_NAME`` for a ``pydantic`` ``pattern=``: that engine rejects ``\Z``, and its ``$``
 #: already means end of string.
 PROJECT_NAME_PYDANTIC = PROJECT_NAME.replace(r"\Z", "$")
 
-#: The longest project name ``validate_project_name`` accepts.
+#: The longest project name. The one limit: the guards in ``project_names.py``, the
+#: ``name`` property of ``project_v2.json`` and the API models all read this number.
 PROJECT_NAME_MAX_LENGTH = 20

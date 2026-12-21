@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from opi.services.members import MemberKind
 from opi.services.project_members import hash_of
 from opi.services.project_service import ProjectSummary, ProjectToken, ProjectUser
+from opi.services.tasks.task_supersede import supersede_message, superseded_result
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -75,7 +76,7 @@ def mock_task_service() -> AsyncMock:
     service = AsyncMock()
     service.get_task.return_value = None
     service.list_tasks.return_value = {"tasks": [], "total": 0}
-    service.update_task_status.return_value = None
+    service.cancel_pending_task.return_value = True
     service.create_task.return_value = _make_task()
     # Standaard is een pending taak niet geblokkeerd; de tests die dat wel meten zetten
     # deze zelf. Zonder deze regel geeft de AsyncMock een MagicMock terug, en die is waar.
@@ -252,6 +253,54 @@ class TestGetTask:
         assert data["progress_percent"] == 100
         assert data["result"]["deployment_name"] == "my-app"
         assert data["completed_at"] == "2026-03-01T10:05:00+00:00"
+
+    def test_a_task_struck_off_in_the_queue_returns_200_and_names_who_took_over(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        """A rollout that gave way before it ever started is terminal, like one that gave way mid-run."""
+        identity = {
+            "task_id": "44444444-4444-4444-4444-444444444444",
+            "task_type": "rollout_project",
+            "project_name": SAMPLE_PROJECT,
+        }
+        mock_task_service.get_task.return_value = _make_task(
+            task_type="rollout_project",
+            status="completed",
+            progress_percent=100,
+            current_step="Done",
+            started_at=None,
+            completed_at="2026-03-01T10:05:00+00:00",
+            result=superseded_result(supersede_message("queued", **identity), **identity),
+        )
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.get(f"/api/tasks/{SAMPLE_TASK_ID}", headers=AUTH_HEADERS)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "completed"
+        assert data["result"]["status"] == "superseded"
+        assert data["superseded_by"] == identity
+        assert data["started_at"] is None
+
+    def test_the_task_that_took_over_returns_202_while_it_runs(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        mock_task_service.get_task.return_value = _make_task(
+            task_id="44444444-4444-4444-4444-444444444444", task_type="rollout_project", status="running"
+        )
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.get(
+                "/api/tasks/44444444-4444-4444-4444-444444444444", headers=AUTH_HEADERS
+            )
+
+        assert response.status_code == 202
+        assert response.json()["superseded_by"] is None
 
     def test_een_afgeronde_taak_zegt_hoeveel_er_nog_wacht(
         self,
@@ -577,7 +626,7 @@ class TestGetTaskWithApiToken:
             )
 
         assert response.status_code == 403
-        mock_task_service.update_task_status.assert_not_awaited()
+        mock_task_service.cancel_pending_task.assert_not_awaited()
 
 
 class TestListTasks:
@@ -683,7 +732,7 @@ class TestCancelTask:
         data = response.json()
         assert data["status"] == "cancelled"
         assert data["task_id"] == SAMPLE_TASK_ID
-        mock_task_service.update_task_status.assert_awaited_once_with(SAMPLE_TASK_ID, "cancelled")
+        mock_task_service.cancel_pending_task.assert_awaited_once_with(SAMPLE_TASK_ID)
 
     def test_cancel_running_task_returns_409(
         self,
@@ -692,13 +741,13 @@ class TestCancelTask:
     ) -> None:
         """Cancelling a running task should return HTTP 409."""
         mock_task_service.get_task.return_value = _make_task(status="running")
+        mock_task_service.cancel_pending_task.return_value = False
 
         with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
             response = test_client_with_task_service.post(f"/api/tasks/{SAMPLE_TASK_ID}/:cancel", headers=AUTH_HEADERS)
 
         assert response.status_code == 409
         assert "pending" in response.json()["detail"].lower()
-        mock_task_service.update_task_status.assert_not_awaited()
 
     def test_cancel_completed_task_returns_409(
         self,
@@ -710,12 +759,12 @@ class TestCancelTask:
             status="completed",
             completed_at="2026-03-01T10:05:00+00:00",
         )
+        mock_task_service.cancel_pending_task.return_value = False
 
         with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
             response = test_client_with_task_service.post(f"/api/tasks/{SAMPLE_TASK_ID}/:cancel", headers=AUTH_HEADERS)
 
         assert response.status_code == 409
-        mock_task_service.update_task_status.assert_not_awaited()
 
     def test_cancel_nonexistent_task_returns_404(
         self,
@@ -737,6 +786,51 @@ class TestCancelTask:
         response = test_client_with_task_service.post("/api/tasks/not-a-uuid/:cancel")
 
         assert response.status_code == 400
+
+    def test_cancel_of_a_task_claimed_in_the_meantime_returns_409(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        """The status sits in the UPDATE: a task that read as pending can be gone."""
+        mock_task_service.get_task.return_value = _make_task(status="pending", started_at=None)
+        mock_task_service.cancel_pending_task.return_value = False
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.post(f"/api/tasks/{SAMPLE_TASK_ID}/:cancel", headers=AUTH_HEADERS)
+
+        assert response.status_code == 409
+        assert "pending" in response.json()["detail"].lower()
+
+    def test_a_cancelled_rollout_reports_what_is_still_waiting(
+        self,
+        test_client_with_task_service: TestClient,
+        mock_task_service: AsyncMock,
+    ) -> None:
+        """A client following superseded_by ends up here, and has to see work is left."""
+        mock_task_service.get_task.return_value = _make_task(
+            task_type="rollout_project",
+            status="cancelled",
+            progress_percent=0,
+            current_step="Queued",
+            started_at=None,
+            completed_at="2026-03-01T10:05:00+00:00",
+        )
+        mock_task_service.get_deferred_rollouts.return_value = {
+            "count": 1,
+            "failed": 0,
+            "since": "2026-03-01T10:05:00+00:00",
+            "task_types": ["rollout_project"],
+            "rollout_in_progress": False,
+        }
+
+        with patch("opi.api.task_router.get_project_store", return_value=_mock_project_service()):
+            response = test_client_with_task_service.get(f"/api/tasks/{SAMPLE_TASK_ID}", headers=AUTH_HEADERS)
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["status"] == "cancelled"
+        assert data["pending_rollout"]["count"] == 1
 
 
 class TestTaskServiceUnavailable:

@@ -9,24 +9,36 @@ import logging
 import os
 import socket
 import uuid
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import delete, func, literal, or_, select, tuple_, update
+from sqlalchemy import and_, delete, func, literal, or_, select, tuple_, update
 from sqlalchemy.orm import aliased
 
 from opi.core.audit_trail import record_task
+from opi.core.config import settings
 from opi.core.db import session_scope
 from opi.core.logging_redact import redact_structure, redact_text
+from opi.services.notifications import FailedTask, note_write_failure, record_task_failures
 from opi.services.persistence.async_tasks import AsyncTask
 from opi.services.persistence.project_reconciliation import ProjectReconciliation
 from opi.services.tasks.task_rollout import PAYLOAD_KEY as ROLLOUT_PAYLOAD_KEY
 from opi.services.tasks.task_rollout import PROCESSING_TASK_TYPES
-from opi.services.tasks.task_supersede import Scope, covers, scope_of
+from opi.services.tasks.task_supersede import (
+    Scope,
+    covers,
+    scope_of,
+    stored_scope,
+    supersede_message,
+    superseded_result,
+)
 
 if TYPE_CHECKING:
     import asyncio
+    from collections.abc import Sequence
 
+    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql.elements import ColumnElement
 
 logger = logging.getLogger(__name__)
@@ -65,6 +77,30 @@ def _deferred(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
     return task.payload[ROLLOUT_PAYLOAD_KEY].astext.is_not_distinct_from("false")
 
 
+def _is_deferred(payload: dict | None) -> bool:
+    """Python counterpart of :func:`_deferred`, for a row already loaded."""
+    return str((payload or {}).get(ROLLOUT_PAYLOAD_KEY)).lower() == "false"
+
+
+def _unrolled_rollout(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
+    """Rows of a rollout that ended without its saved change reaching the cluster.
+
+    A cancelled rollout counts as much as a failed one: it took the waiting rollouts it
+    struck off with it, and their scope falls under its own because a strike-off needs
+    ``covers``.
+
+    Columns only, no payload: the cleanup empties the payload after
+    ``TASK_WORKER_CLEANUP_RETENTION_HOURS``, and this has to keep holding after that. An empty
+    scope is a write the cluster had nothing to do for (see ``scope_of``), and a round that
+    was deferred cannot fail, so ``rollout: false`` needs no clause of its own.
+    """
+    return (
+        (task.task_type == TaskType.ROLLOUT_PROJECT.value)
+        & task.status.in_(("failed", "cancelled"))
+        & (task.affects_deployments.is_(None) | (func.cardinality(task.affects_deployments) > 0))
+    )
+
+
 def _not_yet_reconciled(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool]:
     """Rows whose change no processing run has read since they completed.
 
@@ -89,6 +125,9 @@ def _not_yet_reconciled(task: type[AsyncTask] = AsyncTask) -> ColumnElement[bool
 _ACTIVE_STATES = ("claimed", "running")
 _OPEN_STATES = ("pending", "claimed", "running")
 _TERMINAL_STATES = ("completed", "failed", "cancelled")
+
+# What release_task writes as the reason, so an operator can tell a hand-over from a crash.
+HANDOVER_MESSAGE = "Handed back on shutdown"
 
 # Task types that do not take part in the ordering within a project, because they are
 # throttled globally (BACKUP_MAX_CONCURRENT) and can therefore stand around for a long time
@@ -179,13 +218,12 @@ class AsyncTaskService:
     ) -> dict:
         """Create a new async task, or return an existing active task if one matches.
 
-        Performs a deduplication check: if a task with the same project_name,
-        deployment_name, and task_type already exists with a status of pending,
-        claimed, or running, and its payload is identical, that existing task is
-        returned instead of creating a new one. A differing payload queues a new task.
+        Dedup on (project_name, deployment_name, task_type) plus an identical payload: that
+        open task is returned instead of a new one. A differing payload queues a new task.
         """
         async with session_scope() as session:
-            # Dedup check: look for an active task with the same key fields.
+            # A rollout dedup against PENDING only: a running one may have read the project file.
+            dedup_states = ("pending",) if task_type == TaskType.ROLLOUT_PROJECT.value else _OPEN_STATES
             existing = (
                 await session.execute(
                     select(AsyncTask)
@@ -193,7 +231,7 @@ class AsyncTaskService:
                         AsyncTask.project_name == project_name,
                         AsyncTask.deployment_name.is_not_distinct_from(deployment_name),
                         AsyncTask.task_type == task_type,
-                        AsyncTask.status.in_(_OPEN_STATES),
+                        AsyncTask.status.in_(dedup_states),
                     )
                     .order_by(AsyncTask.created_at.desc())
                     .limit(1)
@@ -307,7 +345,7 @@ class AsyncTaskService:
                 .exists()
             )
 
-            stmt = select(AsyncTask.id).where(
+            stmt = select(AsyncTask).where(
                 AsyncTask.status == "pending",
                 AsyncTask.cluster == cluster,
                 ~inflight,
@@ -327,24 +365,82 @@ class AsyncTaskService:
 
             stmt = stmt.order_by(AsyncTask.created_at.asc()).limit(1).with_for_update(skip_locked=True, of=AsyncTask)
 
-            task_id = (await session.execute(stmt)).scalars().first()
-            if task_id is None:
-                return None
+            while True:
+                candidate = (await session.execute(stmt)).scalars().first()
+                if candidate is None:
+                    return None
+                newer = await self._newer_covering_rollout(session, candidate)
+                if newer is None:
+                    break
+                await self._strike_off(session, candidate, newer)
+            task_id = candidate.id
 
             await session.execute(
                 update(AsyncTask)
                 .where(AsyncTask.id == task_id)
                 .values(status="claimed", claimed_by=self._instance_id, claimed_at=func.now(), heartbeat_at=func.now())
             )
-            claimed = await session.get(AsyncTask, task_id)
+            await session.refresh(candidate)
             logger.info(
                 "Claimed task %s (type=%s) for cluster %s by %s",
                 task_id,
-                claimed.task_type,
+                candidate.task_type,
                 cluster,
                 self._instance_id,
             )
-            return claimed.to_dict()
+            return candidate.to_dict()
+
+    @staticmethod
+    async def _newer_covering_rollout(session: AsyncSession, candidate: AsyncTask) -> AsyncTask | None:
+        """The newest waiting rollout covering this candidate, or None. Only for rollouts that actually roll out."""
+        if candidate.task_type != TaskType.ROLLOUT_PROJECT.value or _is_deferred(candidate.payload):
+            return None
+        rows = (
+            (
+                await session.execute(
+                    select(AsyncTask)
+                    .where(
+                        AsyncTask.task_type == TaskType.ROLLOUT_PROJECT.value,
+                        AsyncTask.status == "pending",
+                        AsyncTask.project_name == candidate.project_name,
+                        AsyncTask.cluster == candidate.cluster,
+                        tuple_(AsyncTask.created_at, AsyncTask.id)
+                        > tuple_(literal(candidate.created_at), literal(candidate.id)),
+                        ~_deferred(),
+                    )
+                    .order_by(AsyncTask.created_at.desc(), AsyncTask.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+        candidate_scope = stored_scope(candidate.affects_deployments)
+        for row in rows:
+            if covers(stored_scope(row.affects_deployments), candidate_scope):
+                return row
+        return None
+
+    async def _strike_off(self, session: AsyncSession, candidate: AsyncTask, newer: AsyncTask) -> None:
+        """Complete a waiting task as superseded before it starts. No claimed_by/claimed_at/started_at."""
+        identity = {
+            "task_id": str(newer.id),
+            "task_type": newer.task_type,
+            "project_name": newer.project_name,
+        }
+        result = superseded_result(supersede_message("queued", **identity), **identity)
+        candidate_id, candidate_type, project_name = candidate.id, candidate.task_type, candidate.project_name
+        await session.execute(
+            update(AsyncTask)
+            .where(AsyncTask.id == candidate_id, AsyncTask.status == "pending")
+            .values(**self._completed_values(result))
+        )
+        logger.info(
+            "Task %s (type=%s) for project %s struck off while queued: task %s covers it",
+            candidate_id,
+            candidate_type,
+            project_name,
+            identity["task_id"],
+        )
 
     async def start_task(self, task_id: str) -> None:
         """Mark a claimed task as running."""
@@ -402,14 +498,9 @@ class AsyncTaskService:
             )
         logger.debug("Heartbeat sent for task %s", task_id)
 
-    async def complete_task(self, task_id: str, result: dict | None = None) -> None:
-        """Mark a task as completed.
-
-        Without a ``result`` the stored one stays, the same way :meth:`fail_task` keeps it: a
-        completed task is written twice (the progress manager marks it done without an answer,
-        the worker adds the handler's answer), and clearing on the second write lost the
-        answer of every reader that wanted it.
-        """
+    @staticmethod
+    def _completed_values(result: dict | None = None) -> dict[str, Any]:
+        """The column values that mark a task done, shared by complete_task and the strike-off."""
         values: dict[str, Any] = {
             "status": "completed",
             "completed_at": func.now(),
@@ -418,8 +509,20 @@ class AsyncTaskService:
         }
         if result is not None:
             values["result"] = result
+        return values
+
+    async def complete_task(self, task_id: str, result: dict | None = None) -> None:
+        """Mark a task as completed.
+
+        Without a ``result`` the stored one stays, the same way :meth:`fail_task` keeps it: a
+        completed task is written twice (the progress manager marks it done without an answer,
+        the worker adds the handler's answer), and clearing on the second write lost the
+        answer of every reader that wanted it.
+        """
         async with session_scope() as session:
-            await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**values))
+            await session.execute(
+                update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**self._completed_values(result))
+            )
         logger.info("Completed task %s", task_id)
 
     async def fail_task(
@@ -483,17 +586,51 @@ class AsyncTaskService:
                     update(AsyncTask)
                     .where(AsyncTask.id == uuid.UUID(task_id), AsyncTask.status != "failed")
                     .values(**values)
+                    .returning(
+                        AsyncTask.id,
+                        AsyncTask.task_type,
+                        AsyncTask.project_name,
+                        AsyncTask.deployment_name,
+                        AsyncTask.created_by,
+                    )
                 )
-                if transition.rowcount:
+                # ``.returning()`` makes this result a row result: the updated rows are the
+                # count, and ``rowcount`` is no longer available on it.
+                failed_rows = transition.all()
+                if failed_rows:
                     logger.info(
                         "Task %s permanently failed after %d attempt(s): %s",
                         task_id,
                         attempt_count,
                         error_message,
                     )
+                    await self._notify_failed(session, failed_rows)
                 else:
                     # Second write: preserve result field.
                     await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**values))
+
+    async def _notify_failed(self, session: Any, rows: Sequence[Any]) -> None:  # noqa: ANN401
+        """Write the notifications of tasks that just failed, in a savepoint of their own.
+
+        A failure here may not roll back the status change: the task is failed either way,
+        and only the notification is lost.
+        """
+        failed = [
+            FailedTask(
+                id=row.id,
+                task_type=row.task_type,
+                project_name=row.project_name,
+                deployment_name=row.deployment_name,
+                created_by=row.created_by,
+            )
+            for row in rows
+        ]
+        try:
+            async with session.begin_nested():
+                await record_task_failures(session, failed)
+        except Exception:
+            note_write_failure()
+            logger.exception("Notification write failed for failed task(s)")
 
     async def get_task(self, task_id: str) -> dict | None:
         """Retrieve a single task by ID, or None when there is none (also for an id that is no UUID)."""
@@ -507,17 +644,26 @@ class AsyncTaskService:
             row = await session.get(AsyncTask, key)
             return row.to_dict() if row else None
 
-    async def update_task_status(self, task_id: str, status: str) -> None:
-        """Update just the status of a task (used for simple transitions like cancel).
+    async def cancel_pending_task(self, task_id: str) -> bool:
+        """Cancel a task that is still pending. False when no row changed, so it was not pending.
 
-        ``completed_at`` is stamped when transitioning to a terminal status.
+        The status sits in the ``UPDATE`` rather than in a read before it: a cancelled rollout
+        counts as not rolled out, so overwriting a task that was claimed in the meantime would
+        report drift for a change that is on its way. Postgres rechecks the ``WHERE`` after the
+        row lock, so a claim and a cancel each win at most once.
         """
-        values: dict[str, Any] = {"status": status}
-        if status in _TERMINAL_STATES:
-            values["completed_at"] = func.now()
         async with session_scope() as session:
-            await session.execute(update(AsyncTask).where(AsyncTask.id == uuid.UUID(task_id)).values(**values))
-        logger.info("Updated task %s status to %s", task_id, status)
+            result = await session.execute(
+                update(AsyncTask)
+                .where(AsyncTask.id == uuid.UUID(task_id), AsyncTask.status == "pending")
+                .values(status="cancelled", completed_at=func.now())
+            )
+        cancelled = result.rowcount > 0
+        if cancelled:
+            logger.info("Cancelled task %s", task_id)
+        else:
+            logger.info("Refused to cancel task %s: it is no longer pending", task_id)
+        return cancelled
 
     async def list_tasks(
         self,
@@ -596,8 +742,19 @@ class AsyncTaskService:
                     error_message="Failed: stale task exceeded max attempts",
                     completed_at=func.now(),
                 )
+                .returning(
+                    AsyncTask.id,
+                    AsyncTask.task_type,
+                    AsyncTask.project_name,
+                    AsyncTask.deployment_name,
+                    AsyncTask.created_by,
+                )
             )
-            failed_count = failed.rowcount
+            failed_rows = failed.all()
+            failed_count = len(failed_rows)
+
+            if failed_rows:
+                await self._notify_failed(session, failed_rows)
 
         if requeued_count > 0 or failed_count > 0:
             logger.info(
@@ -607,6 +764,34 @@ class AsyncTaskService:
                 stale_threshold_seconds,
             )
         return requeued_count
+
+    async def release_task(self, task_id: str) -> bool:
+        """Hand a claimed or running task of this instance back to the queue.
+
+        Called when a shutdown cancels a task. The attempt count stays as it is: a restart is
+        not a failed attempt. A row that another instance already recovered, or that is
+        finished, stays untouched and the answer is ``False``.
+        """
+        async with session_scope() as session:
+            released = await session.execute(
+                update(AsyncTask)
+                .where(
+                    AsyncTask.id == uuid.UUID(task_id),
+                    AsyncTask.claimed_by == self._instance_id,
+                    AsyncTask.status.in_(_ACTIVE_STATES),
+                )
+                .values(
+                    status="pending",
+                    claimed_by=None,
+                    claimed_at=None,
+                    error_message=HANDOVER_MESSAGE,
+                )
+            )
+        if not released.rowcount:
+            logger.warning("Task %s could not be handed back: it is no longer claimed by this instance", task_id)
+            return False
+        logger.info("Task %s handed back to the queue", task_id)
+        return True
 
     async def find_conflicting_task(
         self,
@@ -693,6 +878,76 @@ class AsyncTaskService:
             ).all()
             return {str(name): str(task_id) for name, task_id in rows}
 
+    async def find_open_delete_project(self, project_name: str) -> str | None:
+        """The id of this project's unfinished ``delete_project`` task, or None.
+
+        The project file goes last, so the page keeps rendering a project whose
+        namespace and ArgoCD applications are already gone (RC-592).
+        """
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    select(AsyncTask.id)
+                    .where(
+                        AsyncTask.task_type == TaskType.DELETE_PROJECT,
+                        AsyncTask.project_name == project_name,
+                        AsyncTask.status.in_(_OPEN_STATES),
+                    )
+                    .order_by(AsyncTask.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return str(row) if row else None
+
+    async def find_failed_deletes(self, within_days: int) -> list[dict]:
+        """Failed delete tasks of this cluster from the last ``within_days``, oldest first.
+
+        Only the newest failure per project and deployment: a delete that failed twice is
+        one piece of work that did not get done, not two (RC-608).
+        """
+        since = datetime.now(UTC) - timedelta(days=within_days)
+        async with session_scope() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AsyncTask)
+                        .where(
+                            AsyncTask.task_type.in_((TaskType.DELETE_DEPLOYMENT, TaskType.DELETE_PROJECT)),
+                            AsyncTask.cluster == self._cluster,
+                            AsyncTask.status == "failed",
+                            AsyncTask.completed_at >= since,
+                        )
+                        .order_by(AsyncTask.completed_at.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        newest: dict[tuple[str, str, str], dict] = {}
+        for row in rows:
+            newest.setdefault((row.task_type, row.project_name, row.deployment_name or ""), row.to_dict())
+        return sorted(newest.values(), key=lambda task: task["completed_at"])
+
+    async def find_tasks_since(self, project_name: str, after: datetime) -> list[dict]:
+        """Every task of this project created after ``after``, whatever its status.
+
+        For a caller that has to know whether anything happened to the project since: an
+        open task alone does not answer that, because a recreate may already have finished.
+        """
+        async with session_scope() as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(AsyncTask)
+                        .where(AsyncTask.project_name == project_name, AsyncTask.created_at > after)
+                        .order_by(AsyncTask.created_at.desc())
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            return [row.to_dict() for row in rows]
+
     async def find_newer_active_tasks(
         self,
         task_id: str,
@@ -724,6 +979,28 @@ class AsyncTaskService:
             )
             return [row.to_dict() for row in rows]
 
+    async def has_open_task(self, task_type: str, project_name: str, deployment_name: str | None = None) -> bool:
+        """Whether a task of this type is queued or running for this project/deployment.
+
+        What ``create_task`` deduplicates against, as a question: a caller that only wants
+        to queue work nobody queued yet can ask instead of creating a duplicate and reading
+        back which task it got.
+        """
+        async with session_scope() as session:
+            row = (
+                await session.execute(
+                    select(AsyncTask.id)
+                    .where(
+                        AsyncTask.task_type == task_type,
+                        AsyncTask.project_name == project_name,
+                        AsyncTask.deployment_name.is_not_distinct_from(deployment_name),
+                        AsyncTask.status.in_(_OPEN_STATES),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            return row is not None
+
     async def get_last_completed_task(
         self,
         task_type: str,
@@ -751,16 +1028,20 @@ class AsyncTaskService:
             return row.to_dict() if row else None
 
     async def get_deferred_rollouts(self, project_name: str) -> dict[str, Any]:
-        """Changes saved with ``rollout=false`` that have not been rolled out since.
+        """Saved changes the cluster never got: deferred, or a rollout that did not roll out.
 
         A completed task whose payload said ``rollout: false`` wrote to the project file and
-        deliberately did not process. It stays waiting until a processing run has read the
-        project file after it, for the deployments it touched; see ``_not_yet_reconciled``.
+        deliberately did not process. A ``rollout_project`` task that ended in ``failed`` or
+        ``cancelled`` wrote too and then did not get its change out at all. All of them stay
+        waiting until a processing run has read the project file after them, for the
+        deployments they touched; see ``_not_yet_reconciled``.
 
-        Returns ``{"count": int, "since": str | None, "task_types": list[str],
-        "rollout_in_progress": bool}``. ``since`` is the ISO timestamp of the oldest change
-        still waiting, so the UI can say how long the project has been running ahead of the
-        cluster rather than only that it is.
+        Returns ``{"count": int, "failed": int, "since": str | None, "task_types": list[str],
+        "rollout_in_progress": bool}``. ``failed`` is how many of ``count`` are a failed
+        rollout rather than a deferred or a cancelled one, so a reader can tell "went wrong"
+        from "not asked for". ``since`` is the ISO timestamp of the oldest change still
+        waiting, so the UI can say how long the project has been running ahead of the cluster
+        rather than only that it is.
 
         ``rollout_in_progress``: an open processing task covers the scope of everything
         waiting. A queued or running run has recorded nothing yet, so the count cannot say
@@ -773,8 +1054,7 @@ class AsyncTaskService:
                         select(AsyncTask)
                         .where(
                             AsyncTask.project_name == project_name,
-                            AsyncTask.status == "completed",
-                            _deferred(),
+                            or_(and_(AsyncTask.status == "completed", _deferred()), _unrolled_rollout()),
                             _not_yet_reconciled(),
                         )
                         .order_by(AsyncTask.completed_at.asc())
@@ -812,6 +1092,7 @@ class AsyncTaskService:
         oldest = rows[0].completed_at if rows else None
         return {
             "count": len(rows),
+            "failed": sum(1 for row in rows if row.status == "failed"),
             "since": oldest.isoformat() if oldest else None,
             "task_types": sorted({row.task_type for row in rows}),
             "rollout_in_progress": any(
@@ -831,15 +1112,16 @@ class AsyncTaskService:
         put free text in it. ``details_purged_at`` records that this happened, so the loop
         does not rewrite the same rows every hour.
 
-        A deferred rollout that has not been rolled out yet is kept whole regardless of
-        age: it is the only record that the project file runs ahead of the cluster, and
+        A deferred rollout that has not been rolled out yet, and a rollout that failed or
+        was cancelled without its change reaching the cluster, are kept whole regardless of
+        age: they are the only record that the project file runs ahead of the cluster, and
         drift that disappears after a week is exactly the silent drift this is meant to
         surface. The working data stays as well, because what makes such a task deferred is
         in its ``payload``: emptying it would make it disappear just as well as deleting it.
 
         Returns the number of tasks deleted.
         """
-        keep_deferred = ~(_deferred() & _not_yet_reconciled())
+        keep_deferred = ~((_deferred() | _unrolled_rollout()) & _not_yet_reconciled())
         async with session_scope() as session:
             # make_interval positional args: (years, months, weeks, days, hours, ...).
             purged = await session.execute(
@@ -877,3 +1159,28 @@ class AsyncTaskService:
         if deleted_count > 0:
             logger.info("Cleaned up %d old tasks (retention=%dd)", deleted_count, header_retention_days)
         return deleted_count
+
+
+async def queue_automated_refresh(
+    task_service: AsyncTaskService, project_name: str, deployment_name: str
+) -> dict[str, Any]:
+    """Queue the ``refresh_deployment`` of one deployment on nobody's behalf.
+
+    The payload of every automated re-render in this codebase: the OOM watcher, the
+    project manager's retry and the sleep-mode wake that proves its render never landed.
+    ``reset_running_sync`` is absent on purpose, so an automated retry does not cut short
+    a rollout somebody else started.
+    """
+    return await task_service.create_task(
+        task_type=TaskType.REFRESH_DEPLOYMENT.value,
+        project_name=project_name,
+        deployment_name=deployment_name,
+        cluster=settings.CLUSTER_MANAGER,
+        payload={
+            "project_name": project_name,
+            "deployment_name": deployment_name,
+            "force_clone": False,
+            # Automated retry after a disable: must not re-enable moving-tag disables.
+            "automated_remediation": True,
+        },
+    )

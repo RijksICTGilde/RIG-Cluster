@@ -51,6 +51,7 @@ class _Formulier(dict):
 def _verzoek(*, verse_step_up: bool, htmx: bool = False, pad: str = "/admin/users/create") -> Any:
     sessie = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()} if verse_step_up else {}
     verzoek = SimpleNamespace(
+        scope={},
         state=SimpleNamespace(user={"email": BEHEERDER}),
         session=sessie,
         method="POST",
@@ -86,6 +87,8 @@ def _otp_dienst() -> Any:
 async def _roep(route: str, verzoek: Any, beheer: Any, otp: Any) -> Any:
     """Roep een van de vijf routes aan met alle diensten eromheen gemockt."""
     handler = getattr(router_user_admin, route)
+    # The endpoint in the scope, as the router puts it there: the audit reads its action.
+    verzoek.scope["endpoint"] = handler
     with (
         patch("opi.services.user_service.get_user_service", return_value=_gebruikersdienst()),
         patch("opi.web.router_user_admin.get_user_service", return_value=_gebruikersdienst()),

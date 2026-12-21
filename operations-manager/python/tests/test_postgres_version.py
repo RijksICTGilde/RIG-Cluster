@@ -327,6 +327,8 @@ class TestTheMarkRecordsItsOwnServer:
             admin_username="a",
             admin_password="p",  # a test value, not a secret
         )
+        # The marking path asks the server which generations exist; this project has none.
+        manager._existing_databases_to_mark = AsyncMock(return_value=["proj_dep"])  # type: ignore[method-assign]
         service = AsyncMock()
 
         await manager.handle_service_removal(

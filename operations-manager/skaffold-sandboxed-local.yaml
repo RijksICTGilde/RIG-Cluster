@@ -18,6 +18,12 @@ build:
       dockerfile: operations-manager/Dockerfile
       buildArgs:
         BUILDKIT_INLINE_CACHE: "1"
+    # platform.json staat niet in git en wordt uit de commit gemaakt die gebouwd wordt;
+    # zonder deze stap weigert de Dockerfile te bouwen.
+    hooks:
+      before:
+      - command: ["python3", "scripts/zad_map_platform.py"]
+        dir: .
     sync:
       manual:
       - src: 'operations-manager/python/opi/**/*.py'

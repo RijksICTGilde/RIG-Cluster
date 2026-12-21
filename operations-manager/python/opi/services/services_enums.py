@@ -49,6 +49,10 @@ class ServiceType(Enum):
     # Sleep mode: scale idle preview deployments to zero after a deadline, wake on request
     SLEEP_MODE = "sleep-mode"
 
+    # High availability: more than one instance of a component per deployment, spread
+    # over nodes, so node maintenance does not interrupt the application.
+    HIGH_AVAILABILITY = "high-availability"
+
     # Invitations: onboard users into the project's Keycloak realm via a shared link
     INVITE = "invite"
 

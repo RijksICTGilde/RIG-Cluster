@@ -15,6 +15,14 @@ patches:
       - op: replace
         path: /spec/resources/requests/storage
         value: 10Gi
+  # Requests follow measured staging usage.
+  - target:
+      kind: Deployment
+      name: minio
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 1Gi
 
 # Eigen build, want MinIO distribueert deze release niet meer: Docker Hub vraagt een
 # abonnement (401 op elke tag, ook ingelogd), quay.io/minio inmiddels ook (op 24 september

@@ -24,6 +24,7 @@ from opi.utils.naming import generate_bucket_name, generate_minio_username
 from tests.integration.minio_live import (
     ADMIN_ALIAS,
     OTHER_SECRET,
+    SLASHED_SECRET,
     USER_SECRET,
     Mc,
     admin_access_key,
@@ -86,6 +87,24 @@ async def test_configure_alias_answers_false_on_credentials_that_do_not_work(
         is False
     )
     assert connector.is_alias_configured("zadlive-wrong") is False
+
+
+async def test_an_alias_works_with_a_secret_holding_a_slash_and_a_plus(connector: MinioConnector, alias: str) -> None:
+    """A StorageGRID secret holds "/", and percent-encoding it breaks the signature."""
+    assert (await connector.create_user(alias, USER, SLASHED_SECRET))["status"] == "created"
+    assert (await connector.create_bucket(alias, BUCKET))["status"] == "created"
+    assert (await connector.grant_bucket_access(alias, USER, BUCKET))["status"] == "granted"
+
+    assert (
+        await connector.configure_alias(
+            alias="zadlive-slashed", host=host(), access_key=USER, secret_key=SLASHED_SECRET
+        )
+        is True
+    )
+    assert (await connector.put_object("zadlive-slashed", BUCKET, "offsite/regel.txt", "inhoud"))["success"] is True
+
+    readback = Mc(alias="zadlive-readback", access_key=USER, secret_key=SLASHED_SECRET)
+    assert readback.read(BUCKET, "offsite/regel.txt") == "inhoud"
 
 
 async def test_a_user_with_a_bucket_policy_writes_only_in_its_own_bucket(connector: MinioConnector, alias: str) -> None:
@@ -195,6 +214,22 @@ async def test_mirror_bucket_cross_alias_copies_every_object(connector: MinioCon
     assert result["status"] == "success", result
     assert readback.objects(OTHER_BUCKET) == readback.objects(BUCKET)
     assert readback.read(OTHER_BUCKET, "een.txt") == "een"
+
+
+async def test_remove_prefix_removes_only_that_prefix(connector: MinioConnector, alias: str) -> None:
+    """The offsite bucket holds every project's prefix; a neighbour that shares the name stays."""
+    await connector.create_bucket(alias, BUCKET)
+    readback = admin_mc()
+    for name in ("project/een.txt", "project/map/twee.txt", "project-other/drie.txt", "los.txt"):
+        readback.ok("pipe", f"{readback.alias}/{BUCKET}/{name}", stdin=name)
+
+    assert (await connector.remove_prefix(alias, BUCKET, "project"))["status"] == "removed"
+
+    remaining = {
+        entry["key"] for entry in readback.json_lines("ls", "--recursive", "--json", f"{readback.alias}/{BUCKET}")
+    }
+    assert remaining == {"project-other/drie.txt", "los.txt"}
+    assert (await connector.remove_prefix(alias, BUCKET, "project"))["status"] in ("removed", "not_found")
 
 
 async def test_deleting_the_bucket_and_the_user_leaves_nothing_behind(connector: MinioConnector, alias: str) -> None:

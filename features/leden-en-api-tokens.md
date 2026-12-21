@@ -219,7 +219,7 @@ waarden doet:
   doen; er gaat een regel in het log over welke dat waren.
 
 Dezelfde twee stappen staan op de volledige bewerkwizard
-(`GET /forms/wizard/edit-project/edit/{project}`), die hetzelfde Team-blok draagt. Daar is
+(`POST /forms/wizard/edit-project/edit/{project}`), die hetzelfde Team-blok draagt. Daar is
 het erger dan verliezen: die weg merget een stap per INDEX, dus een lid weghalen schoof zijn
 tokenhash naar de rij die zijn plaats innam. Dat lid was dan niet ingetrokken maar OMGEKAT,
 en legitimeerde zich daarna als degene op wiens rij zijn hash beland was, met diens rol.

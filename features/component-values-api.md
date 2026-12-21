@@ -39,9 +39,10 @@ Bulk is de basisvorm: een mapping van lengte 1 is het enkelvoudige geval, dus er
 aparte enkelvoudige variant. `POST .../:delete` volgt de bestaande actie-conventie
 (`:upsert-deployment`, `:refresh`).
 
-**Toevoegen faalt op een bestaande naam, wijzigen en verwijderen op een ontbrekende.**
-Anders overschrijft een typefout stil een waarde, en omdat de opgeslagen vorm versleuteld
-is, ziet niemand dat terug in de diff.
+**Toevoegen faalt op een bestaande naam (409), wijzigen en verwijderen op een ontbrekende
+(404).** Anders overschrijft een typefout stil een waarde, en omdat de opgeslagen vorm
+versleuteld is, ziet niemand dat terug in de diff. Zie "Validatie" voor de vorm van die
+twee antwoorden.
 
 ### Lezen: dezelfde vorm, met maskering waar dat moet
 
@@ -294,6 +295,13 @@ terug als `error_type: "conflict"` en niet als `internal_error`.
   *pad* staat (de enkelvoudige delete) wordt op dezelfde manier afgekeurd.
 - Een onbekend project, component of deployment is een **404** op het verzoek zelf, niet een
   taak die minuten later faalt.
+- **Een naam die er al is, is bij POST een 409** (RC-589). Dat is geen fout in de invoer maar
+  een botsing met de huidige stand, en de code zegt dus wat de client moet doen: PATCH. De body
+  noemt de namen als data, zodat niemand de Nederlandse melding hoeft te lezen:
+  `{"detail": {"detail": "Bestaat al: A. ...", "existing": ["A"]}}`.
+- **Een naam die er niet is, is bij PATCH en DELETE een 404**, met `{"detail": {"detail":
+  "Onbekende naam/namen: A.", "unknown": ["A"]}}`, net zoals een onbekend component of
+  deployment op hetzelfde pad. Geldt ook voor de enkelvoudige delete met de naam in het pad.
 - Foutmeldingen noemen wel de naam, nooit de waarde.
 
 ## Voorbeelden
@@ -340,6 +348,13 @@ curl -X POST "$BASE/user-env-vars/values/deployment/deployment-1/component/backe
 
 Deze waarde wint bij het uitrollen van de gelijknamige waarde op het component; de
 component-waarde blijft gewoon staan.
+
+Dezelfde laag wordt gezet door `env_vars` op een component in de body van
+`POST /api/v2/projects/{project}/:upsert-deployment`, met dezelfde validatie, dezelfde
+versleutelde opslag en hetzelfde recht `service.write-values`. Dat is de weg voor een
+pijplijn die een nieuwe image met zijn configuratie in één aanroep uitrolt; verwijderen
+gaat alleen via de endpoints hier. Zie
+[upsert-deployment-api.md](upsert-deployment-api.md).
 
 ### Aliassen (alleen op een component)
 

@@ -209,6 +209,67 @@ def wait_for_task(
         return _wait_for_task(client, base, task_id, headers, timeout=timeout)
 
 
+#: A task may hand its work to a newer one, and that one to a newer one again. Following the
+#: chain ends at the task that did the work; the bound is only there so a bug cannot hang a test.
+MAX_HANDOVER_HOPS = 10
+
+
+def _handover_target(task: dict) -> str | None:
+    """The id of the task that took this one over, or None when it did its own work."""
+    superseded_by = task.get("superseded_by")
+    if not isinstance(superseded_by, dict):
+        return None
+    task_id = superseded_by.get("task_id")
+    return str(task_id) if task_id else None
+
+
+def finished_task(
+    base_url: str,
+    task_id: str,
+    api_key: str,
+    *,
+    verify_ssl: bool = True,
+    timeout: float = 180.0,
+) -> dict | None:
+    """Poll a task until it reaches a terminal state and return its whole record.
+
+    Nothing is asserted about the outcome, unlike wait_for_task(): a round that leaves a
+    component unhealthy is a completed task whose result says why
+    (``result.processing.component_failures``), and that result is what a client reads.
+    A task that handed its work to a newer one is followed to that newer one, so the record
+    returned is the one that carries the outcome of the work.
+
+    None when the task did not finish before the timeout.
+    """
+    base = base_url.rstrip("/")
+    headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
+    deadline = time.monotonic() + timeout
+    lasting_error: str | None = None
+    hops = 0
+    with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
+        while time.monotonic() < deadline:
+            response = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
+            if response.status_code == 200:
+                terminal = response.json()
+                handover = _handover_target(terminal)
+                hops += 1
+                if handover is None or hops >= MAX_HANDOVER_HOPS:
+                    return terminal
+                task_id = handover
+                continue
+            if response.status_code != 202:
+                # A 5xx while polling is a platform hiccup (a database connection that
+                # dropped), not an outcome of the task: keep polling, and report it only if
+                # it lasts until the deadline.
+                assert response.status_code >= 500, (
+                    f"unexpected task poll status {response.status_code}: {response.text}"
+                )
+                lasting_error = f"task poll kept answering {response.status_code}: {response.text}"
+            time.sleep(3.0)
+    assert lasting_error is None, lasting_error
+    return None
+
+
 def task_outcome(
     base_url: str,
     task_id: str,
@@ -225,28 +286,22 @@ def task_outcome(
     this one took over, so this task's ArgoCD wait was abandoned by design. It is
     recorded as a completed task carrying result.status == "superseded".
     """
-    base = base_url.rstrip("/")
-    headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
-    deadline = time.monotonic() + timeout
-    with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
-        while time.monotonic() < deadline:
-            response = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
-            if response.status_code == 200:
-                task = response.json()
-                status = task.get("status")
-                if status != "completed":
-                    return "failed", f"task status '{status}': {task}"
-                if (task.get("result") or {}).get("status") == "superseded":
-                    return "superseded", None
-                try:
-                    _assert_no_subtask_failure(task_id, task)
-                except AssertionError as exc:
-                    return "failed", str(exc)
-                return "completed", None
-            if response.status_code != 202:
-                return "failed", f"unexpected task poll status {response.status_code}: {response.text}"
-            time.sleep(3.0)
-    return "running", None
+    try:
+        task = finished_task(base_url, task_id, api_key, verify_ssl=verify_ssl, timeout=timeout)
+    except AssertionError as exc:
+        return "failed", str(exc)
+    if task is None:
+        return "running", None
+    status = task.get("status")
+    if status != "completed":
+        return "failed", f"task status '{status}': {task}"
+    if (task.get("result") or {}).get("status") == "superseded":
+        return "superseded", None
+    try:
+        _assert_no_subtask_failure(task_id, task)
+    except AssertionError as exc:
+        return "failed", str(exc)
+    return "completed", None
 
 
 def add_component(
@@ -257,6 +312,9 @@ def add_component(
     component_name: str,
     image: str,
     deployment_names: list[str],
+    env_vars: str | None = None,
+    services: list[str] | None = None,
+    port: int | None = None,
     verify_ssl: bool = True,
     timeout: float = 180.0,
 ) -> dict:
@@ -267,11 +325,17 @@ def add_component(
     """
     base = base_url.rstrip("/")
     headers = {"X-API-Key": api_key, "Content-Type": "application/json"}
-    body = {
+    body: dict = {
         "name": component_name,
         "image": image,
         "deployment_names": deployment_names,
     }
+    if env_vars is not None:
+        body["env_vars"] = env_vars
+    if services is not None:
+        body["services"] = services
+    if port is not None:
+        body["port"] = port
     with httpx.Client(verify=verify_ssl, timeout=30.0) as client:
         response = client.post(
             f"{base}/api/v2/projects/{project_name}/components",
@@ -492,20 +556,28 @@ def _wait_for_task(
     """
     deadline = time.monotonic() + timeout
     last: dict = {}
-    while time.monotonic() < deadline:
-        resp = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
-        # 202 = still running, 200 = terminal (completed/failed/cancelled)
-        if resp.status_code == 200:
+    for _ in range(MAX_HANDOVER_HOPS):
+        terminal: dict | None = None
+        while time.monotonic() < deadline:
+            resp = client.get(f"{base}/api/tasks/{task_id}", headers=headers)
+            # 202 = still running, 200 = terminal (completed/failed/cancelled)
+            if resp.status_code == 200:
+                terminal = last = resp.json()
+                status = last.get("status")
+                assert status == "completed", f"Task {task_id} ended with status '{status}': {last}"
+                _assert_no_subtask_failure(task_id, last)
+                break
+            if resp.status_code not in (200, 202):
+                raise AssertionError(f"Unexpected task poll status {resp.status_code}: {resp.text}")
             last = resp.json()
-            status = last.get("status")
-            assert status == "completed", f"Task {task_id} ended with status '{status}': {last}"
-            _assert_no_subtask_failure(task_id, last)
-            return last
-        if resp.status_code not in (200, 202):
-            raise AssertionError(f"Unexpected task poll status {resp.status_code}: {resp.text}")
-        last = resp.json()
-        time.sleep(interval)
-    raise AssertionError(f"Task {task_id} did not complete within {timeout}s (last: {last})")
+            time.sleep(interval)
+        if terminal is None:
+            raise AssertionError(f"Task {task_id} did not complete within {timeout}s (last: {last})")
+        handover = _handover_target(terminal)
+        if handover is None:
+            return terminal
+        task_id = handover
+    raise AssertionError(f"Task handover chain longer than {MAX_HANDOVER_HOPS} hops (last: {last})")
 
 
 def _assert_no_subtask_failure(task_id: str, task: dict) -> None:

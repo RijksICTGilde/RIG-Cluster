@@ -139,20 +139,19 @@ python3 -m http.server --directory .. 8080
 
 ## platform.json bijwerken
 
-`opi/services/zad_map/platform.json` wordt uit de repo gegenereerd: de bronnen
-(`infrastructure/`, `features/`) zitten NIET in het image, dus tijdens het draaien is er
-niets anders te lezen.
+`opi/services/zad_map/platform.json` wordt uit de repo gegenereerd en staat niet in git:
+elke image-build maakt hem uit de commit die gebouwd wordt, omdat de bronnen
+(`infrastructure/`, `features/`) NIET in het image zitten. Onder
+`docker-compose.dev.yaml`, dat `opi` over het image mount, is de kaart leeg tot je hem
+lokaal maakt:
 
 ```bash
-cd operations-manager/python
-uv run python -m opi.tools.zad_map_platform            # schrijven
-uv run python -m opi.tools.zad_map_platform --check    # exit 1 als het achterloopt
+python3 scripts/zad_map_platform.py    # vanaf de root; of: task zad-map
 ```
 
-`tests/test_zad_map_platform.py` faalt als het ingecheckte bestand niet meer overeenkomt met
-de repo, met dat commando in de melding. Drie tabellen in de generator zijn met de hand
-ingevuld (connector naar systeem, catalogus-service naar systeem, laag per systeem); de
-reden staat erbij.
+Drie tabellen in de generator zijn met de hand ingevuld (connector naar systeem,
+catalogus-service naar systeem, laag per systeem); de reden staat erbij. De volledige
+instructie staat in `docs/instructions/platform-json.md`.
 
 ## Afhankelijkheden
 
@@ -172,5 +171,5 @@ Vier dingen, en niets anders in OPI hangt ervan af:
    `"Platform"` in `opi/http/render/menu.py` plus `opi/http/render/navigation_lotc.py`;
 2. de routes `/projects/{p}/kaart(.json)` en `/platform(.json)` in `opi/web/router.py`,
    de tak in `bg/project-tabs.html.j2` en `bg/platform.html.j2`;
-3. het pakket `opi/services/zad_map/` en `opi/tools/zad_map_platform.py`;
+3. het pakket `opi/services/zad_map/` en `scripts/zad_map_platform.py` in de repo-root;
 4. `static/js/zad-map.js`, `static/css/zad-map.css` en `operations-manager/zad-map/`.

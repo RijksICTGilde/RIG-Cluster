@@ -29,7 +29,7 @@
             <label class="rvo-radio-option restore-mode-option{% if restore_mode == 'existing' %} restore-mode-option--selected{% endif %}">
                 <input type="radio" name="restore_mode" value="existing"
                        {% if restore_mode == "existing" %}checked{% endif %}
-                       hx-get="/projects/{{ _project_name }}/modal-wizard/modal-restore/select-restore-mode?restore_mode=existing{% if _wizard_token %}&amp;_wizard_token={{ _wizard_token }}{% endif %}"
+                       hx-post="/projects/{{ _project_name }}/modal-wizard/modal-restore/select-restore-mode?restore_mode=existing{% if _wizard_token %}&amp;_wizard_token={{ _wizard_token }}{% endif %}"
                        hx-target="#edit-section-inner"
                        hx-swap="innerHTML"
                        class="backup-checkbox-option__input" />
@@ -38,7 +38,7 @@
             <label class="rvo-radio-option restore-mode-option{% if restore_mode == 'new' %} restore-mode-option--selected{% endif %}">
                 <input type="radio" name="restore_mode" value="new"
                        {% if restore_mode == "new" %}checked{% endif %}
-                       hx-get="/projects/{{ _project_name }}/modal-wizard/modal-restore/select-restore-mode?restore_mode=new{% if _wizard_token %}&amp;_wizard_token={{ _wizard_token }}{% endif %}"
+                       hx-post="/projects/{{ _project_name }}/modal-wizard/modal-restore/select-restore-mode?restore_mode=new{% if _wizard_token %}&amp;_wizard_token={{ _wizard_token }}{% endif %}"
                        hx-target="#edit-section-inner"
                        hx-swap="innerHTML"
                        class="backup-checkbox-option__input" />

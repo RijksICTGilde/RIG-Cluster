@@ -9,7 +9,7 @@ spec:
       - name: ghcr-rig-robot-pull-secret
       containers:
       - name: operations-manager
-        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/operations-manager/operations-manager:2026.12.11.1439-8ecac26a@sha256:0b0172f161fe3bcbc82cc739daf6074de285f4c6c3ec2fc32dc101f952e5ac13
+        image: rcr.rijksapps.nl/ghcr-rig/minbzk/base-images/operations-manager/operations-manager:2026.12.21.1321-d77faee6@sha256:e6894703a4d1e45d72c26808a7bfcf808d9c8182b4c82706f008c6aba11c0a41
         # Limits boven requests, want de pieken zijn kortstondig en het gemiddelde is
         # laag. OPI splitst per aanroep een kubectl af; bij gelijktijdige verzoeken
         # lopen dat er tientallen tegelijk zijn (gemeten: 27), en elk kost tientallen
@@ -21,15 +21,14 @@ spec:
         # grafieken blijft het een vlakke lijn van ongeveer 300Mi terwijl de zelfgemeten
         # hoogwaterlijn opi_peak_memory_bytes op 990Mi stond, 97% van de oude limiet.
         #
-        # Requests op 512Mi: dat is wat hij werkelijk continu gebruikt, en daarmee
-        # reserveert de scheduler niet een halve gigabyte die stil blijft liggen.
+        # Requests follow measured staging usage.
         resources:
           limits:
             cpu: "3"
             memory: 2Gi
           requests:
-            cpu: "500m"
-            memory: 512Mi
+            cpu: 100m
+            memory: 768Mi
         env:
         # OPI's eigen confidential master-client (client-credentials), zodat het
         # gedeelde admin-wachtwoord geen dagelijkse sleutel meer is en het menselijke

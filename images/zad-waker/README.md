@@ -68,6 +68,11 @@ the first visit or click after that pause (a visit too, because in confirm mode 
 panel carries no button). An OPI that does not send `sleep_state` yet keeps the behaviour
 from before.
 
+A wake that ZAD accepted but never rendered is counted as failed: ZAD reporting the
+deployment `awake` while the app is not back, for longer than `awakeWithoutAppGrace`
+(2 minutes), means this pod should no longer exist, so the next visit or click asks again
+and that call makes ZAD re-render the deployment.
+
 ## The pages
 
 Both pages are built with the NLDD design system (`<nldd-*>`). The bundle, the stylesheets
@@ -87,8 +92,13 @@ embedded, which is what makes `Cache-Control: immutable` safe.
 
 ## Registry
 
-Published to `ghcr.io/minbzk/base-images/zad-waker`. OPI's ghcr→RCR rewrite handles the
-pull on ODCN.
+Published to `ghcr.io/minbzk/base-images/zad-waker` with a CalVer tag plus `latest`. OPI's
+ghcr→RCR rewrite handles the pull on ODCN.
+
+What runs is pinned on a digest in
+`operations-manager/python/opi/services/catalog/sleep_mode/images.yaml`, the default of
+`SLEEP_MODE_WAKER_IMAGE`. Raising it is a separate deploy decision: publish, put the new
+digest there, release OPI.
 
 ## Building and publishing
 
@@ -100,9 +110,9 @@ cd images/zad-waker && go vet ./... && go test ./...
 docker build -t zad-waker:test images/zad-waker/
 docker run --rm -e ZAD_WAKE_MODE=confirm -e ZAD_APP_TITLE="My app" -p 8080:8080 zad-waker:test
 
-# Build and push (existing repo task)
-task docker-build-and-push \
-  BUILD_CONTEXT=images/zad-waker \
-  IMAGE_NAME=zad-waker \
-  REGISTRY_IMAGE=ghcr.io/minbzk/base-images/zad-waker
+# Build and push (CalVer + latest)
+task publish-waker
+
+# The digest to pin in sleep_mode/images.yaml
+docker buildx imagetools inspect ghcr.io/minbzk/base-images/zad-waker:latest
 ```

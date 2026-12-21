@@ -4,6 +4,10 @@ The tests come in pairs: a Dutch identifier, a Dutch comment and a Dutch docstri
 count, and English, an allowlisted domain term and a Dutch string the user SEES must not. Dutch
 UI text is allowed by chapter 2 of docs/development/coding-rules.md.
 
+The history count works out the same way: a phrase that tells the story of a change counts in a
+comment and in a docstring, and a shape that only looks like one (a shebang, a hex colour, a
+``noqa`` code) does not.
+
 The ratchet itself is measured the same way: equal is fine, one more fails, a file that is not in
 the baseline has to be at zero, and updating the baseline only ever lowers a count.
 """
@@ -27,10 +31,12 @@ from code_conventions import (  # noqa: E402
     COMMENT_HEAVY,
     DUTCH_COMMENTS,
     DUTCH_IDENTIFIERS,
+    HISTORY_COMMENTS,
     LINES_SHOWN,
     Finding,
     counts_per_file,
     dutch_in_identifier,
+    history_in_prose,
     identifier_parts,
     load_baseline,
     lowered,
@@ -168,6 +174,62 @@ def test_a_nested_function_is_measured_on_its_own_and_not_twice() -> None:
         "    return inner()\n"
     )
     assert measures(source)[COMMENT_HEAVY] == 1
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "This used to be a list.",
+        "Previously the call returned None.",
+        "Formerly the watcher polled.",
+        "The id buys nothing anymore.",
+        "RC-647: the limit is 900.",
+        "See #612 for the removal.",
+    ],
+)
+def test_every_history_form_counts_in_a_comment_and_in_a_docstring(phrase: str) -> None:
+    assert measures(f"value = 1  # {phrase}\n")[HISTORY_COMMENTS] == 1
+    assert measures(f'"""{phrase}"""\n')[HISTORY_COMMENTS] == 1
+
+
+def test_a_comment_about_what_the_code_does_now_does_not_count() -> None:
+    assert measures("value = 1  # the key as it was stored\n") == {}
+
+
+def test_the_same_phrase_in_a_string_the_user_sees_does_not_count() -> None:
+    """A message may say that something is no longer available; only prose about the CODE counts."""
+    source = (
+        'MESSAGE = "Deze sleutel wordt niet langer gebruikt"\n'
+        'HELP = "This project previously held a database"\n'
+        'LINK = "See #612"\n'
+    )
+    assert measures(source) == {}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "#!/usr/bin/env python3",
+        "# the colour is #ffffff",
+        "# noqa: S608  # the query is built from fixed names",
+        "# the hash is #1234567",
+        "# renders as &#39; in the template",
+        "# see https://example.org/docs/#12",
+        "# the colour is #00ff00",
+    ],
+)
+def test_a_shape_that_only_looks_like_a_reference_does_not_count(line: str) -> None:
+    assert history_in_prose(line) is None
+
+
+def test_a_hex_colour_in_a_string_does_not_count() -> None:
+    assert measures('color = "#123"\n') == {}
+
+
+def test_one_history_comment_over_the_baseline_fails_and_an_equal_count_does_not() -> None:
+    baseline = {"opi/a.py": {HISTORY_COMMENTS: 2}}
+    assert over_baseline(baseline, {"opi/a.py": {HISTORY_COMMENTS: 2}}) == []
+    assert over_baseline(baseline, {"opi/a.py": {HISTORY_COMMENTS: 3}}) == [("opi/a.py", HISTORY_COMMENTS, 3, 2)]
 
 
 def test_a_file_that_does_not_parse_is_passed_over() -> None:

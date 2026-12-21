@@ -32,7 +32,8 @@ services:
 ```
 
 This uses all default settings:
-- Image: `ghcr.io/cloudnative-pg/postgresql:17`
+- Image: `ghcr.io/cloudnative-pg/postgresql:17` (the tag lives in the platform `images.yaml`; a
+  minor pin there is a separate decision)
 - Instances: 1
 - Storage: 10Gi
 - No special privileges
@@ -59,7 +60,7 @@ services:
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `image` | string | `ghcr.io/cloudnative-pg/postgresql:17` | CNPG-compatible PostgreSQL image. Letters, digits and `. _ : / @ -` only |
+| `image` | string | `ghcr.io/cloudnative-pg/postgresql:17` | CNPG-compatible PostgreSQL image. Letters, digits and `. _ : / @ -` only. The default tag comes from the platform `images.yaml`; a minor pin there is a separate decision |
 | `registry` | string | none | Registry from `image-registries` to pull the image from; empty means no registry of your own. Also a field in the database form, see `image-registries.md` |
 | `instances` | int | `1` | Number of PostgreSQL replicas. At most `1`: Kyverno on ODCN demands a PodDisruptionBudget from two instances on, and the platform clusters set `enablePDB: false` (`platformdatabase-een-instance.md`) |
 | `storage` | string | `1Gi` | Storage size for each instance. Between `50Mi` and `20Gi`, and it can only ever go UP: a PVC cannot shrink |
@@ -75,6 +76,10 @@ Het formulier biedt `storage` als keuzelijst aan: de maten van het platform (50M
 plus de opgeslagen waarde als die er niet in staat. Die laatste moet erbij, want de
 speelruimte loopt tot 20Gi en een volume mag niet krimpen: zonder de eigen waarde bood de
 select een project op 2Gi alleen kleinere maten aan.
+
+De WAL staat op hetzelfde volume als de data. OPI zet daarom `wal_keep_size` op 64MB en
+`max_wal_size` op een kwart van `storage` (tussen 128MB en 1GB); de standaardwaarden van
+CNPG (512MB en 1GB) vulden een volume van 1Gi al voor de helft zonder data.
 
 ### Resource Defaults
 
@@ -222,7 +227,8 @@ kubectl logs -n cnpg-system -l app.kubernetes.io/name=cloudnative-pg
 ### Wrong PostgreSQL Image
 
 CNPG requires images with postgres user UID 26. Use CNPG-compatible images:
-- `ghcr.io/cloudnative-pg/postgresql:17` (default)
+- `ghcr.io/cloudnative-pg/postgresql:17` (default; the tag lives in the platform `images.yaml`,
+  and a minor pin there is a separate decision)
 - Custom images built for CNPG
 
 Do NOT use:

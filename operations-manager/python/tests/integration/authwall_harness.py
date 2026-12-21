@@ -38,6 +38,7 @@ from urllib.parse import urljoin
 
 import httpx
 from opi.generation.manifests import render_template
+from opi.services.sidecars import declared_sidecar_resources
 from ruamel.yaml import YAML
 from tests.docker_runtime import DockerError, container_state, docker
 from tests.image_pins import base_image_from_dockerfile, declared_platform_image
@@ -182,6 +183,7 @@ def _render_sjabloon_sectie(sectie: str, **extra: Any) -> str:
         "application_port": 8080,
         "hostname": f"127.0.0.1:{PROXY_PORT}",
         "authorization_wall": aw,
+        "sidecar_resources": declared_sidecar_resources("authorization-wall"),
     }
     context.update(extra)
     return render_template("sidecar-authorization-wall.yaml.jinja", context)

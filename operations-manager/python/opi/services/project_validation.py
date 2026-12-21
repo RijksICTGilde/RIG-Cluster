@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ValidationError
 
-from opi.core.cluster_config import CLUSTER_CONFIG, is_reserved_project_name
+from opi.core.cluster_config import CLUSTER_CONFIG
 from opi.core.config import settings
 from opi.forms.editables.enforcers import DomainConfigEnforcer, FieldWarning
 from opi.services import ServiceAdapter
@@ -25,14 +25,15 @@ from opi.services.approvals import collect_approval_items, collect_approved_valu
 from opi.services.catalog.approval import ApprovalStatus
 from opi.services.catalog.base import ConfigLayer, Service
 from opi.services.catalog.config_settings import SettingError, check_setting_changes, check_settings
+from opi.services.catalog.publish_on_web.collisions import hostname_collision_refusal
 from opi.services.catalog.publish_on_web.domain_config import DomainSetting, get_domain_setting
 from opi.services.catalog.shared.storage import STORED_CONTEXT_KEY
 from opi.services.clone_validation import composite_name_collision, other_project_deployments
+from opi.services.pod_shape import pod_shape_conflicts
 from opi.services.project import Project
 from opi.services.project_file_handler import ProjectFileHandler
 from opi.services.project_schema import ProjectIntegrityError, age_pattern_violations
 from opi.services.project_utils import (
-    RESERVED_PROJECT_NAME_MESSAGE,
     ComponentValidationError,
     validate_root_component,
 )
@@ -56,6 +57,7 @@ from opi.utils.naming import (
     registry_tag_owner,
     split_image_reference,
 )
+from opi.utils.project_names import invalid_new_project_name
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -954,8 +956,10 @@ async def validate_project_structure(
 
     # Only on a create (no previous version): an existing project has to stay saveable, even
     # when its name would be refused today.
-    if previous is None and is_reserved_project_name(str(project_name)):
-        raise ProjectIntegrityError(RESERVED_PROJECT_NAME_MESSAGE.format(name=project_name))
+    if previous is None:
+        refusal = invalid_new_project_name(str(project_name))
+        if refusal is not None:
+            raise ProjectIntegrityError(refusal)
 
     seen_components: set[str] = set()
     for comp in components:
@@ -1060,6 +1064,13 @@ async def validate_project_structure(
             if refusal:
                 raise ProjectIntegrityError(refusal)
 
+    # One hostname belongs to one deployment of this project. Here rather than in
+    # DomainConfigEnforcer, which runs without ``previous`` and would refuse an existing
+    # collision as well.
+    hostname_refusal = hostname_collision_refusal(project_data, previous, ProjectFileHandler())
+    if hostname_refusal:
+        raise ProjectIntegrityError(f"Project '{project_name}': {hostname_refusal}")
+
     # A service is only usable where the cluster can deliver it. Here rather than at the
     # form field because a project reaches this point from the wizard, the API and a
     # hand-edited file alike.
@@ -1091,6 +1102,16 @@ async def validate_project_structure(
     # Per-service typed config validation (RC-5 A). Runs last: the envelope and
     # cross-field structure are valid by here, so this only judges the config values.
     validate_service_configs(project_data)
+
+    # Two services asking for incompatible shapes of one component's pods: one wants a
+    # second instance, another cannot have one. One generic rule for both directions, so
+    # neither service names the other (``opi/services/pod_shape.py``). After the config
+    # values are judged: the rule READS a declared setting, which refuses a value outside
+    # its bounds itself, and that refusal has to arrive as the sentence above and not as a
+    # SettingError out of this function.
+    shape_conflicts = pod_shape_conflicts(project_data)
+    if shape_conflicts:
+        raise ProjectIntegrityError(f"Project '{project_name}': {'; '.join(shape_conflicts)}")
 
     # And what the save CHANGES about those values, for the fields a service declared
     # can only move one way. Only when the caller handed over the version being replaced.

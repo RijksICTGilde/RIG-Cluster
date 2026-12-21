@@ -89,6 +89,8 @@ def _zonder_uid(repo: dict[str, Any]) -> dict[str, Any]:
     for sidecar in kaal["sidecarContainers"]:
         sidecar["securityContext"]["runAsUser"] = "<UID per namespace>"
         sidecar["resources"]["limits"]["cpu"] = "<CPU limit per cluster>"
+        sidecar["resources"]["requests"] = "<requests per cluster>"
+    kaal["resources"]["requests"] = "<requests per cluster>"
     return kaal
 
 
@@ -97,7 +99,9 @@ class TestDeTweeOdcnClustersRenderenGelijk:
         """Een lege lijst zou elke toets hieronder over niets laten slagen."""
         assert ODCN == ["odcn-production", "odcn-staging"]
 
-    def test_de_repo_spec_is_gelijk_op_het_uid_en_de_cpu_limiet_na(self, repo_specs: dict[str, dict[str, Any]]) -> None:
+    def test_the_repo_spec_matches_apart_from_uid_cpu_limit_and_requests(
+        self, repo_specs: dict[str, dict[str, Any]]
+    ) -> None:
         """Het verschil dat deze taak wegnam: staging stond op een overschrijfbare tag.
 
         De namespace valt buiten deze vergelijking omdat hij niet in ``spec.repo`` staat,

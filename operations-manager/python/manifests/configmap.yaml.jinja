@@ -6,6 +6,9 @@ metadata:
   labels:
     app: {{ app_label | default(name) | tojson }}
     project: {{ project.name | tojson }}
+{% for k, v in (extra_labels or {}).items() %}
+    {{ k | tojson }}: {{ v | tojson }}
+{% endfor %}
 data:
 {% for k, v in (data or {}).items() %}
   {{ k }}: {{ v | tojson }}

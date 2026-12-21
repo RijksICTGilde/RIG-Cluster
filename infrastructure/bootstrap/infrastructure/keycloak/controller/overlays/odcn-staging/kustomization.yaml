@@ -68,6 +68,14 @@ patches:
     target:
       kind: Deployment
       name: keycloak
+  # Requests follow measured staging usage.
+  - target:
+      kind: Deployment
+      name: keycloak
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 768Mi
 
 # Zie de prometheus-overlay voor de reden: zonder het rcr-pad in git blijft ArgoCD OutOfSync.
 # De tag komt uit de basis, die productie draait, behalve als `task pin-keycloak-image
@@ -75,3 +83,4 @@ patches:
 images:
   - name: ghcr.io/rijksictgilde/zad/keycloak-zad
     newName: rcr.rijksapps.nl/ghcr-rig/rijksictgilde/zad/keycloak-zad
+    newTag: "2026.12.20.1945-8a77db06"

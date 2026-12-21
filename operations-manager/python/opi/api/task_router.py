@@ -297,11 +297,7 @@ async def cancel_task(request: Request, task_id: str) -> JSONResponse:
 
     await _validate_task_access(request, task, cancel_task)
 
-    if task.get("status") != "pending":
-        logger.info("Cannot cancel task %s: status is %s", task_id, task.get("status"))
+    if not await task_service.cancel_pending_task(task_id):
         raise HTTPException(status_code=409, detail="Can only cancel pending tasks")
-
-    await task_service.update_task_status(task_id, "cancelled")
-    logger.info("Task %s cancelled", task_id)
 
     return JSONResponse(content={"status": "cancelled", "task_id": task_id}, status_code=200)

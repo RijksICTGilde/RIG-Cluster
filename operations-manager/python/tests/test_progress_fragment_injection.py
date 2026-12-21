@@ -167,6 +167,8 @@ def _request(email: str = "admin@example.com") -> MagicMock:
     request.state.user = {"email": email}
     request.session = {STEP_UP_SESSION_KEY: datetime.now(UTC).isoformat()}
     request.url.path = "/projects/demo/delete-component/x"
+    # Empty, because a mock endpoint would carry a mock action: these are project routes.
+    request.scope = {}
     return request
 
 

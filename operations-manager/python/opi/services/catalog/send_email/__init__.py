@@ -47,6 +47,7 @@ Deliberately absent, so the next reader does not go looking:
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from opi.core.cluster_config import (
@@ -62,19 +63,23 @@ from opi.services.catalog.base import (
     ConfigLayer,
     DeploymentManifestContext,
     DeploymentManifestSpec,
+    DeploymentPageContext,
+    DetailPageSection,
     ManifestContext,
     ProvisionContext,
     SecretFileSpec,
     Service,
     config_path,
 )
+from opi.services.catalog.events import on
 from opi.services.catalog.send_email.actions import send_email_actions
 from opi.services.catalog.send_email.config_model import SendEmailConfig, SendEmailDeploymentConfig
 from opi.services.catalog.send_email.variables import SendEmailVariables
 from opi.services.project import Project
 from opi.services.secrets import SendEmailSecret
 from opi.services.services import ServiceDefinition, service_entry_config, service_entry_name
-from opi.services.services_enums import CleanupStrategy, ManagerKey, ServiceType
+from opi.services.services_enums import CleanupStrategy, ManagerKey, ServiceType, UIEvent
+from opi.utils.age import decrypt_password_smart_auto
 from opi.utils.naming import (
     generate_deployment_mail_sender_address,
     generate_network_policy_name,
@@ -82,11 +87,13 @@ from opi.utils.naming import (
 )
 
 if TYPE_CHECKING:
+    from fastapi import APIRouter
     from pydantic import BaseModel
 
     from opi.forms.editables.editable import Editable
     from opi.forms.visualizers.sections import FormSection
     from opi.services.catalog.approval import ApprovalSpec
+    from opi.services.incoming_events.declaration import EventSource
 
 logger = logging.getLogger(__name__)
 
@@ -619,6 +626,63 @@ class SendEmailService(Service):
             layout=[Fieldset(legend="Afzender en budget", children=[field.editable.yaml_path for field in fields])],
         )
 
+    def event_sources(self) -> list[EventSource]:
+        """The relay reports every refusal of the upstream itself.
+
+        The HTTP way in with the HMAC guard: the relay runs with
+        ``automountServiceAccountToken: false`` and has no token to offer, and it already
+        shares the admin password with OPI. The outcome is a row and not a restart.
+        """
+        from opi.services.catalog.send_email.delivery_failures import (
+            MAX_EVENT_BODY_BYTES,
+            SIGNATURE_HEADER,
+            record_delivery_failures,
+        )
+        from opi.services.incoming_events.declaration import EventSource
+
+        return [
+            EventSource(
+                name=self.service_type.value,
+                record=partial(record_delivery_failures, self),
+                signature_key=lambda: decrypt_password_smart_auto(settings.MAIL_RELAY_ADMIN_PASSWORD),
+                signature_header=SIGNATURE_HEADER,
+                max_message_bytes=MAX_EVENT_BODY_BYTES,
+            )
+        ]
+
+    async def retention(self) -> dict[str, int]:
+        """Drop the refusals past their term, in both tables."""
+        from opi.services.catalog.send_email.delivery_failures import run_retention
+
+        return await run_retention()
+
+    def web_routers(self) -> list[APIRouter]:
+        from opi.services.catalog.send_email.web import send_email_router
+
+        return [*super().web_routers(), send_email_router]
+
+    @on(UIEvent.DEPLOYMENT_SECTIONS)
+    def delivery_failures_block(self, ctx: DeploymentPageContext) -> list[DetailPageSection]:
+        """The block with this deployment's refused mail, for a deployment that sends any."""
+        from opi.services.catalog.send_email.web import SECTION_TEMPLATE
+
+        deployment_name = str(ctx.deployment.get("name") or "")
+        if not deployment_name or ctx.deployment.get("cluster") != ctx.current_cluster:
+            return []
+        if not is_approved(ctx.project_data):
+            return []
+        uses = self.components_of_deployment_using_service(
+            ctx.project_data, ctx.deployment
+        ) or self.helm_release_of_deployment_uses_service(ctx.project_data, ctx.deployment)
+        if not uses:
+            return []
+        return [
+            DetailPageSection(
+                template=SECTION_TEMPLATE,
+                context={"project_name": ctx.project_data.get("name", ""), "deployment_name": deployment_name},
+            )
+        ]
+
     async def provision(self, ctx: ProvisionContext) -> None:
         await ctx.mail_manager.create_resources_for_deployment(ctx.project_data, ctx.deployment)
 
@@ -676,19 +740,24 @@ class SendEmailService(Service):
             return []
 
         deployment_name = ctx.deployment["name"]
-        components = self.components_using_service(ctx)
-        if not components:
-            return []
+        # The chart chooses the labels of a helm release's pods, so its rule covers the whole
+        # namespace (an empty pod selector).
+        scopes: list[tuple[str, dict[str, str]]] = [
+            (component, {"app": generate_unique_name(deployment_name, component)})
+            for component in self.components_using_service(ctx)
+        ]
+        if self.helm_release_of_deployment_uses_service(ctx.project_data, ctx.deployment):
+            scopes.append(("helm-release", {}))
 
         relay_namespace = get_mail_relay_namespace(ctx.cluster)
         return [
             DeploymentManifestSpec(
-                filename=f"{deployment_name}-{self.service_type.value}-{component}-network-policy",
+                filename=f"{deployment_name}-{self.service_type.value}-{scope}-network-policy",
                 template_path="service-network-policy.yaml.jinja",
                 values={
-                    "name": generate_network_policy_name(f"{self.service_type.value}-{component}", deployment_name),
+                    "name": generate_network_policy_name(f"{self.service_type.value}-{scope}", deployment_name),
                     "namespace": ctx.namespace,
-                    "pod_selector": {"app": generate_unique_name(deployment_name, component)},
+                    "pod_selector": pod_selector,
                     "ingress": [],
                     "egress": [
                         {
@@ -699,5 +768,5 @@ class SendEmailService(Service):
                     ],
                 },
             )
-            for component in components
+            for scope, pod_selector in scopes
         ]

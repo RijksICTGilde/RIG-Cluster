@@ -3,6 +3,7 @@ kind: Kustomization
 namespace: rig-system
 resources:
   - ../../base
+  - network-policies/wall-router-networkpolicy.yaml
 
 patches:
   - target:

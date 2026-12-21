@@ -317,7 +317,8 @@ def image_only_upsert(project_name: str = "", deployment_data: Any = None, **_: 
 
     On an existing deployment the upsert updates the images of the components it already
     runs and adds any others; it never removes one. With only known components, no clone,
-    the same marking and no domain change, nothing but images moves, which is what
+    the same marking, no domain change and no environment variables, nothing but images
+    moves, which is what
     ``ops-ci`` may do on every deployment. The deploy action always sends an upsert, so
     without this ``ops-ci`` could not deploy to production through it.
     """
@@ -335,7 +336,14 @@ def image_only_upsert(project_name: str = "", deployment_data: Any = None, **_: 
     running = {c.get("reference") for c in target.get("components") or [] if isinstance(c, dict)}
     if any(c.reference not in running for c in deployment_data.components):
         return None
+    if _writes_env_vars(deployment_data):
+        return None
     return Action.DEPLOYMENT_IMAGE_REPLACE
+
+
+def _writes_env_vars(deployment_data: Any) -> bool:  # noqa: ANN401  # the body model of an upsert
+    """Whether a component in this body carries environment variables to set."""
+    return any(getattr(c, "env_vars", None) for c in deployment_data.components)
 
 
 def require_upsert_body_targets(request: Request, project_name: str, deployment_data: Any) -> None:  # noqa: ANN401  # the route arguments, and the body model of an upsert
@@ -351,7 +359,8 @@ def require_upsert_body_targets(request: Request, project_name: str, deployment_
     through the per-project approval can be the same as production's; a new deployment gets
     its domain fields out of ``deployment.write``. A field that repeats the stored value
     moves nothing; otherwise every repeated pipeline deploy that sends ``subdomain`` gets a
-    403.
+    403. ``env_vars`` on a component writes the values the values endpoints write, so it asks
+    for the same right on top (RC-624).
 
     Raises:
         HTTPException: 403 when the credential does not open one of these actions.
@@ -366,6 +375,8 @@ def require_upsert_body_targets(request: Request, project_name: str, deployment_
         )
     if target is not None and _changes_domain(target, deployment_data):
         require_api_action(request, project_name, Action.DEPLOYMENT_DOMAIN_SET)
+    if _writes_env_vars(deployment_data):
+        require_api_action(request, project_name, Action.SERVICE_WRITE_VALUES)
 
 
 def _changes_domain(deployment: dict[str, Any], deployment_data: Any) -> bool:  # noqa: ANN401  # the route arguments, and the body model of an upsert

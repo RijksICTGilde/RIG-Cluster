@@ -30,7 +30,6 @@ from opi.core.authz.actions import Action
 from opi.forms.visualizers.flows import get_flow
 from opi.http.auth.authz import authorize
 from opi.services.project_service import ProjectService, ProjectUser
-from opi.services.project_store import get_project_store
 from opi.services.user_service import get_user_service
 from opi.web.project_edit_security import IMMUTABLE_PROJECT_FIELDS, refuse_immutable_changes
 from opi.web.router_wizard import _save_existing_project
@@ -398,10 +397,21 @@ async def test_wizard_edit_page_leest_het_project_dat_de_poort_al_toeliet(
     request = _route_request(OWNER_EMAIL, wizard_edit_page)
     await enforce_route_action(request)
 
-    with patch("opi.web.router_wizard.render", lambda _r, template, context: context):
+    # Since RC-614 the page fills its session from ONE store read, data plus version, so the
+    # save compares against that version.
+    store = MagicMock()
+    store.read_for_edit = AsyncMock(return_value=(STORED_DATA, "a" * 40))
+
+    with (
+        patch("opi.web.router_wizard.get_project_store", return_value=store),
+        patch("opi.web.router_wizard.render", lambda _r, template, context: context),
+    ):
         pagina = await wizard_edit_page(request, "edit-project", PROJECT_NAME)
 
     assert pagina["project_name"] == PROJECT_NAME
+    # The read goes to the project the gate let through, and to no other: the gate weighs the
+    # path parameter, so the handler has to seed its session from that same name.
+    store.read_for_edit.assert_awaited_once_with(PROJECT_NAME)
 
 
 @pytest.mark.asyncio
@@ -692,68 +702,6 @@ async def test_modal_wizard_load_step_invokes_flow_access_gate() -> None:
 
 #: Wat een te smalle rol oplevert, zoals ``require_action`` hem weigert.
 _TE_SMALLE_ROL = HTTPException(status_code=403, detail="gate-fired-from-test")
-
-
-@pytest.mark.asyncio
-async def test_backup_select_deployment_invokes_operate_access_gate() -> None:
-    """`backup_select_deployment` re-renders a backup step; it must use the
-    operational gate, not plain membership (RC-323).
-    """
-    from opi.web.router_detail_edit import backup_select_deployment
-
-    request = SimpleNamespace(state=SimpleNamespace(user={"email": MEMBER_EMAIL}))
-
-    # ``require_on_any_deployment`` and not ``authorize``: re-rendering the form is not a
-    # backup, so the audit gets no row about it (RC-398). On any deployment, because this
-    # step is where the user picks one (RC-475).
-    with (
-        patch("opi.web.router_detail_edit.require_on_any_deployment", side_effect=_TE_SMALLE_ROL) as gate,
-        patch("opi.web.router_detail_edit.authorize", side_effect=AssertionError("geen rij hierover")),
-        pytest.raises(HTTPException) as exc,
-    ):
-        await backup_select_deployment(request=request, project_name=PROJECT_NAME)
-
-    assert exc.value.status_code == 403
-    gate.assert_called_once_with(request, Action.BACKUP_CREATE, PROJECT_NAME)
-
-
-@pytest.mark.asyncio
-async def test_backup_select_deployment_weighs_a_single_deployment(
-    project_service: ProjectService,
-) -> None:
-    """A developer who may open the wizard may also switch the deployment.
-
-    This step weighs on any deployment, not on the project's highest marking: otherwise
-    the wizard opens and this step answers 403 (RC-475).
-    """
-    from opi.web.router_detail_edit import backup_select_deployment
-
-    request = SimpleNamespace(
-        state=SimpleNamespace(user={"email": DEVELOPER_EMAIL}),
-        session={},
-        query_params={"deployment_name": "test"},
-    )
-    project = get_project_store().get(PROJECT_NAME)
-    assert project is not None
-    project.data = {
-        "deployments": [
-            {"name": "live", "environment": "productie"},
-            {"name": "test", "environment": "test"},
-        ]
-    }
-
-    # No session state, so the step falls on 400 once it is past the gate.
-    with (
-        patch("opi.web.router_detail_edit.load_modal_state_for", return_value=None),
-        pytest.raises(HTTPException) as exc,
-    ):
-        await backup_select_deployment(request=request, project_name=PROJECT_NAME)
-    assert exc.value.status_code == 400
-
-    project.data = {"deployments": [{"name": "live", "environment": "productie"}]}
-    with pytest.raises(HTTPException) as exc:
-        await backup_select_deployment(request=request, project_name=PROJECT_NAME)
-    assert exc.value.status_code == 403
 
 
 @pytest.mark.asyncio

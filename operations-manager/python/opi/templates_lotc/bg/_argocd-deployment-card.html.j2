@@ -29,6 +29,13 @@
     met een info-icoon. Dat is precies een <c-alert type="info">, en dat scheelt een kaart
     in een kaart.
 #}
+{# Deployment wordt verwijderd: die Application is al uit git.
+   "1 probleem gevonden" zou het verwijderen zelf beschrijven. #}
+{% if being_deleted | default(false) %}
+<nldd-banner variant="info"
+             text="Wordt verwijderd"
+             supporting-text="De status in ArgoCD zegt hier niets meer over: de Application is al weggehaald. Volg de voortgang op het tabblad Taken."></nldd-banner>
+{% else %}
 {% set status = argocd_status.get(deployment.name, {}) %}
 {% set health = status.get('health', 'Unknown') %}
 {% set sync = status.get('sync', 'Unknown') %}
@@ -49,7 +56,9 @@
    deployment hierna ook parkeert komen op dezelfde manier binnen. #}
 {% set deployment_state = (deployment_states | default({})).get(deployment.name) %}
 {% set state_badges = deployment_state.replacing_badges if deployment_state else [] %}
-{% set accompanying_badges = deployment_state.accompanying_badges if deployment_state else [] %}
+{# De feiten waarvan het woord NAAST het verdict staat. Hun zin hangt als hover aan de tag
+   en krijgt geen eigen blok, want het woord en de zin zeggen hetzelfde. #}
+{% set accompanying_facts = deployment_state.accompanying_facts if deployment_state else [] %}
 {% set expects_no_pods = deployment_state.expects_no_application_pods if deployment_state else false %}
 {# Een statusbadge neemt de plaats in van precies een verdict: de groene Healthy die nul
    replicas oplevert. Elk ander verdict - Degraded, Progressing, Unknown - is iets dat ArgoCD
@@ -68,14 +77,14 @@
         {# De badges die naast het verdict staan: er wordt nog verkeer afgehandeld, dus de
            gezondheidsbadge blijft en dit zegt wat er daarnaast waar is. Een vervangende
            badge hoort hier alleen als er geen badgerij onder staat om hem te dragen. #}
-        {% if accompanying_badges or (not shows_argocd_status and state_badges) %}
+        {% if accompanying_facts or (not shows_argocd_status and state_badges) %}
             <c-cluster gap="sm" align="center">
-                {% for badge in accompanying_badges %}
-                    <c-tag type="info" label="{{ badge }}" />
+                {% for fact in accompanying_facts %}
+                    <nldd-tag color="accent" text="{{ fact.badge }}" title="{{ fact.summary }}"></nldd-tag>
                 {% endfor %}
                 {% if not shows_argocd_status %}
                     {% for badge in state_badges %}
-                        <c-tag type="info" label="{{ badge }}" />
+                        <nldd-tag color="accent" text="{{ badge }}"></nldd-tag>
                     {% endfor %}
                 {% endif %}
             </c-cluster>
@@ -122,7 +131,7 @@
            echte toestand onzichtbaar maken. #}
         {% set facts = (deployment_states | default({})).get(deployment.name) %}
         {% for fact in (facts.facts if facts else []) %}
-            {% if not (disabled_components and fact.superseded_by_component_details) %}
+            {% if not (disabled_components and fact.superseded_by_component_details) and fact not in accompanying_facts %}
                 <c-cluster gap="md" align="center">
                     <c-icon icon="info-circle" size="lg" />
                     <c-stack gap="xs">
@@ -331,8 +340,36 @@
                     ('undiagnosed', 'warning', 'de registry gaf geen antwoord',
                      'Dat zegt niets over je image: die kan prima bestaan. Het component blijft aan staan en probeert het opnieuw. Houdt het langer dan een paar minuten aan en je hebt geen storingsmelding gehad, meld het dan bij het platformteam.')
                 ] %}
+                {# Een sidecar van het platform krijgt een eigen groep: het advies per klasse stuurt
+                   de gebruiker anders naar een image die niet van hem is. Zie is_platform_container
+                   in opi/services/catalog/base.py. #}
+                {% set platform_advies = 'Die image is van het platform, daar hoef je zelf niets aan te doen. Het component blijft aan staan en herstelt zodra het platform de image weer kan leveren. Houdt het langer dan een paar minuten aan, meld het dan bij het platformteam.' %}
+                {% set van_platform = pull_failures | selectattr('from_platform') | list %}
+                {% if van_platform %}
+                    {% set kop = (van_platform | length | string)
+                                 ~ (' component kan een image van het platform niet ophalen'
+                                    if van_platform | length == 1
+                                    else ' componenten kunnen een image van het platform niet ophalen') %}
+                    <c-alert type="warning" heading="{{ kop }}">
+                        <c-stack gap="xs">
+                            {% for fout in van_platform %}
+                                <c-paragraph size="sm">{{ fout.reference }} - sidecar {{ fout.container }}{% if fout.image %} - {{ fout.image }}{% endif %}{% if fout.since %} - lukt niet sinds {{ fout.since | dutch_date }}{% endif %}</c-paragraph>
+                            {% endfor %}
+                            <c-paragraph size="sm">{{ platform_advies }}</c-paragraph>
+                            <c-accordion>
+                                <c-accordion-item title="Wat de registry antwoordde">
+                                    <c-stack gap="xs">
+                                        {% for fout in van_platform %}
+                                            <c-paragraph size="sm">{{ fout.reference }}: {{ fout.registry_message }}</c-paragraph>
+                                        {% endfor %}
+                                    </c-stack>
+                                </c-accordion-item>
+                            </c-accordion>
+                        </c-stack>
+                    </c-alert>
+                {% endif %}
                 {% for klasse, soort, antwoord, advies in pull_groups %}
-                    {% set in_klasse = pull_failures | selectattr('reason_class', 'equalto', klasse) | list %}
+                    {% set in_klasse = pull_failures | rejectattr('from_platform') | selectattr('reason_class', 'equalto', klasse) | list %}
                     {% if in_klasse %}
                         {% set kop = (in_klasse | length | string)
                                      ~ (' component kan zijn image niet ophalen: ' if in_klasse | length == 1
@@ -341,7 +378,7 @@
                         <c-alert type="{{ soort }}" heading="{{ kop }}">
                             <c-stack gap="xs">
                                 {% for fout in in_klasse %}
-                                    <c-paragraph size="sm">{{ fout.reference }}{% if fout.image %} - {{ fout.image }}{% endif %}{% if fout.since %} - lukt niet sinds {{ fout.since | dutch_date }}{% endif %}</c-paragraph>
+                                    <c-paragraph size="sm">{{ fout.reference }}{% if fout.container %} - container {{ fout.container }}{% endif %}{% if fout.image %} - {{ fout.image }}{% endif %}{% if fout.since %} - lukt niet sinds {{ fout.since | dutch_date }}{% endif %}</c-paragraph>
                                 {% endfor %}
                                 <c-paragraph size="sm">{{ advies }}</c-paragraph>
                                 <c-accordion>
@@ -501,3 +538,4 @@
             {% endif %}
         {% endif %}
 </c-stack>
+{% endif %}

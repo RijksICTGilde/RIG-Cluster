@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 from typing import Any
 
 import pytest
@@ -668,6 +669,47 @@ async def test_a_malformed_version_token_never_reaches_git(harness: StoreHarness
     """Tokens come back from the browser, so they are validated, not passed through."""
     assert await harness.store.read_version("../../etc/passwd") is None
     assert await harness.store.read_version("HEAD") is None
+
+
+# ----------------------------------------------------------------------------
+# read_for_edit
+# ----------------------------------------------------------------------------
+
+
+async def test_read_for_edit_returns_data_and_version_from_one_read(harness: StoreHarness) -> None:
+    """The entrance that seeds a wizard/modal session gets data and token from the SAME read.
+
+    A later change to the file must not show up in what ``read_for_edit`` handed back.
+    """
+    data, version = await harness.store.read_for_edit(PROJECT_NAME)
+    assert version is not None
+    assert data["deployments"] == []
+
+    await harness.store.mutate(PROJECT_NAME, _add_deployment("dep-1"), message="add dep-1", actor="tester")
+
+    assert data["deployments"] == [], "the returned data must be the version named by the token, not live"
+    as_rendered = await harness.store.read_version(version)
+    assert as_rendered is not None
+    assert as_rendered["deployments"] == []
+
+
+async def test_read_for_edit_falls_back_to_cache_when_the_version_is_unreadable(
+    harness: StoreHarness, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """When the version token cannot be resolved, opening an edit must not fail outright."""
+    await harness.store.bootstrap()
+
+    async def _no_version(_relative_path: str) -> str | None:
+        return None
+
+    monkeypatch.setattr(harness.store, "version_of", _no_version)
+
+    with caplog.at_level(logging.WARNING):
+        data, version = await harness.store.read_for_edit(PROJECT_NAME)
+
+    assert version is None
+    assert data["name"] == PROJECT_NAME
+    assert any("using the cache" in record.message for record in caplog.records)
 
 
 # ----------------------------------------------------------------------------

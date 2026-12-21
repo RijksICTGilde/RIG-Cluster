@@ -31,6 +31,7 @@ from opi.core.connect_retry import retry_on_connect_error
 from opi.generation.manifests import render_template
 from opi.manager.argo_manager import APPLICATION_CREATION_TIMEOUT_SECONDS
 from opi.services.catalog.image_registries.resolution import resolve_project_image
+from opi.services.catalog.shared.postgres import max_wal_size_for_storage
 from opi.services.project_key_secret import CMP_SOPS_ROLE_NAME, SOPS_SECRET_NAME
 from opi.services.project_utils import resolve_deployment_filter
 from opi.services.secrets import RegistrySecret
@@ -639,6 +640,7 @@ class Infrastructure:
                     "database_config": database_config,
                     "storage_class": storage_class,
                     "imagePullSecretsMap": image_pull_secrets_map,
+                    "max_wal_size": max_wal_size_for_storage(database_config["storage"]),
                 },
             )
 

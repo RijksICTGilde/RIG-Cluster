@@ -12,6 +12,7 @@ import uuid
 from sqlalchemy import delete, func, select, update
 
 from opi.core.db import session_scope
+from opi.services.persistence.notification_deliveries import NotificationDelivery
 from opi.services.persistence.users import User
 
 logger = logging.getLogger(__name__)
@@ -80,8 +81,13 @@ class UserAdminService:
         if key is None:
             return False
         async with session_scope() as session:
+            email = (await session.execute(select(User.email).where(User.id == key))).scalar_one_or_none()
             result = await session.execute(delete(User).where(User.id == key))
             deleted = result.rowcount > 0
             if deleted:
+                if email:
+                    await session.execute(
+                        delete(NotificationDelivery).where(NotificationDelivery.recipient == email.strip().lower())
+                    )
                 logger.info("Deleted user %s", user_id)
             return deleted

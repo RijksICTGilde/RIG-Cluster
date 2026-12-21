@@ -40,7 +40,11 @@ if TYPE_CHECKING:
     from playwright.sync_api import BrowserContext
     from tests.e2e.helpers.forgejo import ForgejoClient
 
-pytestmark = [pytest.mark.e2e, pytest.mark.sandbox]
+pytestmark = [
+    pytest.mark.e2e,
+    pytest.mark.sandbox,
+    pytest.mark.own_project(reason="backs up and restores the project's own database and bucket"),
+]
 
 _VERIFY_SSL = FORGEJO_VERIFY_SSL
 _CLUSTER = "sandboxed-local"

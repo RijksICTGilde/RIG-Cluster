@@ -114,8 +114,8 @@ async def _clone(project_data: dict[str, Any], clone_name: str = "pr-857", **req
         result = await pm.upsert_deployment(
             deployment_name=clone_name,
             components=[
-                SimpleNamespace(reference="spa", image=f"ghcr.io/org/spa:{clone_name}"),
-                SimpleNamespace(reference="api", image=f"ghcr.io/org/api:{clone_name}"),
+                SimpleNamespace(reference="spa", image=f"ghcr.io/org/spa:{clone_name}", env_vars=None),
+                SimpleNamespace(reference="api", image=f"ghcr.io/org/api:{clone_name}", env_vars=None),
             ],
             clone_from="productie",
             **requested,

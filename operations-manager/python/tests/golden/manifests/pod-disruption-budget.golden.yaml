@@ -1,0 +1,12 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: "prod-web-pdb"
+  namespace: "rig-myproject"
+spec:
+  # Bij onderhoud mag het cluster maar een pod tegelijk weghalen.
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      "app": "prod-web"
+      "component": "application"

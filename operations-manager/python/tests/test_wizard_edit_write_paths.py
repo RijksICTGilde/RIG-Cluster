@@ -22,10 +22,12 @@ import pytest
 from opi.forms.visualizers.flows import get_flow
 from opi.services.members import MemberKind
 from opi.services.project_service import ProjectSummary, ProjectUser
+from opi.services.project_store import ConflictError, _apply_our_change_to
 from opi.web.router_wizard import _save_existing_project
 
 PROJECT = "demo"
 OWNER = "owner@rijksoverheid.nl"
+OPENED_VERSION = "b" * 40
 AGE_BLOB = "-----BEGIN AGE ENCRYPTED FILE-----\nfake\n-----END AGE ENCRYPTED FILE-----"
 
 
@@ -72,32 +74,54 @@ def _request() -> Any:
     )
 
 
-async def _save(in_git: dict[str, Any], submitted: dict[str, Any]) -> dict[str, Any]:
-    """Save ``submitted`` onto ``in_git``, through the whole edit-flow save. Returns the file."""
+async def _save(
+    in_git: dict[str, Any], submitted: dict[str, Any], *, opened: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Save ``submitted`` through the whole edit-flow save. Returns the file that lands in git.
+
+    ``opened`` is the version the wizard session was seeded from, ``in_git`` what another
+    writer left behind since. The fake save reconciles the two with the store's own merge
+    (``_apply_our_change_to``), so what this measures is the base the save hands over, not a
+    second implementation of the merge.
+    """
     saved: list[dict[str, Any]] = []
 
     manager = MagicMock()
     manager.get_contents = AsyncMock(side_effect=lambda **_kw: copy.deepcopy(in_git))
     manager.close = AsyncMock(return_value=None)
 
-    async def _save_and_commit(project_data: dict[str, Any], _message: str, **_kwargs: Any) -> None:
-        saved.append(copy.deepcopy(project_data))
+    async def _save_and_commit(
+        project_data: dict[str, Any], _message: str, base: dict[str, Any] | None = None, **_kwargs: Any
+    ) -> None:
+        result = project_data
+        if base is not None and base != in_git:
+            merged = _apply_our_change_to(base=base, ours=project_data, theirs=in_git)
+            if merged is None:
+                raise ConflictError("botsing op hetzelfde onderdeel")
+            result = merged
+        saved.append(copy.deepcopy(result))
 
     manager.save_and_commit_project = AsyncMock(side_effect=_save_and_commit)
 
     store = MagicMock()
     store.get.return_value = _project(in_git)
+    store.read_version = AsyncMock(return_value=copy.deepcopy(opened if opened is not None else in_git))
     users = MagicMock()
     users.is_platform_admin.return_value = False
 
     with (
         patch("opi.http.auth.authz.get_project_store", return_value=store),
+        patch("opi.manager.project.update.get_project_store", return_value=store),
         patch("opi.http.auth.authz.get_user_service", return_value=users),
         patch("opi.manager.project_manager.ProjectManager", return_value=manager),
         patch("opi.web.router_wizard.clear_wizard_state"),
     ):
         await _save_existing_project(
-            _request(), PROJECT, submitted, active_sections=list(get_flow("edit-project").sections)
+            _request(),
+            PROJECT,
+            submitted,
+            active_sections=list(get_flow("edit-project").sections),
+            base_version=OPENED_VERSION,
         )
     assert len(saved) == 1
     return saved[0]
@@ -124,17 +148,34 @@ async def test_a_key_no_editable_names_is_never_written() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_concurrent_change_to_a_list_the_flow_owns_is_still_lost() -> None:
-    """Known gap, not closed by P3: the edit flow declares ``deployments`` as a whole.
+async def test_a_concurrent_change_to_a_list_the_flow_owns_survives() -> None:
+    """The edit flow declares ``deployments`` as a whole, so the write path cannot save this.
 
-    The session carries the whole list, so a pipeline that set an image between open and
-    save is still rolled back. Closing this needs the save to compare against the version
-    the SESSION was seeded from instead of against a fresh read; card #401.
+    The session carries the whole list, and a pipeline set an image between open and save.
+    The save therefore goes out against the version the SESSION was seeded from, and the
+    store re-applies this edit on top of what landed since instead of publishing the
+    snapshot over it (card #401).
     """
-    snapshot = _stored()
+    opened = _stored()
     in_git = _stored()
     in_git["deployments"][0]["components"][0]["image"] = "nginx:1.26"
 
-    saved = await _save(in_git, {"deployments": snapshot["deployments"]})
+    submitted = {"display-name": "Andere naam", "deployments": copy.deepcopy(opened["deployments"])}
+    saved = await _save(in_git, submitted, opened=opened)
 
-    assert saved["deployments"][0]["components"][0]["image"] == "nginx:1.25"
+    assert saved["deployments"][0]["components"][0]["image"] == "nginx:1.26"
+    assert saved["display-name"] == "Andere naam"
+
+
+@pytest.mark.asyncio
+async def test_a_collision_on_the_same_component_image_is_refused() -> None:
+    """Both sides moved the same image: merging would pick one silently, so the save fails."""
+    opened = _stored()
+    in_git = _stored()
+    in_git["deployments"][0]["components"][0]["image"] = "nginx:1.26"
+
+    mine = copy.deepcopy(opened["deployments"])
+    mine[0]["components"][0]["image"] = "nginx:1.27"
+
+    with pytest.raises(ConflictError):
+        await _save(in_git, {"deployments": mine}, opened=opened)

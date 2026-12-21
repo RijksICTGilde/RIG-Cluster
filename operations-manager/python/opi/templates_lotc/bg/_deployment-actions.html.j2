@@ -22,6 +22,7 @@
   Het icoon en de soort komen ongewijzigd van de dienst.
 #}
 {% set deployment_service_actions = deployment_service_actions | default({}) %}
+{% set deletion = deletion | default({'project': none, 'deployments': {}}) %}
 {% if deployment_geopend and can('deployment.write', deployment=deployment_geopend.name) %}
     {% set deployment = deployment_geopend %}
     {% set original_index = project.deployments.index(deployment) %}
@@ -29,6 +30,8 @@
         {# Twee kaarten onder elkaar in EEN wikkel: de stack geeft ze hun
            tussenruimte, want de c-stack van de tab omvat deze div als geheel. #}
         <c-stack gap="md">
+        {# Actiekaart weg terwijl het verwijdert. De publieke links blijven staan. #}
+        {% if not (deletion.project or deletion.deployments.get(deployment.name)) %}
         <c-card outline padding="lg">
             <c-stack gap="md">
                 <c-section-head title="Acties" icon="gear" />
@@ -85,6 +88,7 @@
                 </c-cluster>
             </c-stack>
         </c-card>
+        {% endif %}
 
         {# Publieke links stonden onderaan het deploymentpaneel, na de componenten. Dat is
            waar je juist NAARTOE wilt: het adres waarop je deployment draait. Een eigen

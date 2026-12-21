@@ -310,3 +310,12 @@ async def test_an_unloaded_project_cache_does_not_mark_the_switch_as_done(
     assert get_routing_api(CLUSTER) is RoutingApi.INGRESS
     assert tasks.created == []
     assert store.recorded == []
+
+
+@pytest.mark.parametrize(
+    ("cluster", "expected"),
+    [("sandboxed-local", True), ("odcn-staging", False), ("odcn-production", False), ("local", False)],
+)
+def test_the_watcher_only_runs_where_a_switch_is_possible(cluster: str, expected: bool) -> None:
+    """Without a gateway block there is nothing to switch to, so no minutely poll."""
+    assert cluster_config.can_switch_routing(cluster) is expected

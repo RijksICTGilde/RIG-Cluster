@@ -135,7 +135,8 @@ async def test_two_writers_editing_the_same_field_conflict(store_and_remote: Any
 
     await store.save(PROJECT_NAME, a, message="A", actor="A", enforce_validation=False, base=base)
 
-    with pytest.raises(ConflictError, match="gewijzigd sinds"):
+    # The message names the part both sides changed, so the user knows what to look at.
+    with pytest.raises(ConflictError, match="gewijzigd terwijl jij aan het bewerken was: de omschrijving"):
         await store.save(PROJECT_NAME, b, message="B", actor="B", enforce_validation=False, base=base)
 
     # A's change stands; B's was refused rather than written over it.

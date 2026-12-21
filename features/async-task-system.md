@@ -243,6 +243,11 @@ COMMIT;
 
 `SKIP LOCKED` ensures no deadlocks or contention between multiple OPI replicas sharing the same database.
 
+Voordat de gekozen taak op `claimed` gaat, wordt hij weggestreept als er een nieuwere
+wachtende `rollout_project` achter staat die zijn scope dekt: dan is manifests genereren en
+committen werk voor niets. Dat gebeurt in dezelfde transactie, waarna dezelfde aanroep opnieuw
+kiest en de nieuwere meteen claimbaar is. Zie `features/task-supersede.md`.
+
 ### Stale Task Recovery (every 60s)
 
 ```sql
@@ -262,9 +267,20 @@ WHERE status IN ('claimed', 'running')
   AND attempt_count >= max_attempts;
 ```
 
+### Handover on shutdown
+
+A pod that gets SIGTERM does not wait for the stale recovery. `TaskWorker.stop()` waits at most `TASK_WORKER_HANDOVER_SECONDS` (15s) for its running tasks, cancels whatever is left, and each cancelled task hands its own row back with `release_task`: `status = 'pending'`, `claimed_by = NULL`, `claimed_at = NULL`. The attempt count stays as it is, because a restart is not a failed attempt. The `UPDATE` only matches a row that is still `claimed`/`running` AND still `claimed_by` this instance, so a row another pod already recovered is left alone; a rolling update runs both pods at once, which is why the old pod hands back its own rows instead of a new pod cleaning up what is not its own.
+
+The stale recovery above stays for the hard stop: an OOMKill, a node that disappears, a SIGKILL after the grace period. There is nothing to hand back then, and the heartbeat is the only signal left.
+
 ### Deduplication
 
 When creating a task, check if one already exists for the same `(project_name, deployment_name, task_type)` with status in `('pending', 'claimed', 'running')`. If so, return the existing task ID instead of creating a duplicate.
+
+Voor een `rollout_project` telt alleen `pending` mee. Een lopende rollout kan het
+projectbestand al gelezen hebben, dus zijn id teruggeven zou de uitkomst melden van een taak
+die deze wijziging niet bevat; die krijgt een eigen taak achter de lopende. Samenvoegen met een
+wachtende rollout met dezelfde payload blijft wel: die heeft nog niets gelezen.
 
 ---
 
@@ -322,17 +338,28 @@ Each handler extracts the logic currently inline in `opi/api/router.py` and `opi
 |-----------------|----------------|-------------|
 | `handle_create_project()` | `simple_background.process_project_background()` | entire file |
 | `handle_upsert_deployment()` | `router.upsert_deployment()` | ~884 |
-| `handle_update_image()` | `router.update_deployment_image()` | ~1265 |
+| `handle_update_image()` | geen producent meer sinds RC-530, zie de noot onder de tabel | - |
 | `handle_delete_deployment()` | `router.delete_project_deployment()` | ~1674 |
 | `handle_clone_database()` | `router.clone_database_from_external()` | ~1745 |
 | `handle_clone_bucket()` | `router.clone_bucket_from_external()` | ~1883 |
 | `handle_refresh_deployment()` | `router.refresh_deployment()` | ~1494 |
+
+Sinds RC-530 heeft `update_image` geen producent meer. `PUT /api/v2/projects/{name}/deployments/{dep}/image`
+en de push met `deployment` en `component` schrijven het projectbestand in het verzoek zelf en zetten
+een `rollout_project`-taak in de rij voor alleen die deployment; `handle_rollout_project()`
+(`opi/runtime/tasks/task_handlers_rollout.py`) doet de uitrol. Het resultaat van die taak is
+`RolloutProjectResult` en draagt per component een rij in `processing.component_failures`, dus een
+image dat niet bestaat is zichtbaar als `failure_type: image_pull` op een taak die als `success`
+eindigt, net als bij een upsert. `handle_update_image()` draait alleen nog voor een taak die al in
+de rij stond toen die versie startte.
 
 Each handler receives:
 - The deserialized `payload` dict (from the JSONB column)
 - A `PersistentTaskProgressManager` instance (writes progress to DB)
 
 Each handler calls the appropriate `ProjectManager` methods, exactly as the current inline code does, but through the persistent progress manager. Handlers have **no dependency on FastAPI or the Request object** -- they only use `ProjectManager`, connectors, and the progress manager.
+
+A handler must be repeatable: it can be cancelled on a shutdown and run again from the start on another pod, so a step that finds its work already done counts that as done rather than as an error.
 
 #### How a handler reports failure
 
@@ -356,6 +383,48 @@ its subtask "Component toevoegen" had failed -- measured in
 
 A task that succeeds is unchanged: `complete_task()`, `progress_percent: 100`,
 `current_step: Done`.
+
+Beide deletes kennen er een vierde weg bij. Hun uitkomst wordt bepaald door de hermeting
+("staat er nog iets?"), en een paar stappen noteren hun fout zonder die uitkomst te raken,
+zoals het opruimen van de subdomeinregistraties. Zo'n stap stond als mislukt in het
+voortgangspaneel terwijl de manager `success: True` antwoordde, en de taak eindigde groen
+(#607). `_delete_project_once` en `_delete_deployment_once` lezen daarom na een geslaagde
+ronde `PersistentTaskProgressManager.failed_steps` en falen alsnog, met de stapnamen in de
+foutmelding. Alleen de stappen van DIE ronde tellen (`steps_failed_since`): een eerdere ronde
+die op een platformstoring brak laat zijn mislukte stappen staan.
+
+#### Rondes bij een storing van het platform
+
+Een ronde die faalt op een `PLATFORM_FAILURES`-fout (een onbereikbare git-server, een
+kubectl-verbinding die wegvalt, een timeout van een connector) is geen permanente fout: er
+is niets aan het project te repareren. `opi/runtime/tasks/platform_rounds.py` probeert zo'n
+ronde daarom opnieuw, tot vijf keer met oplopende pauzes (30, 60, 120, 120 seconden) en
+hooguit 15 minuten in totaal. Elke ronde krijgt een eigen `ProjectManager`, de pauze staat
+als stap "wacht op het cluster" in het voortgangspaneel. De rollout gebruikt dit, en
+`delete_deployment` en `delete_project` ook: alle drie lezen de vastgelegde staat opnieuw en
+zijn idempotent. Alleen een rollout maakt in de pauze plaats voor een nieuwere taak voor
+dezelfde scope (`raise_if_superseded`); een verwijdering loopt altijd af, ook als er intussen
+een nieuwere taak voor dezelfde deployment komt.
+
+Elke andere fout gaat meteen door: een image dat niet bestaat, bestaat op een tweede poging
+nog steeds niet.
+
+#### Een mislukte delete krijgt 's nachts een herkansing
+
+De rondes vangen een storing van minuten op. Een storing van uren niet: op 13-10-2026 was
+github.com vijf uur onbereikbaar en bleven vier projecten achter met een deployment die weg
+had moeten zijn. De nachtelijke reconciliation-run (`opi/jobs/failed_deletes.py`, ook via
+`POST /api/v2/admin/reconciliation/trigger`) vraagt daarom elke mislukte delete van de
+afgelopen **7 dagen** opnieuw aan, de oudste eerst en hooguit `DELETE_RETRY_PER_NIGHT` (10)
+per nacht. Per project en deployment telt alleen de nieuwste mislukte taak.
+
+Overgeslagen wordt wat al klaar is (de deployment staat niet meer in het projectbestand, of
+het project bestaat niet meer), wat al een open taak heeft, en wat een nieuwere taak voor
+dezelfde scope heeft overgenomen: een CI die delete en recreate stuurt, mag nooit zijn
+nieuwe deployment kwijtraken. Is de ProjectStore leeg, dan slaat de stap helemaal over, net
+als de rest van de run. De herkansing hangt niet aan `RECONCILIATION_DRY_RUN`: die vlag
+beschermt het purgen van gemarkeerde resources, terwijl een delete al door een mens of een
+CI gevraagd was. De nieuwe taak staat in het takenoverzicht met de scheduler als aanmaker.
 
 ### Instance Identification
 
@@ -433,6 +502,8 @@ POST /api/tasks/{task_id}/:cancel  -- Cancel pending task
 | (not found) | `404 Not Found` | Unknown task ID |
 
 Clients use the HTTP status code to decide whether to keep polling: `202` means retry, `200` means done (check `status` for success vs failure).
+
+`POST /api/tasks/{task_id}/:cancel` puts the status in the `UPDATE`: only a row that is still `pending` becomes `cancelled`, and no changed row is a `409`. Reading the status first left room for a cancel to overwrite a task claimed in the meantime, which would mask in-progress work as unsaved.
 
 ### Who may poll a task
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from opi.services.catalog.base import ConfigLayer, Service
+from opi.services.catalog.base import ConfigLayer, PodShapeAnswer, PodShapeContext, Service
 from opi.services.catalog.persistent_storage.editables import (
     DEPLOYMENT_COMP_PERSISTENT_STORAGE_SEQUENCE_EDITABLE,
     PERSISTENT_STORAGE_SEQUENCE_EDITABLE,
@@ -63,6 +63,34 @@ class PersistentStorageService(StorageSizeServiceMixin, BackupsPageMixin, Servic
         if layer is ConfigLayer.DEPLOYMENT_COMPONENT:
             return [DEPLOYMENT_COMP_PERSISTENT_STORAGE_SEQUENCE_EDITABLE]
         return []
+
+    def pod_shape(self, ctx: PodShapeContext) -> list[PodShapeAnswer]:
+        """A component with a persistent volume runs one pod while the cluster is RWO.
+
+        A ``ReadWriteOnce`` volume attaches to one node, so a second pod wedges on
+        multi-attach; the answer is read from the cluster configuration and not from a
+        cluster name, so a cluster offering RWX gets high availability with storage without
+        a code change. The storage service is the one that knows this, which is why the
+        rule lives here and not in the service that asks for the second pod.
+        """
+        from opi.core.cluster_config import get_storage_access_modes
+        from opi.services.catalog.shared.storage_size import component_mounts
+
+        if not any(service is self.service_type for _, service, _ in component_mounts(ctx.component)):
+            return []
+        try:
+            access_modes = get_storage_access_modes(ctx.cluster)
+        except ValueError:
+            # An unknown cluster is judged elsewhere; the safe shape here is the single pod.
+            access_modes = ["ReadWriteOnce"]
+        if "ReadWriteMany" in access_modes:
+            return []
+        return [
+            PodShapeAnswer.single_pod(
+                self.service_type,
+                "een permanent volume op dit cluster kan maar aan een pod tegelijk hangen",
+            )
+        ]
 
     def validate_project_change(
         self, previous: dict[str, Any], project_data: dict[str, Any], *, approval_decision: bool = False

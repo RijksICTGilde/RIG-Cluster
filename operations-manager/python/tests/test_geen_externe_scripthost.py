@@ -25,7 +25,6 @@ EXTERNE_HOSTS = ("//cdn.jsdelivr.net", "//unpkg.com")
 MEEGELEVERDE_BIBLIOTHEKEN = (
     "js/chart.min.js",
     "js/chartjs-plugin-annotation.min.js",
-    "js/mermaid.min.js",
     "swagger-ui/swagger-ui-bundle.js",
     "swagger-ui/swagger-ui.css",
     "redoc/redoc.standalone.js",

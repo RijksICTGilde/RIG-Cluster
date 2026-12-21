@@ -1,3 +1,5 @@
+Lees eerst `workflow/regels.md`: de harde regels die elke ronde gelden.
+
 - UI components come from the NLDD Designsysteem: use the `<nldd-*>` web components of `@nldd/design-system` directly and steer them through their attributes (reference: https://nederlandsedigitaledienst.github.io/design-system/, the page shell in `features/nldd-app-shell.md`). Lord of the Components (`<c-*>`, `features/lotc-bouwlijn.md`) is legacy: write no new `<c-*>`, and replace one with its NLDD equivalent when you touch that markup anyway. If a component seems to be missing, make a card for it on the ZAD project board with a detailed request, instead of building one yourself.
 - **Never put a `{# ... #}` comment INSIDE a legacy `<c-*>` tag.** The LOTC preprocessor parses the tag body as attributes, so the words in your comment become attribute names and rendering dies with `Duplicate attribute 'een'` - a message that points at a word, not at the comment. It has cost two reworks. Put the explanation above the tag:
 
@@ -13,8 +15,8 @@
 - **Docs follow the code.** When you remove, rename or move a function, class or file, `git grep` its name in `features/`, `docs/` and `architecture/` and update every reference to what it is now. A changed behaviour gets the same treatment in the feature document that describes it. History in a post-mortem or an ADR stays as written.
 - Python imports must always be at the top of the file, never inline or local. Use `ruff check --select I --fix` to sort and organize imports, then `ruff format .` to format.
 - **Build fast, test locally.** Run the tests for what you changed, never the whole suite. `task test-changed` picks them for you (on the names in the changed files); naming them yourself with `uv run pytest tests/<file> -x -q --tb=short` is just as good. The layers and when each one runs are in `docs/development/toetsen.md`:
-  - **you** run `task test-changed`, and `task test` (the fast layer, a few minutes) when your change is broad;
-  - **the broad layer** (`task test-wide`, a real database and real binaries) and **the live groups** run once per task, in the phase before the merge, not in every round;
+  - **you** run `task test-changed`; not `task test` (the fast layer) and not `task test-wide` (the broad layer, a real database and real binaries), which both run on `main` after the merges, bundled;
+  - **the live groups** run once per task, in the phase before the merge, not in every round;
   - the browser suite and the sandbox suite run where a task touches the portal.
 
   If you cannot name the tests that cover your change, that is the signal your change lacks a test, not that you should run everything.

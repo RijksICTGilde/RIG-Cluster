@@ -291,7 +291,7 @@ class TestWizardState:
             "services": ("Services", "verwerking"),
             "team": ("Team", "mens"),
         }
-        steps = state.get_steps(sections_meta)
+        steps = state.get_steps(sections_meta, "services")
         assert steps.current == "services"
         assert steps.count == 3
         assert steps.titles["identity"] == "Project"

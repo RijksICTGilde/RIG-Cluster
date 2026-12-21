@@ -21,10 +21,7 @@ dus een ophoging en de nieuwe bytes staan in dezelfde PR.
 `tests/test_vendored_static.py` weigert een bestand dat van die vastlegging afwijkt.
 
 Welk bestand uit welk pakket komt, staat in de tabel `VENDORED` in dat script, en de
-licentie komt mee als het bestand ernaar verwijst (`*.LICENSE.txt`). Mermaid levert geen
-licentiebestand in zijn npm-pakket; MIT komt uit zijn `package.json`.
-
-Mermaid blijft op 10: `renovate.json` houdt hem daar met `allowedVersions`.
+licentie komt mee als het bestand ernaar verwijst (`*.LICENSE.txt`).
 
 ## Niet uit npm
 

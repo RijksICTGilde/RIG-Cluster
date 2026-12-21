@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Een kwetsbaarheid melden
+    url: https://github.com/RijksICTGilde/RIG-Cluster/security/advisories/new
+    about: Meld een beveiligingsprobleem vertrouwelijk, niet in een openbaar issue. Zie SECURITY.md.
+  - name: Hoe je bijdraagt
+    url: https://github.com/RijksICTGilde/RIG-Cluster/blob/main/CONTRIBUTING.md
+    about: Begin met een issue, en lees eerst de afspraken in CONTRIBUTING.md.

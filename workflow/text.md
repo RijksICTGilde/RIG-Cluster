@@ -1,5 +1,7 @@
 # Tekstnormen
 
+Lees eerst `workflow/regels.md`: de harde regels die elke ronde gelden.
+
 Deze normen gaan voor op de algemene checklist van de tekstfase.
 
 ## Welke taal waar

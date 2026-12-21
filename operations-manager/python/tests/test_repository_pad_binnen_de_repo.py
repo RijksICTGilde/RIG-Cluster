@@ -179,7 +179,9 @@ class TestDeSchrijversGaanLangsHetAnker:
         repo_path = str(tmp_path / "buiten") if ontsnapping == "absoluut" else ontsnapping
         manager = ProjectManager.__new__(ProjectManager)
         manager._ensure_database_manager = AsyncMock(
-            return_value=MagicMock(_get_database_cluster_config=MagicMock(return_value={"database_config": {}}))
+            return_value=MagicMock(
+                _get_database_cluster_config=MagicMock(return_value={"database_config": {"storage": "1Gi"}})
+            )
         )
         manager.get_progress_manager = MagicMock(return_value=None)
         manager._kubectl_connector = MagicMock(get_secret=AsyncMock(return_value=None))

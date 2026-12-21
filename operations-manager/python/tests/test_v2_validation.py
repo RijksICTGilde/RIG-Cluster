@@ -177,15 +177,15 @@ class TestInvalidProjectName:
 # ---------------------------------------------------------------------------
 
 DEPLOYMENT_NAMES_REJECTED_BY_SANITIZE = [
-    # These fail the sanitize check: sanitized != name.lower()
+    # These fail the sanitize check: sanitized != name
     pytest.param("has spaces", id="spaces"),
     pytest.param("special!name", id="special-chars"),
     pytest.param("under_score", id="underscore"),
+    pytest.param("UPPERCASE", id="uppercase"),
 ]
 
 DEPLOYMENT_NAMES_REJECTED_BY_VALIDATOR = [
     # These pass sanitize but fail SlugValidator (422)
-    pytest.param("UPPERCASE", id="uppercase"),
     pytest.param("123startsdigit", id="starts-with-digit"),
 ]
 
@@ -204,6 +204,16 @@ class TestUpsertDeploymentValidation:
             },
         )
         assert response.status_code == 400
+
+    def test_an_uppercase_name_is_refused_with_its_lowercase_suggestion(self, v2_client: TestClient) -> None:
+        """Issue #384: the lookups are case sensitive, so ``Prod`` may not pass the upsert."""
+        response = v2_client.post(
+            "/api/v2/projects/test-project/:upsert-deployment",
+            headers=HEADERS,
+            json={"deploymentName": "Prod", "components": [{"reference": "web", "image": "nginx:latest"}]},
+        )
+        assert response.status_code == 400
+        assert "Suggested: prod" in response.json()["detail"]
 
     @pytest.mark.parametrize("deployment_name", DEPLOYMENT_NAMES_REJECTED_BY_VALIDATOR)
     def test_invalid_deployment_name_returns_422(self, v2_client: TestClient, deployment_name: str) -> None:

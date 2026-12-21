@@ -135,6 +135,19 @@ def test_child_env_weert_de_platformgeheimen(monkeypatch: pytest.MonkeyPatch) ->
     assert env["HOME"] == "/home/opi"
 
 
+def test_child_env_strips_the_offsite_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pins the three names, so a test that iterated over PLATFORM_SECRET_NAMES instead
+    would not catch a revert of these lines."""
+    names = {"OFFSITE_S3_ACCESS_KEY", "OFFSITE_S3_ENDPOINT", "OFFSITE_S3_SECRET_KEY"}
+    assert names <= PLATFORM_SECRET_NAMES
+    for name in names:
+        monkeypatch.setenv(name, "secret")
+
+    env = child_env()
+
+    assert not names & env.keys()
+
+
 def test_child_env_weert_ook_de_project_kek(monkeypatch: pytest.MonkeyPatch) -> None:
     """De sleutel die elk projectgeheim opent gaat net zo goed niet mee als de platformsleutel."""
     for name in ["PROJECT_KEK_FILE", "PROJECT_KEK_PUBLIC_KEY", "PROJECT_KEK_PRIVATE_KEY"]:
@@ -196,8 +209,14 @@ def _namen_uit_env_bronnen() -> set[str]:
 
 # Namen die de lijst bewust draagt zonder dat een manifest ze zet. Geen manifest betekent
 # hier niet "kan niet voorkomen": de sandbox maakt zijn env-secret uit een `.env` die deze
-# repo niet kent. Leeg sinds RC-542: het statische vault-token bestaat niet meer.
-ZONDER_MANIFEST: frozenset[str] = frozenset()
+# repo niet kent, en zo staan de OFFSITE_S3_-sleutels hier tot een cluster ze zet.
+ZONDER_MANIFEST: frozenset[str] = frozenset(
+    {
+        "OFFSITE_S3_ACCESS_KEY",
+        "OFFSITE_S3_ENDPOINT",
+        "OFFSITE_S3_SECRET_KEY",
+    }
+)
 
 
 def test_lijst_dekt_elk_geheim_uit_de_manifesten() -> None:

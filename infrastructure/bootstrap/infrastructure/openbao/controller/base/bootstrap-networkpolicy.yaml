@@ -1,0 +1,32 @@
+# De bootstrap-stap praat met OpenBao en met niets anders: apply.sh doet alles via `bao`
+# op BAO_ADDR. podSelector plus policyTypes is deny-by-default, en er komt niets binnen.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-openbao-bootstrap-access
+  namespace: rig-system
+spec:
+  podSelector:
+    matchLabels:
+      app: openbao-bootstrap
+  policyTypes: [Ingress, Egress]
+  egress:
+    # DNS.
+    - to:
+        - namespaceSelector: {}
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # OpenBao, voor de login op de jwt-mount en de platforminstellingen.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: openbao
+      ports:
+        - protocol: TCP
+          port: 8200

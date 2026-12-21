@@ -112,3 +112,9 @@ task sandbox:destroy                  # Tear down sandbox
 ### Secret Management
 
 Secrets are managed with SOPS and AGE encryption. Templates in the infrastructure overlays use `@secret-gen:random:XX` annotations for automatic password generation. The sandbox uses a per-setup AGE key (`security/sandbox-key.txt`), while shared secrets (TLS certificates) use a developer AGE key distributed out-of-band.
+
+## Contributing and license
+
+Contributions are welcome: start with an [issue](https://github.com/RijksICTGilde/RIG-Cluster/issues), and see [CONTRIBUTING.md](CONTRIBUTING.md) for how to contribute and test locally. Report a vulnerability through [SECURITY.md](SECURITY.md) instead of an issue. All contributors must follow the [code of conduct](CODE_OF_CONDUCT.md).
+
+This repository is licensed under the [EUPL-1.2](LICENSE). Vendored third-party code keeps its own license: see `operations-manager/python/vendor/` and the bundles in `operations-manager/python/static/`, listed per package in [`.vendored-checksums`](.vendored-checksums).

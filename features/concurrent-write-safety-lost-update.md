@@ -70,14 +70,55 @@ een compleet bestand aanlevert zonder het zelf te hebben opgeslagen. Op dit mome
 geen enkele aanroeper het; een aanroeper zonder token krijgt een WARNING in de log, zodat
 dat gat zichtbaar blijft (`tests/test_task_save_base_version.py`).
 
+## Bewerken slaat op tegen de versie van het openen
+
+De bewerkwizard en de bewerkmodal vullen hun sessie bij het openen met de stand van dat
+moment, en schrijven bij opslaan de paden die hun flow declareert. Zolang dat over een verse
+lezing ging, was die lezing ook de compare-and-swap-basis van de store, dus zag de store
+nooit een botsing: een pad met een wildcard wordt in zijn geheel geschreven, dus een image
+die een pipeline tussen openen en opslaan zette, werd stil teruggedraaid naar de stand van
+het openen (kaartje #401).
+
+Beide ingangen onthouden nu de versie waarmee ze gevuld zijn:
+
+- `ProjectStore.read_for_edit(name)` geeft de data en de blob-SHA uit ÉÉN lezing, zodat het
+  formulier en de basis van de save per constructie dezelfde versie zijn;
+- die versie staat als `opened_version` in de wizardsessie en reist als `base_version` mee in
+  de `ProjectChange`;
+- `update_project` leest die versie met `read_version`, past de bewerking daarop toe en geeft
+  hem door als `base`. De store doet de rest: niets tussendoor, dan schrijft hij zoals altijd;
+  wel iets, dan voegt hij samen of weigert met `ConflictError`.
+
+Is die versie niet meer te lezen, dan faalt de save dicht met een `ConflictError`: een verse
+lezing zou de wijziging van tussendoor alsnog terugdraaien. Een sessie die al openstond
+voordat dit meereisde heeft geen versie, slaat op zoals voorheen en krijgt een WARNING in de
+log, zodat niemand bij een uitrol zijn werk kwijtraakt.
+
+Dit raakt alleen deze twee ingangen. De goedkeuringsroute en de env-vars-route hebben hun
+eigen pad en slaan nog op tegen een verse lezing.
+
+### Rechten wegen op de stand van nu
+
+Een bewerking die op een oudere versie landt, mag niet op de OTAP-markering van die versie
+worden gewogen: zet iemand tussen openen en opslaan een deployment op productie, dan behoudt
+de driewegsmerge die markering, en dan landt er een wijziging IN productie. `update_project`
+leest bij een gezette `base_version` daarom naast de basis ook de huidige stand, en weegt
+dubbel: elke action gaat langs de poort met het resultaat EN met de huidige stand, en de
+strengste uitkomst wint. De step-up leest de productiemarkeringen in diezelfde huidige stand
+(`save_requires_step_up(..., current=...)`), zodat een verwijdering of een waardewijziging in
+productie ook daar om een tweede factor vraagt. Of de save ZELF de markering verzet blijft een
+vraag over de basis en het resultaat: dat is wat deze gebruiker doet.
+
 ## Wat de gebruiker ziet bij een echt conflict
 
-Een `ConflictError` draagt zijn eigen uitleg ("Project X is gewijzigd sinds je begon met
-bewerken ... Haal de laatste versie op en voer je wijziging opnieuw uit"). Die komt in de
-modal terug via dezelfde weg als een validatiefout, de review met `global_errors`, en niet
-als een kale 500. De uitleg gaat onbewerkt door: de aanhef die een validatiefout krijgt
-("want het project is daarna niet geldig") is onwaar voor een conflict en zou er een tweede
-oorzaak naast zetten. Vastgepind in `tests/test_modal_edit_conflict.py` voor de bewerkmodal
+Een `ConflictError` draagt zijn eigen uitleg ("Iemand anders heeft dit project gewijzigd
+terwijl jij aan het bewerken was: de componenten. Je wijziging is niet opgeslagen. Herlaad de
+pagina ..."). De onderdelen die hij noemt zijn de top-level sleutels die aan BEIDE kanten
+veranderden, in de woorden van het portaal; nooit een waarde, want deze tekst gaat ook de log
+in. Die uitleg komt in de modal terug via dezelfde weg als een validatiefout, de review met
+`global_errors`, en niet als een kale 500. Hij gaat onbewerkt door: de aanhef die een
+validatiefout krijgt ("want het project is daarna niet geldig") is onwaar voor een conflict en
+zou er een tweede oorzaak naast zetten. Vastgepind in `tests/test_modal_edit_conflict.py` voor de bewerkmodal
 en in `tests/test_domain_approval_conflict.py` voor het domeinbesluit, dat deze fout sinds RC-317
 op dezelfde manier opvangt.
 
@@ -102,4 +143,8 @@ op dezelfde manier opvangt.
 | `tests/test_concurrent_save_conflict.py` | De compare-and-swap en de driewegsmerge van `save` |
 | `tests/test_task_save_base_version.py` | De `base_version`-route in de taakhandler |
 | `tests/test_modal_edit_conflict.py` | Een conflict komt als melding in de modal, niet als 500 |
+| `tests/test_wizard_edit_write_paths.py` | De bewerkwizard slaat op tegen de versie van het openen: een image van tussendoor blijft staan, een botsing wordt geweigerd |
+| `tests/test_modal_edit_base_version.py` | Hetzelfde voor de bewerkmodal |
+| `tests/test_project_change_base_version.py` | De basis van de use case: de geopende versie, een onleesbare versie, en een sessie zonder versie |
+| `tests/test_markering_zetten_via_de_route.py` | De markering die tussendoor gezet is weegt mee in de poort en in de step-up |
 | `tests/e2e/test_sandbox_reallife.py` | Dezelfde race op een echt cluster, door de echte UI en de echte API |

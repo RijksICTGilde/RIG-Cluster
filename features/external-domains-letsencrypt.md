@@ -20,6 +20,7 @@ Enables projects to use custom external domains (e.g., `myapp.rijksapp.com`) wit
 3. A namespace-scoped `Issuer` is automatically generated for Let's Encrypt configurations
 4. Ingress resources are annotated to use the namespace Issuer instead of a ClusterIssuer
 5. cert-manager handles the ACME HTTP-01 challenge and provisions certificates
+6. External-dns skips the solver ingress of that challenge (`--label-filter=acme.cert-manager.io/http01-solver!=true`), because it carries no target and would otherwise make external-dns drop the record of the app ingress. See [the certificate watch](certificate-watch.md)
 
 ## Configuration
 

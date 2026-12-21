@@ -1,8 +1,9 @@
 """ORM model for ``notification_events`` (migration 013): the platform's events.
 
-Immutable: insert only. The one change allowed after writing is the pseudonymisation of
-``actor`` and ``origin`` by the retention loop in ``opi/services/audit.py``, today the only
-writer of this table.
+Immutable: insert only. The changes allowed after writing are the pseudonymisation of
+``actor`` and ``origin`` by the two retention loops (``opi/services/audit.py`` and
+``opi/services/notifications.py``). The audit and the notification writer
+(``opi/services/notifications.py``) are its two writers, each for its own kinds.
 """
 
 from __future__ import annotations

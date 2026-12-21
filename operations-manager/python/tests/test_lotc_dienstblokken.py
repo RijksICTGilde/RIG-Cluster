@@ -130,7 +130,16 @@ _VERZOEK = SimpleNamespace(state=SimpleNamespace(csrf_token="VOORBEELD-CSRF-TOKE
 #: "Toon code" met htmx in het Keycloak-blok zette. De OTP is daar een gewoon veld
 #: geworden, met de code in de paginarender, dus het fragment en zijn endpoint zijn weg.
 #: De lijst blijft staan omdat het volgende fragment hem weer nodig heeft.
+#:
+#: BLOKKEN above is the project block by definition, so a per-deployment block lands here
+#: too, with a ``section`` of its own.
 FRAGMENTEN: dict[str, dict[str, Any]] = {
+    # Both branches of the instance block: one and more than one read differently.
+    "high_availability/section-deployment.html.j2": {
+        "section": _section(
+            {"components": [{"reference": "web", "instances": 2}, {"reference": "api", "instances": 1}]}
+        ),
+    },
     # De toestand komt uit het cluster, dus dit fragment krijgt geen ``section`` maar zijn
     # eigen context. De drie takken die het kent staan er alle drie in.
     "image_registries/status-fragment.html.j2": {
@@ -243,6 +252,10 @@ ELDERS_GEMETEN = {
     "shared/section-backups.html.j2",
     # tests/test_lotc_fragmenten.py::test_de_tijdvakknoppen_wijzen_naar_een_id_dat_bestaat
     "metrics_scraper/section-deployment.html.j2",
+    # tests/test_mail_failures_block.py::TestTheBlock::test_the_block_loads_its_content_from_this_service_own_endpoint
+    "send_email/section-deployment.html.j2",
+    # tests/test_mail_failures_block.py renders the fragment empty, filled and with a hostile reason.
+    "send_email/failures-fragment.html.j2",
 }
 
 

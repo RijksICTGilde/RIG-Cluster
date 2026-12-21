@@ -83,9 +83,27 @@ rollout_phase_seconds = Histogram(
     buckets=_PHASE_BUCKETS,
 )
 
+resync_after_failed_sync_total = Counter(
+    "opi_argocd_resync_after_failed_sync_total",
+    "Herstelsyncs die OPI startte na een mislukte sync, per uitkomst",
+    ["result"],
+)
+
 umbrella_refresh_lost_total = Counter(
     "opi_argocd_umbrella_refresh_lost_total",
     "Refreshes van user-applications die onze commit niet zagen: gecachte HEAD of een reconcile van voor onze commit",
+)
+
+rate_limit_refusals_total = Counter(
+    "opi_rate_limit_refusals_total",
+    "Requests refused by the coarse limit, per part of the app",
+    ["area"],
+)
+
+mail_delivery_failures_total = Counter(
+    "opi_mail_delivery_failures_total",
+    "Mail the upstream refused for good, per owner of the sender account",
+    ["owner"],
 )
 
 #: The task type the phases of the current task are labeled with. Set by the task worker;

@@ -97,6 +97,22 @@ dezelfde set kunnen bijwerken zonder elkaars sleutels weg te gooien.
   de publieke sleutel al heeft, zoals `build_component_config` bij het aanmaken en de
   converter van het formulierveld).
 
+## Een waarde blijft zoals hij geschreven is
+
+YAML-invoer wordt gelezen met `load_yaml_untyped` (`opi/utils/yaml_util.py`), dus elke waarde
+komt in de container zoals de auteur hem typte: `PORT: 010` geeft `010`, `A: True` geeft
+`True`, en `A: 2026-01-01` geeft die datum als tekst. Daarvoor werden die waarden als YAML
+1.2 geresolveerd en daarna gestringificeerd (`10`, `true`, en een fout op de datum), zodat
+dezelfde regel in `KEY=value`-vorm en in YAML-vorm een andere waarde gaf. Quoten is dus niet
+meer nodig; een lege waarde (`KEY:`) blijft een lege string en een mapping of lijst als
+waarde blijft een fout.
+
+Een waarde die eerder verminkt is opgeslagen, verandert niet door de uitrol of door een
+herverwerking: het opgeslagen blok bevat `KEY=value`-regels, die al als tekst gelezen
+werden. Wie zo'n waarde wil herstellen, voert hem opnieuw in. De legacy-mapping
+(`user-env-vars:` als onversleutelde mapping, met de hand in git geschreven) valt hierbuiten:
+die leest de loader van het projectbestand, en daar blijft quoten nodig.
+
 ## Wat NIET veranderde
 
 - Een platformveld in de invoer: de API weigert hem met een 422, de UI zet hem stil terug.

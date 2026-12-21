@@ -81,6 +81,7 @@ async def test_een_verlopen_poll_laat_de_lus_doorgaan() -> None:
     assert await _wacht([ArgoTransportError("Error getting application status: TimeoutError"), _status()]) is True
 
 
+@pytest.mark.contract_deviation("D5")
 async def test_alleen_timeouts_eindigt_op_het_budget() -> None:
     """Blijft ArgoCD onbereikbaar, dan stopt de lus pas op de time-out."""
     with pytest.raises(TimeoutError, match=r"after 0\.3s"):

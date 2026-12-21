@@ -20,6 +20,8 @@ import pytest
 from opi.forms.editables.converters import KeyValueConverter
 from opi.services.component_values import (
     ComponentValuesError,
+    ValueNameExistsError,
+    ValueNameUnknownError,
     ValuesOperation,
     apply_operation,
     decode,
@@ -199,22 +201,41 @@ class TestTheOperations:
     def test_add_refuses_a_name_that_is_already_there(self) -> None:
         # Without this a typo silently overwrites a value, and since the stored form is
         # encrypted the diff shows nothing a reviewer could catch.
-        with pytest.raises(ComponentValuesError, match="Bestaat al"):
+        with pytest.raises(ValueNameExistsError, match="Bestaat al") as refusal:
             apply_operation({"A": "1"}, ValuesOperation.ADD, values={"A": "2"})
+
+        assert refusal.value.names == ["A"]
+        assert isinstance(refusal.value, ComponentValuesError), "every existing handler catches the base class"
 
     def test_patch_changes_an_existing_value(self) -> None:
         assert apply_operation({"A": "1"}, ValuesOperation.PATCH, values={"A": "2"}) == {"A": "2"}
 
     def test_patch_refuses_a_name_that_is_not_there(self) -> None:
-        with pytest.raises(ComponentValuesError, match="Onbekende naam"):
+        with pytest.raises(ValueNameUnknownError, match="Onbekende naam") as refusal:
             apply_operation({"A": "1"}, ValuesOperation.PATCH, values={"B": "2"})
+
+        assert refusal.value.names == ["B"]
+        assert isinstance(refusal.value, ComponentValuesError)
 
     def test_delete_removes_by_name(self) -> None:
         assert apply_operation({"A": "1", "B": "2"}, ValuesOperation.DELETE, keys=["A"]) == {"B": "2"}
 
     def test_delete_refuses_a_name_that_is_not_there_and_removes_nothing(self) -> None:
-        with pytest.raises(ComponentValuesError, match="Onbekende naam"):
+        with pytest.raises(ValueNameUnknownError, match="Onbekende naam") as refusal:
             apply_operation({"A": "1"}, ValuesOperation.DELETE, keys=["A", "B"])
+
+        assert refusal.value.names == ["B"]
+        assert isinstance(refusal.value, ComponentValuesError)
+
+    def test_set_adds_a_new_name_and_replaces_an_existing_one(self) -> None:
+        assert apply_operation({"A": "1"}, ValuesOperation.SET, values={"A": "2", "B": "3"}) == {"A": "2", "B": "3"}
+
+    def test_set_keeps_the_names_it_does_not_carry(self) -> None:
+        """One pipeline run sends its own variables; the rest stay (RC-624)."""
+        assert apply_operation({"A": "1", "B": "2"}, ValuesOperation.SET, values={"B": "3"}) == {"A": "1", "B": "3"}
+
+    def test_set_refuses_no_name(self) -> None:
+        assert apply_operation({}, ValuesOperation.SET, values={"NEW": "1"}) == {"NEW": "1"}
 
     def test_clear_empties_the_whole_layer(self) -> None:
         assert apply_operation({"A": "1", "B": "2"}, ValuesOperation.CLEAR) == {}

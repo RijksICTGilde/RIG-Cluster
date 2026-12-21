@@ -49,6 +49,11 @@ _LABEL_RETRY_SECONDS = 3.0
 #: waiting in the dialog for the answer.
 _RESTART_RETRY_SECONDS = 10.0
 
+#: Budget for a Secret read the API server cannot answer for the moment. Longer than the
+#: two above, because a caller that reads a password DECIDES on the answer: it generates a
+#: new one when the Secret is absent.
+_SECRET_READ_RETRY_SECONDS = 15.0
+
 #: Types left out of the ArgoCD-ownership inventory. Events are never applied by ArgoCD,
 #: so they carry no ownership mark, but a busy namespace holds thousands of them.
 #: Endpoints and EndpointSlices are in ArgoCD's own resource.exclusions, so ArgoCD cannot
@@ -138,6 +143,29 @@ def _kubectl_failure_is_transient(error: BaseException) -> bool:
     return not any(marker in message for marker in _PERMANENT_FAILURE_MARKERS)
 
 
+def _pod_is_ready(pod_status: dict[str, Any]) -> bool:
+    """Whether the pod reports condition ``Ready``, the condition a Service routes on."""
+    return any(
+        condition.get("type") == "Ready" and condition.get("status") == "True"
+        for condition in pod_status.get("conditions", []) or []
+    )
+
+
+#: How the kubelet names the container an event is about: ``spec.containers{app}``, and
+#: ``spec.initContainers{...}`` for an init container.
+_EVENT_FIELD_PATH_RE = re.compile(r"^spec\.(?:containers|initContainers)\{(?P<name>[^}]+)}$")
+
+
+def _event_container(event: dict[str, Any]) -> str:
+    """Which container of the pod the event is about, or ``""`` when it names none.
+
+    An event on the Deployment or the ReplicaSet carries no ``fieldPath``, and neither does
+    a pod-level event such as FailedScheduling.
+    """
+    match = _EVENT_FIELD_PATH_RE.match((event.get("involvedObject", {}) or {}).get("fieldPath", "") or "")
+    return match.group("name") if match else ""
+
+
 def _event_last_seen(event: dict[str, Any]) -> str:
     """When an event last occurred, as an ISO timestamp.
 
@@ -152,6 +180,15 @@ def _event_last_seen(event: dict[str, Any]) -> str:
         or event.get("metadata", {}).get("creationTimestamp")
         or ""
     )
+
+
+def _decode_secret_json(raw: str, secret_name: str, namespace: str) -> dict[str, str]:
+    """The ``data`` of a Secret as kubectl printed it, base64-decoded."""
+    try:
+        data = json.loads(raw).get("data", {})
+    except json.JSONDecodeError as e:
+        raise KubectlExecutionError(f"Could not parse secret {secret_name} in namespace {namespace}: {e}") from e
+    return {key: base64.b64decode(value).decode("utf-8") if value else "" for key, value in data.items()}
 
 
 def _deletion_underway(resource: dict[str, Any]) -> bool:
@@ -375,52 +412,59 @@ class KubectlConnector:
         logger.info(f"Successfully applied manifest: {stdout}")
 
     async def get_secret(self, secret_name: str, namespace: str) -> dict[str, str] | None:
-        """A Secret's data, base64-decoded, or None when it is absent or unreadable."""
+        """A Secret's data, base64-decoded, or None when the Secret is not there.
+
+        None means ABSENT and nothing else, because most callers generate a new password on
+        it. A read the API server cannot answer (a timeout, a Forbidden, a 5xx) is tried
+        again within ``_SECRET_READ_RETRY_SECONDS`` and then raised: one unreadable moment
+        must never rotate an account out of its own password. Note that an attempt that runs
+        into the timeout of ``_run_kubectl_command`` takes 60s by itself, so a read that
+        keeps timing out takes minutes before it fails.
+
+        Raises:
+            KubectlExecutionError: the read kept failing, or its output was unreadable.
+            KubectlConnectionError: the cluster stayed unreachable.
+        """
         logger.debug(f"Retrieving secret {secret_name} from namespace {namespace}")
 
-        # Get the secret from Kubernetes in JSON format
         args = ["get", "secret", secret_name, "-n", namespace, "-o", "json"]
-        stdout, stderr, code = await self._run_kubectl_command(args)
 
-        if code != 0:
+        async def _read() -> str | None:
+            """The raw JSON of the Secret, or None when it is confirmed absent."""
+            stdout, stderr, code = await self._run_kubectl_command(args)
+            if code == 0:
+                return stdout
             if "NotFound" in stderr:
                 logger.debug(f"Secret {secret_name} not found in namespace {namespace}")
-            else:
-                logger.error(f"Failed to retrieve secret {secret_name}: {stderr}")
+                return None
+            # In a tenant the service account's rights live in a RoleBinding inside the
+            # namespace, so once it is gone the API answers Forbidden instead of NotFound.
+            if await self.namespace_absent(namespace):
+                logger.debug(f"Namespace {namespace} is gone, so secret {secret_name} is too")
+                return None
+            raise KubectlExecutionError(
+                f"Could not read secret {secret_name} in namespace {namespace}: "
+                f"{' '.join(stderr.split()) or f'kubectl exited {code} with no stderr'}"
+            )
+
+        # The decode stays outside the retry: unreadable output is not a transient failure.
+        raw = await retry_on_connect_error(
+            _read,
+            _SECRET_READ_RETRY_SECONDS,
+            f"read of secret {secret_name} in namespace {namespace}",
+            retry_on=_kubectl_failure_is_transient,
+        )
+        if raw is None:
             return None
-
-        # Parse the JSON output
-        import json
-
-        try:
-            secret_data = json.loads(stdout)
-            data = secret_data.get("data", {})
-
-            # Decode base64-encoded values
-            decoded_data = {}
-            for key, value in data.items():
-                if value:
-                    decoded_data[key] = base64.b64decode(value).decode("utf-8")
-                else:
-                    decoded_data[key] = ""
-
-            return decoded_data
-
-        except (json.JSONDecodeError, KeyError) as e:
-            logger.error(f"Failed to parse secret data: {e}")
-            return None
+        return _decode_secret_json(raw, secret_name, namespace)
 
     async def secret_exists(self, secret_name: str, namespace: str) -> bool | None:
         """
-        Ground-truth existence check for a Secret.
-
-        ``get_secret`` answers ``None`` both for a Secret that is not there and for a
-        kubectl call that failed, which is fine for a reader that only wants the contents
-        but not for a caller that would CREATE something on the strength of the absence.
-        This one keeps the two apart.
+        Ground-truth existence check for a Secret, without reading its contents.
 
         True when it exists, False on a definitive NotFound, and None when the check itself
-        failed: the caller must not conclude the Secret is gone.
+        failed: the caller must not conclude the Secret is gone. A caller that wants the
+        contents anyway can use ``get_secret``, whose ``None`` already means absent.
         """
         return await self.resource_exists("secret", secret_name, namespace)
 
@@ -876,23 +920,28 @@ class KubectlConnector:
             return None
         return stdout.strip()
 
-    async def list_argocd_applications(self, namespace: str | None = None) -> list[dict[str, Any]]:
-        """Every Application CR, empty when the query failed.
+    async def list_argocd_applications(self, namespace: str | None = None) -> list[dict[str, Any]] | None:
+        """Every Application CR, or ``None`` when the query failed.
 
-        ``namespace`` defaults to this instance's cluster.
+        A failed query must never read as an empty cluster: a caller deciding on that answer
+        decides on something it did not measure. ``namespace`` defaults to this instance's
+        cluster.
         """
         namespace = namespace or get_argo_namespace(settings.CLUSTER_MANAGER)
         stdout, stderr, code = await self._run_kubectl_command(["get", "applications", "-n", namespace, "-o", "json"])
         if code != 0:
             logger.error(f"Failed to list ArgoCD Applications in namespace '{namespace}': {stderr}")
-            return []
+            return None
 
         try:
             data = json.loads(stdout)
         except json.JSONDecodeError as e:
             logger.error(f"Could not parse the ArgoCD Application list: {e}")
-            return []
-        return data.get("items", []) if isinstance(data, dict) else []
+            return None
+        if not isinstance(data, dict):
+            logger.error("The ArgoCD Application list was not an object")
+            return None
+        return data.get("items", [])
 
     async def list_namespaced_resource_types(self) -> list[str] | None:
         """The namespaced resource types this cluster can list and delete.
@@ -1351,7 +1400,7 @@ class KubectlConnector:
         event_type: str | None = "Warning",
         max_age_hours: float = 2,
     ) -> list[dict[str, str]]:
-        """The recent events of a namespace, as {type, reason, object, kind, message, time}.
+        """The recent events of a namespace, as {type, reason, object, kind, container, message, time}.
 
         ``event_type`` None keeps every type; ``max_age_hours`` drops anything older.
         """
@@ -1399,6 +1448,7 @@ class KubectlConnector:
                         "reason": reason,
                         "object": obj_name,
                         "kind": event.get("involvedObject", {}).get("kind", ""),
+                        "container": _event_container(event),
                         "message": event.get("message", ""),
                         "time": timestamp,
                     }
@@ -1481,8 +1531,8 @@ class KubectlConnector:
 
         One dict per pod with ``name``, ``app`` (the component's unique name),
         ``pod_template_hash``, ``deleting``, ``containers`` (every container of the pod, in
-        spec order) and from the ``app`` container's status ``ready``, ``image``,
-        ``restart_count``, ``started_at`` and ``has_previous_attempt``.
+        spec order), ``ready`` from the pod condition, and from the ``app`` container's
+        status ``image``, ``restart_count``, ``started_at`` and ``has_previous_attempt``.
         Best-effort like the rest of this connector: a failing command or unparsable output
         logs and yields an empty list, never raises.
         """
@@ -1520,6 +1570,7 @@ class KubectlConnector:
         for item in items:
             metadata = item.get("metadata", {}) or {}
             labels = metadata.get("labels", {}) or {}
+            item_status = item.get("status", {}) or {}
             pod: dict[str, Any] = {
                 "name": metadata.get("name", ""),
                 "app": labels.get("app", ""),
@@ -1530,16 +1581,17 @@ class KubectlConnector:
                     for spec_container in (item.get("spec", {}) or {}).get("containers", []) or []
                     if spec_container.get("name")
                 ],
-                "ready": False,
+                # The pod condition, not the readiness of ``container``: a pod is only Ready,
+                # and only gets traffic from its Service, once EVERY container is ready.
+                "ready": _pod_is_ready(item_status),
                 "image": "",
                 "restart_count": 0,
                 "started_at": None,
                 "has_previous_attempt": False,
             }
-            for status in (item.get("status", {}) or {}).get("containerStatuses", []) or []:
+            for status in item_status.get("containerStatuses", []) or []:
                 if status.get("name") != container:
                     continue
-                pod["ready"] = bool(status.get("ready"))
                 pod["image"] = status.get("image", "") or ""
                 pod["restart_count"] = int(status.get("restartCount") or 0)
                 # The container's own start, not ``status.startTime`` of the pod: after a

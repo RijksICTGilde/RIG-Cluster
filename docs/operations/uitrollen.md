@@ -37,6 +37,8 @@ Bouwt `linux/amd64` en `linux/arm64`, pusht de CalVer-tag (plus `latest`) naar G
 
 Is de inhoud gelijk aan het bestaande secret, dan blijft dat bestand ongemoeid (`env-secret ongewijzigd`) en blijft de secrets-repo schoon. Verschilt hij, dan noemt de taak de sleutelnamen die erbij komen, verdwijnen of veranderen, nooit de waarden, en versleutelt hij opnieuw.
 
+Draagt een van `GIT_PROJECTS_SERVER_PASSWORD`, `GIT_ARGO_APPLICATIONS_PASSWORD`, `PROJECT_REPO_PASSWORD`, `REGISTRY_PASSWORD` en `MAIL_RELAY_ADMIN_PASSWORD` het `plain:`-voorvoegsel buiten local en de sandbox, dan weigert de nieuwe pod te starten en noemt de log de variabele. De uitrol gaat met `maxUnavailable: 0`, dus de oude pod blijft draaien.
+
 Is het secret buiten het `.env`-bestand om gewijzigd, bijvoorbeeld met `sops set`, dan stopt de taak met de betrokken sleutelnamen. Zet die waarde dan in het `.env`-bestand. Wil je de handmatige wijziging juist weggooien, draai dan opnieuw met `FORCE_ENV_SECRET=true`: het secret krijgt dan de waarde uit het `.env`-bestand.
 
 ### 3. De pin committen en deployen
@@ -146,6 +148,19 @@ Dezelfde stappen met `CLUSTER_TYPE=odcn-production`, nadat staging gezond is en 
 
 - `production-infrastructure` synct automatisch vanaf `main`. Een merge naar `main` rolt dus alles uit wat onder `infrastructure/` en de door ArgoCD beheerde delen van `bootstrap/` verandert. Kijk vóór de merge welke paden dat zijn.
 - Wijzigingen op productie gaan alleen via git en deze taken. Read-only kubectl mag; met de hand patchen niet.
+
+## Na de release: Forgejo main gelijk aan GitHub main
+
+Een release komt via een PR op GitHub, en GitHub merget een PR altijd met een eigen merge-commit. Renovate merget daar ook rechtstreeks. Na elke release staat GitHub main dus voor op Forgejo main. Trek Forgejo main daarna gelijk, anders vertrekken `orch ship` en `orch merge` vanaf een oude basis:
+
+```bash
+git fetch origin main && git fetch forgejo main
+git rev-list --left-right --count forgejo/main...origin/main   # verwacht: 0 <n>
+git push forgejo origin/main:main
+git merge --ff-only origin/main                                 # de lokale main
+```
+
+De eerste waarde van `rev-list` moet 0 zijn: dan heeft Forgejo main niets wat GitHub mist, en is de push een fast-forward. Is hij niet 0, dan is er tijdens de release op Forgejo main gemerged. Push dan niet: breng die commits eerst met een PR naar GitHub.
 
 ## Terugrollen
 

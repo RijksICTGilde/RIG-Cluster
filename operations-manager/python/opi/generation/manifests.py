@@ -25,16 +25,19 @@ from opi.utils.yaml_util import (
 #: independent of the cwd and of the caller's depth. ``render_template`` resolves via settings.
 MANIFEST_TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "manifests")
 
-#: Label the platform puts on a Secret or ConfigMap that must stay OUT of the config-hash
-#: the ArgoCD CMP plugin injects as ``checksum/config`` on every pod template.
-#:
-#: Services never write this themselves: they declare ``include_in_config_hash=False`` on
-#: their SecretFileSpec and the shared writer translates that here. The string is also
-#: matched by the plugin script in bootstrap/rig-system/kustomize/configmap-sops-plugin.yaml,
-#: which is a shell/yq filter and cannot import it -- ``tests/test_config_hash_label.py``
-#: pins the two against each other so they cannot drift apart unnoticed.
+#: Label on Secrets and ConfigMaps that opt out of the config-hash. Services set
+#: ``include_in_config_hash=False``; also hardcoded in the plugin script (kept in sync by
+#: tests/test_config_hash_opt_out.py).
 CONFIG_HASH_IGNORE_LABEL_KEY = "zad.rig/config-hash"
 CONFIG_HASH_IGNORE_LABEL_VALUE = "ignore"
+
+
+def config_hash_labels(*, include_in_config_hash: bool) -> dict[str, str]:
+    """Labels for whether a Secret or ConfigMap affects the app hash."""
+    if include_in_config_hash:
+        return {}
+    return {CONFIG_HASH_IGNORE_LABEL_KEY: CONFIG_HASH_IGNORE_LABEL_VALUE}
+
 
 #: Variables the CMP plugin reads or sets itself. A helmfile deployment may not pass them
 #: through .cmp-env: that would let it steer the namespace, the key path or the plugin's

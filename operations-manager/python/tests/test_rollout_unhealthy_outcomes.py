@@ -38,6 +38,7 @@ def _failure(**overrides: object) -> ComponentFailure:
 
 
 @pytest.mark.asyncio
+@pytest.mark.contract_deviation("D8")
 async def test_a_not_yet_built_image_is_a_warning_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A PR image that has not been built yet must not fail the task or page anyone."""
     failure = _failure(message="manifest unknown")
@@ -90,6 +91,7 @@ async def test_an_auth_failure_fails_the_task(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
+@pytest.mark.contract_deviation("D8")
 async def test_a_crashing_app_is_a_warning_not_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """CrashLoopBackOff is the tenant's app crashing at runtime, not a deploy/sync
     failure; OPI synced the manifests fine, so the task must still succeed."""
@@ -106,6 +108,33 @@ async def test_a_crashing_app_is_a_warning_not_a_failure(monkeypatch: pytest.Mon
     assert manager.get_component_failures()[0]["failure_type"] == "crash_loop"
     assert "pr-244" in _notice(progress)
     assert "ligt aan de applicatie zelf" in _notice(progress)
+
+
+@pytest.mark.asyncio
+async def test_an_unplaceable_replica_is_a_warning_and_names_the_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RC-587: a second instance refused by a full tenant quota must not fail the task,
+    since the first instance is still serving, and the task outcome must name the quota
+    rather than a generic rollout failure."""
+    failure = _failure(
+        failure_type="unplaceable_replica",
+        message="FailedCreate: exceeded quota: rig-myproject, requested: requests.memory=512Mi",
+    )
+    manager = _project_manager(
+        monkeypatch, wacht_fout=DeploymentHealthError(failures=[failure], namespace=DEPLOYMENT["namespace"])
+    )
+    progress = _progress()
+
+    geslaagd = await manager.process_project_from_git("projects/mpfb-8wh.yaml", task_progress_manager=progress)
+
+    assert geslaagd is True, manager.get_processing_error()
+    assert manager.get_processing_error() is None
+    rows = manager.get_component_failures()
+    assert rows[0]["failure_type"] == "unplaceable_replica"
+    assert rows[0]["title"] == "Quotum van de tenant is vol"
+    assert "quotum" in rows[0]["suggestion"].lower()
+    # Without a health-warning the task would report healthy and silent: the user has to
+    # be told the deployment runs on fewer instances than it asked for.
+    assert "pr-244" in _notice(progress)
 
 
 @pytest.mark.asyncio

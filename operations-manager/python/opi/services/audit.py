@@ -1,8 +1,9 @@
 """The audit trail: who did what, to what, and whether it was allowed.
 
-One row per allowed write action and per refusal, in the ``notification_events`` table. This
-module is the only writer of that table and the only thing that updates it, and that only
-through the retention loop below.
+One row per allowed write action and per refusal, in the ``notification_events`` table. The
+audit is one of its two writers; the other is :mod:`opi.services.notifications`, which writes
+the notification kinds and is the only writer of ``notification_deliveries``. Both writers
+scope their own retention to their own kinds.
 
 The caller of ``record_action`` is the hook around the authorization decision;
 ``list_actions`` reads one project's trail back. Retention: after 90 days ``actor`` and
@@ -285,9 +286,10 @@ async def list_actions(
 async def run_retention(now: datetime | None = None) -> dict[str, int]:
     """One round of the retention loop: two passes, on the table's two sweep indexes.
 
-    Scoped to :data:`ACTION_TYPES`. The audit is the only kind in this table today, but a
-    later kind gets its own term, and without this limit that kind would be wiped quietly on
-    the audit's term.
+    Scoped to :data:`ACTION_TYPES`. This table has more than one kind of row since the
+    notification kinds arrived (``opi/services/notifications.py``, whose retention runs next
+    to this one). Each kind gets its own term, and without this limit another kind would be
+    wiped quietly on the audit's term.
 
     Returns how many rows were pseudonymised and how many were deleted.
     """

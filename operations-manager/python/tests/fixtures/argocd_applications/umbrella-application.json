@@ -1,0 +1,596 @@
+{
+  "apiVersion": "argoproj.io/v1alpha1",
+  "kind": "Application",
+  "metadata": {
+    "annotations": {
+      "argocd.argoproj.io/hydrate": "hard"
+    },
+    "creationTimestamp": "2026-08-14T06:04:56Z",
+    "generation": 93589,
+    "name": "user-applications",
+    "namespace": "rig-system",
+    "resourceVersion": "36780133",
+    "uid": "ead70ea1-e635-4163-960c-f77ed5c2a921"
+  },
+  "spec": {
+    "destination": {
+      "namespace": "rig-system",
+      "server": "https://kubernetes.default.svc"
+    },
+    "project": "zad-app-of-apps",
+    "sources": [
+      {
+        "path": ".",
+        "plugin": {
+          "name": "kustomize-sops-platform-v1.0"
+        },
+        "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+        "targetRevision": "main"
+      }
+    ],
+    "syncPolicy": {
+      "automated": {
+        "allowEmpty": false,
+        "prune": true,
+        "selfHeal": true
+      },
+      "retry": {
+        "backoff": {
+          "duration": "30s",
+          "factor": 1,
+          "maxDuration": "30s"
+        },
+        "limit": -1
+      },
+      "syncOptions": [
+        "CreateNamespace=false",
+        "ApplyOutOfSyncOnly=true"
+      ]
+    }
+  },
+  "status": {
+    "controllerNamespace": "rig-system",
+    "health": {
+      "lastTransitionTime": "2026-12-17T15:35:11Z",
+      "status": "Healthy"
+    },
+    "history": [
+      {
+        "deployStartedAt": "2026-12-17T15:21:13Z",
+        "deployedAt": "2026-12-17T15:21:17Z",
+        "id": 2850,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "63b45fe162eb44f636f00ef2153d4fe1049eb520"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:22:32Z",
+        "deployedAt": "2026-12-17T15:22:35Z",
+        "id": 2851,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "3829f97ea1a8f933ab328486937bab896003ccd7"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:22:47Z",
+        "deployedAt": "2026-12-17T15:22:47Z",
+        "id": 2852,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "3b6bca347dc6293575b96940305ca0a932d33609"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:24:09Z",
+        "deployedAt": "2026-12-17T15:24:13Z",
+        "id": 2853,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "c0bae1fbfe614ea7f1f69c4602d1549033c24a88"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:25:38Z",
+        "deployedAt": "2026-12-17T15:25:41Z",
+        "id": 2854,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "62a15b6b131b2cf7c63b16c194e4bf0486d8f4a9"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:25:53Z",
+        "deployedAt": "2026-12-17T15:25:53Z",
+        "id": 2855,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "cd16443c272eb1e21a0ab75c792d82eb838edcd7"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:30:11Z",
+        "deployedAt": "2026-12-17T15:30:15Z",
+        "id": 2856,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "500e1a2f731a6c42e174f86dfd790bdcecc2c7a2"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:32:00Z",
+        "deployedAt": "2026-12-17T15:32:03Z",
+        "id": 2857,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "2ff41ddd3f58b339a3778d9fe9619d7f66a6cb49"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:32:16Z",
+        "deployedAt": "2026-12-17T15:32:16Z",
+        "id": 2858,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "b63b7294274ade3fd28cae7f0ba438b4238e608f"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      {
+        "deployStartedAt": "2026-12-17T15:35:08Z",
+        "deployedAt": "2026-12-17T15:35:13Z",
+        "id": 2859,
+        "initiatedBy": {
+          "automated": true
+        },
+        "revisions": [
+          "520f182cc6ab1d7a24ebaff20440c6234ce6b1bb"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      }
+    ],
+    "operationState": {
+      "finishedAt": "2026-12-17T15:35:13Z",
+      "message": "successfully synced (all tasks run)",
+      "operation": {
+        "initiatedBy": {
+          "automated": true
+        },
+        "retry": {
+          "backoff": {
+            "duration": "30s",
+            "factor": 1,
+            "maxDuration": "30s"
+          },
+          "limit": -1
+        },
+        "sync": {
+          "prune": true,
+          "revisions": [
+            "520f182cc6ab1d7a24ebaff20440c6234ce6b1bb"
+          ],
+          "sources": [
+            {
+              "path": ".",
+              "plugin": {
+                "name": "kustomize-sops-platform-v1.0"
+              },
+              "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+              "targetRevision": "main"
+            }
+          ],
+          "syncOptions": [
+            "CreateNamespace=false",
+            "ApplyOutOfSyncOnly=true"
+          ]
+        }
+      },
+      "phase": "Succeeded",
+      "startedAt": "2026-12-17T15:35:08Z",
+      "syncResult": {
+        "resources": [
+          {
+            "group": "argoproj.io",
+            "hookPhase": "Succeeded",
+            "kind": "Application",
+            "message": "pruned",
+            "name": "rc660-zu6-productie",
+            "namespace": "rig-system",
+            "status": "Pruned",
+            "syncPhase": "Sync",
+            "version": "v1alpha1"
+          },
+          {
+            "group": "argoproj.io",
+            "hookPhase": "Succeeded",
+            "kind": "Application",
+            "message": "pruned",
+            "name": "rc660-zu6-project",
+            "namespace": "rig-system",
+            "status": "Pruned",
+            "syncPhase": "Sync",
+            "version": "v1alpha1"
+          },
+          {
+            "group": "",
+            "hookPhase": "Succeeded",
+            "kind": "Secret",
+            "message": "pruned",
+            "name": "rc660-zu6-main-repo",
+            "namespace": "rig-system",
+            "status": "Pruned",
+            "syncPhase": "Sync",
+            "version": "v1"
+          },
+          {
+            "group": "argoproj.io",
+            "hookPhase": "Succeeded",
+            "kind": "AppProject",
+            "message": "pruned",
+            "name": "rc660-zu6-rc660-zu6",
+            "namespace": "rig-system",
+            "status": "Pruned",
+            "syncPhase": "Sync",
+            "version": "v1alpha1"
+          }
+        ],
+        "revision": "",
+        "revisions": [
+          "520f182cc6ab1d7a24ebaff20440c6234ce6b1bb"
+        ],
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      }
+    },
+    "reconciledAt": "2026-12-18T22:00:39Z",
+    "resourceHealthSource": "appTree",
+    "resources": [
+      {
+        "kind": "Secret",
+        "name": "rc550-yr0-infrastructure-main-repo",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Secret",
+        "name": "rc550-yr0-main-repo",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Secret",
+        "name": "rc602-0fh-main-repo",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Secret",
+        "name": "rc602-rr2-main-repo",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "kind": "Secret",
+        "name": "rc602-s5l-main-repo",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "AppProject",
+        "name": "rc550-yr0-infrastructure",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "AppProject",
+        "name": "rc550-yr0-rc550-yr0",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": -1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "AppProject",
+        "name": "rc602-0fh-rc602-0fh",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "AppProject",
+        "name": "rc602-rr2-rc602-rr2",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "AppProject",
+        "name": "rc602-s5l-rc602-s5l",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc550-yr0-infrastructure",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc550-yr0-productie",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": 1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc550-yr0-project",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-0fh-productie",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": 1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-0fh-project",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-rr2-productie",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": 1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-rr2-project",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-s5l-productie",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "syncWave": 1,
+        "version": "v1alpha1"
+      },
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "name": "rc602-s5l-project",
+        "namespace": "rig-system",
+        "status": "Synced",
+        "version": "v1alpha1"
+      }
+    ],
+    "sourceHydrator": {},
+    "sourceTypes": [
+      "Plugin"
+    ],
+    "summary": {},
+    "sync": {
+      "comparedTo": {
+        "destination": {
+          "namespace": "rig-system",
+          "server": "https://kubernetes.default.svc"
+        },
+        "source": {
+          "repoURL": ""
+        },
+        "sources": [
+          {
+            "path": ".",
+            "plugin": {
+              "name": "kustomize-sops-platform-v1.0"
+            },
+            "repoURL": "http://forgejo.rig-system.svc.cluster.local:3000/rig-admin/zad-argo-user-applications.git",
+            "targetRevision": "main"
+          }
+        ]
+      },
+      "revisions": [
+        "f42a50124769a40b1d021e95d403451a8ab13c6a"
+      ],
+      "status": "Synced"
+    }
+  }
+}
