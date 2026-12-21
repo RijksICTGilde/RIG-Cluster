@@ -1,7 +1,7 @@
-From c11347e215219ee7bb3dfd7e8ac1d5a5abe62250 Mon Sep 17 00:00:00 2001
+From 5bc2d90c155f58c9bbc88e57021fe08cdf1e49b6 Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Tue, 18 Aug 2026 00:05:00 +0200
-Subject: [PATCH 5/7] cherry-pick PR 25229 (incremental namespace sync)
+Subject: [PATCH 5/9] cherry-pick PR 25229 (incremental namespace sync)
 
 Squashed from upstream argoproj/argo-cd#25229 (still open, base master
 46ffedca2) plus our review fix locking the namespaceCancels write.
@@ -86,10 +86,10 @@ index e088a71db..8b22df2fa 100644
  	command.Flags().DurationVar(&ignoreNormalizerOpts.JQExecutionTimeout, "ignore-normalizer-jq-execution-timeout-seconds", env.ParseDurationFromEnv("ARGOCD_IGNORE_NORMALIZER_JQ_TIMEOUT", 0*time.Second, 0, math.MaxInt64), "Set ignore normalizer JQ execution timeout")
  	// argocd k8s event logging flag
 diff --git a/cmd/argocd/commands/admin/app.go b/cmd/argocd/commands/admin/app.go
-index 334400fea..494ef596a 100644
+index 7232ecff7..761602900 100644
 --- a/cmd/argocd/commands/admin/app.go
 +++ b/cmd/argocd/commands/admin/app.go
-@@ -480,5 +480,5 @@ func reconcileApplications(
+@@ -483,5 +483,5 @@ func reconcileApplications(
  }
  
  func newLiveStateCache(argoDB db.ArgoDB, appInformer kubecache.SharedIndexInformer, settingsMgr *settings.SettingsManager, server *metrics.MetricsServer) cache.LiveStateCache {
@@ -110,7 +110,7 @@ index 4406da6ef..db3733697 100644
  	EnvEnableGRPCTimeHistogramEnv = "ARGOCD_ENABLE_GRPC_TIME_HISTOGRAM"
  	// EnvGithubAppCredsExpirationDuration controls the caching of Github app credentials. This value is in minutes (default: 60)
 diff --git a/controller/appcontroller.go b/controller/appcontroller.go
-index 4b1700678..194dbdbd7 100644
+index 1f055bcf3..001db649d 100644
 --- a/controller/appcontroller.go
 +++ b/controller/appcontroller.go
 @@ -182,6 +182,7 @@ func NewApplicationController(
@@ -121,7 +121,7 @@ index 4b1700678..194dbdbd7 100644
  	ignoreNormalizerOpts normalizers.IgnoreNormalizerOpts,
  	enableK8sEvent []string,
  	hydratorEnabled bool,
-@@ -332,7 +333,7 @@ func NewApplicationController(
+@@ -321,7 +322,7 @@ func NewApplicationController(
  			return nil, err
  		}
  	}
@@ -131,10 +131,10 @@ index 4b1700678..194dbdbd7 100644
  	ctrl.appInformer = appInformer
  	ctrl.appLister = appLister
 diff --git a/controller/appcontroller_test.go b/controller/appcontroller_test.go
-index 2a993c7b9..5b1e7fcd4 100644
+index aef5f1aea..274d01003 100644
 --- a/controller/appcontroller_test.go
 +++ b/controller/appcontroller_test.go
-@@ -233,6 +233,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
+@@ -318,6 +318,7 @@ func newFakeControllerWithResync(ctx context.Context, data *fakeData, appResyncP
  		nil,
  		false,
  		false,
@@ -143,10 +143,10 @@ index 2a993c7b9..5b1e7fcd4 100644
  		testEnableEventList,
  		false,
 diff --git a/controller/cache/cache.go b/controller/cache/cache.go
-index dc66e786a..c4a94b5a7 100644
+index 6ff9afc4b..3b662b06f 100644
 --- a/controller/cache/cache.go
 +++ b/controller/cache/cache.go
-@@ -194,16 +194,18 @@ func NewLiveStateCache(
+@@ -215,16 +215,18 @@ func NewLiveStateCache(
  	onObjectUpdated ObjectUpdatedHandler,
  	clusterSharding sharding.ClusterShardingCache,
  	resourceTracking argo.ResourceTracking,
@@ -173,7 +173,7 @@ index dc66e786a..c4a94b5a7 100644
  	}
  }
  
-@@ -228,6 +230,8 @@ type liveStateCache struct {
+@@ -249,6 +251,8 @@ type liveStateCache struct {
  	clusterSharding      sharding.ClusterShardingCache
  	resourceTracking     argo.ResourceTracking
  	ignoreNormalizerOpts normalizers.IgnoreNormalizerOpts
@@ -182,7 +182,7 @@ index dc66e786a..c4a94b5a7 100644
  
  	clusters      map[string]clustercache.ClusterCache
  	cacheSettings cacheSettings
-@@ -586,6 +590,7 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
+@@ -607,6 +611,7 @@ func (c *liveStateCache) getCluster(cluster *appv1.Cluster) (clustercache.Cluste
  		clustercache.SetRespectRBAC(respectRBAC),
  		clustercache.SetBatchEventsProcessing(clusterCacheBatchEventsProcessing),
  		clustercache.SetEventProcessingInterval(clusterCacheEventsProcessingInterval),
@@ -190,7 +190,7 @@ index dc66e786a..c4a94b5a7 100644
  	}
  
  	clusterCache = clustercache.NewClusterCache(clusterCacheConfig, clusterCacheOpts...)
-@@ -845,6 +850,78 @@ func (c *liveStateCache) handleAddEvent(cluster *appv1.Cluster) {
+@@ -907,6 +912,78 @@ func (c *liveStateCache) handleAddEvent(cluster *appv1.Cluster) {
  	}
  }
  
@@ -269,7 +269,7 @@ index dc66e786a..c4a94b5a7 100644
  func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *appv1.Cluster) {
  	c.clusterSharding.Update(oldCluster, newCluster)
  	c.lock.Lock()
-@@ -860,6 +937,8 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
+@@ -922,6 +999,8 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
  		}
  
  		var updateSettings []clustercache.UpdateSettingsFunc
@@ -278,7 +278,7 @@ index dc66e786a..c4a94b5a7 100644
  		if !reflect.DeepEqual(oldCluster.Config, newCluster.Config) {
  			newClusterRESTConfig, err := newCluster.RESTConfig()
  			if err == nil {
-@@ -868,12 +947,18 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
+@@ -930,12 +1009,18 @@ func (c *liveStateCache) handleModEvent(oldCluster *appv1.Cluster, newCluster *a
  				log.Errorf("error getting cluster REST config: %v", err)
  			}
  		}
@@ -300,10 +300,10 @@ index dc66e786a..c4a94b5a7 100644
  		if newCluster.RefreshRequestedAt != nil &&
  			cluster.GetClusterInfo().LastCacheSyncTime != nil &&
 diff --git a/controller/cache/cache_test.go b/controller/cache/cache_test.go
-index 87daa8496..7ded2c973 100644
+index 09050cbc7..d5c968097 100644
 --- a/controller/cache/cache_test.go
 +++ b/controller/cache/cache_test.go
-@@ -149,6 +149,216 @@ func TestHandleModEvent_NoChanges(_ *testing.T) {
+@@ -150,6 +150,216 @@ func TestHandleModEvent_NoChanges(_ *testing.T) {
  	})
  }
  
@@ -719,7 +719,7 @@ index 86fa25091..813ec68b9 100644
        --kubeconfig string                                         Path to a kube config. Only required if out-of-cluster
        --kubectl-parallelism-limit int                             Number of allowed concurrent kubectl fork/execs. Any value less than 1 means no limit. (default 20)
 diff --git a/gitops-engine/pkg/cache/cluster.go b/gitops-engine/pkg/cache/cluster.go
-index ec67f91b5..45855558f 100644
+index 580c08a08..25244849c 100644
 --- a/gitops-engine/pkg/cache/cluster.go
 +++ b/gitops-engine/pkg/cache/cluster.go
 @@ -28,6 +28,7 @@ import (
@@ -1399,10 +1399,10 @@ index 000000000..4dc438ec0
 +	}
 +}
 diff --git a/gitops-engine/pkg/cache/cluster_test.go b/gitops-engine/pkg/cache/cluster_test.go
-index 793d862fd..1102c8b5c 100644
+index 277c2dc25..186f86452 100644
 --- a/gitops-engine/pkg/cache/cluster_test.go
 +++ b/gitops-engine/pkg/cache/cluster_test.go
-@@ -3349,3 +3349,78 @@ func TestCheckNamespacePermission_SSARIsGVKSpecific(t *testing.T) {
+@@ -3424,3 +3424,78 @@ func TestCheckNamespacePermission_SSARIsGVKSpecific(t *testing.T) {
  		})
  	}
  }
@@ -1635,10 +1635,10 @@ index d162c3caf..804c83372 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/core-install-with-hydrator.yaml b/manifests/core-install-with-hydrator.yaml
-index 1af0fb092..b63e1023e 100644
+index 67a734cb0..67db58e7c 100644
 --- a/manifests/core-install-with-hydrator.yaml
 +++ b/manifests/core-install-with-hydrator.yaml
-@@ -32735,6 +32735,12 @@ spec:
+@@ -32741,6 +32741,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1652,10 +1652,10 @@ index 1af0fb092..b63e1023e 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/core-install.yaml b/manifests/core-install.yaml
-index 89592914d..f2a9b0539 100644
+index efe0fcbd6..7beed7e92 100644
 --- a/manifests/core-install.yaml
 +++ b/manifests/core-install.yaml
-@@ -32563,6 +32563,12 @@ spec:
+@@ -32569,6 +32569,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1669,10 +1669,10 @@ index 89592914d..f2a9b0539 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/ha/install-with-hydrator.yaml b/manifests/ha/install-with-hydrator.yaml
-index b93662e1d..fe845d131 100644
+index 5fe81564b..4e691323b 100644
 --- a/manifests/ha/install-with-hydrator.yaml
 +++ b/manifests/ha/install-with-hydrator.yaml
-@@ -34975,6 +34975,12 @@ spec:
+@@ -34981,6 +34981,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1686,10 +1686,10 @@ index b93662e1d..fe845d131 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/ha/install.yaml b/manifests/ha/install.yaml
-index f17ab3e3a..aa9e97b98 100644
+index 86bc74113..2c56130d5 100644
 --- a/manifests/ha/install.yaml
 +++ b/manifests/ha/install.yaml
-@@ -34805,6 +34805,12 @@ spec:
+@@ -34811,6 +34811,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1703,10 +1703,10 @@ index f17ab3e3a..aa9e97b98 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/ha/namespace-install-with-hydrator.yaml b/manifests/ha/namespace-install-with-hydrator.yaml
-index 967414b90..057523a47 100644
+index f4ca85d00..4fb548b12 100644
 --- a/manifests/ha/namespace-install-with-hydrator.yaml
 +++ b/manifests/ha/namespace-install-with-hydrator.yaml
-@@ -3893,6 +3893,12 @@ spec:
+@@ -3899,6 +3899,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1720,10 +1720,10 @@ index 967414b90..057523a47 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/ha/namespace-install.yaml b/manifests/ha/namespace-install.yaml
-index 5a2faed9e..71eb466d5 100644
+index 8020f9b33..d62c238e4 100644
 --- a/manifests/ha/namespace-install.yaml
 +++ b/manifests/ha/namespace-install.yaml
-@@ -3723,6 +3723,12 @@ spec:
+@@ -3729,6 +3729,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1737,10 +1737,10 @@ index 5a2faed9e..71eb466d5 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/install-with-hydrator.yaml b/manifests/install-with-hydrator.yaml
-index 8e9610de6..1429076b8 100644
+index 9ba1783ac..ec7fca194 100644
 --- a/manifests/install-with-hydrator.yaml
 +++ b/manifests/install-with-hydrator.yaml
-@@ -33943,6 +33943,12 @@ spec:
+@@ -33949,6 +33949,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1754,10 +1754,10 @@ index 8e9610de6..1429076b8 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/install.yaml b/manifests/install.yaml
-index 2f9072cf0..fb5bf5474 100644
+index 2ec5ce4dd..9b877b6ab 100644
 --- a/manifests/install.yaml
 +++ b/manifests/install.yaml
-@@ -33771,6 +33771,12 @@ spec:
+@@ -33777,6 +33777,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1771,10 +1771,10 @@ index 2f9072cf0..fb5bf5474 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/namespace-install-with-hydrator.yaml b/manifests/namespace-install-with-hydrator.yaml
-index 158a25551..f3f430de8 100644
+index 9d2d98187..02fa41872 100644
 --- a/manifests/namespace-install-with-hydrator.yaml
 +++ b/manifests/namespace-install-with-hydrator.yaml
-@@ -2861,6 +2861,12 @@ spec:
+@@ -2867,6 +2867,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true
@@ -1788,10 +1788,10 @@ index 158a25551..f3f430de8 100644
            valueFrom:
              configMapKeyRef:
 diff --git a/manifests/namespace-install.yaml b/manifests/namespace-install.yaml
-index 3971510ca..59ca284d8 100644
+index 4a1e183af..8c7f366f2 100644
 --- a/manifests/namespace-install.yaml
 +++ b/manifests/namespace-install.yaml
-@@ -2689,6 +2689,12 @@ spec:
+@@ -2695,6 +2695,12 @@ spec:
                key: controller.diff.server.side
                name: argocd-cmd-params-cm
                optional: true

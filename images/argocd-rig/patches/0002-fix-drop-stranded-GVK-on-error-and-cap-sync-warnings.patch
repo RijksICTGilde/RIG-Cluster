@@ -1,7 +1,7 @@
-From 6d304ff1f00b6efeb0f0629396881d9b5f808fe2 Mon Sep 17 00:00:00 2001
+From f4259a3f529d3d5ee18c2f9638ff7fc6bcc7dee8 Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Thu, 23 Jul 2026 18:14:49 +0200
-Subject: [PATCH 2/7] fix: drop stranded GVK on error and cap sync warnings
+Subject: [PATCH 2/9] fix: drop stranded GVK on error and cap sync warnings
 
 ---
  gitops-engine/pkg/cache/cluster.go            | 26 +++++-
@@ -10,7 +10,7 @@ Subject: [PATCH 2/7] fix: drop stranded GVK on error and cap sync warnings
  create mode 100644 gitops-engine/pkg/cache/rig_regression_test.go
 
 diff --git a/gitops-engine/pkg/cache/cluster.go b/gitops-engine/pkg/cache/cluster.go
-index a6f8c7599..ec67f91b5 100644
+index f05891f5e..580c08a08 100644
 --- a/gitops-engine/pkg/cache/cluster.go
 +++ b/gitops-engine/pkg/cache/cluster.go
 @@ -298,8 +298,10 @@ type clusterCache struct {
@@ -67,7 +67,7 @@ index a6f8c7599..ec67f91b5 100644
  	c.syncWarningsLock.Unlock()
  	config := c.config
  	version, err := c.kubectl.GetServerVersion(config)
-@@ -1840,6 +1859,9 @@ func (c *clusterCache) GetClusterInfo() ClusterInfo {
+@@ -1842,6 +1861,9 @@ func (c *clusterCache) GetClusterInfo() ClusterInfo {
  
  	c.syncWarningsLock.Lock()
  	warnings := append([]string(nil), c.syncWarnings...)

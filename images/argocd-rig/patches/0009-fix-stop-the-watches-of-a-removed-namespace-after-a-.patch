@@ -1,4 +1,4 @@
-From 533640bbf363861023c0050a91a53a6d6aa59b1a Mon Sep 17 00:00:00 2001
+From e14c081b44c9347774aa636c456cf711918a5875 Mon Sep 17 00:00:00 2001
 From: robbertuittenbroek <robbert.uittenbroek@rijksoverheid.nl>
 Date: Tue, 17 Nov 2026 10:29:43 +0100
 Subject: [PATCH 9/9] fix: stop the watches of a removed namespace after a full
@@ -19,7 +19,7 @@ Tests: watches of a namespace from a full sync and from an incremental add go qu
  create mode 100644 gitops-engine/pkg/cache/rig_namespace_watch_test.go
 
 diff --git a/gitops-engine/pkg/cache/cluster.go b/gitops-engine/pkg/cache/cluster.go
-index 45855558f..5222e6e14 100644
+index 25244849c..46749b441 100644
 --- a/gitops-engine/pkg/cache/cluster.go
 +++ b/gitops-engine/pkg/cache/cluster.go
 @@ -115,11 +115,30 @@ type apiMeta struct {
@@ -139,7 +139,7 @@ index 45855558f..5222e6e14 100644
  			resourceVersion, err := c.listResources(ctx, resClient, func(listPager *pager.ListPager) error {
  				return listPager.EachListItem(context.Background(), metav1.ListOptions{}, func(obj runtime.Object) error {
  					if un, ok := obj.(*unstructured.Unstructured); !ok {
-@@ -1830,6 +1868,18 @@ func (c *clusterCache) managesNamespace(namespace string) bool {
+@@ -1832,6 +1870,18 @@ func (c *clusterCache) managesNamespace(namespace string) bool {
  	return slices.Contains(c.namespaces, namespace)
  }
  
@@ -159,10 +159,10 @@ index 45855558f..5222e6e14 100644
  // The function returns all resources from cache for those `isManaged` function returns true and resources
  // specified in targetObjs list.
 diff --git a/gitops-engine/pkg/cache/cluster_test.go b/gitops-engine/pkg/cache/cluster_test.go
-index 1102c8b5c..d58d0753d 100644
+index 186f86452..1943c8a49 100644
 --- a/gitops-engine/pkg/cache/cluster_test.go
 +++ b/gitops-engine/pkg/cache/cluster_test.go
-@@ -3276,7 +3276,10 @@ func TestSync_SyncWarnings_ResetBetweenSyncs(t *testing.T) {
+@@ -3351,7 +3351,10 @@ func TestSync_SyncWarnings_ResetBetweenSyncs(t *testing.T) {
  	require.NotEmpty(t, cluster.GetClusterInfo().SyncWarnings, "first sync should record warnings for deleted-ns")
  
  	// Simulate namespace recovering / removed from the list — no 403 in sync 2.
