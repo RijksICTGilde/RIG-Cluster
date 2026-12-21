@@ -55,10 +55,10 @@ task load-kind       # image in kind cluster rig-sandbox laden
 task cr-snippet      # YAML voor de ArgoCD CR
 ```
 
-Naar de registry (productie-architectuur, vraagt om bevestiging):
+Naar de registry (amd64 voor ODCN en arm64 voor de CMP-sidecar op kind, vraagt om bevestiging):
 
 ```bash
-task publish         # linux/amd64 → ghcr.io/minbzk/base-images/argocd-rig:v3.3.12-rig1
+task publish         # linux/amd64,linux/arm64 → ghcr.io/minbzk/base-images/argocd-rig:v3.5.13-rig2
 ```
 
 Branch naar de fork pushen:
