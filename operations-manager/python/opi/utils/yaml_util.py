@@ -134,7 +134,8 @@ def _create_safe_loader() -> YAML:
 
 def _create_untyped_loader() -> YAML:
     """Create the loader that leaves every scalar as the text it was written as."""
-    return YAML(typ="base")
+    # The base loader builds no Python objects, only str, list and dict.
+    return YAML(typ="base")  # nosemgrep: python.lang.security.deserialization.avoid-unsafe-ruamel.avoid-unsafe-ruamel
 
 
 def load_yaml_from_path(file_path: str) -> dict[str, Any] | None:
