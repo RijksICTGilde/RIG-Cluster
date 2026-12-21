@@ -132,9 +132,18 @@ endpoints:
     namespace: rig-prd-operations
     labels: {app: external-dns}
 
+  # The labels the operator really puts on its pods; it sets no part-of=argocd.
   argocd:
     namespace: rig-prd-operations
-    labels: {app.kubernetes.io/part-of: argocd}
+    labels: {app.kubernetes.io/name: argocd-server}
+
+  argocd-controller:
+    namespace: rig-prd-operations
+    labels: {app.kubernetes.io/name: argocd-application-controller}
+
+  argocd-repo-server:
+    namespace: rig-prd-operations
+    labels: {app.kubernetes.io/name: argocd-repo-server}
 
   # Een solverpod van cert-manager voor een http01-challenge, zoals de eigen issuers die
   # laten maken. Bestaat alleen tijdens een uitgifte.
@@ -657,6 +666,12 @@ flows:
     poort: 8080
     verwacht: dicht
     waarom: ArgoCD staat in dezelfde namespace maar is geen bestemming voor een tenant
+
+  - van: argocd-controller
+    naar: argocd-repo-server
+    poort: 8081
+    verwacht: open
+    waarom: de controller laat de repo-server de manifests renderen; zonder deze stroom stonden op 18 december de Applications van staging op Unknown
 
   - van: argocd
     naar: keycloak
