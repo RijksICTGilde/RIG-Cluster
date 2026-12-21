@@ -19,6 +19,7 @@ import re
 from types import SimpleNamespace
 
 import pytest
+from opi.http.render.lotc_switch import render_fragment
 from opi.http.task_progress import render_progress_fragment
 from opi.utils.nldd_iconen import nldd_icon_names
 
@@ -110,3 +111,30 @@ def test_de_foutmelding_toont_de_suggestie_en_een_werkende_logboeklink() -> None
     assert "Controleer het geheugenlimiet" in rendered
     assert "openLogViewer(" in rendered
     assert "Bekijk logs voor 'web'" in rendered
+
+
+#: Every view of a task's progress; the duration belongs in all of them, not only in the first.
+PROGRESS_TEMPLATES = (
+    "partials/task_progress_fragment.html.j2",
+    "bg/_task-progress.html.j2",
+    "bg/_modal-wizard-progress-fragment.html.j2",
+    "wizard/modal_wizard_progress_fragment.html.j2",
+)
+
+
+@pytest.mark.parametrize("template", PROGRESS_TEMPLATES)
+def test_a_completed_task_shows_how_long_it_took(template: str) -> None:
+    rendered = render_fragment(
+        _request(), template=template, context=_context(status="completed", total_duration_seconds=12.5)
+    )
+
+    assert "Klaar in 12,5 s" in rendered, f"no duration in {template}"
+
+
+@pytest.mark.parametrize("template", PROGRESS_TEMPLATES)
+def test_a_failed_task_shows_no_duration(template: str) -> None:
+    rendered = render_fragment(
+        _request(), template=template, context=_context(status="failed", total_duration_seconds=None)
+    )
+
+    assert "Klaar in" not in rendered, f"a duration on a failed task in {template}"

@@ -58,6 +58,7 @@
 
         {% if status == "completed" %}
             <c-alert type="success" heading="{{ _success_msg }}" />
+            {% if total_duration_seconds is defined and total_duration_seconds is not none %}<c-paragraph>Klaar in {{ total_duration_seconds | stapduur }}</c-paragraph>{% endif %}
         {% elif status != "failed" %}
             <c-paragraph>{{ current_step }} {{ progress }}%</c-paragraph>
         {% endif %}

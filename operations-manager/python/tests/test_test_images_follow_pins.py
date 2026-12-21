@@ -229,17 +229,17 @@ def test_the_kind_node_image_of_every_test_cluster_follows_the_sandbox_pin() -> 
 
 
 def test_the_cmp_sidecar_runs_the_argocd_of_the_platform() -> None:
-    """The CMP sidecar and argocd-rig are built on the same upstream Argo CD.
+    """The CMP sidecar is built on argocd-rig itself, the image the platform runs.
 
-    Argo CD is pinned in two places, and Renovate tracks only one: argocd-rig needs its
-    patches rebased, so its BASE_TAG moves by hand. The sidecar stayed on v2.14.21, with its
-    critical CVEs, while the platform went to v3.5.6.
+    The sidecar runs argocd-cmp-server, the same multicall binary as argocd-rig, so a fix
+    patched into argocd-rig (such as a vendored dependency) reaches the sidecar only when
+    the sidecar is built on it. Upstream Argo CD would bring the unpatched binary back.
     """
     rig_vars = yaml.safe_load((REPO_ROOT / "images/argocd-rig/Taskfile.yaml").read_text())["vars"]
-    rig_version = re.search(r'default "(v[\d.]+)"', rig_vars["BASE_TAG"])
-    assert rig_version, f"images/argocd-rig/Taskfile.yaml BASE_TAG has no default version: {rig_vars['BASE_TAG']}"
+    rig_tag = re.search(r'default "(v[\w.-]+)"', rig_vars["IMAGE_TAG"])
+    assert rig_tag, f"images/argocd-rig/Taskfile.yaml IMAGE_TAG has no default tag: {rig_vars['IMAGE_TAG']}"
 
     sidecar_base = base_image_from_dockerfile("images/cmp-kustomize-sops/Dockerfile")
-    assert sidecar_base == f"quay.io/argoproj/argocd:{rig_version.group(1)}", (
-        f"The CMP sidecar is built on {sidecar_base}, argocd-rig on Argo CD {rig_version.group(1)}. Move both together."
+    assert sidecar_base == f"ghcr.io/minbzk/base-images/argocd-rig:{rig_tag.group(1)}", (
+        f"The CMP sidecar is built on {sidecar_base}, the platform runs argocd-rig {rig_tag.group(1)}. Move both together."
     )

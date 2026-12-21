@@ -60,6 +60,7 @@
 
         {% if status == "completed" %}
             <div class="edit-progress-actions">
+                {% if total_duration_seconds is defined and total_duration_seconds is not none %}<span class="edit-progress-duration">Klaar in {{ total_duration_seconds | stapduur }}</span>{% endif %}
                 {% set voortgang_js %}window.open('/projects/progress/{{ task_id }}', '_blank'){% endset %}
                 {% set ok_js %}closeEditModalAndReload(){% endset %}
                 <c-action-group align="end">
