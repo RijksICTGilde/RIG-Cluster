@@ -11,6 +11,18 @@ resources:
   - network-policies/minio-networkpolicy.yaml
 
 patches:
+  # Requests follow measured production usage (median over fourteen days); the peak sat at
+  # the old 1Gi limit, so the limit gets room above it.
+  - target:
+      kind: Deployment
+      name: minio
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 768Mi
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 1536Mi
   # Update namespace name
   - target:
       kind: Namespace
