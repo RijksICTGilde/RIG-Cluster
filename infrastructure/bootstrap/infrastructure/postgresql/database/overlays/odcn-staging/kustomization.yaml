@@ -28,17 +28,17 @@ patches:
       # under load (many concurrent project/PR connections + high log volume)
       # the CNPG instance-manager health endpoint starves and the primary gets
       # liveness-killed, taking the whole platform DB down on every restart.
-      # Give production real headroom.
+      # Give production real headroom. Staging stays at 1Gi: the 4Gi below is production's.
       - op: replace
         path: /spec/resources/limits/memory
-        value: 4Gi
+        value: 1Gi
       - op: replace
         path: /spec/resources/limits/cpu
         value: "2"
       # Requests follow measured staging usage.
       - op: replace
         path: /spec/resources/requests/memory
-        value: 512Mi
+        value: 256Mi
       - op: replace
         path: /spec/resources/requests/cpu
         value: 50m

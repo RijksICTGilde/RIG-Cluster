@@ -28,14 +28,14 @@ patches:
       # tweede gedeelde server, dan gaan deze waarden mee omhoog zoals bij rig-db.
       - op: replace
         path: /spec/resources/limits/memory
-        value: 1Gi
+        value: 512Mi
       - op: replace
         path: /spec/resources/limits/cpu
         value: "1"
       # Requests follow measured staging usage.
       - op: replace
         path: /spec/resources/requests/memory
-        value: 192Mi
+        value: 128Mi
       - op: replace
         path: /spec/resources/requests/cpu
         value: 50m

@@ -43,3 +43,14 @@ patches:
         value:
           name: KUBERNETES_SERVICE_HOST
           value: cluster-api.apps.prd1.gn2.quattro.rijksapps.nl
+  # Requests follow measured staging usage.
+  - target:
+      kind: Deployment
+      name: external-dns
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: 32Mi
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 128Mi

@@ -66,8 +66,8 @@ patches:
       - op: replace
         path: /spec/repo/sidecarContainers/1/resources/limits/cpu
         value: "1"
-  # Requests follow measured staging usage. The repo resources from cmp-odcn are the ones
-  # that count, see there.
+  # Requests and memory limits follow measured staging usage. The repo resources from
+  # cmp-odcn are the ones that count, see there.
   - target:
       kind: ArgoCD
       name: argocd
@@ -76,7 +76,10 @@ patches:
         path: /spec/repo/resources/requests
         value:
           cpu: 20m
-          memory: 160Mi
+          memory: 64Mi
+      - op: replace
+        path: /spec/repo/resources/limits/memory
+        value: 1Gi
       - op: test
         path: /spec/repo/sidecarContainers/0/name
         value: cmp-server
@@ -84,7 +87,10 @@ patches:
         path: /spec/repo/sidecarContainers/0/resources/requests
         value:
           cpu: 20m
-          memory: 192Mi
+          memory: 32Mi
+      - op: replace
+        path: /spec/repo/sidecarContainers/0/resources/limits/memory
+        value: 512Mi
       - op: test
         path: /spec/repo/sidecarContainers/1/name
         value: cmp-platform
@@ -92,4 +98,7 @@ patches:
         path: /spec/repo/sidecarContainers/1/resources/requests
         value:
           cpu: 20m
-          memory: 192Mi
+          memory: 48Mi
+      - op: replace
+        path: /spec/repo/sidecarContainers/1/resources/limits/memory
+        value: 512Mi

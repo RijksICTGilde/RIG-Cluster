@@ -28,7 +28,7 @@ spec:
             memory: 2Gi
           requests:
             cpu: 100m
-            memory: 768Mi
+            memory: 256Mi
         env:
         # OPI's eigen confidential master-client (client-credentials), zodat het
         # gedeelde admin-wachtwoord geen dagelijkse sleutel meer is en het menselijke

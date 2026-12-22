@@ -41,7 +41,10 @@ patches:
         value: seaweedfs
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests/memory
-        value: 320Mi
+        value: 128Mi
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 512Mi
   # Dezelfde reden voor de pod van de lifecycle-ronde.
   - target:
       kind: CronJob

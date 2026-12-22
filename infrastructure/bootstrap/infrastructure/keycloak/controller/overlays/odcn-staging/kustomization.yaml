@@ -75,7 +75,7 @@ patches:
     patch: |-
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests/memory
-        value: 768Mi
+        value: 640Mi
 
 # Zie de prometheus-overlay voor de reden: zonder het rcr-pad in git blijft ArgoCD OutOfSync.
 # De tag komt uit de basis, die productie draait, behalve als `task pin-keycloak-image

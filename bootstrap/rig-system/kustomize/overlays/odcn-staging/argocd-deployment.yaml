@@ -50,7 +50,7 @@ spec:
         memory: 1Gi
       requests:
         cpu: 20m
-        memory: 256Mi
+        memory: 64Mi
     # TLS met certificaat uit het secret argocd-server-tls (gevuld door OpenShift service-CA).
     insecure: false
     route:
@@ -202,7 +202,7 @@ spec:
         memory: 512Mi
       requests:
         cpu: 10m
-        memory: 64Mi
+        memory: 48Mi
   # Least privilege per rol (RC-345). Welke RBAC-actie elke aanroep van OPI vraagt:
   #
   #   GET  /api/v1/applications                         applications, get
@@ -252,7 +252,7 @@ spec:
           memory: 256Mi
         requests:
           cpu: 10m
-          memory: 192Mi
+          memory: 160Mi
     provider: dex
   repo:
     env:
@@ -342,7 +342,7 @@ spec:
         memory: 256Mi
       requests:
         cpu: 20m
-        memory: 64Mi
+        memory: 16Mi
   controller:
     extraCommandArgs:
       - --repo-server-timeout-seconds=180
@@ -361,10 +361,10 @@ spec:
     resources:
       limits:
         cpu: "4"
-        memory: 8Gi
+        memory: 3Gi
       requests:
         cpu: 100m
-        memory: 2Gi
+        memory: 1Gi
     # Sharding disabled - not needed for current cluster size.
     # Enable when managing 100+ applications for better performance.
     # sharding:
