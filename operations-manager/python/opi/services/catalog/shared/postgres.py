@@ -70,6 +70,16 @@ POST_INIT_SQL_PATTERN = rf"^CREATE EXTENSION IF NOT EXISTS {_PG_NAME}(?: SCHEMA 
 PostInitStatement = Annotated[str, Field(pattern=POST_INIT_SQL_PATTERN)]
 
 
+def with_extension_schema(statement: str, schema: str) -> str:
+    """A ``POST_INIT_SQL_PATTERN`` statement with ``SCHEMA <schema>`` when it names none.
+
+    The admin connection pins its search_path to ``pg_catalog``, where an extension without a
+    schema would otherwise land.
+    """
+    body = statement.rstrip(";")
+    return statement if " SCHEMA " in body else f"{body} SCHEMA {schema};"
+
+
 class DatabasePrivilege(StrEnum):
     """PostgreSQL role privileges accepted for the dedicated database user."""
 

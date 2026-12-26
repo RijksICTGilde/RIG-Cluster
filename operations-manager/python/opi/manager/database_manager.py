@@ -23,7 +23,7 @@ from opi.core.config import settings
 from opi.manager.backup.runs import clone_backup_items
 from opi.services import CloneFromType, ServiceType
 from opi.services.catalog.postgresql_database.connection_limit import deployment_connection_limit
-from opi.services.catalog.shared.postgres import DedicatedPostgresFields
+from opi.services.catalog.shared.postgres import DedicatedPostgresFields, with_extension_schema
 from opi.services.clone_validation import (
     composite_name_collision,
     other_project_deployments,
@@ -910,8 +910,7 @@ class DatabaseManager:
                 logger.info(f"Database already exists for cloning: {db_database}")
 
             if project_data:
-                service_config = self._get_database_service_config(project_data)
-                post_init_sql = service_config.get("postInitSQL", [])
+                post_init_sql = self._post_init_sql(project_data)
                 if post_init_sql:
                     logger.info(f"Ensuring {len(post_init_sql)} postInitSQL statement(s) on {db_database}")
                     init_result = await self.postgres_connector.execute_init_sql(
@@ -1008,8 +1007,7 @@ class DatabaseManager:
                 logger.info(f"Database already exists: {db_database}")
 
             if project_data:
-                service_config = self._get_database_service_config(project_data)
-                post_init_sql = service_config.get("postInitSQL", [])
+                post_init_sql = self._post_init_sql(project_data)
                 if post_init_sql:
                     logger.info(f"Ensuring {len(post_init_sql)} postInitSQL statement(s) on {db_database}")
                     init_result = await self.postgres_connector.execute_init_sql(
@@ -1439,6 +1437,18 @@ class DatabaseManager:
         """
         # Form-agnostic (bare string / legacy name-as-key / new {name, config} record).
         return Project(project_data).uses_service(ServiceType.NAMESPACE_POSTGRESQL_DATABASE.value)
+
+    def _post_init_sql(self, project_data: dict[str, Any]) -> list[str]:
+        """The project's postInitSQL, each statement with an explicit ``SCHEMA``.
+
+        Raises:
+            ValueError: a project on the shared server has postInitSQL; it would run there as
+                the server's superuser.
+        """
+        statements = self._get_database_service_config(project_data).get("postInitSQL") or []
+        if statements and not project_uses_dedicated_postgres(project_data):
+            raise ValueError("postInitSQL kan alleen op een eigen PostgreSQL-cluster, niet op de gedeelde server")
+        return [with_extension_schema(statement, "public") for statement in statements]
 
     def _get_database_service_config(self, project_data: dict[str, Any]) -> dict[str, Any]:
         """
