@@ -51,7 +51,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -61,10 +61,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+          python-version: "3.15"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -91,7 +91,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -101,10 +101,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+          python-version: "3.15"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync --all-groups
@@ -147,7 +147,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -155,9 +155,9 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -183,7 +183,7 @@ jobs:
       matrix:
         module: [relay-email-sender, custom-mapper]
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -203,7 +203,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -213,10 +213,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+          python-version: "3.15"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
@@ -232,7 +232,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -242,10 +242,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+          python-version: "3.15"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync
@@ -260,7 +260,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -270,10 +270,10 @@ jobs:
           version: ${{ env.UV_VERSION }}
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+          python-version: "3.15"
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: |

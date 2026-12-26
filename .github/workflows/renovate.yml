@@ -70,7 +70,7 @@ jobs:
       contents: read
       issues: write
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -86,7 +86,7 @@ jobs:
 
       # Een eigen token, geen GITHUB_TOKEN: PR's van GITHUB_TOKEN starten geen workflows,
       # waardoor ci.yml niet op de Renovate-PR's zou draaien.
-      - uses: renovatebot/github-action@6ade2f452bcca36cb9f578a9ca21cb1f16894fa5 # v48.0.1
+      - uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         env:
           LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
           RENOVATE_REPOSITORIES: RijksICTGilde/RIG-Cluster
