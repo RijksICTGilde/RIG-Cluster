@@ -118,7 +118,11 @@ mag meekijken, en op een afgesloten cluster zou een CDN een pagina zonder opmaak
 `test_keycloak_image_thema.py` op de gerenderde pagina en in de hele stijlketen.
 
 De uitzondering is de toestemmingspagina: die toont het logo dat bij de client is ingesteld
-(`logoUri`), van het adres dat daar staat. Geen client van OPI stelt er een in.
+(`logoUri`), van het adres dat daar staat, net als het base-sjabloon van Keycloak. Geen
+client van OPI stelt er een in. `logoUri`, `tosUri` en `policyUri` gaan zonder eigen
+controle de pagina op: Keycloak weigert bij het opslaan van de client elk adres dat geen
+geldige http- of https-URL is, via de admin-API en bij een realm-import, en
+`test_keycloak_image_thema.py` pint dat.
 
 **De pagina heeft JavaScript nodig.** NLDD is een webcomponentenlaag: zijn invoervelden
 leveren hun waarde via `ElementInternals` (form-associated custom elements), dus zonder de
