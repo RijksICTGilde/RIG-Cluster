@@ -49,6 +49,7 @@ GESPLITSTE_FLOW = "rc424-gesplitst-browser"
 
 WACHTWOORD = "Proef-wachtwoord-1234"
 
+CONSENT_CLIENT = "theme-consent"
 DEVICE_CLIENT = "theme-device"
 DEVICE_CLIENT_NAME = "Theme device"
 DEVICE_CLIENT_URIS = {
@@ -114,12 +115,15 @@ def admin_token(basis_url: str) -> str:
     return keycloak_image.admin_token(basis_url)
 
 
-def _maak_proefclient(admin: str, headers: dict[str, str], redirect: str) -> None:
+def _maak_proefclient(
+    admin: str, headers: dict[str, str], redirect: str, client_id: str = CLIENT, *, consent_required: bool = False
+) -> None:
     antwoord = httpx.post(
         f"{admin}/clients",
         headers=headers,
         json={
-            "clientId": CLIENT,
+            "clientId": client_id,
+            "consentRequired": consent_required,
             "publicClient": True,
             "standardFlowEnabled": True,
             "redirectUris": [f"{redirect}*"],
@@ -155,6 +159,7 @@ def realm(basis_url: str, admin_token: str) -> Iterator[str]:
     with tijdelijke_realm(basis_url, admin_token, REALM, **REALM_VELDEN) as headers:
         admin = f"{basis_url}/admin/realms/{REALM}"
         _maak_proefclient(admin, headers, _redirect(basis_url))
+        _maak_proefclient(admin, headers, _redirect(basis_url), CONSENT_CLIENT, consent_required=True)
         for naam, acties in GEBRUIKERS.items():
             _maak_gebruiker(admin, headers, naam, acties)
         yield REALM
@@ -182,6 +187,18 @@ def device_client(basis_url: str, realm: str) -> None:
         timeout=TIMEOUT,
     )
     assert answer.status_code == 201, answer.text
+
+
+@pytest.fixture(scope="module")
+def user_code_provider(basis_url: str) -> None:
+    answer = httpx.get(
+        f"{basis_url}/admin/serverinfo",
+        headers={"Authorization": f"Bearer {keycloak_image.admin_token(basis_url)}"},
+        timeout=TIMEOUT,
+    )
+    assert answer.status_code == 200, answer.text
+    if "zad-device-code" not in answer.json()["providers"]["login"]["providers"]:
+        pytest.skip("this image predates the user code on the consent page")
 
 
 def _stap_verplicht(admin: str, headers: dict[str, str], flow: str, provider: str) -> None:
@@ -520,14 +537,17 @@ def _submit_user_code(http: httpx.Client, page: str, user_code: str) -> httpx.Re
     )
 
 
+def _submit_login(http: httpx.Client, page: str) -> httpx.Response:
+    return http.post(
+        form_action(page, "kc-form-login"),
+        data={"username": "gewoon", "password": WACHTWOORD, "credentialId": ""},
+    )
+
+
 def _open_device_consent(http: httpx.Client, basis_url: str, user_code: str) -> httpx.Response:
     """Enters the user code, logs in and returns the consent page."""
     entry = http.get(f"{basis_url}/realms/{REALM}/device")
-    login = _submit_user_code(http, entry.text, user_code)
-    return http.post(
-        form_action(login.text, "kc-form-login"),
-        data={"username": "gewoon", "password": WACHTWOORD, "credentialId": ""},
-    )
+    return _submit_login(http, _submit_user_code(http, entry.text, user_code).text)
 
 
 @pytest.mark.usefixtures("device_client")
@@ -562,6 +582,29 @@ class TestDeviceFlow:
         assert re.search(r"<li>[^<$]+</li>", page.text), page.text
         for uri in DEVICE_CLIENT_URIS.values():
             assert f'"{uri}"' in page.text, uri
+
+    @pytest.mark.usefixtures("user_code_provider")
+    @pytest.mark.parametrize("entry", ["typed", "verification_uri_complete"])
+    def test_consent_page_shows_the_user_code(self, basis_url: str, entry: str) -> None:
+        device = _start_device_flow(basis_url)
+        with browser_client() as http:
+            if entry == "typed":
+                page = _open_device_consent(http, basis_url, device["user_code"])
+            else:
+                page = _submit_login(http, http.get(device["verification_uri_complete"]).text)
+        code = re.search(r'id="kc-device-user-code"[^>]*>([^<]+)<', page.text)
+        assert code is not None, page.text[:3000]
+        assert code.group(1) == device["user_code"]
+
+    def test_consent_outside_the_device_flow_shows_no_user_code(self, basis_url: str) -> None:
+        with browser_client() as http:
+            login = _inlogpagina(http, basis_url, client_id=CONSENT_CLIENT)
+            page = _submit_login(http, login.text)
+            assert 'data-page-id="login-login-oauth-grant"' in page.text, page.text[:3000]
+            assert "kc-device-user-code" not in page.text
+            action, fields = _form_of_button(page.text, "kc-login")
+            done = http.post(action, data=fields)
+        assert "code=" in str(done.url), done.url
 
     def test_yes_completes_the_device_login(self, basis_url: str) -> None:
         device = _start_device_flow(basis_url)

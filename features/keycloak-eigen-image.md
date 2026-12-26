@@ -10,7 +10,7 @@ Bron: `images/keycloak-zad/Dockerfile`. Image: `ghcr.io/rijksictgilde/zad/keyclo
 | Provider | Waar hij vandaan komt |
 |---|---|
 | `keycloak-relay-email-sender` | `images/keycloak-zad/extensions/relay-email-sender/`, gebouwd tijdens de imagebouw |
-| `keycloak-saml-nameid-mapper` (vijf SPI's) | `images/keycloak-zad/extensions/custom-mapper/`, gebouwd tijdens de imagebouw |
+| `keycloak-saml-nameid-mapper` (zes SPI's) | `images/keycloak-zad/extensions/custom-mapper/`, gebouwd tijdens de imagebouw |
 | `nl-design-system` (thema) | `images/keycloak-zad/theme/`, gebouwd tijdens de imagebouw; zie `keycloak-nldd-thema.md` |
 
 De twee eigen jars komen dus uit de bron in deze repo. Een jar kan daarmee niet meer uit de
@@ -79,6 +79,10 @@ Daaruit volgt een verdeling met voor elke optie precies een plek:
 in de deployment omdat de waarde daar GELDT, en in `kc.sh build` als canarie die de bouw laat
 falen. Dat ze dezelfde id noemen pint
 `test_de_bouwcanarie_noemt_dezelfde_verzender_als_de_pod`.
+
+De loginpagina's lopen via onze eigen `zad-device-code`, een laag op Keycloaks `freemarker`
+(zie `keycloak-nldd-thema.md`). Daar hoort geen `spi-`vlag bij: zijn `order()` maakt hem de
+standaard.
 
 **Wat `--optimized` niet oplost.** Een BOUWoptie die als omgevingsvariabele afwijkt, wordt niet
 geweigerd maar alleen gemeld ("The following build time non-cli options have values that differ

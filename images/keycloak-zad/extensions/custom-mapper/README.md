@@ -8,6 +8,7 @@ This JAR contains custom Keycloak extensions for the RIG Cluster platform.
 2. **Require Client Role Authenticator** - Restrict access based on client roles in authentication flows
 3. **Always-Clear-Session Logout Endpoint** - Broker-logout shim that terminates the Keycloak session before redirecting to an IdP logout page that does not call back. See `features/keycloak-always-clear-session-logout.md`.
 4. **RIG Metrics Endpoint** - Prometheus metrics endpoint exposing realm/user/session counts.
+5. **Device Code Login Forms** - Shows the user code on the consent page of the device flow. See `features/keycloak-nldd-thema.md`.
 
 ---
 
