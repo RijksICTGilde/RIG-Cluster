@@ -43,6 +43,7 @@ PROVIDERS = (
     ("emailSender", "zad-relay"),
     ("authenticator", "zad-idp-reachability"),
     ("eventsListener", "zad-admin-api-scope"),
+    ("login", "zad-device-code"),
 )
 
 #: RC-496. The image production pins can predate it, so these two are only required together.
@@ -56,6 +57,9 @@ REACHABILITY_PROVIDER = ("authenticator", "zad-idp-reachability")
 
 #: The image production pins can predate the startup repair of kc-admin-api.
 ADMIN_API_SCOPE_PROVIDER = ("eventsListener", "zad-admin-api-scope")
+
+#: The image production pins can predate the user code on the consent page.
+DEVICE_CODE_PROVIDER = ("login", "zad-device-code")
 
 #: Het thema dat de imagebouw uit `images/keycloak-zad/theme/` meeneemt.
 LOGIN_THEMA = "nl-design-system"
@@ -139,6 +143,8 @@ def test_elke_provider_is_geregistreerd(serverinfo: dict[str, Any], spi: str, pr
         pytest.skip("this image predates the reachability check")
     if (spi, provider_id) == ADMIN_API_SCOPE_PROVIDER and provider_id not in spis.get(spi, {}).get("providers", {}):
         pytest.skip("this image predates the startup repair of kc-admin-api")
+    if (spi, provider_id) == DEVICE_CODE_PROVIDER and provider_id not in spis.get(spi, {}).get("providers", {}):
+        pytest.skip("this image predates the user code on the consent page")
     assert spi in spis, sorted(spis)
     geregistreerd = spis[spi]["providers"]
     assert provider_id in geregistreerd, (spi, sorted(geregistreerd))

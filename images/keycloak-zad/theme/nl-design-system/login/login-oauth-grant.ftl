@@ -15,6 +15,14 @@
         ${msg("oauthGrantTitle", clientName)}
     <#elseif section == "form">
         <nldd-container id="kc-oauth" gap="16">
+            <#if zadDeviceUserCode??>
+                <@nldd.instruction>${msg("zadDeviceUserCodeCheck", msg("doNo"))}</@nldd.instruction>
+                <nldd-box>
+                    <nldd-container padding="16">
+                        <nldd-text id="kc-device-user-code" size="lg" weight="bold">${zadDeviceUserCode}</nldd-text>
+                    </nldd-container>
+                </nldd-box>
+            </#if>
             <nldd-title size="5" heading-level="2" text="${msg('oauthGrantRequest')}"></nldd-title>
             <#if oauth.clientScopesRequested??>
                 <nldd-rich-text>

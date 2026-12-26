@@ -74,6 +74,12 @@ splitst mag niet stil terugvallen op de parent `base`; de toets bouwt die flow d
 een tweede proefrealm. Ze staan niet op de schermafdrukken: hun opmaak is die van de twee
 helften van `login.ftl`, die er wel op staat.
 
+In de device flow toont `login-oauth-grant.ftl` ook de user code, met de vraag of die gelijk is
+aan de code op het apparaat (RFC 8628, paragraaf 3.3.1). Keycloak geeft die code niet aan het
+sjabloon; `DeviceCodeLoginFormsProvider` in `extensions/custom-mapper` doet dat. Die provider
+erft van een interne klasse van Keycloak en tekent alle loginpagina's: loop hem na bij elke
+Keycloak-update.
+
 ### Wat het thema NIET dekt
 
 - **Bijna geen mailthema.** Het type `email` bestaat sinds RC-496, met een enkele mail erin:
