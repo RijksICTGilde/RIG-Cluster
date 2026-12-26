@@ -94,7 +94,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -106,11 +106,11 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync --all-groups
@@ -123,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -136,7 +136,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       - name: Scan the branch tree for committed secrets
         run: python scripts/scan-secrets.py
@@ -149,7 +149,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -163,7 +163,7 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       # De uitvoer gaat niet als artefact mee: een lijst van plekken waar geheimen zitten is een
       # routekaart naar wat nog niet is ingetrokken. Zie scripts/scan-secrets.py.
@@ -231,7 +231,7 @@ jobs:
             pin_query: .zad-waker
             advisory: true
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -281,7 +281,7 @@ jobs:
           echo "ref=$PINNED" >> "$GITHUB_OUTPUT"
 
       - name: Run Trivy vulnerability scanner
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
           version: ${{ env.TRIVY_SCANNER_VERSION }}
@@ -301,7 +301,7 @@ jobs:
         id: gate
         # Advisory-rijen blokkeren niet; volgende stap maakt ze zichtbaar.
         continue-on-error: ${{ matrix.image.advisory == true }}
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: ${{ steps.scan.outputs.ref }}
           version: ${{ env.TRIVY_SCANNER_VERSION }}
@@ -328,7 +328,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: 'trivy-${{ matrix.image.name }}.sarif'
@@ -339,7 +339,7 @@ jobs:
       # die de CVE-scan niet ziet. argocd-rig valt af, die heeft geen Dockerfile.
       - name: Scan de Dockerfile op misconfiguratie
         if: ${{ !matrix.image.pin }}
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ matrix.image.dockerfile }}
@@ -351,7 +351,7 @@ jobs:
 
       - name: Fail on Dockerfile misconfiguration
         if: ${{ !matrix.image.pin }}
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ matrix.image.dockerfile }}
@@ -362,7 +362,7 @@ jobs:
           trivyignores: '.trivyignore.yaml'
 
       - name: Upload Trivy config results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: ${{ always() && !matrix.image.pin }}
         with:
           sarif_file: 'trivy-config-${{ matrix.image.name }}.sarif'
@@ -386,14 +386,14 @@ jobs:
       matrix:
         map: [bootstrap, infrastructure]
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Scan ${{ matrix.map }} op misconfiguratie
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ matrix.map }}
@@ -405,7 +405,7 @@ jobs:
           skip-dirs: '**/sandboxed-local*,sandbox'
 
       - name: Fail on ${{ matrix.map }} misconfiguration
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: config
           scan-ref: ${{ matrix.map }}
@@ -417,7 +417,7 @@ jobs:
           trivyignores: '.trivyignore.yaml'
 
       - name: Upload Trivy config results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: 'trivy-config-${{ matrix.map }}.sarif'
@@ -428,7 +428,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -454,7 +454,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -483,7 +483,7 @@ jobs:
       run:
         working-directory: operations-manager/python
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -495,11 +495,11 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         run: uv sync --all-groups
@@ -542,7 +542,7 @@ jobs:
           "
 
       - name: Upload semgrep results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: semgrep.sarif
@@ -558,7 +558,7 @@ jobs:
       security-events: write
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -570,11 +570,11 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          toolchain: "1.94.0"
+          toolchain: "1.100.1"
           cache-workspaces: operations-manager/python/vendor/pyrage
       - name: Install dependencies
         working-directory: operations-manager/python
@@ -600,7 +600,7 @@ jobs:
         run: uv run python -m opi.tools.aanvalsproef kube-linter "$GITHUB_WORKSPACE/kube-linter.json"
 
       - name: Upload kube-linter results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: kube-linter.sarif
@@ -621,7 +621,7 @@ jobs:
         run: uv run python -m opi.tools.aanvalsproef checkov "$GITHUB_WORKSPACE/results_json.json"
 
       - name: Upload checkov results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         if: always()
         with:
           sarif_file: results_sarif.sarif
@@ -633,7 +633,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -657,7 +657,7 @@ jobs:
           cache-from: type=gha,scope=operations-manager
 
       - name: Generate SBOM with Trivy
-        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: 'operations-manager:sbom'
           format: 'cyclonedx'
