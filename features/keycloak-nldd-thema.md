@@ -54,6 +54,8 @@ Welke FreeMarker-pagina onze flows bereiken volgt uit de realmblauwdrukken in
 | `select-authenticator.ftl` | "probeer een andere manier" | met de hand |
 | `register.ftl` | registratie, waar die aanstaat | `test_keycloak_image_thema.py` |
 | `logout-confirm.ftl` | uitloggen bevestigen, zie `keycloak-always-clear-session-logout.md` | idem |
+| `login-oauth2-device-verify-user-code.ftl` | de device flow: de code van het apparaat invullen | `test_keycloak_image_thema.py` |
+| `login-oauth-grant.ftl` | toestemming geven: altijd in de device flow, en bij een client met `consentRequired` | idem, via de device flow |
 | `info.ftl` | een bevestiging na een actielink uit een e-mail; na wachtwoord vergeten toont Keycloak 26.8 de melding op de inlogpagina | met de hand |
 | `error.ftl` | elke fout, en de melding van de `RequireClientRoleAuthenticator` | idem |
 | `welcome/index.ftl` | de welkomstpagina van de server | idem |
@@ -108,6 +110,9 @@ favicon komen van de eigen host. De inlogpagina is de plek waar een derde partij
 mag meekijken, en op een afgesloten cluster zou een CDN een pagina zonder opmaak geven.
 `test_keycloak_eigen_image.py` bewaakt dat in de bron en
 `test_keycloak_image_thema.py` op de gerenderde pagina en in de hele stijlketen.
+
+De uitzondering is de toestemmingspagina: die toont het logo dat bij de client is ingesteld
+(`logoUri`), van het adres dat daar staat. Geen client van OPI stelt er een in.
 
 **De pagina heeft JavaScript nodig.** NLDD is een webcomponentenlaag: zijn invoervelden
 leveren hun waarde via `ElementInternals` (form-associated custom elements), dus zonder de

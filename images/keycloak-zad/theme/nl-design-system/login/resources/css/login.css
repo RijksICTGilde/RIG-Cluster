@@ -15,3 +15,11 @@ nldd-title h1 {
 	width: 200px;
 	height: 200px;
 }
+
+/* The client logo on the consent page: an image of unknown size, from the client settings. */
+#kc-client-logo {
+	display: block;
+	max-width: 100%;
+	max-height: 64px;
+	margin-bottom: 16px;
+}
