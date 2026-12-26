@@ -49,6 +49,14 @@ GESPLITSTE_FLOW = "rc424-gesplitst-browser"
 
 WACHTWOORD = "Proef-wachtwoord-1234"
 
+DEVICE_CLIENT = "theme-device"
+DEVICE_CLIENT_NAME = "Theme device"
+DEVICE_CLIENT_URIS = {
+    "logoUri": "https://client.invalid/logo.svg",
+    "tosUri": "https://client.invalid/terms",
+    "policyUri": "https://client.invalid/privacy",
+}
+
 #: Wat alleen in ONS thema staat: het wortelelement van de NLDD-schil en het pad van de
 #: bundel in de image. Valt een pagina terug op de parent `base`, of geeft Keycloak zijn
 #: eigen foutpagina, dan staat er geen van beide in. Het tweede dekt ook de omgekeerde fout:
@@ -150,6 +158,30 @@ def realm(basis_url: str, admin_token: str) -> Iterator[str]:
         for naam, acties in GEBRUIKERS.items():
             _maak_gebruiker(admin, headers, naam, acties)
         yield REALM
+
+
+@pytest.fixture(scope="module")
+def device_client(basis_url: str, realm: str) -> None:
+    """A client that may start the device flow, with every optional part of the consent page."""
+    # Measured on the stylesheet and not on the pages: a page that falls back to `base` must fail.
+    with browser_client() as http:
+        stylesheet = re.search(r'href="([^"]+/css/login\.css)"', _inlogpagina(http, basis_url).text)
+        assert stylesheet is not None
+        if "#kc-client-logo" not in http.get(stylesheet.group(1)).text:
+            pytest.skip("this image predates the device flow pages in the theme")
+    answer = httpx.post(
+        f"{basis_url}/admin/realms/{realm}/clients",
+        headers={"Authorization": f"Bearer {keycloak_image.admin_token(basis_url)}"},
+        json={
+            "clientId": DEVICE_CLIENT,
+            "name": DEVICE_CLIENT_NAME,
+            "publicClient": True,
+            "standardFlowEnabled": False,
+            "attributes": {"oauth2.device.authorization.grant.enabled": "true", **DEVICE_CLIENT_URIS},
+        },
+        timeout=TIMEOUT,
+    )
+    assert answer.status_code == 201, answer.text
 
 
 def _stap_verplicht(admin: str, headers: dict[str, str], flow: str, provider: str) -> None:
@@ -444,6 +476,115 @@ class TestDeFormulierenPostenEcht:
             )
             assert str(klaar.url).startswith(_redirect(basis_url)), klaar.text[:3000]
             assert "code=" in str(klaar.url), klaar.url
+
+
+def _start_device_flow(basis_url: str) -> dict[str, str]:
+    answer = httpx.post(
+        f"{basis_url}/realms/{REALM}/protocol/openid-connect/auth/device",
+        data={"client_id": DEVICE_CLIENT, "scope": "openid"},
+        timeout=TIMEOUT,
+    )
+    assert answer.status_code == 200, answer.text
+    return answer.json()
+
+
+def _poll_token(basis_url: str, device_code: str) -> httpx.Response:
+    return httpx.post(
+        f"{basis_url}/realms/{REALM}/protocol/openid-connect/token",
+        data={
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "client_id": DEVICE_CLIENT,
+            "device_code": device_code,
+        },
+        timeout=TIMEOUT,
+    )
+
+
+def _form_of_button(page: str, button_id: str) -> tuple[str, dict[str, str]]:
+    """The action and the hidden fields of the form that holds this button."""
+    forms = re.findall(r"<form\b.*?</form>", page, re.DOTALL)
+    form = next((f for f in forms if f'id="{button_id}"' in f), None)
+    assert form is not None, page[:3000]
+    action = re.search(r'\baction="([^"]+)"', form)
+    assert action is not None, form
+    fields = dict(re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', form))
+    return html.unescape(action.group(1)), {name: html.unescape(value) for name, value in fields.items()}
+
+
+def _submit_user_code(http: httpx.Client, page: str, user_code: str) -> httpx.Response:
+    """Posts the user code, asking for HTML: on `*/*` Keycloak treats it as a device's own request."""
+    return http.post(
+        form_action(page, "kc-user-verify-device-user-code-form"),
+        data={"device_user_code": user_code},
+        headers={"Accept": "text/html"},
+    )
+
+
+def _open_device_consent(http: httpx.Client, basis_url: str, user_code: str) -> httpx.Response:
+    """Enters the user code, logs in and returns the consent page."""
+    entry = http.get(f"{basis_url}/realms/{REALM}/device")
+    login = _submit_user_code(http, entry.text, user_code)
+    return http.post(
+        form_action(login.text, "kc-form-login"),
+        data={"username": "gewoon", "password": WACHTWOORD, "credentialId": ""},
+    )
+
+
+@pytest.mark.usefixtures("device_client")
+class TestDeviceFlow:
+    """`login-oauth2-device-verify-user-code.ftl` and `login-oauth-grant.ftl`."""
+
+    @pytest.mark.parametrize(("language", "title"), [("nl", "Apparaatlogin"), ("en", "Device Login")])
+    def test_code_entry_page_renders_in_the_theme(self, basis_url: str, language: str, title: str) -> None:
+        with browser_client() as http:
+            page = http.get(f"{basis_url}/realms/{REALM}/device", headers={"Accept-Language": language})
+        assert page.status_code == 200, page.text[:2000]
+        _is_thema(page.text)
+        assert title in page.text
+        assert 'name="device_user_code"' in page.text
+
+    def test_unknown_code_shows_the_error_on_the_entry_page(self, basis_url: str) -> None:
+        with browser_client() as http:
+            entry = http.get(f"{basis_url}/realms/{REALM}/device")
+            page = _submit_user_code(http, entry.text, "XXXX-XXXX")
+        _is_thema(page.text)
+        assert '<nldd-banner variant="critical">' in page.text, page.text[:3000]
+        assert 'name="device_user_code"' in page.text
+
+    def test_consent_page_shows_scopes_terms_policy_and_logo(self, basis_url: str) -> None:
+        device = _start_device_flow(basis_url)
+        with browser_client() as http:
+            page = _open_device_consent(http, basis_url, device["user_code"])
+        assert page.status_code == 200, page.text[:2000]
+        _is_thema(page.text)
+        assert 'data-page-id="login-login-oauth-grant"' in page.text, page.text[:3000]
+        assert DEVICE_CLIENT_NAME in page.text
+        assert re.search(r"<li>[^<$]+</li>", page.text), page.text
+        for uri in DEVICE_CLIENT_URIS.values():
+            assert f'"{uri}"' in page.text, uri
+
+    def test_yes_completes_the_device_login(self, basis_url: str) -> None:
+        device = _start_device_flow(basis_url)
+        with browser_client() as http:
+            page = _open_device_consent(http, basis_url, device["user_code"])
+            action, fields = _form_of_button(page.text, "kc-login")
+            assert fields.keys() == {"accept", "session_code"}
+            done = http.post(action, data=fields)
+        _is_thema(done.text)
+        assert 'id="kc-info-message"' in done.text, done.text[:3000]
+        token = _poll_token(basis_url, device["device_code"])
+        assert token.status_code == 200, token.text
+
+    def test_no_denies_the_device_login(self, basis_url: str) -> None:
+        device = _start_device_flow(basis_url)
+        with browser_client() as http:
+            page = _open_device_consent(http, basis_url, device["user_code"])
+            action, fields = _form_of_button(page.text, "kc-cancel")
+            assert fields.keys() == {"cancel", "session_code"}
+            http.post(action, data=fields)
+        token = _poll_token(basis_url, device["device_code"])
+        assert token.status_code == 400, token.text
+        assert token.json()["error"] == "access_denied"
 
 
 class TestDePaginaHaaltNietsBuitenDeEigenHost:
