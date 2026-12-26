@@ -1,6 +1,6 @@
 <#import "template.ftl" as layout>
 <#import "nldd-commons.ftl" as nldd>
-<#-- `session_code` is the field the consent endpoint reads; the base template of 26.8.3 still posts `code`. -->
+<#-- `session_code` is the field the consent endpoint reads. -->
 <#macro consentForm name id text appearance="secondary">
     <@nldd.choiceForm action=url.oauthAction name=name value="true" id=id text=text appearance=appearance>
         <input type="hidden" name="session_code" value="${oauth.code}"/>
