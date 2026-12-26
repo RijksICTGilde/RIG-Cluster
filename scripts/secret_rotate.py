@@ -618,6 +618,9 @@ ZAD_ENV_CONFIG: dict[str, str] = {
     "GRAFANA_URL": "adres, geen geheim; de token ernaast roteert via grafana",
     "BACKUP_S3_ENDPOINT": "adres, geen geheim",
     "BACKUP_S3_ACCESS_KEY": "accountnaam bij BACKUP_S3_SECRET_KEY, die via minio-backup roteert",
+    "OFFSITE_S3_ENDPOINT": "adres, geen geheim",
+    "OFFSITE_S3_BUCKET": "bucketnaam, geen geheim",
+    "OFFSITE_S3_ACCESS_KEY": "de id bij OFFSITE_S3_SECRET_KEY, zie ZAD_ENV_NON_ROTATABLE",
     "ADMIN_EMAILS": "toegangslijst, geen geheim",
     "ALLOWED_EMAILS": "toegangslijst, geen geheim",
 }
@@ -626,6 +629,8 @@ ZAD_ENV_NON_ROTATABLE: dict[str, str] = {
     "LOGWATCHER_NTFY_TOPIC": "een onraadbare ntfy-topicnaam (opi/core/config.py noemt hem een "
     "wachtwoord), maar geen inlog: vervangen betekent elke abonnee meeveranderen, en dat is een "
     "afspraak met de ontvangers en geen wachtwoordwissel",
+    "OFFSITE_S3_SECRET_KEY": "sleutel van een lokale StorageGRID-gebruiker die alle clusters delen: "
+    "deze tool kan er geen nieuwe uitgeven, en vervangen raakt elk cluster dat hem gebruikt",
 }
 
 
