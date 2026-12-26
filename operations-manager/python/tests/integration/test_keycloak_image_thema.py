@@ -56,6 +56,14 @@ DEVICE_CLIENT_URIS = {
     "tosUri": "https://client.invalid/terms",
     "policyUri": "https://client.invalid/privacy",
 }
+#: The consent page renders these three straight from the client, so it leans on Keycloak
+#: refusing anything but an http or https URL. Pinned by
+#: ``test_keycloak_refuses_an_address_that_is_not_http``.
+FORBIDDEN_URIS = {
+    "logoUri": "javascript:alert(1)",
+    "tosUri": "javascript:alert(2)",
+    "policyUri": 'https://client.invalid/"><script>alert(3)</script>',
+}
 
 #: Wat alleen in ONS thema staat: het wortelelement van de NLDD-schil en het pad van de
 #: bundel in de image. Valt een pagina terug op de parent `base`, of geeft Keycloak zijn
@@ -160,6 +168,21 @@ def realm(basis_url: str, admin_token: str) -> Iterator[str]:
         yield REALM
 
 
+def _create_device_client(basis_url: str, realm: str, client_id: str, uris: dict[str, str]) -> httpx.Response:
+    return httpx.post(
+        f"{basis_url}/admin/realms/{realm}/clients",
+        headers={"Authorization": f"Bearer {keycloak_image.admin_token(basis_url)}"},
+        json={
+            "clientId": client_id,
+            "name": DEVICE_CLIENT_NAME,
+            "publicClient": True,
+            "standardFlowEnabled": False,
+            "attributes": {"oauth2.device.authorization.grant.enabled": "true", **uris},
+        },
+        timeout=TIMEOUT,
+    )
+
+
 @pytest.fixture(scope="module")
 def device_client(basis_url: str, realm: str) -> None:
     """A client that may start the device flow, with every optional part of the consent page."""
@@ -169,19 +192,8 @@ def device_client(basis_url: str, realm: str) -> None:
         assert stylesheet is not None
         if "#kc-client-logo" not in http.get(stylesheet.group(1)).text:
             pytest.skip("this image predates the device flow pages in the theme")
-    answer = httpx.post(
-        f"{basis_url}/admin/realms/{realm}/clients",
-        headers={"Authorization": f"Bearer {keycloak_image.admin_token(basis_url)}"},
-        json={
-            "clientId": DEVICE_CLIENT,
-            "name": DEVICE_CLIENT_NAME,
-            "publicClient": True,
-            "standardFlowEnabled": False,
-            "attributes": {"oauth2.device.authorization.grant.enabled": "true", **DEVICE_CLIENT_URIS},
-        },
-        timeout=TIMEOUT,
-    )
-    assert answer.status_code == 201, answer.text
+    created = _create_device_client(basis_url, realm, DEVICE_CLIENT, DEVICE_CLIENT_URIS)
+    assert created.status_code == 201, created.text
 
 
 def _stap_verplicht(admin: str, headers: dict[str, str], flow: str, provider: str) -> None:
@@ -562,6 +574,15 @@ class TestDeviceFlow:
         assert re.search(r"<li>[^<$]+</li>", page.text), page.text
         for uri in DEVICE_CLIENT_URIS.values():
             assert f'"{uri}"' in page.text, uri
+
+    @pytest.mark.parametrize("field", sorted(FORBIDDEN_URIS))
+    def test_keycloak_refuses_an_address_that_is_not_http(self, basis_url: str, realm: str, field: str) -> None:
+        """The page renders these three without a check of its own, so this is their guard."""
+        answer = _create_device_client(
+            basis_url, realm, f"theme-device-{field.lower()}", {field: FORBIDDEN_URIS[field]}
+        )
+        assert answer.status_code == 400, answer.text
+        assert "invalid_input" in answer.text, answer.text
 
     def test_yes_completes_the_device_login(self, basis_url: str) -> None:
         device = _start_device_flow(basis_url)
