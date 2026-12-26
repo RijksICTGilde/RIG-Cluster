@@ -618,7 +618,7 @@ async def test_a_finished_clone_still_gets_its_extensions() -> None:
     await _ensure(manager, interrupted=True, post_init=["CREATE EXTENSION IF NOT EXISTS postgis"])
 
     assert pg.clone_calls == []
-    assert pg.init_sql_calls == [(TARGET_DB, ["CREATE EXTENSION IF NOT EXISTS postgis"])]
+    assert pg.init_sql_calls == [(TARGET_DB, ["CREATE EXTENSION IF NOT EXISTS postgis SCHEMA public;"])]
 
 
 async def test_a_failed_clone_into_an_existing_database_leaves_no_schema_behind() -> None:

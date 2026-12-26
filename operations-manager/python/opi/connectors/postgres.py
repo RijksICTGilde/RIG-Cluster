@@ -24,6 +24,14 @@ logger = logging.getLogger(__name__)
 # a token cannot be a password.
 _SQL_PLAIN_TOKEN = re.compile(r"^[A-Za-z0-9_.]+$")
 
+#: The search_path of every connection this connector opens. A project owns its database, so it
+#: can put operators, functions and views in ``public`` or set the database's search_path; with
+#: any other path an unqualified name in our catalog queries resolves to that object and runs it
+#: with our (admin) rights. ``pg_catalog`` first is not enough: an operator with an exact type
+#: match in ``public`` still wins over a ``pg_catalog`` one that needs a cast.
+PINNED_SEARCH_PATH = "pg_catalog,pg_temp"
+_PINNED_SERVER_SETTINGS = {"search_path": PINNED_SEARCH_PATH}
+
 
 def _summarize_sql_statement(sql: str) -> str:
     """Secret-free summary of a SQL statement for logging: the statement kind and its target.
@@ -97,6 +105,7 @@ class PostgresConnector:
                 database=database,
                 port=5432,
                 ssl=settings.DATABASE_SSLMODE,
+                server_settings=_PINNED_SERVER_SETTINGS,
             )
             self._current_database = database
             logger.debug(f"Created connection to {self._host}/{database}")
@@ -114,6 +123,7 @@ class PostgresConnector:
                     database=database,
                     port=5432,
                     ssl=settings.DATABASE_SSLMODE,
+                    server_settings=_PINNED_SERVER_SETTINGS,
                 )
                 logger.debug(f"Recreated connection to {self._host}/{database}")
 
@@ -1499,6 +1509,7 @@ class PostgresConnector:
                 user=username or self._admin_username,
                 password=password or self._admin_password,
                 database=database,
+                server_settings=_PINNED_SERVER_SETTINGS,
             )
             try:
                 rows = await conn.fetch(query, schema)
@@ -1887,6 +1898,7 @@ class PostgresConnector:
                     "PGPORT": str(target_port),
                     "PGUSER": target_username,
                     "PGPASSWORD": target_password,
+                    "PGOPTIONS": f"-c search_path={PINNED_SEARCH_PATH}",
                 }
             )
 
@@ -2002,6 +2014,7 @@ class PostgresConnector:
                     "PGPORT": str(source_port),
                     "PGUSER": source_username,
                     "PGPASSWORD": source_password,
+                    "PGOPTIONS": f"-c search_path={PINNED_SEARCH_PATH}",
                 }
             )
             target_env = child_env()
