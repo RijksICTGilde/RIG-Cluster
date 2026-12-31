@@ -48,6 +48,7 @@ PLATFORM_SECRET_NAMES: frozenset[str] = frozenset(
         "MINIO_ADMIN_ACCESS_KEY",
         "MINIO_ADMIN_SECRET_KEY",
         "OFFSITE_S3_ACCESS_KEY",
+        "OFFSITE_S3_BUCKET",
         "OFFSITE_S3_ENDPOINT",
         "OFFSITE_S3_SECRET_KEY",
         "OIDC_CLIENT_ID",
