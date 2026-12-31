@@ -83,7 +83,7 @@ jobs:
     outputs:
       calver_tag: ${{ steps.calver.outputs.tag }}
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -123,7 +123,7 @@ jobs:
       # niet overnemen. Zie features/image-versioning-calver.md.
       IMAGE_NAME: ghcr.io/rijksictgilde/zad/rig-backup
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -191,7 +191,7 @@ jobs:
       # niet overnemen. Zie features/image-versioning-calver.md.
       IMAGE_NAME: ghcr.io/rijksictgilde/zad/rig-cmp-argo-kustomize-sops
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -255,7 +255,7 @@ jobs:
     env:
       IMAGE_NAME: ghcr.io/rijksictgilde/zad/postgresql-with-dictionaries
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -319,7 +319,7 @@ jobs:
     env:
       IMAGE_NAME: ghcr.io/rijksictgilde/zad/keycloak-zad
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
@@ -384,7 +384,7 @@ jobs:
       # Deze naam wordt niet gepind; zie features/image-versioning-calver.md.
       IMAGE_NAME: ghcr.io/rijksictgilde/zad/zad-waker
     steps:
-      - uses: step-security/harden-runner@46b06cea07f9e64621fdf066ba77ac6915163d43 # v2.22.3
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           allowed-endpoints: ${{ env.HARDEN_ENDPOINTS }}
