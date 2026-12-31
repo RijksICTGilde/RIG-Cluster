@@ -184,7 +184,7 @@ class TestDeImageIsHetArtefact:
         De SPI's die ze implementeren zijn intern en mogen zonder aankondiging veranderen
         (zie features/keycloak-26-upgrade.md), dus dat gaat niet vanzelf goed.
         """
-        match = re.search(r"^FROM quay\.io/keycloak/keycloak:(\S+)", _dockerfile(), re.MULTILINE)
+        match = re.search(r"^FROM quay\.io/keycloak/keycloak:([^\s@]+)", _dockerfile(), re.MULTILINE)
         assert match is not None, "de Dockerfile noemt geen Keycloak-basisimage"
         basis = match.group(1)
 
