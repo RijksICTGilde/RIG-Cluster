@@ -39,17 +39,24 @@ ZAD drives three Forgejo repos, exactly as in production: `zad-projects` (one YA
 
 ### Service URLs and credentials
 
-From `docs/sandbox/sandbox-reference.md` (printed at the end of setup). All dev-only, fixed because the cluster is disposable.
+Every service has a local admin, and **`sandbox-gegevens`** prints them all, read from the
+running cluster. That is the authoritative source; the values below are the dev-only
+defaults from `docs/sandbox/sandbox-reference.md` (printed at the end of setup).
 
 | Service | URL | Credentials |
 |---|---|---|
 | ZAD portal (Operations Manager) | https://zad.sandbox.rijksapp.dev | admin / admin1234 |
-| ArgoCD | https://argo.sandbox.rijksapp.dev | admin / admin1234 |
+| ArgoCD | https://argo.sandbox.rijksapp.dev | admin / `sandbox-gegevens` (see below) |
 | Forgejo (git) | https://forgejo.sandbox.rijksapp.dev | rig-admin / admin1234 |
 | Keycloak | https://keycloak.sandbox.rijksapp.dev | admin / admin1234 |
 | MinIO | https://minio.sandbox.rijksapp.dev | admin / admin1234 |
 | Prometheus | https://prometheus.sandbox.rijksapp.dev | - |
 | Registry | https://registry.sandbox.rijksapp.dev | - |
+
+**Never guess a password.** ArgoCD locks the login for a while after a few failed attempts,
+and its password is the one in the `argocd-cluster` secret; `argocd-admin-credentials` holds
+a stale one. Only the SSO-Rijk button does not work on the sandbox, so logging in through
+SSO-Rijk is never a measurement for a session; the local admins are.
 
 The OpenAPI spec for the running portal is at `https://zad.sandbox.rijksapp.dev/openapi.json` - fetch it to see the current API surface.
 
@@ -191,3 +198,23 @@ curl -sk https://zad.sandbox.rijksapp.dev/version    # compare against: git rev-
 ### Then run the E2E suite
 
 With the sandbox on your commit, point the tests at it: `E2E_BASE_URL=https://zad.sandbox.rijksapp.dev` (+ `E2E_SECRET_KEY`) then `task test-e2e-sandbox`. `test_version_endpoint` confirms the build metadata end-to-end.
+
+### Measuring on the sandbox
+
+When your plan asks for a measurement, this is the route.
+
+- [ ] `sandbox-deploy`: your branch runs once it reports `OK: /version`
+- [ ] `sandbox-gegevens`: the logins (see "Service URLs and credentials")
+- [ ] Project creation: log in at `https://zad.sandbox.rijksapp.dev` as the portal admin,
+      create a project with the services your change touches, and check the result where it
+      lands: the `rig-admin/zad-projects` repo in the sandbox Forgejo, the ArgoCD app, and
+      the pods in namespace `rig-<project>`
+- [ ] Reprocessing: change that project in the portal and follow OPI with
+      `kubectl --context kind-rig-sandbox -n rig-system logs deploy/operations-manager -f`
+- [ ] E2E: `eval "$(sandbox-gegevens --env)"`, then from `operations-manager/python`
+      `uv run pytest tests/e2e/<test_file>.py -m "e2e and sandbox" --timeout=300`, or the
+      whole set with `task test-e2e-sandbox` from the repo root
+- [ ] Clean up the projects you created, then `sandbox-release`
+
+Known noise: the mail relay in `rig-ron` has been in a CrashLoop for weeks. It does not hold
+back OPI's readiness, so do not stop on it.
