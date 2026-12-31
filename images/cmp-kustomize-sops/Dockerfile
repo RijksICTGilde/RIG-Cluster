@@ -38,7 +38,7 @@ ARG HELM_VERSION=v3.22.1
 ARG HELM_SHA256_AMD64=896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea
 ARG HELM_SHA256_ARM64=4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d
 # renovate: datasource=github-releases depName=helmfile/helmfile extractVersion=^v(?<version>.+)$
-ARG HELMFILE_VERSION=1.8.6
+ARG HELMFILE_VERSION=1.9.0
 ARG HELMFILE_SHA256_AMD64=2018c1c2a9a5f113f298565ad65199bde2a9c8f9b417a5237d998e55a8fd157b
 ARG HELMFILE_SHA256_ARM64=99badd01aeff4e0478e925f2d10c3307a4e9ce0630033c4a77629bdcaf27760d
 # renovate: datasource=github-releases depName=databus23/helm-diff extractVersion=^v(?<version>.+)$
