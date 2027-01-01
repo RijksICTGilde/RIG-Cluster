@@ -42,11 +42,13 @@
     </nldd-form-actions>
 </#macro>
 
-<#-- Eén keuze als eigen formulier: de waarde zit in een verborgen veld. -->
+<#-- One choice as its own form: the value sits in a hidden field.
+     Nested content lands inside the form, for extra hidden fields. -->
 <#macro choiceForm action name value text id="" appearance="secondary" supportingText="" alignment="center">
     <nldd-form>
         <form action="${action}" method="post">
             <input type="hidden" name="${name}" value="${value}"/>
+            <#nested>
             <nldd-button<#if id?has_content> id="${id}"</#if> type="submit"
                          appearance="${appearance}" width="full"
                          horizontal-alignment="${alignment}"
