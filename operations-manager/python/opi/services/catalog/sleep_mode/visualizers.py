@@ -71,7 +71,10 @@ SLEEP_WAKER_COMPONENT = EditableVisualizer(
     editable=SLEEP_WAKER_COMPONENT_EDITABLE,
     widget=WidgetType.SELECT,
     label="Wekker-component",
-    help_text="Welk component de wachtpagina serveert. Automatisch = het web-component kiezen.",
+    help_text=(
+        "Welk component de wachtpagina serveert. Automatisch werkt alleen bij precies één web-component. "
+        "Zijn het er meer, kies dan zelf een component, anders komt er geen wekker."
+    ),
 )
 
 SLEEP_TITLE = EditableVisualizer(
