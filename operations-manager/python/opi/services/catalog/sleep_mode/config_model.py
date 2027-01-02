@@ -110,7 +110,10 @@ class SleepModeConfig(BaseModel):
     waker_component: str | None = Field(
         default=None,
         alias="waker-component",
-        description="Which component the waker answers for; by default the deployment's root component.",
+        description=(
+            "Which component the waker answers for. Left empty, a deployment only gets a waker when exactly "
+            "one of its components is published on the web. With more than one, name the component here."
+        ),
     )
     wake_mode: WakeMode = Field(
         # 'confirm' and not 'auto': waking takes half a minute, and with 'auto' that happens
